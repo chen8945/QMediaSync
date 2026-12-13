@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -21,7 +22,10 @@ import (
 func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previous, previousLogger := configsettings.SettingsGlobal, helpers.AppLogger
-	t.Cleanup(func() { configsettings.SettingsGlobal, helpers.AppLogger = previous, previousLogger })
+	t.Cleanup(func() {
+		configsettings.SettingsGlobal, helpers.AppLogger = previous, previousLogger
+		configruntime.Reset()
+	})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	for _, tt := range []struct {
 		name      string
@@ -53,6 +57,7 @@ func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 			if err := db.Db.Create(configsettings.SettingsGlobal).Error; err != nil {
 				t.Fatal(err)
 			}
+			configruntime.Reset()
 			configsettings.LoadSettings()
 			before := configsettings.GetPlaybackSettingsSnapshot()
 			if tt.failWrite {
@@ -60,7 +65,7 @@ func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			payload := map[string]any{"strm_base_url": "http://qms.invalid", "cron": "0 * * * *", "add_path": 3}
+			payload := map[string]any{}
 			if !tt.omit {
 				payload["strm_preload_enabled"] = tt.value
 			}
@@ -69,9 +74,9 @@ func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			router := gin.New()
-			router.POST("/setting/strm-config", UpdateStrmConfig)
-			router.GET("/setting/strm-config", GetStrmConfig)
-			request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+			router.POST("/setting/playback", UpdatePlaybackSettings)
+			router.GET("/setting/playback", GetPlaybackSettings)
+			request := httptest.NewRequest(http.MethodPost, "/setting/playback", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
@@ -96,9 +101,9 @@ func TestStrmConfigPreloadCompatibilityAndRoundTrip(t *testing.T) {
 				t.Fatalf("落库开关=%d，期望%d err=%v", stored.StrmPreloadEnabled, tt.want, err)
 			}
 			response = httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-config", nil))
-			var loaded httpapi.APIResponse[map[string]any]
-			if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil || loaded.Data["strm_preload_enabled"] != float64(tt.want) {
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/playback", nil))
+			var loaded httpapi.APIResponse[configsettings.PlaybackSettingsState]
+			if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil || loaded.Data.StrmPreloadEnabled != tt.want {
 				t.Fatalf("GET 未读回开关：%s err=%v", response.Body, err)
 			}
 			if configsettings.GetPlaybackSettingsSnapshot().PreloadEnabled != (tt.want == 1) {

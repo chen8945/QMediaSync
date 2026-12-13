@@ -199,7 +199,7 @@ func Test115DirectoryListingReturnsAllDirectoriesBeforeExclusions(t *testing.T) 
 				t.Fatalf("请求分页=%v，期望=%v", offsets, wantOffsets)
 			}
 			for i, dir := range dirs {
-				if dir.PathId != fmt.Sprint(1000+i) || dir.Path != fmt.Sprintf("Media/Directory-%d", i) || dir.Mtime != 200 {
+				if dir.PathId != fmt.Sprint(1000+i) || dir.Path != fmt.Sprintf("Media/Directory-%d", i) || dir.Mtime != 200_000 {
 					t.Fatalf("目录 %d 的身份、路径或修改时间错误：%+v", i, dir)
 				}
 			}

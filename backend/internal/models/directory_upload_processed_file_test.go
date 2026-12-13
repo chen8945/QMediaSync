@@ -198,7 +198,7 @@ func TestMarkDirectoryUploadProcessedUploaded(t *testing.T) {
 
 func TestCleanupDirectoryUploadProcessedFilesKeepsExistingSuccessfulSource(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
-	now := time.Unix(1_000, 0)
+	now := time.Unix(1_700_000_000, 0).UTC()
 	filePath := filepath.Join(t.TempDir(), "movie.mkv")
 	if err := os.WriteFile(filePath, []byte("movie"), 0o644); err != nil {
 		t.Fatalf("写入测试文件失败: %v", err)
@@ -209,8 +209,8 @@ func TestCleanupDirectoryUploadProcessedFilesKeepsExistingSuccessfulSource(t *te
 		LocalFullPath:     filePath,
 		SourceFingerprint: "v1:5:100",
 		Result:            DirectoryUploadProcessedResultUploaded,
-		ProcessedAt:       now.Add(-48 * time.Hour).Unix(),
-		LastSeenAt:        now.Add(-48 * time.Hour).Unix(),
+		ProcessedAt:       now.Add(-48 * time.Hour).UnixMilli(),
+		LastSeenAt:        now.Add(-48 * time.Hour).UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -235,7 +235,7 @@ func TestCleanupDirectoryUploadProcessedFilesKeepsExistingSuccessfulSource(t *te
 
 func TestCleanupDirectoryUploadProcessedFilesDeletesMissingExpiredSource(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
-	now := time.Unix(1_000, 0)
+	now := time.Unix(1_700_000_000, 0).UTC()
 	filePath := filepath.Join(t.TempDir(), "missing.mkv")
 
 	record := &DirectoryUploadProcessedFile{
@@ -243,8 +243,8 @@ func TestCleanupDirectoryUploadProcessedFilesDeletesMissingExpiredSource(t *test
 		LocalFullPath:     filePath,
 		SourceFingerprint: "v1:5:100",
 		Result:            DirectoryUploadProcessedResultRemoteExists,
-		ProcessedAt:       now.Add(-48 * time.Hour).Unix(),
-		LastSeenAt:        now.Add(-48 * time.Hour).Unix(),
+		ProcessedAt:       now.Add(-48 * time.Hour).UnixMilli(),
+		LastSeenAt:        now.Add(-48 * time.Hour).UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -261,15 +261,15 @@ func TestCleanupDirectoryUploadProcessedFilesDeletesMissingExpiredSource(t *test
 
 func TestCleanupDirectoryUploadProcessedFilesDeletesExpiredFailedRecord(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
-	now := time.Unix(1_000, 0)
+	now := time.Unix(1_700_000_000, 0).UTC()
 
 	record := &DirectoryUploadProcessedFile{
 		SourceKey:         "source-key-failed",
 		LocalFullPath:     filepath.Join(t.TempDir(), "movie.mkv"),
 		SourceFingerprint: "v1:5:100",
 		Result:            DirectoryUploadProcessedResultFailed,
-		ProcessedAt:       now.Add(-48 * time.Hour).Unix(),
-		LastSeenAt:        now.Add(-48 * time.Hour).Unix(),
+		ProcessedAt:       now.Add(-48 * time.Hour).UnixMilli(),
+		LastSeenAt:        now.Add(-48 * time.Hour).UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -316,8 +316,8 @@ func TestCleanupDirectoryUploadProcessedFilesDeletesQueuedWithoutActiveTaskBefor
 				SourceFingerprint: "v1:5:100",
 				Result:            DirectoryUploadProcessedResultQueued,
 				UploadTaskId:      taskID,
-				ProcessedAt:       now.Unix(),
-				LastSeenAt:        now.Unix(),
+				ProcessedAt:       now.UTC().UnixMilli(),
+				LastSeenAt:        now.UTC().UnixMilli(),
 			}
 			if err := db.Db.Create(record).Error; err != nil {
 				t.Fatalf("创建 processed 记录失败: %v", err)
@@ -384,8 +384,8 @@ func TestCleanupDirectoryUploadProcessedFilesDeletesAwaitingStrmWithMissingUploa
 				SourceFingerprint: "v1:5:100",
 				Result:            tt.result,
 				UploadTaskId:      uploadTaskID,
-				ProcessedAt:       now.Unix(),
-				LastSeenAt:        now.Unix(),
+				ProcessedAt:       now.UTC().UnixMilli(),
+				LastSeenAt:        now.UTC().UnixMilli(),
 			}
 			if err := db.Db.Create(record).Error; err != nil {
 				t.Fatalf("创建 processed 记录失败: %v", err)
@@ -411,8 +411,8 @@ func TestCleanupDirectoryUploadProcessedFilesDeletesAwaitingStrmWithMissingUploa
 
 func TestCleanupDirectoryUploadProcessedFilesContinuesAfterActiveQueuedBatch(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
-	now := time.Unix(1_000, 0)
-	expiredAt := now.Add(-48 * time.Hour).Unix()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	expiredAt := now.Add(-48 * time.Hour).UnixMilli()
 
 	for i := range 500 {
 		status := UploadStatusPending
@@ -493,9 +493,9 @@ func TestFindDirectoryUploadProcessedBySourceKeyRejectsEmptyKey(t *testing.T) {
 }
 
 func TestCleanupDirectoryUploadProcessedFilesPendingReplace(t *testing.T) {
-	now := time.Unix(100_000, 0)
-	staleAt := now.Add(-48 * time.Hour).Unix()
-	freshAt := now.Add(-2 * time.Hour).Unix()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	staleAt := now.Add(-48 * time.Hour).UnixMilli()
+	freshAt := now.Add(-2 * time.Hour).UnixMilli()
 
 	tests := []struct {
 		name        string
@@ -594,10 +594,10 @@ func TestCleanupDirectoryUploadProcessedFilesPendingReplace(t *testing.T) {
 func TestDeleteDirectoryUploadProcessedPendingReplaceIDsGuardsConcurrentUpsert(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
 
-	now := time.Unix(100_000, 0)
-	cutoff := now.Add(-24 * time.Hour).Unix()
-	staleAt := now.Add(-48 * time.Hour).Unix()
-	freshAt := now.Add(-1 * time.Hour).Unix()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	cutoff := now.Add(-24 * time.Hour).UnixMilli()
+	staleAt := now.Add(-48 * time.Hour).UnixMilli()
+	freshAt := now.Add(-1 * time.Hour).UnixMilli()
 
 	stillStale := &DirectoryUploadProcessedFile{
 		SourceKey:     "pending-replace-still-stale",

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"time"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/syncscope"
 )
@@ -58,7 +58,7 @@ func selectGenerationTasksExcluding(ctx context.Context, limit int, blockers []*
 		}
 		return result, err
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	selected := make([]*models.StrmGenerationTask, 0, limit)
 	var after *models.StrmGenerationTaskCursor
 	for {

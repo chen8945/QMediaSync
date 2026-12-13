@@ -70,7 +70,7 @@ func getMediaLibrarySyncStatus(c *gin.Context, kind models.MediaServerType) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库配置失败", Cause: err})
 		return
 	}
-	helpers.AppLogger.Debugf("获取 %s 同步状态，最后同步时间：%s", kind.DisplayName(), helpers.FormatUnixLogTime(config.LastSyncedAt))
+	helpers.AppLogger.Debugf("获取 %s 同步状态，最后同步时间：%s", kind.DisplayName(), helpers.FormatUnixMilliLogTime(config.LastSyncedAt))
 	total, err := models.GetEmbyMediaItemsCount(kind)
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取媒体库条目数量失败", Cause: err})

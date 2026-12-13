@@ -51,7 +51,7 @@ func TestScrapePathReadsKeepOtherPathsAfterDecodeFailure(t *testing.T) {
 	}
 }
 
-func TestScrapePathMinVideoSizeMBColumnAndThreshold(t *testing.T) {
+func TestScrapePathMinVideoSizeBytesColumnAndThreshold(t *testing.T) {
 	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -63,50 +63,51 @@ func TestScrapePathMinVideoSizeMBColumnAndThreshold(t *testing.T) {
 	if err := conn.AutoMigrate(&ScrapePath{}); err != nil {
 		t.Fatal(err)
 	}
-	if !conn.Migrator().HasColumn(&ScrapePath{}, "min_video_size_mb") {
-		t.Fatal("scrape_paths 缺少 min_video_size_mb 列")
+	if !conn.Migrator().HasColumn(&ScrapePath{}, "min_video_size_bytes") {
+		t.Fatal("scrape_paths 缺少 min_video_size_bytes 列")
 	}
-	if conn.Migrator().HasColumn(&ScrapePath{}, "min_video_size_bytes") {
-		t.Fatal("scrape_paths 不应再包含旧列名 min_video_size_bytes")
+	if conn.Migrator().HasColumn(&ScrapePath{}, "min_video_size_mb") {
+		t.Fatal("scrape_paths 不应再包含旧列名 min_video_size_mb")
 	}
 
+	const thresholdBytes = int64(250) * 1024 * 1024
 	sp := &ScrapePath{
-		SourceType:       SourceTypeLocal,
-		MediaType:        MediaTypeMovie,
-		SourcePath:       "/media/src",
-		DestPath:         "/media/dst",
-		ScrapeType:       ScrapeTypeOnly,
-		RenameType:       RenameTypeMove,
-		VideoExtList:     []string{".mkv"},
-		MinVideoFileSize: 100,
+		SourceType:        SourceTypeLocal,
+		MediaType:         MediaTypeMovie,
+		SourcePath:        "/media/src",
+		DestPath:          "/media/dst",
+		ScrapeType:        ScrapeTypeOnly,
+		RenameType:        RenameTypeMove,
+		VideoExtList:      []string{".mkv"},
+		MinVideoSizeBytes: 100 * 1024 * 1024,
 	}
 	if err := sp.SaveWithDB(conn); err != nil {
 		t.Fatal(err)
 	}
-	sp.MinVideoFileSize = 250
+	sp.MinVideoSizeBytes = thresholdBytes
 	if err := sp.SaveWithDB(conn); err != nil {
 		t.Fatal(err)
 	}
 
-	var rawMB int64
-	if err := conn.Raw("SELECT min_video_size_mb FROM scrape_paths WHERE id = ?", sp.ID).Scan(&rawMB).Error; err != nil {
+	var rawBytes int64
+	if err := conn.Raw("SELECT min_video_size_bytes FROM scrape_paths WHERE id = ?", sp.ID).Scan(&rawBytes).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rawMB != 250 {
-		t.Fatalf("min_video_size_mb = %d, want 250", rawMB)
+	if rawBytes != thresholdBytes {
+		t.Fatalf("min_video_size_bytes = %d, want %d", rawBytes, thresholdBytes)
 	}
 	var reloaded ScrapePath
 	if err := conn.First(&reloaded, sp.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	reloaded.VideoExtList = []string{".mkv"}
-	if reloaded.MinVideoFileSize != 250 {
-		t.Fatalf("reloaded MinVideoFileSize = %d, want 250", reloaded.MinVideoFileSize)
+	if reloaded.MinVideoSizeBytes != thresholdBytes {
+		t.Fatalf("reloaded MinVideoSizeBytes = %d, want %d", reloaded.MinVideoSizeBytes, thresholdBytes)
 	}
-	if reloaded.CheckFileIsAllowed("movie.mkv", 250*1024*1024-1) {
+	if reloaded.CheckFileIsAllowed("movie.mkv", thresholdBytes-1) {
 		t.Fatal("小于 250 MiB 的视频文件应被拦截")
 	}
-	if !reloaded.CheckFileIsAllowed("movie.mkv", 250*1024*1024) {
+	if !reloaded.CheckFileIsAllowed("movie.mkv", thresholdBytes) {
 		t.Fatal("达到 250 MiB 的视频文件应允许通过")
 	}
 }

@@ -1507,7 +1507,7 @@ func TestProcessPendingStrmGenerationTasksKeepsChildRetryableWhenParentRefreshFa
 		t.Fatalf("父刷新失败后父任务 = %+v，期望 completed 且进度只累计一次、未标记已刷新", gotParent)
 	}
 
-	if err := db.Db.Model(&gotChild).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
+	if err := db.Db.Model(&gotChild).Update("last_retried_at", time.Now().UTC().UnixMilli()-6*1000).Error; err != nil {
 		t.Fatal(err)
 	}
 	processed, err = ProcessPendingStrmGenerationTasks(context.Background(), service, 1)

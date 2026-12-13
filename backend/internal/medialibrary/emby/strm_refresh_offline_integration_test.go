@@ -103,7 +103,7 @@ func TestFullSyncDownstreamRetainsOfflineRefresh(t *testing.T) {
 						t.Fatalf("full sync lost offline refresh: %+v", tasks)
 					}
 					task := tasks[0]
-					if err := db.Db.Model(&task).Update("refresh_after_at", time.Now().Unix()-1).Error; err != nil {
+					if err := db.Db.Model(&task).Update("refresh_after_at", time.Now().UTC().UnixMilli()-1).Error; err != nil {
 						t.Fatal(err)
 					}
 					CheckPendingRefreshTasks()

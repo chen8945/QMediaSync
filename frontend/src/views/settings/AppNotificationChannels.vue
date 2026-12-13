@@ -974,7 +974,7 @@ const updateRule = async (rule: RuleWithStatus) => {
       is_enabled: rule.is_enabled,
     })
     if (!isCurrentRuleContext()) return
-    rule.updated_at = Math.floor(Date.now() / 1000)
+    rule.updated_at = Date.now()
     showSaveResult(result, '更新成功')
   } catch (error: unknown) {
     if (!isCurrentRuleContext()) return

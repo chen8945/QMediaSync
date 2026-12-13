@@ -53,7 +53,8 @@ func TestMetadataSafeWrite(t *testing.T) {
 			if mode == "create_exists" {
 				baseline = ""
 			}
-			err = WriteMetadataFile(path, baseline, size, sha, md, 100, func(w io.Writer) error {
+			targetMtime := time.Unix(100, 456_000_000).UTC().UnixMilli()
+			err = WriteMetadataFile(path, baseline, size, sha, md, targetMtime, func(w io.Writer) error {
 				if _, err := io.WriteString(w, content); err != nil {
 					return err
 				}
@@ -82,7 +83,15 @@ func TestMetadataSafeWrite(t *testing.T) {
 			if string(got) != want {
 				t.Fatalf("got %q want %q", got, want)
 			}
-			if !success && mode != "changed" {
+			if success {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotMtime := info.ModTime().UTC().UnixMilli(); gotMtime != targetMtime {
+					t.Fatalf("mtime=%d want %d", gotMtime, targetMtime)
+				}
+			} else if mode != "changed" {
 				info, _ := os.Stat(path)
 				if !info.ModTime().Equal(oldTime) {
 					t.Fatal("old mtime changed")
@@ -122,7 +131,7 @@ func TestMetadataConcurrentPublish(t *testing.T) {
 					target = filepath.Join(aliasDir, filepath.Base(path))
 				}
 				go func() {
-					results <- WriteMetadataFile(target, baseline, 3, "", "", 100, func(w io.Writer) error {
+					results <- WriteMetadataFile(target, baseline, 3, "", "", 100_000, func(w io.Writer) error {
 						_, err := io.WriteString(w, content)
 						return err
 					}, func(string) error { ready <- struct{}{}; <-publish; return nil })
@@ -161,7 +170,7 @@ func TestMetadataRejectsSymlinkTarget(t *testing.T) {
 	if _, err := MetadataFingerprint(link); err == nil {
 		t.Fatal("symlink fingerprint accepted")
 	}
-	err = WriteMetadataFile(link, baseline, 3, "", "", 100, func(w io.Writer) error { _, err := io.WriteString(w, "new"); return err }, nil)
+	err = WriteMetadataFile(link, baseline, 3, "", "", 100_000, func(w io.Writer) error { _, err := io.WriteString(w, "new"); return err }, nil)
 	if err == nil {
 		t.Fatal("symlink replacement accepted")
 	}
@@ -182,7 +191,7 @@ func TestMetadataCopySymlinkSource(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			mtime := time.Unix(100, 0)
+			mtime := time.Unix(100, 456_000_000)
 			if err := os.Chtimes(source, mtime, mtime); err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +204,7 @@ func TestMetadataCopySymlinkSource(t *testing.T) {
 			if mode == "regular_to_link" {
 				copySource = source
 			}
-			err = CopyMetadataFile(copySource, target, baseline, 3, 100, func(string) error {
+			err = CopyMetadataFile(copySource, target, baseline, 3, mtime.UTC().UnixMilli(), func(string) error {
 				switch mode {
 				case "regular_to_link":
 					moved := filepath.Join(dir, "moved.nfo")
@@ -240,9 +249,14 @@ func TestMetadataCopySymlinkSource(t *testing.T) {
 			if err != nil || string(got) != want {
 				t.Fatalf("目标内容=%q，错误=%v", got, err)
 			}
-			files, err := filepath.Glob(filepath.Join(filepath.Dir(target), ".qms-metadata-*"))
-			if err != nil || len(files) != 0 {
-				t.Fatalf("临时文件=%v，错误=%v", files, err)
+			if success {
+				info, err := os.Stat(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotMtime := info.ModTime().UTC().UnixMilli(); gotMtime != mtime.UTC().UnixMilli() {
+					t.Fatalf("目标 mtime=%d，期望 %d", gotMtime, mtime.UTC().UnixMilli())
+				}
 			}
 		})
 	}
@@ -257,7 +271,7 @@ func TestMetadataPublishDifferentTargetsDoNotBlock(t *testing.T) {
 	defer unlock()
 	done := make(chan error, 1)
 	go func() {
-		done <- WriteMetadataFile(filepath.Join(dir, "other.nfo"), "", 3, "", "", 100, func(w io.Writer) error {
+		done <- WriteMetadataFile(filepath.Join(dir, "other.nfo"), "", 3, "", "", 100_000, func(w io.Writer) error {
 			_, err := io.WriteString(w, "new")
 			return err
 		}, nil)

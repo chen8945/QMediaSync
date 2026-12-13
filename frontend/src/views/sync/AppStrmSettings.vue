@@ -51,22 +51,26 @@
 
         <SettingRow
           label="最小文件大小"
-          prop="min_video_size"
+          prop="min_video_size_mib"
           description="小于此大小的视频文件将不会生成 STRM 文件，设置为 0 表示不限制。"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="defaultsData.min_video_size"
+              v-model="defaultsData.min_video_size_mib"
               :min="0"
+              :max="MAX_SAFE_MIB"
               :step="1"
-              :precision="0"
               controls-position="right"
               placeholder="输入最小文件大小"
               :disabled="defaultsBusy"
               class="setting-number-input qms-tabular"
+              @update:model-value="minVideoSizeBaseline.edited = true"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
+          <template v-if="minVideoSizeExactHint" #extra>
+            <p>{{ minVideoSizeExactHint }}</p>
+          </template>
         </SettingRow>
 
         <SettingRow
@@ -431,6 +435,14 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
+import {
+  BYTES_PER_MIB,
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  MAX_SAFE_MIB,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -444,7 +456,17 @@ import {
   type SaveStrmDefaultsPayload,
 } from '@/api/systemSettings'
 
-type StrmDefaultsFormModel = Omit<SaveStrmDefaultsPayload, 'local_proxy'>
+type StrmDefaultsFormModel = Omit<
+  SaveStrmDefaultsPayload,
+  'local_proxy' | 'min_video_size_bytes'
+> & {
+  min_video_size_mib: number | null
+}
+
+interface StrmDefaultsDirtySnapshot {
+  form: StrmDefaultsFormModel
+  minVideoSizeBytes: number | null
+}
 
 interface PlaybackFormModel {
   local_proxy: 0 | 1
@@ -476,7 +498,7 @@ const defaultsBusy = computed(() => defaultsLoading.value || defaultsSaving.valu
 
 const defaultStrmDefaults: StrmDefaultsFormModel = {
   video_ext_arr: ['.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.ts'],
-  min_video_size: 50,
+  min_video_size_mib: 100,
   meta_ext_arr: ['.jpg', '.jpeg', '.png', '.webp', '.nfo', '.srt', '.ass', '.svg', '.sup', '.lrc'],
   cron: '30 * * * *',
   strm_base_url: '',
@@ -497,6 +519,11 @@ const defaultsData = reactive<StrmDefaultsFormModel>({
   exclude_name_regex_arr: [...defaultStrmDefaults.exclude_name_regex_arr],
 })
 
+const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
+  createLosslessMiBBaseline(100 * BYTES_PER_MIB),
+)
+const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
+
 const {
   cronTimes,
   cronTimesLoading,
@@ -511,7 +538,18 @@ const {
   fallbackMessage: '查询 Cron 执行时间失败，请稍后重试',
 })
 
-const defaultsDirty = useSettingsDirty(defaultsData)
+const defaultsDirty = useSettingsDirty<StrmDefaultsDirtySnapshot>(
+  () => ({
+    form: { ...defaultsData },
+    minVideoSizeBytes: resolveLosslessBytes(minVideoSizeBaseline, defaultsData.min_video_size_mib),
+  }),
+  {
+    restore(snapshot) {
+      Object.assign(defaultsData, snapshot.form)
+      minVideoSizeBaseline.edited = false
+    },
+  },
+)
 
 // 卡片二：STRM 播放与加速（全局生效）
 const playbackLoading = ref(false)
@@ -563,17 +601,20 @@ const defaultsFormRules: FormRules = {
       trigger: 'change',
     },
   ],
-  min_video_size: [
+  min_video_size_mib: [
     { required: true, message: '请输入最小文件大小', trigger: 'blur' },
     {
       validator: (_rule, value: unknown, callback) => {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-          callback(new Error('文件大小不能小于 0'))
+        if (
+          resolveLosslessBytes(minVideoSizeBaseline, typeof value === 'number' ? value : null) ===
+          null
+        ) {
+          callback(new Error('文件大小必须是大于等于 0 的有效数字'))
         } else {
           callback()
         }
       },
-      trigger: 'blur',
+      trigger: ['blur', 'change'],
     },
   ],
   cron: [{ required: true, message: '请输入定时同步表达式', trigger: 'blur' }],
@@ -656,11 +697,41 @@ const saveDefaultsConfig = async (): Promise<boolean> => {
 
   try {
     defaultsSaving.value = true
-    const payload: SaveStrmDefaultsPayload = cloneSettingsValue(defaultsData)
-    const savedSnapshot = cloneSettingsValue(defaultsData)
+    const minVideoSizeBytes = resolveLosslessBytes(
+      minVideoSizeBaseline,
+      defaultsData.min_video_size_mib,
+    )
+    if (minVideoSizeBytes === null) return false
+    const snapshot = cloneSettingsValue(defaultsData)
+    const payload: SaveStrmDefaultsPayload = {
+      video_ext_arr: snapshot.video_ext_arr,
+      min_video_size_bytes: minVideoSizeBytes,
+      meta_ext_arr: snapshot.meta_ext_arr,
+      cron: snapshot.cron,
+      strm_base_url: snapshot.strm_base_url,
+      upload_meta: snapshot.upload_meta,
+      download_meta: snapshot.download_meta,
+      delete_dir: snapshot.delete_dir,
+      exclude_name_arr: snapshot.exclude_name_arr,
+      exclude_name_regex_arr: snapshot.exclude_name_regex_arr,
+      add_path: snapshot.add_path,
+      check_meta_mtime: snapshot.check_meta_mtime,
+    }
     const result = await saveStrmDefaults(http, payload)
     if (!isActive()) return false
-    defaultsDirty.markSaved(savedSnapshot)
+    const persistedBytes =
+      typeof result.data?.min_video_size_bytes === 'number'
+        ? result.data.min_video_size_bytes
+        : minVideoSizeBytes
+    Object.assign(minVideoSizeBaseline, createLosslessMiBBaseline(persistedBytes))
+    defaultsData.min_video_size_mib = minVideoSizeBaseline.displayMiB
+    defaultsDirty.markSaved({
+      form: {
+        ...snapshot,
+        min_video_size_mib: minVideoSizeBaseline.displayMiB,
+      },
+      minVideoSizeBytes: minVideoSizeBaseline.rawBytes,
+    })
     notify(
       {
         title: result.warnings.length ? 'STRM 默认规则已保存，尚未完全生效' : 'STRM 默认规则已保存',
@@ -796,7 +867,8 @@ const loadStrmDefaults = async () => {
     defaultsData.video_ext_arr = Array.isArray(config.video_ext_arr)
       ? [...config.video_ext_arr]
       : []
-    defaultsData.min_video_size = config.min_video_size ?? 0
+    Object.assign(minVideoSizeBaseline, createLosslessMiBBaseline(config.min_video_size_bytes ?? 0))
+    defaultsData.min_video_size_mib = minVideoSizeBaseline.displayMiB
     defaultsData.meta_ext_arr = Array.isArray(config.meta_ext_arr) ? [...config.meta_ext_arr] : []
     defaultsData.cron = config.cron ?? ''
     defaultsData.strm_base_url = config.strm_base_url ?? ''

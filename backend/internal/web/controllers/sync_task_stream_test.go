@@ -49,6 +49,7 @@ func TestSyncTaskStreamSendsDeletedCompleteForMissingTask(t *testing.T) {
 	if !strings.Contains(string(body), "event:complete") || !strings.Contains(string(body), `"deleted":true`) {
 		t.Fatalf("缺失任务应发送 deleted complete，body = %q", body)
 	}
+	assertSSEFrameMillis(t, string(body), true)
 }
 
 func TestSyncTaskStreamReturnsHTTPErrorWhenTaskQueryFails(t *testing.T) {
@@ -405,6 +406,7 @@ func TestSyncTaskStreamWaitsForLedgerAfterGeneration(t *testing.T) {
 	if !strings.Contains(snapshot, `"ledger_status":"pending"`) || !strings.Contains(snapshot, `"finish_at":120`) {
 		t.Fatalf("缺少生成结束后台快照: %s", snapshot)
 	}
+	assertSSEFrameMillis(t, snapshot, false)
 	if err := task.UpdateLedger(t.Context(), realtime.SyncLedgerRunning, nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -412,6 +414,7 @@ func TestSyncTaskStreamWaitsForLedgerAfterGeneration(t *testing.T) {
 	if !strings.Contains(patch, "event:task_patch") || !strings.Contains(patch, `"ledger_status":"running"`) {
 		t.Fatalf("生成结束过早停止了详情流: %s", patch)
 	}
+	assertSSEFrameMillis(t, patch, true)
 	exit := time.Unix(128, 0)
 	if err := task.UpdateLedger(t.Context(), realtime.SyncLedgerFailed, &exit, "ledger unavailable"); err != nil {
 		t.Fatal(err)
@@ -420,7 +423,37 @@ func TestSyncTaskStreamWaitsForLedgerAfterGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(body), "event:complete") != 1 || !strings.Contains(string(body), `"ledger_finished_at":128`) || !strings.Contains(string(body), `"ledger_error":"ledger unavailable"`) || !strings.Contains(string(body), `"finish_at":120`) {
+	if strings.Count(string(body), "event:complete") != 1 || !strings.Contains(string(body), `"ledger_finished_at":128000`) || !strings.Contains(string(body), `"ledger_error":"ledger unavailable"`) || !strings.Contains(string(body), `"finish_at":120`) {
 		t.Fatalf("后台退出未唯一收敛: %s", body)
+	}
+	assertSSEFrameMillis(t, string(body), true)
+}
+
+func assertSSEFrameMillis(t *testing.T, frame string, requireEventTime bool) {
+	t.Helper()
+	var envelope struct {
+		ServerTime int64 `json:"server_time"`
+		Data       struct {
+			EventTime int64 `json:"event_time"`
+		} `json:"data"`
+	}
+	var payload string
+	for line := range strings.SplitSeq(frame, "\n") {
+		if trimmed, ok := strings.CutPrefix(line, "data:"); ok {
+			payload = strings.TrimSpace(trimmed)
+			break
+		}
+	}
+	if payload == "" {
+		t.Fatalf("SSE 帧缺少 data 载荷: %q", frame)
+	}
+	if err := json.Unmarshal([]byte(payload), &envelope); err != nil {
+		t.Fatalf("解析 SSE data 失败: %v payload=%s", err, payload)
+	}
+	if envelope.ServerTime < 1_000_000_000_000 {
+		t.Fatalf("server_time = %d，期望 13 位毫秒级时间戳", envelope.ServerTime)
+	}
+	if requireEventTime && envelope.Data.EventTime < 1_000_000_000_000 {
+		t.Fatalf("event_time = %d，期望 13 位毫秒级时间戳", envelope.Data.EventTime)
 	}
 }

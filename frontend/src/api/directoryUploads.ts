@@ -53,7 +53,7 @@ export interface SaveDirectoryUploadPayload {
   meta_exts?: string[]
   exclude_names?: string[]
   exclude_name_regexes?: string[]
-  min_video_size_mb?: number | null
+  min_video_size_bytes?: number | null
   refresh_media_servers?: boolean
 }
 
@@ -73,7 +73,8 @@ export const directoryUploadPublicMessages: Readonly<Record<string, string>> = {
   'overwrite_mode：overwrite_mode 仅支持 skip_same、fail_conflict 或 replace_conflict':
     '请选择有效的文件冲突处理策略',
   'processed_cache_ttl_seconds：不能为负数': '已处理文件缓存时长不能为负数',
-  'min_video_size_mb：不能小于 -1': '最小视频大小不能小于 -1',
+  'min_video_size_bytes：不能小于 0': '最小视频大小不能小于 0',
+  'min_video_size_bytes：取值超出允许范围': '最小视频大小超出允许范围',
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

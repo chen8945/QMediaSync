@@ -59,7 +59,12 @@ func LogPlaybackCacheHit(entry, cache, rawURL, ua string) {
 func ApplyGlobalLogRotationConfig() { publishLogConfig(LogConfigSnapshot()) }
 func publishLogConfig(c ConfigLog) {
 	level, _ := ParseLogLevel(c.Level)
-	logging.Publish(logging.Settings{Level: level, MaxSizeMB: c.MaxSizeMB, MaxBackups: c.MaxBackups, MaxAgeDays: c.MaxAgeDays})
+	logging.Publish(logging.Settings{
+		Level:        level,
+		MaxSizeBytes: c.MaxSizeBytes,
+		MaxBackups:   c.MaxBackups,
+		MaxAgeDays:   c.MaxAgeDays,
+	})
 	LogRuntime.Notify()
 }
 func NewLogger(name string, console, rotate bool) *QLogger {

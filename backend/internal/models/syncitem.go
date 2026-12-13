@@ -32,7 +32,7 @@ type SyncFile struct {
 	RemoteObjectId string              `json:"remote_object_id" gorm:"column:remote_object_id;index:idx_sync_files_remote_object_id"`
 	ContentSHA1    string              `json:"sha1" gorm:"column:content_sha1"`
 	ContentMD5     string              `json:"content_md5" gorm:"column:content_md5"`
-	ModifiedAt     int64               `json:"mtime" gorm:"column:modified_at"`                                         // 最后修改时间
+	ModifiedAt     int64               `json:"mtime" gorm:"column:modified_at"`                                         // 最后修改时间（Unix 毫秒）
 	LocalFilePath  string              `json:"local_file_path" gorm:"index:local_file_path"`                            // 本地文件路径；Windows 普通路径保存时统一使用 /
 	RemoteDirPath  string              `json:"path" gorm:"column:remote_dir_path;index:idx_sync_files_remote_dir_path"` // 远端父目录绝对路径，不包含 FileName
 	SyncPath       *SyncPath           `json:"-" gorm:"-"`                                                              // 关联的同步路径

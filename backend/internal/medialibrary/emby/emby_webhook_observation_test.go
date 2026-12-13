@@ -26,25 +26,25 @@ func TestEmbyObservedEvidenceUsesNewestSuccessfulRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config, token, file := setupEmbyWebhookModelTest(t)
 			olderReceipt := saveEmbyObservationReceipt(t, file)
-			now := time.Now().Unix()
+			now := time.Now().UTC().UnixMilli()
 			if err := MarkEmbyWebhookObserved(t.Context(), olderReceipt); err != nil {
 				t.Fatal(err)
 			}
-			if err := FinishEmbyWebhook(t.Context(), olderReceipt, models.EmbyWebhookRetry, "temporary GET failure", now+3600, true); err != nil {
+			if err := FinishEmbyWebhook(t.Context(), olderReceipt, models.EmbyWebhookRetry, "temporary GET failure", now+3_600_000, true); err != nil {
 				t.Fatal(err)
 			}
 			newerReceipt := saveEmbyObservationReceipt(t, file)
 			if err := SaveEmbyObservedEvidence(t.Context(), newerReceipt, token, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
 				t.Fatal(err)
 			}
-			if err := FinishEmbyWebhook(t.Context(), newerReceipt, models.EmbyWebhookRetry, "index busy", now+7200, false); err != nil {
+			if err := FinishEmbyWebhook(t.Context(), newerReceipt, models.EmbyWebhookRetry, "index busy", now+7_200_000, false); err != nil {
 				t.Fatal(err)
 			}
 			file.FileId, file.V115PickCode, file.ContentSHA1 = "f2", "p2", "sha2"
 			if err := db.Db.Save(&file).Error; err != nil {
 				t.Fatal(err)
 			}
-			recovered, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, now+3601)
+			recovered, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, now+3_601_000)
 			if err != nil || recovered == nil || recovered.ID != olderReceipt.ID {
 				t.Fatalf("wrong recovered receipt: %+v err=%v", recovered, err)
 			}
@@ -55,7 +55,7 @@ func TestEmbyObservedEvidenceUsesNewestSuccessfulRead(t *testing.T) {
 			if err := SaveEmbyObservedEvidence(t.Context(), *recovered, fresh, []EmbyItemSnapshot{snapshotForFile(file)}); err != nil {
 				t.Fatal(err)
 			}
-			if err := FinishEmbyWebhook(t.Context(), *recovered, models.EmbyWebhookRetry, "index busy", now+7200, false); err != nil {
+			if err := FinishEmbyWebhook(t.Context(), *recovered, models.EmbyWebhookRetry, "index busy", now+7_200_000, false); err != nil {
 				t.Fatal(err)
 			}
 			for id, timestamp := range map[uint]int64{olderReceipt.ID: tc.latestObservedAt, newerReceipt.ID: 200} {

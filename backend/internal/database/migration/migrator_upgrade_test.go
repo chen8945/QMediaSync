@@ -1,8 +1,10 @@
 package migration
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -23,11 +25,18 @@ import (
 	"qmediasync/internal/realtime"
 )
 
+// V74BaseModel 对应 v74 持久化模型中秒级自动时间戳（避免误嵌入已切换为 autoCreateTime:milli 的 models.BaseModel）。
+type V74BaseModel struct {
+	ID        uint  `json:"id" gorm:"primarykey"`
+	CreatedAt int64 `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt int64 `json:"updated_at" gorm:"autoUpdateTime"`
+}
+
 // v74 测试影子结构体：严格与 ae179769 真实 v74 持久化模型 1:1 对齐（并在其真实历史所属表上保留
 // retiredV74LogicalColumns 中的历史退休列，供 SQLite 与 PostgreSQL 共同验证升级与物理清理）。
 
 type v74Migrator struct {
-	models.BaseModel
+	V74BaseModel
 
 	VersionCode int `json:"version_code"`
 }
@@ -35,7 +44,7 @@ type v74Migrator struct {
 func (v74Migrator) TableName() string { return "migrator" }
 
 type v74User struct {
-	models.BaseModel
+	V74BaseModel
 
 	SingletonKey           uint8  `gorm:"uniqueIndex;not null;default:1" json:"-"`
 	Username               string `gorm:"unique;not null" json:"username"`
@@ -48,7 +57,7 @@ type v74User struct {
 func (v74User) TableName() string { return "users" }
 
 type v74ApiKey struct {
-	models.BaseModel
+	V74BaseModel
 
 	UserID     uint     `gorm:"index;not null" json:"user_id"`
 	Name       string   `gorm:"not null" json:"name"`
@@ -62,7 +71,7 @@ type v74ApiKey struct {
 func (v74ApiKey) TableName() string { return "api_keys" }
 
 type v74Account struct {
-	models.BaseModel
+	V74BaseModel
 
 	Name              string                    `json:"name" gorm:"uniqueIndex:idx_account_name,where:name <> ''"`
 	SourceType        models.SourceType         `json:"source_type"`
@@ -83,7 +92,7 @@ type v74Account struct {
 func (v74Account) TableName() string { return "account" }
 
 type v74BackupConfig struct {
-	models.BaseModel
+	V74BaseModel
 
 	BackupEnabled   int    `json:"backup_enabled" gorm:"default:0"`
 	BackupCron      string `json:"backup_cron"`
@@ -99,7 +108,7 @@ type v74BackupConfig struct {
 func (v74BackupConfig) TableName() string { return "backup_config" }
 
 type v74BackupRecord struct {
-	models.BaseModel
+	V74BaseModel
 
 	TaskID           uint    `json:"task_id"`
 	Status           string  `json:"status"`
@@ -119,7 +128,7 @@ type v74BackupRecord struct {
 func (v74BackupRecord) TableName() string { return "backup_record" }
 
 type v74FnosProxyConfig struct {
-	models.BaseModel
+	V74BaseModel
 
 	Enabled          bool   `gorm:"not null;default:false" json:"enabled"`
 	FnosURL          string `gorm:"type:text;not null;default:''" json:"fnos_url"`
@@ -133,7 +142,7 @@ type v74FnosProxyConfig struct {
 func (v74FnosProxyConfig) TableName() string { return "fnos_proxy_config" }
 
 type v74Settings struct {
-	models.BaseModel
+	V74BaseModel
 
 	DownloadThreads                int    `json:"download_threads" gorm:"default:1"`
 	UploadThreads                  int    `json:"upload_threads" gorm:"default:1"`
@@ -182,7 +191,7 @@ type v74Settings struct {
 func (v74Settings) TableName() string { return "settings" }
 
 type v74Sync struct {
-	models.BaseModel
+	V74BaseModel
 
 	LedgerStatus         *realtime.SyncLedgerStatus `json:"ledger_status"`
 	LedgerFinishedAt     *int64                     `json:"ledger_finished_at"`
@@ -215,7 +224,7 @@ type v74Sync struct {
 func (v74Sync) TableName() string { return "syncs" }
 
 type v74SyncPath struct {
-	models.BaseModel
+	V74BaseModel
 
 	LocalProxy             int               `json:"local_proxy" gorm:"default:0"`
 	StrmBaseUrl            string            `json:"strm_base_url"`
@@ -248,7 +257,7 @@ type v74SyncPath struct {
 func (v74SyncPath) TableName() string { return "sync_paths" }
 
 type v74SyncFile struct {
-	models.BaseModel
+	V74BaseModel
 
 	SourceType       models.SourceType   `json:"source_type"`
 	AccountId        uint                `json:"account_id"`
@@ -277,7 +286,7 @@ type v74SyncFile struct {
 func (v74SyncFile) TableName() string { return "sync_files" }
 
 type v74DirectoryUploadRule struct {
-	models.BaseModel
+	V74BaseModel
 
 	SyncPathId                    uint                                `json:"sync_path_id" gorm:"index"`
 	AccountId                     uint                                `json:"account_id" gorm:"index"`
@@ -302,7 +311,7 @@ type v74DirectoryUploadRule struct {
 func (v74DirectoryUploadRule) TableName() string { return "directory_upload_rules" }
 
 type v74DbDownloadTask struct {
-	models.BaseModel
+	V74BaseModel
 
 	AccountId         uint                  `json:"account_id"`
 	SyncFileId        uint                  `json:"sync_file_id"`
@@ -338,7 +347,7 @@ type v74DbDownloadTask struct {
 func (v74DbDownloadTask) TableName() string { return "db_download_tasks" }
 
 type v74DbUploadTask struct {
-	models.BaseModel
+	V74BaseModel
 
 	Source               models.UploadSource              `json:"source"`
 	AccountId            uint                             `json:"account_id"`
@@ -380,7 +389,7 @@ type v74DbUploadTask struct {
 func (v74DbUploadTask) TableName() string { return "db_upload_tasks" }
 
 type v74StrmGenerationTask struct {
-	models.BaseModel
+	V74BaseModel
 
 	Source            models.StrmGenerationSource   `json:"source" gorm:"size:32;index"`
 	TaskType          models.StrmGenerationTaskType `json:"task_type" gorm:"size:32;index"`
@@ -420,7 +429,7 @@ type v74StrmGenerationTask struct {
 func (v74StrmGenerationTask) TableName() string { return "strm_generation_tasks" }
 
 type v74EmbyConfig struct {
-	models.BaseModel
+	V74BaseModel
 
 	Enabled                  bool                     `json:"enabled" gorm:"default:false"`
 	EmbyUrl                  string                   `json:"emby_url" gorm:"type:text"`
@@ -454,7 +463,7 @@ type v74EmbyConfig struct {
 func (v74EmbyConfig) TableName() string { return "emby_config" }
 
 type v74JellyfinConfig struct {
-	models.BaseModel
+	V74BaseModel
 
 	Enabled                  bool                     `json:"enabled" gorm:"default:false"`
 	JellyfinUrl              string                   `json:"jellyfin_url" gorm:"column:jellyfin_url;type:text"`
@@ -488,7 +497,7 @@ type v74JellyfinConfig struct {
 func (v74JellyfinConfig) TableName() string { return "jellyfin_config" }
 
 type v74EmbyLibrary struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;index"`
 	Name            string                 `json:"name"`
@@ -499,7 +508,7 @@ type v74EmbyLibrary struct {
 func (v74EmbyLibrary) TableName() string { return "emby_libraries" }
 
 type v74EmbyLibrarySyncPath struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;uniqueIndex:idx_lib_sync_path,priority:0"`
 	LibraryId       string                 `json:"library_id" gorm:"uniqueIndex:idx_lib_sync_path,priority:1"`
@@ -510,7 +519,7 @@ type v74EmbyLibrarySyncPath struct {
 func (v74EmbyLibrarySyncPath) TableName() string { return "emby_library_sync_paths" }
 
 type v74EmbyMediaItem struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType   models.MediaServerType `json:"-" gorm:"not null;default:emby;uniqueIndex:idx_emby_item_id,priority:0"`
 	ItemId            string                 `json:"item_id" gorm:"uniqueIndex:idx_emby_item_id"`
@@ -550,7 +559,7 @@ type v74EmbyMediaItem struct {
 func (v74EmbyMediaItem) TableName() string { return "emby_media_items" }
 
 type v74EmbyMediaSyncFile struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;index"`
 	SyncPathId      uint                   `json:"sync_path_id" gorm:"index:idx_emby_sync_path_id"`
@@ -564,7 +573,7 @@ type v74EmbyMediaSyncFile struct {
 func (v74EmbyMediaSyncFile) TableName() string { return "emby_media_sync_files" }
 
 type v74EmbyLibraryRefreshTask struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType     models.MediaServerType `json:"media_server_type" gorm:"type:varchar(16);default:emby;uniqueIndex:idx_emby_library_refresh_tasks_task_key,priority:1"`
 	ServerID            string                 `json:"server_id" gorm:"type:varchar(128);not null;default:'';uniqueIndex:idx_emby_library_refresh_tasks_task_key,priority:2"`
@@ -589,7 +598,7 @@ type v74EmbyLibraryRefreshTask struct {
 func (v74EmbyLibraryRefreshTask) TableName() string { return "emby_library_refresh_tasks" }
 
 type v74EmbyIndexState struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;uniqueIndex:idx_media_index_type"`
 	ServerID        string                 `json:"server_id"`
@@ -601,7 +610,7 @@ type v74EmbyIndexState struct {
 func (v74EmbyIndexState) TableName() string { return "emby_index_states" }
 
 type v74EmbyItemState struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;uniqueIndex:idx_emby_item_state,priority:0"`
 	ServerID        string                 `json:"server_id" gorm:"uniqueIndex:idx_emby_item_state,priority:1"`
@@ -616,7 +625,7 @@ type v74EmbyItemState struct {
 func (v74EmbyItemState) TableName() string { return "emby_item_states" }
 
 type v74EmbyItemEvidence struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;index:idx_emby_evidence_item,priority:0"`
 	ServerID        string                 `json:"server_id" gorm:"index:idx_emby_evidence_item,priority:1"`
@@ -636,7 +645,7 @@ func (v74EmbyItemEvidence) TableName() string { return "emby_item_evidences" }
 
 type v74EmbyWebhookRecord struct {
 	MediaServerType models.MediaServerType `json:"media_server_type" gorm:"not null;default:emby;index:idx_emby_webhook_service_queue,priority:1"`
-	models.BaseModel
+	V74BaseModel
 
 	Event            string `json:"event"`
 	ServerID         string `json:"server_id" gorm:"index:idx_emby_webhook_server,priority:1"`
@@ -660,7 +669,7 @@ type v74EmbyWebhookRecord struct {
 func (v74EmbyWebhookRecord) TableName() string { return "emby_webhook_records" }
 
 type v74EmbyWebhookTarget struct {
-	models.BaseModel
+	V74BaseModel
 
 	RecordID        uint                       `json:"record_id" gorm:"uniqueIndex:idx_emby_webhook_target,priority:1"`
 	TargetKey       string                     `json:"target_key" gorm:"uniqueIndex:idx_emby_webhook_target,priority:2;index:idx_emby_webhook_success,priority:3"`
@@ -675,7 +684,7 @@ type v74EmbyWebhookTarget struct {
 func (v74EmbyWebhookTarget) TableName() string { return "emby_webhook_targets" }
 
 type v74EmbyObservedEvidenceIndex struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;index:idx_emby_observed_item,priority:0;index:idx_emby_observed_part,priority:0;index:idx_emby_observed_season,priority:0;index:idx_emby_observed_series,priority:0"`
 	RecordID        uint                   `json:"record_id" gorm:"uniqueIndex:idx_emby_observed_ref,priority:1"`
@@ -692,7 +701,7 @@ type v74EmbyObservedEvidenceIndex struct {
 func (v74EmbyObservedEvidenceIndex) TableName() string { return "emby_observed_evidence_indices" }
 
 type v74EmbyItemMembership struct {
-	models.BaseModel
+	V74BaseModel
 
 	MediaServerType models.MediaServerType `json:"-" gorm:"not null;default:emby;uniqueIndex:idx_emby_membership_item,priority:0;index:idx_emby_membership_part,priority:0;index:idx_emby_membership_season,priority:0;index:idx_emby_membership_series,priority:0"`
 	ServerID        string                 `json:"server_id" gorm:"uniqueIndex:idx_emby_membership_item,priority:1;index:idx_emby_membership_part,priority:1;index:idx_emby_membership_season,priority:1;index:idx_emby_membership_series,priority:1"`
@@ -708,7 +717,7 @@ type v74EmbyItemMembership struct {
 func (v74EmbyItemMembership) TableName() string { return "emby_item_memberships" }
 
 type v74ScrapeSettings struct {
-	models.BaseModel
+	V74BaseModel
 
 	TmdbUrl           string          `json:"tmdb_url"`
 	TmdbImageUrl      string          `json:"tmdb_image_url"`
@@ -729,7 +738,7 @@ type v74ScrapeSettings struct {
 func (v74ScrapeSettings) TableName() string { return "scrape_settings" }
 
 type v74ScrapePath struct {
-	models.BaseModel
+	V74BaseModel
 
 	AccountId             uint              `json:"account_id"`
 	SourceType            models.SourceType `json:"source_type"`
@@ -764,7 +773,7 @@ type v74ScrapePath struct {
 func (v74ScrapePath) TableName() string { return "scrape_paths" }
 
 type v74MovieCategory struct {
-	models.BaseModel
+	V74BaseModel
 
 	Name     string `json:"name"`
 	GenreIds string `json:"-"`
@@ -774,7 +783,7 @@ type v74MovieCategory struct {
 func (v74MovieCategory) TableName() string { return "movie_categories" }
 
 type v74TvShowCategory struct {
-	models.BaseModel
+	V74BaseModel
 
 	Name      string `json:"name"`
 	GenreIds  string `json:"-"`
@@ -784,7 +793,7 @@ type v74TvShowCategory struct {
 func (v74TvShowCategory) TableName() string { return "tv_show_categories" }
 
 type v74ScrapePathCategory struct {
-	models.BaseModel
+	V74BaseModel
 
 	ScrapePathId uint   `json:"scrape_path_id"`
 	CategoryId   uint   `json:"category_id"`
@@ -794,7 +803,7 @@ type v74ScrapePathCategory struct {
 func (v74ScrapePathCategory) TableName() string { return "scrape_path_categories" }
 
 type v74ScrapeMediaFile struct {
-	models.BaseModel
+	V74BaseModel
 
 	NfoPath              string                   `json:"nfo_path"`
 	NfoFileName          string                   `json:"nfo_file_name"`
@@ -858,7 +867,7 @@ type v74ScrapeMediaFile struct {
 func (v74ScrapeMediaFile) TableName() string { return "scrape_media_files" }
 
 type v74Media struct {
-	models.BaseModel
+	V74BaseModel
 
 	ScrapePathId        uint               `json:"scrape_path_id" gorm:"index:scrapepathid"`
 	TmdbId              int64              `json:"tmdb_id" gorm:"index:tmdbid"`
@@ -902,7 +911,7 @@ type v74Media struct {
 func (v74Media) TableName() string { return "media" }
 
 type v74MediaEpisode struct {
-	models.BaseModel
+	V74BaseModel
 
 	ScrapePathId      uint               `json:"scrape_path_id"`
 	MediaId           uint               `gorm:"index" json:"media_id"`
@@ -928,7 +937,7 @@ type v74MediaEpisode struct {
 func (v74MediaEpisode) TableName() string { return "media_episodes" }
 
 type v74ScrapeStrmPath struct {
-	models.BaseModel
+	V74BaseModel
 
 	ScrapePathID uint `json:"scrape_path_id" gorm:"uniqueIndex:scrape_path_id_strm_path_id"`
 	StrmPathID   uint `json:"strm_path_id" gorm:"uniqueIndex:scrape_path_id_strm_path_id"`
@@ -937,7 +946,7 @@ type v74ScrapeStrmPath struct {
 func (v74ScrapeStrmPath) TableName() string { return "scrape_strm_paths" }
 
 type v74RequestStat struct {
-	models.BaseModel
+	V74BaseModel
 
 	RequestTime int64  `json:"request_time" gorm:"index"`
 	URL         string `json:"url" gorm:"type:text"`
@@ -1128,39 +1137,41 @@ type v74UpgradeExpectedKeys struct {
 	embyNewConfigKey     string
 	jellyfinNewServerKey string
 	jellyfinNewConfigKey string
-	notifUnixTime        int64
-	scrapeLastUnix       int64
-	scrapeNextUnix       int64
+	notifUnixMilli       int64
+	scrapeLastUnixMilli  int64
+	scrapeNextUnixMilli  int64
 }
 
 func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKeys {
 	t.Helper()
 	createCompleteV74Schema(t, conn)
 
+	const v74Sec int64 = 1700000000
+
 	// 1. 用户与 API Key（测试 SQLite 外键重建顺序）
-	user := v74User{BaseModel: models.BaseModel{ID: 1}, SingletonKey: 1, Username: "admin", Password: "hashed-password"}
+	user := v74User{V74BaseModel: V74BaseModel{ID: 1}, SingletonKey: 1, Username: "admin", Password: "hashed-password"}
 	if err := conn.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	apiKey := v74ApiKey{BaseModel: models.BaseModel{ID: 1}, UserID: 1, Name: "cli", KeyHash: "hash-1", KeyPrefix: "qms-1111", IsActive: true}
+	apiKey := v74ApiKey{V74BaseModel: V74BaseModel{ID: 1}, UserID: 1, Name: "cli", KeyHash: "hash-1", KeyPrefix: "qms-1111", IsActive: true}
 	if err := conn.Create(&apiKey).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	// 2. 4 个网盘账号（115 / baidupan / openlist / local）
 	accounts := []v74Account{
-		{BaseModel: models.BaseModel{ID: 1}, Name: "115-main", SourceType: models.SourceType115, AppId: "app-115", AppIdName: "Custom115", Token: "tok-115", RefreshToken: "ref-115", TokenExpiriesTime: 1800000000, UserId: "uid-115", Username: "u115", TokenFailedReason: "none"},
-		{BaseModel: models.BaseModel{ID: 2}, Name: "baidu-main", SourceType: models.SourceTypeBaiduPan, Token: "tok-bd", UserId: "uid-bd", Username: "ubd"},
-		{BaseModel: models.BaseModel{ID: 3}, Name: "openlist-main", SourceType: models.SourceTypeOpenList, Token: "tok-ol", UserId: "uid-ol", Username: "uol", Password: "pw", BaseUrl: "https://ol.example"},
-		{BaseModel: models.BaseModel{ID: 4}, Name: "local-main", SourceType: models.SourceTypeLocal, UserId: "uid-local"},
+		{V74BaseModel: V74BaseModel{ID: 1}, Name: "115-main", SourceType: models.SourceType115, AppId: "app-115", AppIdName: "Custom115", Token: "tok-115", RefreshToken: "ref-115", TokenExpiriesTime: 1800000000, UserId: "uid-115", Username: "u115", TokenFailedReason: "none"},
+		{V74BaseModel: V74BaseModel{ID: 2}, Name: "baidu-main", SourceType: models.SourceTypeBaiduPan, Token: "tok-bd", UserId: "uid-bd", Username: "ubd"},
+		{V74BaseModel: V74BaseModel{ID: 3}, Name: "openlist-main", SourceType: models.SourceTypeOpenList, Token: "tok-ol", UserId: "uid-ol", Username: "uol", Password: "pw", BaseUrl: "https://ol.example"},
+		{V74BaseModel: V74BaseModel{ID: 4}, Name: "local-main", SourceType: models.SourceTypeLocal, UserId: "uid-local"},
 	}
 	if err := conn.Create(&accounts).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	// 3. Settings（包含 min_video_size=104857600 需修复为 100，以及历史残留列）
+	// 3. Settings（包含 min_video_size=104857600 需保留字节值，以及历史残留列）
 	settingsRow := v74Settings{
-		BaseModel:          models.BaseModel{ID: 1},
+		V74BaseModel:       V74BaseModel{ID: 1},
 		DownloadThreads:    4,
 		UploadThreads:      2,
 		FileDetailThreads:  3,
@@ -1171,7 +1182,7 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 		LocalProxy:         1,
 		StrmBaseUrl:        "http://127.0.0.1:12333",
 		Cron:               "0 4 * * *",
-		MinVideoSize:       104857600, // 历史错误字节值，迁移后必须修为 100 MB
+		MinVideoSize:       104857600, // 历史字节值，v75 统一字节单位后必须原样保留为 104857600
 		VideoExt:           `[".mkv",".mp4"]`,
 		MetaExt:            `[".nfo",".jpg"]`,
 		ExcludeName:        `["sample"]`,
@@ -1192,71 +1203,71 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	}
 
 	// 4. Backup / FnosProxy / RequestStat / ScrapeSettings
-	if err := conn.Create(&v74BackupConfig{BaseModel: models.BaseModel{ID: 1}, BackupEnabled: 1, BackupCron: "0 2 * * *", BackupPath: "/old", BackupRetention: 14, BackupMaxCount: 20, BackupCompress: 1, MaintenanceMode: 1, MaintenanceModeTime: 1700000099}).Error; err != nil {
+	if err := conn.Create(&v74BackupConfig{V74BaseModel: V74BaseModel{ID: 1}, BackupEnabled: 1, BackupCron: "0 2 * * *", BackupPath: "/old", BackupRetention: 14, BackupMaxCount: 20, BackupCompress: 1, MaintenanceMode: 1, MaintenanceModeTime: 1700000099}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74BackupRecord{BaseModel: models.BaseModel{ID: 1}, TaskID: 9, Status: "completed", FilePath: "/b.zip", BackupDuration: 18, IsCompressed: 1}).Error; err != nil {
+	if err := conn.Create(&v74BackupRecord{V74BaseModel: V74BaseModel{ID: 1}, TaskID: 9, Status: "completed", FilePath: "/b.zip", DatabaseSize: 4096, BackupDuration: 18, CompressionRatio: 0.5, IsCompressed: 1, CompletedAt: 1700000200}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74FnosProxyConfig{BaseModel: models.BaseModel{ID: 1}, Enabled: true, FnosURL: "http://fnos.local", PathMappingsJSON: "[]", ListenPort: 5666, HttpsEnabled: true, HttpsPort: 5667}).Error; err != nil {
+	if err := conn.Create(&v74FnosProxyConfig{V74BaseModel: V74BaseModel{ID: 1}, Enabled: true, FnosURL: "http://fnos.local", PathMappingsJSON: "[]", ListenPort: 5666, HttpsEnabled: true, HttpsPort: 5667}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74RequestStat{BaseModel: models.BaseModel{ID: 1}, RequestTime: 1700000100, URL: "/api/test", Method: "GET", Duration: 55, IsThrottled: true, AccountID: 1}).Error; err != nil {
+	if err := conn.Create(&v74RequestStat{V74BaseModel: V74BaseModel{ID: 1}, RequestTime: 1700000100, URL: "/api/test", Method: "GET", Duration: 55, IsThrottled: true, AccountID: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74ScrapeSettings{BaseModel: models.BaseModel{ID: 1}, TmdbAccessToken: "tmdb-tok", TmdbLanguage: "zh-CN", EnableAi: models.AiActionAssist, AiTimeout: 45, FanartApiKey: "fanart-key"}).Error; err != nil {
+	if err := conn.Create(&v74ScrapeSettings{V74BaseModel: V74BaseModel{ID: 1}, TmdbAccessToken: "tmdb-tok", TmdbLanguage: "zh-CN", EnableAi: models.AiActionAssist, AiTimeout: 45, FanartApiKey: "fanart-key"}).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	// 5. SyncPath + Sync + SyncFile（4-provider Gate A Lock B3）+ DirectoryUploadRule + Upload/Download/Strm Tasks + Orphans
-	sp1 := v74SyncPath{BaseModel: models.BaseModel{ID: 1}, BaseCid: "cid-1", LocalPath: "/strm/sp1", RemotePath: "/movies", SourceType: models.SourceType115, AccountId: 1, EnableCron: true, DirectoryUploadEnabled: true, VideoExt: `[".mkv"]`, MetaExt: `[".nfo"]`, ExcludeName: `[]`, ExcludeNameRegex: `[]`, BaiduSyncMethod: 2}
-	sp2 := v74SyncPath{BaseModel: models.BaseModel{ID: 2}, BaseCid: "cid-2", LocalPath: "/strm/sp2", RemotePath: "/tv", SourceType: models.SourceTypeBaiduPan, AccountId: 2, EnableCron: false, DirectoryUploadEnabled: false, VideoExt: `[".mp4"]`, MetaExt: `[".jpg"]`, ExcludeName: `[]`, ExcludeNameRegex: `[]`}
+	sp1 := v74SyncPath{V74BaseModel: V74BaseModel{ID: 1}, BaseCid: "cid-1", LocalPath: "/strm/sp1", RemotePath: "/movies", SourceType: models.SourceType115, AccountId: 1, EnableCron: true, DirectoryUploadEnabled: true, MinVideoSize: -1, VideoExt: `[".mkv"]`, MetaExt: `[".nfo"]`, ExcludeName: `[]`, ExcludeNameRegex: `[]`, BaiduSyncMethod: 2}
+	sp2 := v74SyncPath{V74BaseModel: V74BaseModel{ID: 2}, BaseCid: "cid-2", LocalPath: "/strm/sp2", RemotePath: "/tv", SourceType: models.SourceTypeBaiduPan, AccountId: 2, EnableCron: false, DirectoryUploadEnabled: false, MinVideoSize: 50, VideoExt: `[".mp4"]`, MetaExt: `[".jpg"]`, ExcludeName: `[]`, ExcludeNameRegex: `[]`}
 	if err := conn.Create(&[]v74SyncPath{sp1, sp2}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74Sync{BaseModel: models.BaseModel{ID: 1}, SyncPathId: 1, Total: 42, FinishAt: 1700000500, NewStrm: 10, NewMeta: 5, NewUpload: 2, NetFileStartAt: 100, NetFileFinishAt: 200, LocalFileStartAt: 200, LocalFileFinishAt: 300, BaseCid: "cid-1", FailReason: "none"}).Error; err != nil {
+	if err := conn.Create(&v74Sync{V74BaseModel: V74BaseModel{ID: 1}, SyncPathId: 1, Total: 42, FinishAt: 1700000500, NewStrm: 10, NewMeta: 5, NewUpload: 2, NetFileStartAt: 100, NetFileFinishAt: 200, LocalFileStartAt: 200, LocalFileFinishAt: 300, BaseCid: "cid-1", FailReason: "none"}).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	syncFiles := []v74SyncFile{
-		{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "115-fid", ParentId: "115-pid", FileName: "m115.mkv", FileSize: 1000, PickCode: "115-pick", Sha1: "115-sha1", MTime: 1700000001, Path: "/movies/115", LocalFilePath: "/strm/sp1/m115.strm", IsVideo: true},
-		{BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeBaiduPan, AccountId: 2, SyncPathId: 2, FileId: "/tv/bd.mkv", ParentId: "/tv", FileName: "bd.mkv", FileSize: 2000, PickCode: "99887766", Sha1: "bd-md5-hash", MTime: 1700000002, Path: "/tv", LocalFilePath: "/strm/sp2/bd.strm", IsVideo: true},
-		{BaseModel: models.BaseModel{ID: 3}, SourceType: models.SourceTypeOpenList, AccountId: 3, SyncPathId: 1, FileId: "/ol/movie.mkv", ParentId: "/ol", FileName: "ol.mkv", FileSize: 3000, PickCode: "https://ol.example/d/ol/movie.mkv?sign=legacy", Sha1: "ignored-sha", OpenlistObjectId: "ol-obj-1", OpenlistSHA1: "ol-sha1-1", OpenlistMD5: "ol-md5-1", OpenlistSign: "sign-1", MTime: 1700000003, Path: "/ol", LocalFilePath: "/strm/sp1/ol.strm", IsVideo: true},
-		{BaseModel: models.BaseModel{ID: 4}, SourceType: models.SourceTypeLocal, AccountId: 4, SyncPathId: 1, FileId: "/local/vid.mkv", ParentId: "/local", FileName: "vid.mkv", FileSize: 4000, PickCode: "/local/vid.mkv", Sha1: "local-sha", MTime: 1700000004, Path: "/local", LocalFilePath: "/strm/sp1/vid.strm", IsVideo: true},
+		{V74BaseModel: V74BaseModel{ID: 1}, SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "115-fid", ParentId: "115-pid", FileName: "m115.mkv", FileSize: 1000, PickCode: "115-pick", Sha1: "115-sha1", MTime: 1700000001, Path: "/movies/115", LocalFilePath: "/strm/sp1/m115.strm", IsVideo: true},
+		{V74BaseModel: V74BaseModel{ID: 2}, SourceType: models.SourceTypeBaiduPan, AccountId: 2, SyncPathId: 2, FileId: "/tv/bd.mkv", ParentId: "/tv", FileName: "bd.mkv", FileSize: 2000, PickCode: "99887766", Sha1: "bd-md5-hash", MTime: 1700000002, Path: "/tv", LocalFilePath: "/strm/sp2/bd.strm", IsVideo: true},
+		{V74BaseModel: V74BaseModel{ID: 3}, SourceType: models.SourceTypeOpenList, AccountId: 3, SyncPathId: 1, FileId: "/ol/movie.mkv", ParentId: "/ol", FileName: "ol.mkv", FileSize: 3000, PickCode: "https://ol.example/d/ol/movie.mkv?sign=legacy", Sha1: "ignored-sha", OpenlistObjectId: "ol-obj-1", OpenlistSHA1: "ol-sha1-1", OpenlistMD5: "ol-md5-1", OpenlistSign: "sign-1", MTime: 1700000003, Path: "/ol", LocalFilePath: "/strm/sp1/ol.strm", IsVideo: true},
+		{V74BaseModel: V74BaseModel{ID: 4}, SourceType: models.SourceTypeLocal, AccountId: 4, SyncPathId: 1, FileId: "/local/vid.mkv", ParentId: "/local", FileName: "vid.mkv", FileSize: 4000, PickCode: "/local/vid.mkv", Sha1: "local-sha", MTime: 1700000004, Path: "/local", LocalFilePath: "/strm/sp1/vid.strm", IsVideo: true},
 	}
 	if err := conn.Create(&syncFiles).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	rules := []v74DirectoryUploadRule{
-		{BaseModel: models.BaseModel{ID: 1}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/movies", RemoteRootPath: "/movies/uploads", RemoteRootId: "up-1", IgnorePatternsStr: `["*.tmp"]`},
-		{BaseModel: models.BaseModel{ID: 2}, SyncPathId: 2, AccountId: 2, Enabled: true, MonitorPath: "/watch/tv", RemoteRootPath: "/tv/uploads", RemoteRootId: "up-2"},
-		{BaseModel: models.BaseModel{ID: 3}, SyncPathId: 0, AccountId: 1, Enabled: true, MonitorPath: "/watch/standalone", RemoteRootPath: "/standalone", RemoteRootId: "up-3"},
+		{V74BaseModel: V74BaseModel{ID: 1}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/movies", RemoteRootPath: "/movies/uploads", RemoteRootId: "up-1", IgnorePatternsStr: `["*.tmp"]`},
+		{V74BaseModel: V74BaseModel{ID: 2}, SyncPathId: 2, AccountId: 2, Enabled: true, MonitorPath: "/watch/tv", RemoteRootPath: "/tv/uploads", RemoteRootId: "up-2"},
+		{V74BaseModel: V74BaseModel{ID: 3}, SyncPathId: 0, AccountId: 1, Enabled: true, MonitorPath: "/watch/standalone", RemoteRootPath: "/standalone", RemoteRootId: "up-3"},
 	}
 	if err := conn.Create(&rules).Error; err != nil {
 		t.Fatal(err)
 	}
 	uploadTasks := []v74DbUploadTask{
-		{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, LocalFullPath: "/watch/movies/a.mkv", RemoteFullPath: "/movies/uploads/a.mkv", RemotePathId: "up-1", FileName: "a.mkv", Status: models.UploadStatusCompleted, StartTime: 10, EndTime: 20, Error: "err-u1", LastRetryTime: 15},
-		{BaseModel: models.BaseModel{ID: 2}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, LocalFullPath: "/watch/movies/b.mkv", RemoteFullPath: "/movies/uploads/b.mkv", RemotePathId: "up-1", FileName: "b.mkv", Status: models.UploadStatusPending},
+		{V74BaseModel: V74BaseModel{ID: 1}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, LocalFullPath: "/watch/movies/a.mkv", RemoteFullPath: "/movies/uploads/a.mkv", RemotePathId: "up-1", FileName: "a.mkv", Status: models.UploadStatusCompleted, StartTime: 10, EndTime: 20, Error: "err-u1", LastRetryTime: 15},
+		{V74BaseModel: V74BaseModel{ID: 2}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, LocalFullPath: "/watch/movies/b.mkv", RemoteFullPath: "/movies/uploads/b.mkv", RemotePathId: "up-1", FileName: "b.mkv", Status: models.UploadStatusPending},
 	}
 	if err := conn.Create(&uploadTasks).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&models.DirectoryUploadProcessedFile{BaseModel: models.BaseModel{ID: 1}, RuleId: 1, SyncPathId: 1, AccountId: 1, ScopeHash: "s1", SourceKey: "k1", UploadTaskId: 1}).Error; err != nil {
+	if err := conn.Create(&models.DirectoryUploadProcessedFile{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, RuleId: 1, SyncPathId: 1, AccountId: 1, ScopeHash: "s1", SourceKey: "k1", UploadTaskId: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// UploadSession：1 条有效（task 1），1 条孤儿（task 999）
 	if err := conn.Create(&[]models.UploadSession{
-		{BaseModel: models.BaseModel{ID: 1}, UploadTaskId: 1, UploadId: "valid-sess"},
-		{BaseModel: models.BaseModel{ID: 2}, UploadTaskId: 999, UploadId: "orphan-sess"},
+		{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, UploadTaskId: 1, UploadId: "valid-sess"},
+		{BaseModel: models.BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, UploadTaskId: 999, UploadId: "orphan-sess"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74DbDownloadTask{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceTypeEmbyMedia, Source: models.DownloadSourceEmbyMedia, EmbyItemId: "item-101", MediaServerID: "srv-emby", Size: 512, StartTime: 100, EndTime: 110, Error: "dl-err", LastRetryTime: 105, Status: models.DownloadStatusFailed}).Error; err != nil {
+	if err := conn.Create(&v74DbDownloadTask{V74BaseModel: V74BaseModel{ID: 1}, AccountId: 1, SyncPathId: 1, SourceType: models.SourceTypeEmbyMedia, Source: models.DownloadSourceEmbyMedia, EmbyItemId: "item-101", MediaServerID: "srv-emby", Size: 512, StartTime: 100, EndTime: 110, Error: "dl-err", LastRetryTime: 105, Status: models.DownloadStatusFailed}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74StrmGenerationTask{BaseModel: models.BaseModel{ID: 1}, Source: models.StrmGenerationSourceUploadCompleted, UploadTaskId: 1, SyncPathId: 1, AccountId: 1, FileName: "a.mkv", RefreshEmby: true, RemotePathsStr: `["/movies"]`, RefreshTargetsStr: `[{"item_id":"101"}]`, LastRetryTime: 222}).Error; err != nil {
+	if err := conn.Create(&v74StrmGenerationTask{V74BaseModel: V74BaseModel{ID: 1}, Source: models.StrmGenerationSourceUploadCompleted, UploadTaskId: 1, SyncPathId: 1, AccountId: 1, FileName: "a.mkv", RefreshEmby: true, RemotePathsStr: `["/movies"]`, RefreshTargetsStr: `[{"item_id":"101"}]`, LastRetryTime: 222}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -1264,9 +1275,9 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	lastRunTime := time.Date(2026, 6, 1, 10, 30, 0, 0, time.UTC)
 	nextRunTime := time.Date(2026, 6, 2, 10, 30, 0, 0, time.UTC)
 	scrapePaths := []v74ScrapePath{
-		{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, DeletedKeyword: `["ads"]`, VideoExt: `[".mkv"]`, MinVideoFileSize: 1024, EnableCategory: true, EnableAi: models.AiActionAssist, EnableFanartTv: true, EnableCron: true, CronEnabled: 0, LastCronRun: lastRunTime.Format(time.RFC3339), NextCronRun: nextRunTime.Format(time.RFC3339)},
-		{BaseModel: models.BaseModel{ID: 2}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeTvShow, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
-		{BaseModel: models.BaseModel{ID: 3}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
+		{V74BaseModel: V74BaseModel{ID: 1}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, DeletedKeyword: `["ads"]`, VideoExt: `[".mkv"]`, MinVideoFileSize: 1024, EnableCategory: true, EnableAi: models.AiActionAssist, EnableFanartTv: true, EnableCron: true, CronEnabled: 0, LastCronRun: lastRunTime.Format(time.RFC3339), NextCronRun: nextRunTime.Format(time.RFC3339)},
+		{V74BaseModel: V74BaseModel{ID: 2}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeTvShow, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
+		{V74BaseModel: V74BaseModel{ID: 3}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
 	}
 	if err := conn.Create(&scrapePaths).Error; err != nil {
 		t.Fatal(err)
@@ -1274,57 +1285,57 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	if err := conn.Exec("UPDATE scrape_paths SET enable_cron = NULL WHERE id = 3").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74MovieCategory{BaseModel: models.BaseModel{ID: 1}, Name: "动作", GenreIds: `[28]`, Language: `["zh"]`}).Error; err != nil {
+	if err := conn.Create(&v74MovieCategory{V74BaseModel: V74BaseModel{ID: 1}, Name: "动作", GenreIds: `[28]`, Language: `["zh"]`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74TvShowCategory{BaseModel: models.BaseModel{ID: 1}, Name: "国产剧", GenreIds: `[18]`, Countries: `["CN"]`}).Error; err != nil {
+	if err := conn.Create(&v74TvShowCategory{V74BaseModel: V74BaseModel{ID: 1}, Name: "国产剧", GenreIds: `[18]`, Countries: `["CN"]`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74ScrapePathCategory{BaseModel: models.BaseModel{ID: 1}, ScrapePathId: 1, CategoryId: 1, FileId: "cat-dir-1"}).Error; err != nil {
+	if err := conn.Create(&v74ScrapePathCategory{V74BaseModel: V74BaseModel{ID: 1}, ScrapePathId: 1, CategoryId: 1, FileId: "cat-dir-1"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// 有效 & 孤儿 Media / MediaSeason / MediaEpisode / ScrapeMediaFile / SyncRootEvidence / SyncPathScrapePath / ScrapeStrmPath
 	if err := conn.Create(&[]v74Media{
-		{BaseModel: models.BaseModel{ID: 1}, ScrapePathId: 1, MediaType: models.MediaTypeMovie, Name: "ValidMovie", OriginalCountryJson: `["US"]`, Num: "ABC-001", VideoOpenListSign: "s-valid", SubtitleFileJson: `[]`},
-		{BaseModel: models.BaseModel{ID: 2}, ScrapePathId: 999, MediaType: models.MediaTypeTvShow, Name: "OrphanShow"},
+		{V74BaseModel: V74BaseModel{ID: 1}, ScrapePathId: 1, MediaType: models.MediaTypeMovie, Name: "ValidMovie", Runtime: 128, OriginalCountryJson: `["US"]`, Num: "ABC-001", VideoOpenListSign: "s-valid", SubtitleFileJson: `[]`},
+		{V74BaseModel: V74BaseModel{ID: 2}, ScrapePathId: 999, MediaType: models.MediaTypeTvShow, Name: "OrphanShow"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]models.MediaSeason{
-		{BaseModel: models.BaseModel{ID: 1}, MediaId: 1, SeasonNumber: 1},
-		{BaseModel: models.BaseModel{ID: 2}, MediaId: 2, SeasonNumber: 1},
+		{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, MediaId: 1, SeasonNumber: 1},
+		{BaseModel: models.BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, MediaId: 2, SeasonNumber: 1},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74MediaEpisode{
-		{BaseModel: models.BaseModel{ID: 1}, MediaId: 1, MediaSeasonId: 1, EpisodeNumber: 1, VideoOpenListSign: "ep-s", SubtitleFileJson: `["a.srt"]`},
-		{BaseModel: models.BaseModel{ID: 2}, MediaId: 2, MediaSeasonId: 2, EpisodeNumber: 1},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaId: 1, MediaSeasonId: 1, EpisodeNumber: 1, VideoOpenListSign: "ep-s", SubtitleFileJson: `["a.srt"]`},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaId: 2, MediaSeasonId: 2, EpisodeNumber: 1},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74ScrapeMediaFile{
-		{BaseModel: models.BaseModel{ID: 1}, ScrapePathId: 1, MediaId: 1, MediaSeasonId: 1, MediaEpisodeId: 1, SubtitleFileJson: `["a.srt"]`, EnableCategory: true, VideoFilename: "valid.mkv", FailedReason: "", ScanTime: 11, ScrapeTime: 22, RenameTime: 33, ReScrapeTime: 44, IsReScrape: true, TvIsRename: true, SeasonIsRename: true},
-		{BaseModel: models.BaseModel{ID: 2}, ScrapePathId: 999, MediaId: 2, MediaSeasonId: 2, MediaEpisodeId: 2, VideoFilename: "orphan.mkv"},
+		{V74BaseModel: V74BaseModel{ID: 1}, ScrapePathId: 1, MediaId: 1, MediaSeasonId: 1, MediaEpisodeId: 1, SubtitleFileJson: `["a.srt"]`, EnableCategory: true, VideoFilename: "valid.mkv", FailedReason: "", ScanTime: 11, ScrapeTime: 22, RenameTime: 33, ReScrapeTime: 44, IsReScrape: true, TvIsRename: true, SeasonIsRename: true},
+		{V74BaseModel: V74BaseModel{ID: 2}, ScrapePathId: 999, MediaId: 2, MediaSeasonId: 2, MediaEpisodeId: 2, VideoFilename: "orphan.mkv"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]models.SyncRootEvidence{
-		{BaseModel: models.BaseModel{ID: 1}, SyncPathID: 1, SourceType: models.SourceType115, AccountID: 1, RootFileID: "cid-1"},
-		{BaseModel: models.BaseModel{ID: 2}, SyncPathID: 999, SourceType: models.SourceType115, AccountID: 1, RootFileID: "cid-orphan"},
+		{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathID: 1, SourceType: models.SourceType115, AccountID: 1, RootFileID: "cid-1"},
+		{BaseModel: models.BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathID: 999, SourceType: models.SourceType115, AccountID: 1, RootFileID: "cid-orphan"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]models.SyncPathScrapePath{
-		{BaseModel: models.BaseModel{ID: 1}, SyncPathId: 1, ScrapePathId: 1},
-		{BaseModel: models.BaseModel{ID: 2}, SyncPathId: 999, ScrapePathId: 1},
-		{BaseModel: models.BaseModel{ID: 3}, SyncPathId: 1, ScrapePathId: 999},
+		{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, ScrapePathId: 1},
+		{BaseModel: models.BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 999, ScrapePathId: 1},
+		{BaseModel: models.BaseModel{ID: 3, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, ScrapePathId: 999},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74ScrapeStrmPath{
-		{BaseModel: models.BaseModel{ID: 1}, ScrapePathID: 1, StrmPathID: 1},
-		{BaseModel: models.BaseModel{ID: 2}, ScrapePathID: 999, StrmPathID: 1},
-		{BaseModel: models.BaseModel{ID: 3}, ScrapePathID: 1, StrmPathID: 999},
+		{V74BaseModel: V74BaseModel{ID: 1}, ScrapePathID: 1, StrmPathID: 1},
+		{V74BaseModel: V74BaseModel{ID: 2}, ScrapePathID: 999, StrmPathID: 1},
+		{V74BaseModel: V74BaseModel{ID: 3}, ScrapePathID: 1, StrmPathID: 999},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1333,7 +1344,7 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	embyMappings := []models.EmbyPathMapping{{EmbyRoot: "/emby", LocalRoot: "/strm/sp1"}}
 	jfMappings := []models.EmbyPathMapping{{EmbyRoot: "/jf", LocalRoot: "/strm/sp2"}}
 	embyRow := v74EmbyConfig{
-		BaseModel:                models.BaseModel{ID: 1, CreatedAt: 100, UpdatedAt: 200},
+		V74BaseModel:             V74BaseModel{ID: 1, CreatedAt: 100, UpdatedAt: 200},
 		Enabled:                  true,
 		EmbyUrl:                  "http://emby.local:8096",
 		EmbyApiKey:               "emby-secret-key",
@@ -1353,7 +1364,7 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 		PathMappingsJSON:         embyJSON(embyMappings),
 	}
 	jfRow := v74JellyfinConfig{
-		BaseModel:            models.BaseModel{ID: 1, CreatedAt: 150, UpdatedAt: 250},
+		V74BaseModel:         V74BaseModel{ID: 1, CreatedAt: 150, UpdatedAt: 250},
 		Enabled:              true,
 		JellyfinUrl:          "http://jellyfin.local:8096",
 		JellyfinApiKey:       "jf-secret-key",
@@ -1392,40 +1403,40 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	}
 
 	if err := conn.Create(&[]v74EmbyLibrary{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, LibraryId: "lib-emby", Name: "Emby电影"},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, LibraryId: "lib-jf", Name: "JF剧集"},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, LibraryId: "lib-emby", Name: "Emby电影"},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, LibraryId: "lib-jf", Name: "JF剧集"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74EmbyLibrarySyncPath{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, LibraryId: "lib-jf", SyncPathId: 2, LibraryName: "JF剧集"}).Error; err != nil {
+	if err := conn.Create(&v74EmbyLibrarySyncPath{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, LibraryId: "lib-jf", SyncPathId: 2, LibraryName: "JF剧集"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74EmbyMediaItem{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, ItemId: "jf-item-1", ServerId: "srv-jf", Name: "Show", Type: "Movie", LibraryId: "lib-jf", DateCreatedTime: 1700000111, DateModifiedTime: 1700000222, SnapshotID: 2, Generation: 1, EmbyData: `{"legacy":"junk"}`}).Error; err != nil {
+	if err := conn.Create(&v74EmbyMediaItem{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, ItemId: "jf-item-1", ServerId: "srv-jf", Name: "Show", Type: "Movie", LibraryId: "lib-jf", DateCreatedTime: 1700000111, DateModifiedTime: 1700000222, SnapshotID: 2, Generation: 1, EmbyData: `{"legacy":"junk"}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74EmbyMediaSyncFile{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, SyncPathId: 2, EmbyItemId: "jf-item-1", SyncFileId: 2, SnapshotID: 2}).Error; err != nil {
+	if err := conn.Create(&v74EmbyMediaSyncFile{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, SyncPathId: 2, EmbyItemId: "jf-item-1", SyncFileId: 2, SnapshotID: 2}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74EmbyLibraryRefreshTask{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", TaskKey: "lib:lib-jf", TargetType: "library", LibraryId: "lib-jf", LibraryName: "JF剧集", ItemIdsStr: `["jf-item-1"]`, SyncPathIdsStr: `[2]`, Status: models.EmbyLibraryRefreshStatusPending}).Error; err != nil {
+	if err := conn.Create(&v74EmbyLibraryRefreshTask{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", TaskKey: "lib:lib-jf", TargetType: "library", LibraryId: "lib-jf", LibraryName: "JF剧集", ItemIdsStr: `["jf-item-1"]`, SyncPathIdsStr: `[2]`, Status: models.EmbyLibraryRefreshStatusPending}).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	// Gate A Lock B2 的全部 6 张表数据（Emby + Jellyfin 并存，验证 Emby 不被误改、Jellyfin 全部重写）
 	if err := conn.Create(&[]v74EmbyIndexState{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ConfigKey: embyOldConfigKey, Revision: 3},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ConfigKey: jfOldConfigKey, Revision: 5},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ConfigKey: embyOldConfigKey, Revision: 3},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ConfigKey: jfOldConfigKey, Revision: 5},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74EmbyItemState{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ItemID: "emby-item-1", Generation: 1, SnapshotID: 1, Revision: 3},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ItemID: "jf-item-1", Generation: 1, SnapshotID: 2, Revision: 5},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ItemID: "emby-item-1", Generation: 1, SnapshotID: 1, Revision: 3},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ItemID: "jf-item-1", Generation: 1, SnapshotID: 2, Revision: 5},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74EmbyItemEvidence{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ConfigKey: embyOldConfigKey, ItemID: "emby-item-1", Generation: 1, IdentityKey: "idk-e", EvidenceKey: "evk-e", ItemJSON: `{"item_id":"emby-item-1"}`, FilesJSON: `[]`, SidecarsJSON: `{}`},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ConfigKey: jfOldConfigKey, ItemID: "jf-item-1", Generation: 1, IdentityKey: "idk-j", EvidenceKey: "evk-j", ItemJSON: `{"item_id":"jf-item-1"}`, FilesJSON: `[]`, SidecarsJSON: `{}`},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ConfigKey: embyOldConfigKey, ItemID: "emby-item-1", Generation: 1, IdentityKey: "idk-e", EvidenceKey: "evk-e", ItemJSON: `{"item_id":"emby-item-1"}`, FilesJSON: `[]`, SidecarsJSON: `{}`},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ConfigKey: jfOldConfigKey, ItemID: "jf-item-1", Generation: 1, IdentityKey: "idk-j", EvidenceKey: "evk-j", ItemJSON: `{"item_id":"jf-item-1"}`, FilesJSON: `[]`, SidecarsJSON: `{}`},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1436,26 +1447,26 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	embyInputJSON := `{"media_server_type":"emby","server_id":"srv-emby","server_config_key":"` + embyOldServerKey + `","owners":[{"evidence":{"id":1,"server_config_key":"` + embyOldServerKey + `","config_key":"` + embyOldConfigKey + `"}}]}`
 
 	if err := conn.Create(&[]v74EmbyWebhookRecord{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, Event: "library.deleted", ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1", Status: models.EmbyWebhookDone, InputJSON: embyInputJSON},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, Event: "library.deleted", ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1", Status: models.EmbyWebhookPending, InputJSON: jfInputJSON, PlanJSON: jfPlanJSON},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, Event: "library.deleted", ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1", Status: models.EmbyWebhookDone, InputJSON: embyInputJSON},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, Event: "library.deleted", ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1", Status: models.EmbyWebhookPending, InputJSON: jfInputJSON, PlanJSON: jfPlanJSON},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74EmbyWebhookTarget{
-		{BaseModel: models.BaseModel{ID: 1}, RecordID: 1, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, TargetKey: "tk-emby", Outcome: models.EmbyDeletionDeleted},
-		{BaseModel: models.BaseModel{ID: 2}, RecordID: 2, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, TargetKey: "tk-jf", Outcome: models.EmbyDeletionUnresolved},
+		{V74BaseModel: V74BaseModel{ID: 1}, RecordID: 1, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, TargetKey: "tk-emby", Outcome: models.EmbyDeletionDeleted},
+		{V74BaseModel: V74BaseModel{ID: 2}, RecordID: 2, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, TargetKey: "tk-jf", Outcome: models.EmbyDeletionUnresolved},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74EmbyObservedEvidenceIndex{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, RecordID: 1, RefIndex: 0, EvidenceID: 1, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1"},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, RecordID: 2, RefIndex: 0, EvidenceID: 2, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1"},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, RecordID: 1, RefIndex: 0, EvidenceID: 1, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1"},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, RecordID: 2, RefIndex: 0, EvidenceID: 2, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&[]v74EmbyItemMembership{
-		{BaseModel: models.BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1", SnapshotID: 1, ItemType: "Movie"},
-		{BaseModel: models.BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1", SnapshotID: 2, ItemType: "Movie"},
+		{V74BaseModel: V74BaseModel{ID: 1}, MediaServerType: models.MediaServerEmby, ServerID: "srv-emby", ServerConfigKey: embyOldServerKey, ItemID: "emby-item-1", SnapshotID: 1, ItemType: "Movie"},
+		{V74BaseModel: V74BaseModel{ID: 2}, MediaServerType: models.MediaServerJellyfin, ServerID: "srv-jf", ServerConfigKey: jfOldServerKey, ItemID: "jf-item-1", SnapshotID: 2, ItemType: "Movie"},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1517,9 +1528,9 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 		embyNewConfigKey:     embyNewConfigKey,
 		jellyfinNewServerKey: jfNewServerKey,
 		jellyfinNewConfigKey: jfNewConfigKey,
-		notifUnixTime:        notifTime.Unix(),
-		scrapeLastUnix:       lastRunTime.Unix(),
-		scrapeNextUnix:       nextRunTime.Unix(),
+		notifUnixMilli:       notifTime.UnixMilli(),
+		scrapeLastUnixMilli:  lastRunTime.UnixMilli(),
+		scrapeNextUnixMilli:  nextRunTime.UnixMilli(),
 	}
 }
 
@@ -1554,20 +1565,20 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 
 	// 4. accounts
 	var acc1 models.Account
-	if err := conn.First(&acc1, 1).Error; err != nil || acc1.UserId != "uid-115" || acc1.Token != "tok-115" || acc1.AppIdName != "Custom115" || acc1.TokenExpiriesTime != 1800000000 || acc1.TokenFailedReason != "none" {
+	if err := conn.First(&acc1, 1).Error; err != nil || acc1.UserId != "uid-115" || acc1.Token != "tok-115" || acc1.AppIdName != "Custom115" || acc1.TokenExpiriesTime != 1800000000000 || acc1.TokenFailedReason != "none" {
 		t.Fatalf("accounts 迁移异常：%+v err=%v", acc1, err)
 	}
 
-	// 5. settings：min_video_size=104857600 修复为 100，Class A 配置导入，废弃列已物理删除
+	// 5. settings：min_video_size=104857600 原样保留字节值，Class A 配置导入，废弃列已物理删除
 	var st models.Settings
 	if err := conn.First(&st, 1).Error; err != nil {
 		t.Fatalf("读取 settings 失败：%v", err)
 	}
-	if st.MinVideoSize != 100 || st.DownloadThreads != 4 || st.FileDetailThreads != 3 || st.HttpProxy != "http://127.0.0.1:7890" || st.Cron != "0 4 * * *" {
+	if st.MinVideoSizeBytes != 104857600 || st.OpenlistRetryDelaySeconds != 30 || st.DownloadThreads != 4 || st.FileDetailThreads != 3 || st.HttpProxy != "http://127.0.0.1:7890" || st.Cron != "0 4 * * *" {
 		t.Fatalf("settings 字段迁移异常：%+v", st)
 	}
-	if st.LogLevel != "debug" || st.LogMaxSizeMB != 25 || st.LogMaxBackups != 9 || st.LogMaxAgeDays != 14 {
-		t.Fatalf("settings 日志 Class A 导入异常：level=%q size=%d backups=%d age=%d", st.LogLevel, st.LogMaxSizeMB, st.LogMaxBackups, st.LogMaxAgeDays)
+	if st.LogLevel != "debug" || st.LogMaxSizeBytes != 25*1024*1024 || st.LogMaxBackups != 9 || st.LogMaxAgeDays != 14 {
+		t.Fatalf("settings 日志 Class A 导入异常：level=%q sizeBytes=%d backups=%d age=%d", st.LogLevel, st.LogMaxSizeBytes, st.LogMaxBackups, st.LogMaxAgeDays)
 	}
 	if !strings.Contains(st.TrustedOriginsJSON, "https://ui.example") {
 		t.Fatalf("settings trusted_origins_json = %q，期望包含 https://ui.example", st.TrustedOriginsJSON)
@@ -1576,6 +1587,7 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		"use_telegram", "telegram_bot_token", "telegram_chat_id", "meo_w_name", "emby_url", "emby_api_key",
 		"bai_du_pan_qps", "bai_du_pan_qpm", "bai_du_pan_qph", "bai_du_pan_qpt",
 		"download_threads", "file_detail_threads", "http_proxy", "cron", "min_video_size",
+		"log_max_size_mb", "openlist_retry_delay",
 		"auth_server", "new_auth_server", "baidupan_app_id", "cache_size_bytes",
 	} {
 		if conn.Migrator().HasColumn("settings", droppedCol) {
@@ -1597,8 +1609,13 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		}
 	}
 	var br models.BackupRecord
-	if err := conn.First(&br, 1).Error; err != nil || br.BackupDuration != 18 || !br.IsCompressed {
+	if err := conn.First(&br, 1).Error; err != nil || br.DurationMs != 18000 || br.CompletedAt != 1700000200000 {
 		t.Fatalf("backup_records 迁移异常：%+v err=%v", br, err)
+	}
+	for _, droppedCol := range []string{"task_id", "is_compressed", "compressed", "database_size", "compression_ratio", "backup_duration"} {
+		if conn.Migrator().HasColumn("backup_records", droppedCol) {
+			t.Fatalf("backup_records 死列/旧列 %s 未被物理移除", droppedCol)
+		}
 	}
 	var fnos models.FnosProxyConfig
 	if err := conn.First(&fnos, 1).Error; err != nil || !fnos.Enabled || fnos.FnosURL != "http://fnos.local" {
@@ -1609,10 +1626,17 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 			t.Fatalf("fnos_proxy_configs 历史退休列 %s 未被物理移除", droppedCol)
 		}
 	}
-	for _, droppedCol := range []string{"baidu_sync_method", "directory_upload_enabled"} {
+	for _, droppedCol := range []string{"baidu_sync_method", "directory_upload_enabled", "min_video_size"} {
 		if conn.Migrator().HasColumn("sync_paths", droppedCol) {
 			t.Fatalf("sync_paths 历史退休列 %s 未被物理移除", droppedCol)
 		}
+	}
+	var sp1Row, sp2Row models.SyncPath
+	if err := conn.First(&sp1Row, 1).Error; err != nil || sp1Row.MinVideoSizeBytes != -1 {
+		t.Fatalf("sync_paths 1 min_video_size_bytes 应保留 -1：%+v err=%v", sp1Row, err)
+	}
+	if err := conn.First(&sp2Row, 2).Error; err != nil || sp2Row.MinVideoSizeBytes != 50*1024*1024 {
+		t.Fatalf("sync_paths 2 min_video_size_bytes 应换算为 50 MiB 字节：%+v err=%v", sp2Row, err)
 	}
 	if conn.Migrator().HasColumn("media_server_items", "emby_data") {
 		t.Fatal("media_server_items 历史退休列 emby_data 未被物理移除")
@@ -1620,14 +1644,16 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if conn.Migrator().HasColumn("scrape_paths", "enable_cron") {
 		t.Fatal("scrape_paths 历史退休列 enable_cron 未被物理移除")
 	}
-	if !conn.Migrator().HasColumn("scrape_paths", "min_video_size_mb") {
-		t.Fatal("scrape_paths 缺少 min_video_size_mb 列")
+	if !conn.Migrator().HasColumn("scrape_paths", "min_video_size_bytes") {
+		t.Fatal("scrape_paths 缺少 min_video_size_bytes 列")
 	}
-	if conn.Migrator().HasColumn("scrape_paths", "min_video_size_bytes") {
-		t.Fatal("scrape_paths 不应残留 min_video_size_bytes 列")
+	for _, droppedCol := range []string{"min_video_size_mb", "min_video_file_size"} {
+		if conn.Migrator().HasColumn("scrape_paths", droppedCol) {
+			t.Fatalf("scrape_paths 不应残留 %s 列", droppedCol)
+		}
 	}
 	var rs models.RequestStat
-	if err := conn.First(&rs, 1).Error; err != nil || rs.RequestTime != 1700000100 || rs.Duration != 55 || rs.AccountID != 1 {
+	if err := conn.First(&rs, 1).Error; err != nil || rs.RequestTime != 1700000100000 || rs.Duration != 55 || rs.AccountID != 1 {
 		t.Fatalf("request_stats 迁移异常：%+v err=%v", rs, err)
 	}
 
@@ -1635,28 +1661,33 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	var sf115, sfBD, sfOL, sfLocal models.SyncFile
 	if err := conn.First(&sf115, 1).Error; err != nil ||
 		sf115.FileId != "115-fid" || sf115.RemoteObjectId != "115-fid" || sf115.V115PickCode != "115-pick" ||
-		sf115.ContentSHA1 != "115-sha1" || sf115.ContentMD5 != "" || sf115.ModifiedAt != 1700000001 || sf115.RemoteDirPath != "/movies/115" {
+		sf115.ContentSHA1 != "115-sha1" || sf115.ContentMD5 != "" || sf115.ModifiedAt != 1700000001000 || sf115.RemoteDirPath != "/movies/115" {
 		t.Fatalf("115 sync_files 迁移异常：%+v err=%v", sf115, err)
 	}
 	if err := conn.First(&sfBD, 2).Error; err != nil ||
 		sfBD.FileId != "/tv/bd.mkv" || sfBD.RemoteObjectId != "99887766" || sfBD.V115PickCode != "" ||
-		sfBD.ContentSHA1 != "" || sfBD.ContentMD5 != "bd-md5-hash" || sfBD.ModifiedAt != 1700000002 || sfBD.RemoteDirPath != "/tv" {
+		sfBD.ContentSHA1 != "" || sfBD.ContentMD5 != "bd-md5-hash" || sfBD.ModifiedAt != 1700000002000 || sfBD.RemoteDirPath != "/tv" {
 		t.Fatalf("baidupan sync_files 迁移异常：%+v err=%v", sfBD, err)
 	}
 	if err := conn.First(&sfOL, 3).Error; err != nil ||
 		sfOL.FileId != "/ol/movie.mkv" || sfOL.RemoteObjectId != "ol-obj-1" || sfOL.V115PickCode != "" ||
-		sfOL.ContentSHA1 != "ol-sha1-1" || sfOL.ContentMD5 != "ol-md5-1" || sfOL.ModifiedAt != 1700000003 || sfOL.RemoteDirPath != "/ol" {
+		sfOL.ContentSHA1 != "ol-sha1-1" || sfOL.ContentMD5 != "ol-md5-1" || sfOL.ModifiedAt != 1700000003000 || sfOL.RemoteDirPath != "/ol" {
 		t.Fatalf("openlist sync_files 迁移异常：%+v err=%v", sfOL, err)
 	}
 	if err := conn.First(&sfLocal, 4).Error; err != nil ||
 		sfLocal.FileId != "/local/vid.mkv" || sfLocal.RemoteObjectId != "" || sfLocal.V115PickCode != "" ||
-		sfLocal.ContentSHA1 != "" || sfLocal.ContentMD5 != "" || sfLocal.ModifiedAt != 1700000004 || sfLocal.RemoteDirPath != "/local" {
+		sfLocal.ContentSHA1 != "" || sfLocal.ContentMD5 != "" || sfLocal.ModifiedAt != 1700000004000 || sfLocal.RemoteDirPath != "/local" {
 		t.Fatalf("local sync_files 迁移异常：%+v err=%v", sfLocal, err)
 	}
 
 	// 8. directory_upload_rules 解耦与 upload_tasks / strm_generation_tasks 回填
+	for _, droppedCol := range []string{"stability_seconds", "stability_check_interval_seconds", "stability_required_count", "rescan_interval_seconds", "min_video_size_mb"} {
+		if conn.Migrator().HasColumn("directory_upload_rules", droppedCol) {
+			t.Fatalf("directory_upload_rules 死列/旧列 %s 未被物理移除", droppedCol)
+		}
+	}
 	var r1, r2, r3 models.DirectoryUploadRule
-	if err := conn.First(&r1, 1).Error; err != nil || !r1.Enabled || r1.SyncPathIDValue() != 1 || r1.SourceType != models.SourceType115 || !r1.StrmEnabled || !r1.RefreshMediaServers || r1.Name == "" {
+	if err := conn.First(&r1, 1).Error; err != nil || !r1.Enabled || r1.SyncPathIDValue() != 1 || r1.SourceType != models.SourceType115 || !r1.StrmEnabled || !r1.RefreshMediaServers || r1.Name == "" || r1.MinVideoSizeBytes != nil {
 		t.Fatalf("rule 1 解耦异常：%+v err=%v", r1, err)
 	}
 	if err := conn.First(&r2, 2).Error; err != nil || r2.Enabled || r2.SyncPathIDValue() != 2 || r2.SourceType != models.SourceTypeBaiduPan {
@@ -1666,32 +1697,36 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		t.Fatalf("rule 3（sync_path_id=0）应归一化为 NULL：%+v err=%v", r3, err)
 	}
 	var ut1, ut2 models.DbUploadTask
-	if err := conn.First(&ut1, 1).Error; err != nil || ut1.DirectoryUploadRuleId == nil || *ut1.DirectoryUploadRuleId != 1 || ut1.RemotePathId != "up-1" || ut1.Error != "err-u1" {
+	if err := conn.First(&ut1, 1).Error; err != nil || ut1.DirectoryUploadRuleId == nil || *ut1.DirectoryUploadRuleId != 1 || ut1.RemotePathId != "up-1" || ut1.Error != "err-u1" || ut1.StartTime != 10000 || ut1.EndTime != 20000 || ut1.LastRetryTime != 15000 {
 		t.Fatalf("upload_tasks 1 回填异常：%+v err=%v", ut1, err)
 	}
 	if err := conn.First(&ut2, 2).Error; err != nil || ut2.DirectoryUploadRuleId == nil || *ut2.DirectoryUploadRuleId != 1 {
 		t.Fatalf("upload_tasks 2 按单规则回填异常：%+v err=%v", ut2, err)
 	}
 	var dt1 models.DbDownloadTask
-	if err := conn.First(&dt1, 1).Error; err != nil || dt1.MediaServerItemId != "item-101" || dt1.Size != 512 || dt1.Error != "dl-err" || dt1.LastRetryTime != 105 {
+	if err := conn.First(&dt1, 1).Error; err != nil || dt1.MediaServerItemId != "item-101" || dt1.Size != 512 || dt1.Error != "dl-err" || dt1.StartTime != 100000 || dt1.EndTime != 110000 || dt1.LastRetryTime != 105000 {
 		t.Fatalf("download_tasks 迁移异常：%+v err=%v", dt1, err)
 	}
 	var sgt models.StrmGenerationTask
-	if err := conn.First(&sgt, 1).Error; err != nil || !sgt.RefreshEmby || sgt.LastRetryTime != 222 || sgt.DirectoryUploadRuleId == nil || *sgt.DirectoryUploadRuleId != 1 {
+	if err := conn.First(&sgt, 1).Error; err != nil || !sgt.RefreshEmby || sgt.LastRetryTime != 222000 || sgt.DirectoryUploadRuleId == nil || *sgt.DirectoryUploadRuleId != 1 {
 		t.Fatalf("strm_generation_tasks 迁移异常：%+v err=%v", sgt, err)
 	}
 	if !conn.Migrator().HasColumn(&models.StrmGenerationTask{}, "local_target_dir") || sgt.LocalTargetDir != "" {
 		t.Fatalf("strm_generation_tasks.local_target_dir 迁移异常：hasColumn=%v value=%q", conn.Migrator().HasColumn(&models.StrmGenerationTask{}, "local_target_dir"), sgt.LocalTargetDir)
 	}
 
-	// 9. scrape_settings / scrape_paths / orphans 清理
+	// 9. scrape_settings / scrape_paths / media / orphans 清理
 	var scSettings models.ScrapeSettings
-	if err := conn.First(&scSettings, 1).Error; err != nil || scSettings.AIProtocol != "openai_chat" || scSettings.AIEnableProxy || scSettings.AiTimeout != 45 || scSettings.TmdbAccessToken != "tmdb-tok" || scSettings.FanartApiKey != "fanart-key" {
+	if err := conn.First(&scSettings, 1).Error; err != nil || scSettings.AIProtocol != "openai_chat" || scSettings.AIEnableProxy || scSettings.AiTimeoutSeconds != 45 || scSettings.TmdbAccessToken != "tmdb-tok" || scSettings.FanartApiKey != "fanart-key" {
 		t.Fatalf("scrape_settings 迁移异常：%+v err=%v", scSettings, err)
 	}
 	var scp1, scp2, scp3 models.ScrapePath
-	if err := conn.First(&scp1, 1).Error; err != nil || !scp1.EnableCron || scp1.MinVideoFileSize != 1024 || scp1.LastCronRunAt != expected.scrapeLastUnix || scp1.NextCronRunAt != expected.scrapeNextUnix || scp1.DeletedKeyword != `["ads"]` || scp1.VideoExt != `[".mkv"]` {
-		t.Fatalf("scrape_paths 1 迁移异常：enableCron=%v minMB=%d last=%d next=%d del=%q ext=%q err=%v", scp1.EnableCron, scp1.MinVideoFileSize, scp1.LastCronRunAt, scp1.NextCronRunAt, scp1.DeletedKeyword, scp1.VideoExt, err)
+	if err := conn.First(&scp1, 1).Error; err != nil || !scp1.EnableCron || scp1.MinVideoSizeBytes != 1024*1024*1024 || scp1.LastCronRunAt != expected.scrapeLastUnixMilli || scp1.NextCronRunAt != expected.scrapeNextUnixMilli || scp1.DeletedKeyword != `["ads"]` || scp1.VideoExt != `[".mkv"]` {
+		t.Fatalf("scrape_paths 1 迁移异常：enableCron=%v minBytes=%d last=%d next=%d del=%q ext=%q err=%v", scp1.EnableCron, scp1.MinVideoSizeBytes, scp1.LastCronRunAt, scp1.NextCronRunAt, scp1.DeletedKeyword, scp1.VideoExt, err)
+	}
+	var mediaRow models.Media
+	if err := conn.First(&mediaRow, 1).Error; err != nil || mediaRow.RuntimeMinutes != 128 {
+		t.Fatalf("media.runtime_minutes 迁移异常：%+v err=%v", mediaRow, err)
 	}
 	if err := conn.First(&scp2, 2).Error; err != nil || scp2.EnableCron || scp2.LastCronRunAt != 0 || scp2.NextCronRunAt != 0 {
 		t.Fatalf("scrape_paths 2（enable_cron=0, cron_enabled=1）应保留关闭状态：enableCron=%v last=%d next=%d err=%v", scp2.EnableCron, scp2.LastCronRunAt, scp2.NextCronRunAt, err)
@@ -1727,10 +1762,10 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
 		t.Fatalf("读取合并后的 Jellyfin 配置失败：%v", err)
 	}
-	if embyCfg.ID != 1 || jfCfg.ID != 2 || !embyCfg.Enabled || !embyCfg.SyncEnabled || !embyCfg.DeleteNetdiskEnabled || !embyCfg.WebhookAuthEnabled || embyCfg.LastSyncedAt != 1700001000 {
+	if embyCfg.ID != 1 || jfCfg.ID != 2 || !embyCfg.Enabled || !embyCfg.SyncEnabled || !embyCfg.DeleteNetdiskEnabled || !embyCfg.WebhookAuthEnabled || embyCfg.CreatedAt != 100000 || embyCfg.UpdatedAt != 200000 || embyCfg.LastSyncedAt != 1700001000000 {
 		t.Fatalf("Emby MediaServerConfig 字段异常：%+v", embyCfg)
 	}
-	if !jfCfg.Enabled || !jfCfg.SyncEnabled || jfCfg.SyncAllLibraries || !jfCfg.DeleteNetdiskEnabled || jfCfg.LastSyncedAt != 1700002000 {
+	if !jfCfg.Enabled || !jfCfg.SyncEnabled || jfCfg.SyncAllLibraries || !jfCfg.DeleteNetdiskEnabled || jfCfg.CreatedAt != 150000 || jfCfg.UpdatedAt != 250000 || jfCfg.LastSyncedAt != 1700002000000 {
 		t.Fatalf("Jellyfin MediaServerConfig 字段异常：%+v", jfCfg)
 	}
 	if models.EmbyServerConfigIdentity(&jfCfg) != expected.jellyfinNewServerKey || models.EmbyConfigIdentity(&jfCfg) != expected.jellyfinNewConfigKey {
@@ -1828,19 +1863,19 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		t.Fatalf("media_server_item_memberships Jellyfin 键未重写：%+v err=%v", memJF, err)
 	}
 
-	// 11. 全部 7 张 notification_* 表（int64 Unix 秒、零值/NULL 归零、sckey -> sc_key、重复规则去重）
+	// 11. 全部 7 张 notification_* 表（int64 Unix 毫秒、零值/NULL 归零、sckey -> sc_key、重复规则去重）
 	var ch1, ch2, ch3 models.NotificationChannel
-	if err := conn.First(&ch1, 1).Error; err != nil || ch1.CreatedAt != expected.notifUnixTime || ch1.UpdatedAt != expected.notifUnixTime+7200 {
+	if err := conn.First(&ch1, 1).Error; err != nil || ch1.CreatedAt != expected.notifUnixMilli || ch1.UpdatedAt != expected.notifUnixMilli+7200*1000 {
 		t.Fatalf("notification_channels 1 时间转换异常：%+v err=%v", ch1, err)
 	}
-	if err := conn.First(&ch2, 2).Error; err != nil || ch2.CreatedAt != expected.notifUnixTime || ch2.UpdatedAt != 0 {
+	if err := conn.First(&ch2, 2).Error; err != nil || ch2.CreatedAt != expected.notifUnixMilli || ch2.UpdatedAt != 0 {
 		t.Fatalf("notification_channels 2 零值时间未归一化为 0：%+v err=%v", ch2, err)
 	}
-	if err := conn.First(&ch3, 3).Error; err != nil || ch3.CreatedAt != expected.notifUnixTime || ch3.UpdatedAt != 0 {
+	if err := conn.First(&ch3, 3).Error; err != nil || ch3.CreatedAt != expected.notifUnixMilli || ch3.UpdatedAt != 0 {
 		t.Fatalf("notification_channels 3 NULL 时间未归一化为 0：%+v err=%v", ch3, err)
 	}
 	var scCfg models.ServerChanChannelConfig
-	if err := conn.First(&scCfg, 1).Error; err != nil || scCfg.SCKEY != "SCT-SECRET-KEY" || scCfg.CreatedAt != expected.notifUnixTime {
+	if err := conn.First(&scCfg, 1).Error; err != nil || scCfg.SCKEY != "SCT-SECRET-KEY" || scCfg.CreatedAt != expected.notifUnixMilli {
 		t.Fatalf("server_chan_channel_configs 迁移异常：%+v err=%v", scCfg, err)
 	}
 	var rules []models.NotificationRule
@@ -2040,10 +2075,10 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 	upgradedConn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "upgraded.db"))
 	db.Db = upgradedConn
 	createCompleteV74Schema(t, upgradedConn)
-	if err := upgradedConn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := upgradedConn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := upgradedConn.Create(&v74ScrapeSettings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := upgradedConn.Create(&v74ScrapeSettings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(); err != nil {
@@ -2071,7 +2106,7 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if freshSettings.LogLevel != upgradedSettings.LogLevel ||
-		freshSettings.LogMaxSizeMB != upgradedSettings.LogMaxSizeMB ||
+		freshSettings.LogMaxSizeBytes != upgradedSettings.LogMaxSizeBytes ||
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
@@ -2099,7 +2134,7 @@ func TestMigratorV74ToV75DeprecatedSettingsRescueSQLite(t *testing.T) {
 
 	// notification_channels 与 emby_config 均为空，settings 中存在废弃配置
 	if err := conn.Create(&v74Settings{
-		BaseModel:        models.BaseModel{ID: 1},
+		V74BaseModel:     V74BaseModel{ID: 1},
 		UseTelegram:      1,
 		TelegramBotToken: "rescued-tg-token",
 		TelegramChatId:   "998877",
@@ -2148,7 +2183,7 @@ func TestMigratorV74ToV75EmptyEmbyConfigAndCacheClampingSQLite(t *testing.T) {
 		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "empty_no_custom.db"))
 		db.Db = conn
 		createCompleteV74Schema(t, conn)
-		if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := Migrate(); err != nil {
@@ -2181,7 +2216,7 @@ func TestMigratorV74ToV75EmptyEmbyConfigAndCacheClampingSQLite(t *testing.T) {
 		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "empty_with_fallback.db"))
 		db.Db = conn
 		createCompleteV74Schema(t, conn)
-		if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := Migrate(); err != nil {
@@ -2216,7 +2251,7 @@ func TestMigratorV74ToV75EmptyEmbyConfigAndCacheClampingSQLite(t *testing.T) {
 		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "legacy-cache.db"))
 		db.Db = conn
 		createCompleteV74Schema(t, conn)
-		if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := Migrate(); err != nil {
@@ -2239,10 +2274,10 @@ func testV74ToV75RollbackAtomicity(t *testing.T, conn *gorm.DB) {
 	t.Helper()
 	db.Db = conn
 	createCompleteV74Schema(t, conn)
-	if err := conn.Create(&v74Account{BaseModel: models.BaseModel{ID: 1}, Name: "keep-me", SourceType: models.SourceType115, UserId: "u-keep", Token: "t-keep"}).Error; err != nil {
+	if err := conn.Create(&v74Account{V74BaseModel: V74BaseModel{ID: 1}, Name: "keep-me", SourceType: models.SourceType115, UserId: "u-keep", Token: "t-keep"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}, MinVideoSize: 104857600}).Error; err != nil {
+	if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}, MinVideoSize: 104857600}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2434,7 +2469,7 @@ func TestMigratorV74ToV75FailedMigratePreservesLegacyConfigWithDefaultJWTSecretS
 			conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "v74_fail.db"))
 			db.Db = conn
 			createCompleteV74Schema(t, conn)
-			if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+			if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 				t.Fatal(err)
 			}
 
@@ -2477,7 +2512,7 @@ func TestMigratorV74ToV75FailedMigratePreservesLegacyConfigWithDefaultJWTSecretS
 			if err := conn.First(&st, 1).Error; err != nil {
 				t.Fatal(err)
 			}
-			if st.LogLevel != "debug" || st.LogMaxSizeMB != 30 || st.LogMaxBackups != 8 || st.LogMaxAgeDays != 12 ||
+			if st.LogLevel != "debug" || st.LogMaxSizeBytes != 30*1024*1024 || st.LogMaxBackups != 8 || st.LogMaxAgeDays != 12 ||
 				!strings.Contains(st.TrustedOriginsJSON, "https://retry.example") {
 				t.Fatalf("重试升级后 A 类配置未完整入库：%+v", st)
 			}
@@ -2550,7 +2585,7 @@ emby302:
 	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "legacy_yml.db"))
 	db.Db = conn
 	createCompleteV74Schema(t, conn)
-	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2565,7 +2600,7 @@ emby302:
 	if err := conn.First(&st, 1).Error; err != nil {
 		t.Fatal(err)
 	}
-	if st.LogLevel != "warn" || st.LogMaxSizeMB != 22 || st.LogMaxBackups != 7 || st.LogMaxAgeDays != 10 ||
+	if st.LogLevel != "warn" || st.LogMaxSizeBytes != 22*1024*1024 || st.LogMaxBackups != 7 || st.LogMaxAgeDays != 10 ||
 		!strings.Contains(st.TrustedOriginsJSON, "https://yml.example") {
 		t.Fatalf("旧 config.yml 中的 A 类配置未正确导入数据库：%+v", st)
 	}
@@ -2605,7 +2640,7 @@ func TestMigratorV74ToV75NotificationRuleDedupSubSecondPrecision(t *testing.T) {
 	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "notif_dedup_subsec.db"))
 	db.Db = conn
 	createCompleteV74Schema(t, conn)
-	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2656,12 +2691,14 @@ func TestMigratorV74ToV75NotificationRuleDedupSubSecondPrecision(t *testing.T) {
 	if len(rules) != 2 {
 		t.Fatalf("去重后应保留 2 条规则，实际 %d：%+v", len(rules), rules)
 	}
-	wantSec := baseTime.Unix()
-	if rules[0].ID != 1 || rules[0].EventType != "strm_sync_finish" || rules[0].IsEnabled || rules[0].UpdatedAt != wantSec {
-		t.Fatalf("同秒内 .900 应胜过 .100 保留 id=1 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[0], wantSec)
+	wantCreatedMs := baseTime.UnixMilli()
+	wantRule1Ms := baseTime.Add(900 * time.Millisecond).UnixMilli()
+	wantRule4Ms := baseTime.Add(500 * time.Millisecond).UnixMilli()
+	if rules[0].ID != 1 || rules[0].EventType != "strm_sync_finish" || rules[0].IsEnabled || rules[0].CreatedAt != wantCreatedMs || rules[0].UpdatedAt != wantRule1Ms {
+		t.Fatalf("同秒内 .900 应胜过 .100 保留 id=1 并转为 Unix 毫秒落库，实际：%+v (wantUpdatedMs=%d)", rules[0], wantRule1Ms)
 	}
-	if rules[1].ID != 4 || rules[1].EventType != "media_scraped" || !rules[1].IsEnabled || rules[1].UpdatedAt != wantSec {
-		t.Fatalf("纳秒完全相同时应保留最大 id=4 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[1], wantSec)
+	if rules[1].ID != 4 || rules[1].EventType != "media_scraped" || !rules[1].IsEnabled || rules[1].CreatedAt != wantCreatedMs || rules[1].UpdatedAt != wantRule4Ms {
+		t.Fatalf("纳秒完全相同时应保留最大 id=4 并转为 Unix 毫秒落库，实际：%+v (wantUpdatedMs=%d)", rules[1], wantRule4Ms)
 	}
 }
 
@@ -2715,7 +2752,7 @@ func TestMigratorV74ToV75CustomAssetsOversizedSkippedWithWarn(t *testing.T) {
 	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "custom_assets_limit.db"))
 	db.Db = conn
 	createCompleteV74Schema(t, conn)
-	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -2774,9 +2811,9 @@ func TestV75MigrationScrapePathCronEnabledPrecedence(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := conn.Create(&[]v74ScrapePath{
-			{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 512, EnableCron: false, CronEnabled: 1},
-			{BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 256, EnableCron: true, CronEnabled: 0},
-			{BaseModel: models.BaseModel{ID: 3}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1},
+			{V74BaseModel: V74BaseModel{ID: 1}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 512, EnableCron: false, CronEnabled: 1},
+			{V74BaseModel: V74BaseModel{ID: 2}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 256, EnableCron: true, CronEnabled: 0},
+			{V74BaseModel: V74BaseModel{ID: 3}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1},
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -2793,11 +2830,11 @@ func TestV75MigrationScrapePathCronEnabledPrecedence(t *testing.T) {
 		if len(got) != 3 {
 			t.Fatalf("scrape_paths 行数 = %d，期望 3", len(got))
 		}
-		if got[0].EnableCron || got[0].MinVideoFileSize != 512 {
-			t.Fatalf("row 1 (enable_cron=0, cron_enabled=1) 迁移异常：enableCron=%v minMB=%d", got[0].EnableCron, got[0].MinVideoFileSize)
+		if got[0].EnableCron || got[0].MinVideoSizeBytes != 512*1024*1024 {
+			t.Fatalf("row 1 (enable_cron=0, cron_enabled=1) 迁移异常：enableCron=%v minBytes=%d", got[0].EnableCron, got[0].MinVideoSizeBytes)
 		}
-		if !got[1].EnableCron || got[1].MinVideoFileSize != 256 {
-			t.Fatalf("row 2 (enable_cron=1, cron_enabled=0) 迁移异常：enableCron=%v minMB=%d", got[1].EnableCron, got[1].MinVideoFileSize)
+		if !got[1].EnableCron || got[1].MinVideoSizeBytes != 256*1024*1024 {
+			t.Fatalf("row 2 (enable_cron=1, cron_enabled=0) 迁移异常：enableCron=%v minBytes=%d", got[1].EnableCron, got[1].MinVideoSizeBytes)
 		}
 		if !got[2].EnableCron {
 			t.Fatalf("row 3 (enable_cron=NULL, cron_enabled=1) 应回退为 true，实际 %v", got[2].EnableCron)
@@ -2835,8 +2872,1431 @@ func TestV75MigrationScrapePathCronEnabledPrecedence(t *testing.T) {
 		if err := conn.Order("id ASC").Find(&got).Error; err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 2 || !got[0].EnableCron || got[0].MinVideoFileSize != 128 || got[1].EnableCron || got[1].MinVideoFileSize != 64 {
+		if len(got) != 2 || !got[0].EnableCron || got[0].MinVideoSizeBytes != 128*1024*1024 || got[1].EnableCron || got[1].MinVideoSizeBytes != 64*1024*1024 {
 			t.Fatalf("缺失 enable_cron 列回退异常：%+v", got)
 		}
 	})
+}
+
+func testV74ToV75UnitsSizesDeadColsAndSignatures(t *testing.T, newConn func(t *testing.T, suffix string) *gorm.DB) {
+	t.Helper()
+
+	t.Run("full_units_sizes_dead_cols_and_local_signature", func(t *testing.T) {
+		_, configDir := setupIsolatedUpgradeEnv(t)
+		legacyYAML := "httpHost: \":12333\"\nlog:\n  level: info\n  maxSizeMB: 32\n  maxBackups: 5\n  maxAgeDays: 10\n"
+		if err := os.WriteFile(filepath.Join(configDir, helpers.ConfigFileName), []byte(legacyYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		conn := newConn(t, "units_full")
+		db.Db = conn
+		createCompleteV74Schema(t, conn)
+
+		// 在 directory_upload_rules 补充旧版可选 min_video_size_mb 列以覆盖 NULL / -1 / 正值 / 0 转换与物理删除。
+		if err := conn.Exec("ALTER TABLE directory_upload_rules ADD COLUMN min_video_size_mb BIGINT").Error; err != nil {
+			t.Fatal(err)
+		}
+
+		const v74Sec int64 = 1700000100
+		if err := conn.Create(&v74Account{
+			V74BaseModel:      V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec + 1},
+			Name:              "acc-units",
+			SourceType:        models.SourceType115,
+			UserId:            "uid-units",
+			TokenExpiriesTime: 1800000123,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74Settings{
+			V74BaseModel:       V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec + 1},
+			OpenlistRetryDelay: 45,
+			MinVideoSize:       104857600, // 历史字节值原样保留
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74BackupRecord{
+			V74BaseModel:     V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec + 1},
+			TaskID:           7,
+			Status:           "completed",
+			FilePath:         "/unit.zip",
+			DatabaseSize:     8192,
+			BackupDuration:   23,
+			CompressionRatio: 0.42,
+			IsCompressed:     1,
+			CompletedAt:      1700000950,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74RequestStat{
+			V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec + 1},
+			RequestTime:  1700000900,
+			URL:          "/api/units",
+			Method:       "POST",
+			Duration:     88, // 原本即为毫秒，绝不可放大
+			AccountID:    1,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := conn.Create(&[]v74SyncPath{
+			{V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, BaseCid: "cid-u1", LocalPath: "/strm/u1", RemotePath: "/u1", SourceType: models.SourceType115, AccountId: 1, MinVideoSize: -1, LastSyncAt: 1700000501, DirectoryUploadEnabled: true},
+			{V74BaseModel: V74BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, BaseCid: "cid-u2", LocalPath: "/strm/u2", RemotePath: "/u2", SourceType: models.SourceType115, AccountId: 1, MinVideoSize: 128, LastSyncAt: 1700000502, DirectoryUploadEnabled: true},
+			{V74BaseModel: V74BaseModel{ID: 3, CreatedAt: v74Sec, UpdatedAt: v74Sec}, BaseCid: "cid-u3", LocalPath: "/strm/u3", RemotePath: "/u3", SourceType: models.SourceType115, AccountId: 1, MinVideoSize: 0, DirectoryUploadEnabled: true},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// syncs：row 1 ledger_finished_at=NULL 保留，row 2 非空 * 1000；*_duration_ms 不放大。
+		ledgerDoneSec := int64(1700000777)
+		netDur, localDur, genDur, totalDur := int64(550), int64(320), int64(180), int64(1050)
+		if err := conn.Create(&[]v74Sync{
+			{
+				V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+				SyncPathId:   1, FinishAt: 1700000700, LedgerFinishedAt: nil,
+				NetFileDurationMs: &netDur, LocalFileDurationMs: &localDur, GenerationDurationMs: &genDur, TotalDurationMs: &totalDur,
+			},
+			{
+				V74BaseModel: V74BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+				SyncPathId:   1, FinishAt: 1700000750, LedgerFinishedAt: &ledgerDoneSec,
+				NetFileDurationMs: &netDur, LocalFileDurationMs: &localDur, GenerationDurationMs: &genDur, TotalDurationMs: &totalDur,
+			},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// directory_upload_rules：NULL / -1 -> NULL，64 -> 64 MiB，0 -> 0；4 个死列物理删除。
+		if err := conn.Create(&[]v74DirectoryUploadRule{
+			{V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/r1", RemoteRootPath: "/u1/r1", StabilitySeconds: 15, StabilityCheckIntervalSeconds: 2, StabilityRequiredCount: 3, RescanIntervalSeconds: 30},
+			{V74BaseModel: V74BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/r2", RemoteRootPath: "/u1/r2"},
+			{V74BaseModel: V74BaseModel{ID: 3, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/r3", RemoteRootPath: "/u1/r3"},
+			{V74BaseModel: V74BaseModel{ID: 4, CreatedAt: v74Sec, UpdatedAt: v74Sec}, SyncPathId: 1, AccountId: 1, Enabled: true, MonitorPath: "/watch/r4", RemoteRootPath: "/u1/r4"},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec("UPDATE directory_upload_rules SET min_video_size_mb = NULL WHERE id = 1").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec("UPDATE directory_upload_rules SET min_video_size_mb = -1 WHERE id = 2").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec("UPDATE directory_upload_rules SET min_video_size_mb = 64 WHERE id = 3").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec("UPDATE directory_upload_rules SET min_video_size_mb = 0 WHERE id = 4").Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// upload_tasks：local_mtime_ns 纳秒指纹不被放大；其余秒级时间 * 1000。
+		const mtimeNs int64 = 1700000800987654321
+		if err := conn.Create(&v74DbUploadTask{
+			V74BaseModel:    V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			AccountId:       1,
+			SyncPathId:      1,
+			SourceType:      models.SourceType115,
+			Source:          models.UploadSourceDirectoryMonitor,
+			LocalFullPath:   "/watch/r1/a.mkv",
+			RemoteFullPath:  "/u1/r1/a.mkv",
+			FileName:        "a.mkv",
+			Status:          models.UploadStatusUploading,
+			LocalMtime:      1700000800,
+			LocalMtimeNs:    mtimeNs,
+			RapidWaitUntil:  1700000810,
+			StartTime:       1700000820,
+			EndTime:         1700000830,
+			LastRetryTime:   1700000840,
+			SourceDeletedAt: 1700000850,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// upload_sessions：local_signature 中的旧秒级 local_mtime 同步升级为毫秒。
+		if err := conn.Create(&models.UploadSession{
+			BaseModel:       models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			UploadTaskId:    1,
+			AccountId:       1,
+			FileSize:        4096,
+			LocalMtime:      1700000800,
+			FileSha1:        "sha1hex",
+			Preid:           "pre123",
+			LocalSignature:  "4096:1700000800:sha1hex:pre123",
+			UploadId:        "sess-sig-1",
+			LastInitAt:      1700000801,
+			LastResumeAt:    1700000802,
+			RapidWaitUntil:  1700000803,
+			LastProgressAt:  1700000804,
+			UploadStartedAt: 1700000805,
+			CompletedAt:     1700000806,
+			CompletedMtime:  1700000807,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// scrape_paths & media：min_video_file_size 换算字节，runtime 保持分钟不放大。
+		if err := conn.Create(&[]v74ScrapePath{
+			{V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, MinVideoFileSize: 200},
+			{V74BaseModel: V74BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, MinVideoFileSize: 0},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74Media{
+			V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			ScrapePathId: 1,
+			MediaType:    models.MediaTypeMovie,
+			Name:         "RuntimeMovie",
+			Runtime:      142,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74ScrapeMediaFile{
+			V74BaseModel:  V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			ScrapePathId:  1,
+			MediaId:       1,
+			VideoFilename: "runtime.mkv",
+			ScanTime:      1700000601,
+			ScrapeTime:    1700000602,
+			RenameTime:    1700000603,
+			ReScrapeTime:  1700000604,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// notification_*：同时覆盖 RFC3339（含亚秒毫秒）与整数秒转换路径。
+		notifRFC3339 := time.Date(2026, 5, 20, 8, 0, 5, 345*int(time.Millisecond), time.UTC)
+		if err := conn.Create(&[]v74NotificationChannel{
+			{ID: 1, ChannelType: "telegram", ChannelName: "RFC3339", IsEnabled: true, CreatedAt: notifRFC3339, UpdatedAt: notifRFC3339.Add(500 * time.Millisecond)},
+			{ID: 2, ChannelType: "meow", ChannelName: "IntSec", IsEnabled: true, CreatedAt: notifRFC3339, UpdatedAt: notifRFC3339},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if conn.Dialector.Name() == "postgres" {
+			if err := conn.Exec(`DROP TABLE meo_w_channel_configs`).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Exec(`CREATE TABLE meo_w_channel_configs (
+				id BIGSERIAL PRIMARY KEY,
+				channel_id BIGINT,
+				nickname TEXT,
+				endpoint TEXT DEFAULT 'http://api.chuckfang.com',
+				created_at BIGINT,
+				updated_at BIGINT
+			)`).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := conn.Exec(
+			"INSERT INTO meo_w_channel_configs (id, channel_id, nickname, endpoint, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+			1, 2, "int-sec-meow", "http://api.chuckfang.com", int64(1700000123), int64(1700000456),
+		).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := Migrate(); err != nil {
+			t.Fatalf("v74 -> v75 升级失败：%v", err)
+		}
+
+		// 1. 断言 syncs.ledger_finished_at NULL 保留与非空 * 1000，且 *_duration_ms 不放大。
+		var sync1, sync2 models.Sync
+		if err := conn.First(&sync1, 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		var rawNullLedger sql.NullInt64
+		if err := conn.Raw("SELECT ledger_finished_at FROM syncs WHERE id = 1").Row().Scan(&rawNullLedger); err != nil || rawNullLedger.Valid {
+			t.Fatalf("syncs #1 ledger_finished_at 应保持 SQL NULL：%+v err=%v", rawNullLedger, err)
+		}
+		if sync1.LedgerFinishedAt != nil || sync1.FinishAt != 1700000700000 ||
+			sync1.NetFileDurationMs == nil || *sync1.NetFileDurationMs != netDur ||
+			sync1.LocalFileDurationMs == nil || *sync1.LocalFileDurationMs != localDur ||
+			sync1.GenerationDurationMs == nil || *sync1.GenerationDurationMs != genDur ||
+			sync1.TotalDurationMs == nil || *sync1.TotalDurationMs != totalDur {
+			t.Fatalf("syncs #1 升级异常：%+v", sync1)
+		}
+		if err := conn.First(&sync2, 2).Error; err != nil {
+			t.Fatal(err)
+		}
+		if sync2.LedgerFinishedAt == nil || *sync2.LedgerFinishedAt != ledgerDoneSec*1000 || sync2.FinishAt != 1700000750000 {
+			t.Fatalf("syncs #2 ledger_finished_at 未升级为毫秒：%+v", sync2)
+		}
+
+		// 2. 断言 upload_tasks.local_mtime_ns 不放大，且同秒亚秒毫秒精确恢复，其余时间戳 * 1000。
+		var ut models.DbUploadTask
+		if err := conn.First(&ut, 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ut.LocalMtime != 1700000800987 || ut.LocalMtimeNs != mtimeNs ||
+			ut.RapidWaitUntil != 1700000810000 || ut.StartTime != 1700000820000 ||
+			ut.EndTime != 1700000830000 || ut.LastRetryTime != 1700000840000 || ut.SourceDeletedAt != 1700000850000 {
+			t.Fatalf("upload_tasks 时间戳/纳秒指纹升级异常：%+v", ut)
+		}
+
+		// 3. 断言 upload_sessions.local_signature 与同秒亚秒毫秒列同步升级。
+		var sess models.UploadSession
+		if err := conn.First(&sess, 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		wantSig := "4096:1700000800987:sha1hex:pre123"
+		if sess.LocalSignature != wantSig || sess.LocalMtime != 1700000800987 ||
+			sess.LastInitAt != 1700000801000 || sess.LastResumeAt != 1700000802000 ||
+			sess.RapidWaitUntil != 1700000803000 || sess.LastProgressAt != 1700000804000 ||
+			sess.UploadStartedAt != 1700000805000 || sess.CompletedAt != 1700000806000 || sess.CompletedMtime != 1700000807000 {
+			t.Fatalf("upload_sessions 签名或毫秒时间戳升级异常：%+v", sess)
+		}
+
+		// 4. 断言 request_stats / backup_records / media。
+		var rs models.RequestStat
+		if err := conn.First(&rs, 1).Error; err != nil || rs.RequestTime != 1700000900000 || rs.Duration != 88 {
+			t.Fatalf("request_stats 升级异常：%+v err=%v", rs, err)
+		}
+		var br models.BackupRecord
+		if err := conn.First(&br, 1).Error; err != nil || br.DurationMs != 23000 || br.CompletedAt != 1700000950000 {
+			t.Fatalf("backup_records 升级异常：%+v err=%v", br, err)
+		}
+		var mediaRow models.Media
+		if err := conn.First(&mediaRow, 1).Error; err != nil || mediaRow.RuntimeMinutes != 142 {
+			t.Fatalf("media.runtime_minutes 升级异常：%+v err=%v", mediaRow, err)
+		}
+
+		// 5. 断言 notification_* RFC3339 与整数秒转换。
+		var ch models.NotificationChannel
+		if err := conn.First(&ch, 1).Error; err != nil || ch.CreatedAt != notifRFC3339.UnixMilli() || ch.UpdatedAt != notifRFC3339.Add(500*time.Millisecond).UnixMilli() {
+			t.Fatalf("notification_channels RFC3339 转毫秒异常：%+v err=%v", ch, err)
+		}
+		var meow models.MeoWChannelConfig
+		if err := conn.First(&meow, 1).Error; err != nil || meow.CreatedAt != 1700000123000 || meow.UpdatedAt != 1700000456000 {
+			t.Fatalf("meo_w_channel_configs 整数秒转毫秒异常：%+v err=%v", meow, err)
+		}
+
+		// 6. 断言 5 处大小阈值与 8 个死列物理删除。
+		var st models.Settings
+		if err := conn.First(&st, 1).Error; err != nil || st.MinVideoSizeBytes != 104857600 || st.LogMaxSizeBytes != 32*1024*1024 || st.OpenlistRetryDelaySeconds != 45 {
+			t.Fatalf("settings 阈值升级异常：%+v err=%v", st, err)
+		}
+		var sps []models.SyncPath
+		if err := conn.Order("id ASC").Find(&sps).Error; err != nil || len(sps) != 3 ||
+			sps[0].MinVideoSizeBytes != -1 || sps[1].MinVideoSizeBytes != 128*1024*1024 || sps[2].MinVideoSizeBytes != 0 {
+			t.Fatalf("sync_paths 阈值升级异常：%+v err=%v", sps, err)
+		}
+		var rules []models.DirectoryUploadRule
+		if err := conn.Order("id ASC").Find(&rules).Error; err != nil || len(rules) != 4 ||
+			rules[0].MinVideoSizeBytes != nil || rules[1].MinVideoSizeBytes != nil ||
+			rules[2].MinVideoSizeBytes == nil || *rules[2].MinVideoSizeBytes != 64*1024*1024 ||
+			rules[3].MinVideoSizeBytes == nil || *rules[3].MinVideoSizeBytes != 0 {
+			t.Fatalf("directory_upload_rules 阈值升级异常：%+v err=%v", rules, err)
+		}
+		for _, nullRuleID := range []uint{1, 2} {
+			var raw sql.NullInt64
+			if err := conn.Raw("SELECT min_video_size_bytes FROM directory_upload_rules WHERE id = ?", nullRuleID).Row().Scan(&raw); err != nil || raw.Valid {
+				t.Fatalf("directory_upload_rules #%d min_video_size_bytes 应为 SQL NULL：%+v err=%v", nullRuleID, raw, err)
+			}
+		}
+		var scPaths []models.ScrapePath
+		if err := conn.Order("id ASC").Find(&scPaths).Error; err != nil || len(scPaths) != 2 ||
+			scPaths[0].MinVideoSizeBytes != 200*1024*1024 || scPaths[1].MinVideoSizeBytes != 0 {
+			t.Fatalf("scrape_paths 阈值升级异常：%+v err=%v", scPaths, err)
+		}
+		for _, col := range []string{"task_id", "is_compressed", "compressed", "database_size", "compression_ratio"} {
+			if conn.Migrator().HasColumn("backup_records", col) {
+				t.Fatalf("backup_records 死列 %s 未被物理移除", col)
+			}
+		}
+		for _, col := range []string{"stability_seconds", "stability_check_interval_seconds", "stability_required_count", "rescan_interval_seconds", "min_video_size_mb"} {
+			if conn.Migrator().HasColumn("directory_upload_rules", col) {
+				t.Fatalf("directory_upload_rules 死列/旧列 %s 未被物理移除", col)
+			}
+		}
+	})
+
+	t.Run("settings_positive_mib_converts_to_bytes", func(t *testing.T) {
+		setupIsolatedUpgradeEnv(t)
+		conn := newConn(t, "units_settings_mib")
+		db.Db = conn
+		createCompleteV74Schema(t, conn)
+		if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}, MinVideoSize: 75}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Migrate(); err != nil {
+			t.Fatalf("升级失败：%v", err)
+		}
+		var st models.Settings
+		if err := conn.First(&st, 1).Error; err != nil || st.MinVideoSizeBytes != 75*1024*1024 {
+			t.Fatalf("settings.min_video_size=75 MiB 应转为 78643200 字节：%+v err=%v", st, err)
+		}
+	})
+}
+
+func TestMigratorV74ToV75UnitsSizesDeadColsAndSignaturesSQLite(t *testing.T) {
+	testV74ToV75UnitsSizesDeadColsAndSignatures(t, func(t *testing.T, suffix string) *gorm.DB {
+		return openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "v75_"+suffix+".db"))
+	})
+}
+
+func testV74ToV75OverflowRollbackAtomicity(t *testing.T, newConn func(t *testing.T, suffix string) *gorm.DB) {
+	t.Helper()
+
+	const (
+		anchorCreatedSec int64 = 1700000111
+		posOverflowSec   int64 = 9223372036854776
+		negOverflowSec   int64 = -9223372036854776
+		overflowMiB      int64 = 8796093022208
+	)
+
+	cases := []struct {
+		name string
+		seed func(t *testing.T, conn *gorm.DB)
+	}{
+		{
+			name: "timestamp_positive_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Create(&v74SyncFile{
+					V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+					SourceType:   models.SourceType115,
+					AccountId:    1,
+					SyncPathId:   1,
+					FileId:       "overflow-pos",
+					MTime:        posOverflowSec,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "timestamp_negative_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Create(&v74Sync{
+					V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+					SyncPathId:   1,
+					FinishAt:     negOverflowSec,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "settings_size_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Exec("UPDATE settings SET min_video_size = ? WHERE id = 1", overflowMiB).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "sync_paths_size_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Create(&v74SyncPath{
+					V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+					BaseCid:      "cid-overflow",
+					SourceType:   models.SourceType115,
+					AccountId:    1,
+					MinVideoSize: overflowMiB,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "scrape_paths_size_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Create(&v74ScrapePath{
+					V74BaseModel:     V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+					AccountId:        1,
+					SourceType:       models.SourceType115,
+					MediaType:        models.MediaTypeMovie,
+					MinVideoFileSize: overflowMiB,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "directory_upload_rules_size_overflow",
+			seed: func(t *testing.T, conn *gorm.DB) {
+				if err := conn.Exec("ALTER TABLE directory_upload_rules ADD COLUMN min_video_size_mb BIGINT").Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.Create(&v74DirectoryUploadRule{
+					V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+					AccountId:    1,
+					MonitorPath:  "/watch/overflow",
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.Exec("UPDATE directory_upload_rules SET min_video_size_mb = ? WHERE id = 1", overflowMiB).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupIsolatedUpgradeEnv(t)
+			conn := newConn(t, "ovf_"+tc.name)
+			db.Db = conn
+			createCompleteV74Schema(t, conn)
+			if err := conn.Create(&v74Account{
+				V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+				Name:         "anchor-acc",
+				SourceType:   models.SourceType115,
+				UserId:       "anchor-uid",
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Create(&v74Settings{
+				V74BaseModel: V74BaseModel{ID: 1, CreatedAt: anchorCreatedSec, UpdatedAt: anchorCreatedSec},
+				MinVideoSize: 104857600,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			tc.seed(t, conn)
+
+			err := Migrate()
+			if err == nil {
+				t.Fatalf("场景 %s 应触发溢出校验错误并回滚", tc.name)
+			}
+
+			rec, readErr := readMigrationRecord(conn)
+			if readErr != nil || rec.SchemaVersion != 74 {
+				t.Fatalf("溢出回滚后 migrator 应保持 74：%+v err=%v", rec, readErr)
+			}
+			if !conn.Migrator().HasTable("account") || conn.Migrator().HasTable("accounts") {
+				t.Fatalf("溢出回滚后表名状态异常：has(account)=%v has(accounts)=%v", conn.Migrator().HasTable("account"), conn.Migrator().HasTable("accounts"))
+			}
+			var anchor struct {
+				Name      string `gorm:"column:name"`
+				CreatedAt int64  `gorm:"column:created_at"`
+			}
+			if err := conn.Raw("SELECT name, created_at FROM account WHERE id = 1").Scan(&anchor).Error; err != nil || anchor.Name != "anchor-acc" || anchor.CreatedAt != anchorCreatedSec {
+				t.Fatalf("溢出回滚后旧表数据受损：%+v err=%v", anchor, err)
+			}
+		})
+	}
+}
+
+func TestMigratorV74ToV75OverflowRollbackAtomicitySQLite(t *testing.T) {
+	testV74ToV75OverflowRollbackAtomicity(t, func(t *testing.T, suffix string) *gorm.DB {
+		return openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), suffix+".db"))
+	})
+}
+
+func testV74ToV75EmbyFrozenEvidenceAndIdentityClosure(t *testing.T, conn *gorm.DB) {
+	t.Helper()
+	db.Db = conn
+	createCompleteV74Schema(t, conn)
+
+	const (
+		accCreatedSec    int64 = 1700000100
+		accUpdatedSec    int64 = 1700000101
+		rootCreatedSec   int64 = 1700000200
+		rootUpdatedSec   int64 = 1700000201
+		rootEvCreatedSec int64 = 1700000250
+		rootEvObsSec     int64 = 1700000260
+		videoCreatedSec  int64 = 1700000300
+		videoMtimeSec    int64 = 1700000310
+		nfoCreatedSec    int64 = 1700000320
+		nfoMtimeSec      int64 = 1700000330
+		posterCreatedSec int64 = 1700000340
+		posterMtimeSec   int64 = 1700000350
+		dirCreatedSec    int64 = 1700000290
+		dirMtimeSec      int64 = 1700000295
+		itemCreatedSec   int64 = 1700000400
+		evCreatedSec     int64 = 1700000410
+		evUpdatedSec     int64 = 1700000411
+		linkCreatedSec   int64 = 1700000420
+		linkUpdatedSec   int64 = 1700000421
+		bigIntPrecision  int64 = 9007199254740993
+	)
+
+	if err := conn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1, CreatedAt: accCreatedSec, UpdatedAt: accUpdatedSec}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&v74Account{
+		V74BaseModel: V74BaseModel{ID: 1, CreatedAt: accCreatedSec, UpdatedAt: accUpdatedSec},
+		Name:         "115-emby",
+		SourceType:   models.SourceType115,
+		UserId:       "uid-115-emby",
+		Token:        "tok-emby",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldAcc := models.Account{
+		BaseModel:  models.BaseModel{ID: 1, CreatedAt: accCreatedSec, UpdatedAt: accUpdatedSec},
+		SourceType: models.SourceType115,
+		UserId:     "uid-115-emby",
+	}
+	oldAccIdentity := models.EmbyAccountIdentity(oldAcc)
+
+	// 带歧义分隔符的 115 root_paths_str，确保迁移必须调用 SyncPath.AfterFind 还原 RootLocalPath。
+	rootParts := []cloudtypes.PathSegment{
+		{FileId: "0", Name: "根目录"},
+		{FileId: "cid-ambig", Name: "4K/Movies"},
+	}
+	oldRoot := models.SyncPath{
+		BaseModel:  models.BaseModel{ID: 1, CreatedAt: rootCreatedSec, UpdatedAt: rootUpdatedSec},
+		SourceType: models.SourceType115,
+		AccountId:  1,
+		BaseCid:    "cid-ambig",
+		LocalPath:  "/strm/root1",
+		RemotePath: models.Raw115RootPath(rootParts),
+	}
+	if err := oldRoot.Set115RootPaths(rootParts); err != nil {
+		t.Fatal(err)
+	}
+	if oldRoot.RootPathsStr == "" || oldRoot.RootLocalPath == "" {
+		t.Fatalf("测试前置失败：115 歧义目录未生成 root_paths_str/RootLocalPath：%+v", oldRoot)
+	}
+	if oldRoot.GetFullLocalPath() == filepath.Join(oldRoot.LocalPath, helpers.Local115Path(oldRoot.RemotePath)) {
+		t.Fatal("测试前置失败：歧义 115 根路径应与默认路径不同以验证 AfterFind 生效")
+	}
+	oldAutoRootIdentity := models.EmbyAutoRootIdentity(oldRoot, oldAccIdentity)
+
+	if err := conn.Create(&v74SyncPath{
+		V74BaseModel: V74BaseModel{ID: 1, CreatedAt: rootCreatedSec, UpdatedAt: rootUpdatedSec},
+		SourceType:   models.SourceType115,
+		AccountId:    1,
+		BaseCid:      oldRoot.BaseCid,
+		LocalPath:    oldRoot.LocalPath,
+		RemotePath:   oldRoot.RemotePath,
+		RootPathsStr: oldRoot.RootPathsStr,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	fullLocalRoot := oldRoot.GetFullLocalPath()
+	videoLocalPath := filepath.Join(fullLocalRoot, "Feature", "movie.strm")
+	nfoLocalPath := filepath.Join(fullLocalRoot, "Feature", "movie.nfo")
+	posterLocalPath := filepath.Join(fullLocalRoot, "Feature", "poster.jpg")
+	dirLocalPath := filepath.Join(fullLocalRoot, "Feature")
+	remoteFeatureDir := oldRoot.RemotePath + "/Feature"
+
+	if err := conn.Create(&[]v74SyncFile{
+		{
+			V74BaseModel:  V74BaseModel{ID: 1, CreatedAt: videoCreatedSec, UpdatedAt: videoCreatedSec},
+			SourceType:    models.SourceType115,
+			AccountId:     1,
+			SyncPathId:    1,
+			FileId:        "fid-video",
+			ParentId:      "fid-feature-dir",
+			FileName:      "movie.mkv",
+			FileSize:      bigIntPrecision,
+			PickCode:      "pc-video",
+			Sha1:          "sha1-video",
+			MTime:         videoMtimeSec,
+			Path:          remoteFeatureDir,
+			LocalFilePath: videoLocalPath,
+			IsVideo:       true,
+		},
+		{
+			V74BaseModel:  V74BaseModel{ID: 2, CreatedAt: nfoCreatedSec, UpdatedAt: nfoCreatedSec},
+			SourceType:    models.SourceType115,
+			AccountId:     1,
+			SyncPathId:    1,
+			FileId:        "fid-nfo",
+			ParentId:      "fid-feature-dir",
+			FileName:      "movie.nfo",
+			FileSize:      2048,
+			PickCode:      "pc-nfo",
+			Sha1:          "sha1-nfo",
+			MTime:         nfoMtimeSec,
+			Path:          remoteFeatureDir,
+			LocalFilePath: nfoLocalPath,
+			IsMeta:        true,
+		},
+		{
+			V74BaseModel:  V74BaseModel{ID: 3, CreatedAt: posterCreatedSec, UpdatedAt: posterCreatedSec},
+			SourceType:    models.SourceType115,
+			AccountId:     1,
+			SyncPathId:    1,
+			FileId:        "fid-poster",
+			ParentId:      "fid-feature-dir",
+			FileName:      "poster.jpg",
+			FileSize:      4096,
+			PickCode:      "pc-poster",
+			Sha1:          "sha1-poster",
+			MTime:         posterMtimeSec,
+			Path:          remoteFeatureDir,
+			LocalFilePath: posterLocalPath,
+			IsMeta:        true,
+		},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := conn.Create(&models.SyncRootEvidence{
+		BaseModel:       models.BaseModel{ID: 1, CreatedAt: rootEvCreatedSec, UpdatedAt: rootEvCreatedSec},
+		SyncPathID:      1,
+		SourceType:      models.SourceType115,
+		AccountID:       1,
+		AccountIdentity: oldAccIdentity,
+		RootFileID:      oldRoot.BaseCid,
+		RootPath:        oldRoot.RemotePath,
+		AncestorsJSON:   "[]",
+		ObservedAt:      rootEvObsSec,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Emby + Jellyfin 双端配置（Jellyfin 旧 id=1 合并后重编号为 id=2）。
+	embyMappings := []models.EmbyPathMapping{{EmbyRoot: "/emby", LocalRoot: fullLocalRoot, SyncPathID: 1}}
+	jfMappings := []models.EmbyPathMapping{{EmbyRoot: "/jf", LocalRoot: fullLocalRoot, SyncPathID: 1}}
+	embyCfgRow := v74EmbyConfig{
+		V74BaseModel:      V74BaseModel{ID: 1, CreatedAt: 100, UpdatedAt: 101},
+		Enabled:           true,
+		EmbyUrl:           "http://emby.closure.invalid:8096",
+		EmbyApiKey:        "emby-closure-key",
+		SyncEnabled:       1,
+		SyncAllLibraries:  1,
+		SelectedLibraries: "[]",
+		PathMappingsJSON:  embyJSON(embyMappings),
+	}
+	jfCfgRow := v74JellyfinConfig{
+		V74BaseModel:      V74BaseModel{ID: 1, CreatedAt: 110, UpdatedAt: 111},
+		Enabled:           true,
+		JellyfinUrl:       "http://jf.closure.invalid:8096",
+		JellyfinApiKey:    "jf-closure-key",
+		SyncEnabled:       1,
+		SyncAllLibraries:  0,
+		SelectedLibraries: `["lib-jf"]`,
+		PathMappingsJSON:  embyJSON(jfMappings),
+	}
+	if err := conn.Create(&embyCfgRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&jfCfgRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Table("jellyfin_config").Where("id = ?", jfCfgRow.ID).Update("sync_all_libraries", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	oldEmbyServerKey := models.LegacyV74EmbyServerConfigIdentity(1, embyCfgRow.EmbyUrl, embyCfgRow.EmbyApiKey)
+	oldEmbyConfigKey := models.LegacyV74EmbyConfigIdentity(1, embyCfgRow.EmbyUrl, embyCfgRow.EmbyApiKey, 1, 1, embyCfgRow.SelectedLibraries, embyMappings)
+	oldJFServerKey := models.LegacyV74EmbyServerConfigIdentity(1, jfCfgRow.JellyfinUrl, jfCfgRow.JellyfinApiKey)
+	oldJFConfigKey := models.LegacyV74EmbyConfigIdentity(1, jfCfgRow.JellyfinUrl, jfCfgRow.JellyfinApiKey, 1, 0, jfCfgRow.SelectedLibraries, jfMappings)
+
+	type serverSeed struct {
+		kind             models.MediaServerType
+		serverID         string
+		oldServerKey     string
+		oldConfigKey     string
+		itemID           string
+		embyPath         string
+		evID             uint
+		stateID          uint
+		recordID         uint
+		fileTargetID     uint
+		dirTargetID      uint
+		oldIdentityKey   string
+		oldEvidenceKey   string
+		oldFileTargetKey string
+		oldDirTargetKey  string
+	}
+
+	seeds := []serverSeed{
+		{
+			kind:         models.MediaServerEmby,
+			serverID:     "srv-emby-closure",
+			oldServerKey: oldEmbyServerKey,
+			oldConfigKey: oldEmbyConfigKey,
+			itemID:       "1001",
+			embyPath:     "/emby/Feature/movie.strm",
+			evID:         10,
+			stateID:      10,
+			recordID:     10,
+			fileTargetID: 101,
+			dirTargetID:  102,
+		},
+		{
+			kind:         models.MediaServerJellyfin,
+			serverID:     "srv-jf-closure",
+			oldServerKey: oldJFServerKey,
+			oldConfigKey: oldJFConfigKey,
+			itemID:       "11111111222233334444555566667777",
+			embyPath:     "/jf/Feature/movie.strm",
+			evID:         20,
+			stateID:      20,
+			recordID:     20,
+			fileTargetID: 201,
+			dirTargetID:  202,
+		},
+	}
+
+	for i := range seeds {
+		s := &seeds[i]
+		ref := models.EmbySTRMReference{
+			EmbyPath:         s.embyPath,
+			LocalPath:        videoLocalPath,
+			LocalRoot:        fullLocalRoot,
+			SyncPathID:       1,
+			AutoSyncPathID:   1,
+			AutoRootIdentity: oldAutoRootIdentity,
+		}
+		videoFrozen := models.EmbyFrozenFile{
+			SyncFileID:      1,
+			SyncPathID:      1,
+			SourceType:      models.SourceType115,
+			AccountID:       1,
+			AccountIdentity: oldAccIdentity,
+			LocalRoot:       fullLocalRoot,
+			RemoteRoot:      oldRoot.RemotePath,
+			RootFileID:      oldRoot.BaseCid,
+			FileID:          "fid-video",
+			ParentID:        "fid-feature-dir",
+			FileName:        "movie.mkv",
+			Path:            remoteFeatureDir,
+			LocalFilePath:   videoLocalPath,
+			PickCode:        "pc-video",
+			SHA1:            "sha1-video",
+			FileSize:        bigIntPrecision,
+			MTime:           videoMtimeSec,
+			FileCreatedAt:   videoCreatedSec,
+			SourceID:        "src-1",
+			Reference:       ref,
+		}
+		nfoFrozen := models.EmbyFrozenFile{
+			SyncFileID:      2,
+			SyncPathID:      1,
+			SourceType:      models.SourceType115,
+			AccountID:       1,
+			AccountIdentity: oldAccIdentity,
+			LocalRoot:       fullLocalRoot,
+			RemoteRoot:      oldRoot.RemotePath,
+			RootFileID:      oldRoot.BaseCid,
+			FileID:          "fid-nfo",
+			ParentID:        "fid-feature-dir",
+			FileName:        "movie.nfo",
+			Path:            remoteFeatureDir,
+			LocalFilePath:   nfoLocalPath,
+			PickCode:        "pc-nfo",
+			SHA1:            "sha1-nfo",
+			FileSize:        2048,
+			MTime:           nfoMtimeSec,
+			FileCreatedAt:   nfoCreatedSec,
+		}
+		posterFrozen := models.EmbyFrozenFile{
+			SyncFileID:      3,
+			SyncPathID:      1,
+			SourceType:      models.SourceType115,
+			AccountID:       1,
+			AccountIdentity: oldAccIdentity,
+			LocalRoot:       fullLocalRoot,
+			RemoteRoot:      oldRoot.RemotePath,
+			RootFileID:      oldRoot.BaseCid,
+			FileID:          "fid-poster",
+			ParentID:        "fid-feature-dir",
+			FileName:        "poster.jpg",
+			Path:            remoteFeatureDir,
+			LocalFilePath:   posterLocalPath,
+			PickCode:        "pc-poster",
+			SHA1:            "sha1-poster",
+			FileSize:        4096,
+			MTime:           posterMtimeSec,
+			FileCreatedAt:   posterCreatedSec,
+		}
+		dirFrozen := models.EmbyFrozenFile{
+			SyncPathID:      1,
+			SourceType:      models.SourceType115,
+			AccountID:       1,
+			AccountIdentity: oldAccIdentity,
+			LocalRoot:       fullLocalRoot,
+			RemoteRoot:      oldRoot.RemotePath,
+			RootFileID:      oldRoot.BaseCid,
+			FileID:          "fid-feature-dir",
+			ParentID:        oldRoot.BaseCid,
+			FileName:        "Feature",
+			Path:            oldRoot.RemotePath,
+			LocalFilePath:   dirLocalPath,
+			MTime:           dirMtimeSec,
+			FileCreatedAt:   dirCreatedSec,
+		}
+		scope := models.EmbyDirectoryScope{
+			Root:         dirFrozen,
+			MediaType:    "Movie",
+			ItemID:       s.itemID,
+			LocalPath:    dirLocalPath,
+			EvidenceKind: "qms_scrape_output",
+		}
+		oldScopeKey := models.EmbyDirectoryScopeKey(scope)
+		meta := models.EmbyMetadataEnvelope{
+			Version:         2,
+			DirectoryScopes: []models.EmbyDirectoryScope{scope},
+			ExclusiveFiles:  []models.EmbyFrozenFile{nfoFrozen},
+			ScopedFiles:     []models.EmbyScopedFile{{File: posterFrozen, ScopeDirectoryKey: oldScopeKey}},
+		}
+		sources := []models.EmbySnapshotSource{{
+			ID:              "src-1",
+			ItemID:          s.itemID,
+			Path:            s.embyPath,
+			PickCode:        "pc-video",
+			SourceType:      models.SourceType115,
+			AccountID:       1,
+			AccountIdentity: oldAccIdentity,
+			ObjectKind:      "file_id",
+			ObjectID:        "fid-video",
+			SyncFileID:      1,
+			Reference:       ref,
+		}}
+		item := models.EmbyMediaItem{
+			BaseModel:        models.BaseModel{ID: s.evID, CreatedAt: itemCreatedSec, UpdatedAt: itemCreatedSec + 1},
+			ItemId:           s.itemID,
+			ItemIdInt:        bigIntPrecision,
+			ServerId:         s.serverID,
+			Name:             "Closure Movie",
+			Type:             "Movie",
+			Path:             s.embyPath,
+			DateCreated:      "2026-05-01T00:00:00Z",
+			DateCreatedTime:  itemCreatedSec + 2,
+			DateModifiedTime: itemCreatedSec + 3,
+			LastSeenAt:       itemCreatedSec + 4,
+			SnapshotID:       s.evID,
+			Generation:       bigIntPrecision,
+		}
+		itemJSON := models.EmbyJSON(item)
+		sourcesJSON := models.EmbyJSON(sources)
+		filesJSON := models.EmbyJSON([]models.EmbyFrozenFile{videoFrozen})
+		sidecarsJSON := models.EmbyJSON(meta)
+
+		s.oldIdentityKey = models.EmbySnapshotIdentityKey(item, []models.EmbyFrozenFile{videoFrozen}, sources)
+		s.oldEvidenceKey = models.EmbyEvidenceKey(s.oldConfigKey, itemJSON, sourcesJSON, filesJSON, sidecarsJSON)
+
+		if err := conn.Create(&v74EmbyItemEvidence{
+			V74BaseModel:    V74BaseModel{ID: s.evID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+			MediaServerType: s.kind,
+			ServerID:        s.serverID,
+			ConfigKey:       s.oldConfigKey,
+			ServerConfigKey: s.oldServerKey,
+			ItemID:          s.itemID,
+			Generation:      bigIntPrecision,
+			IdentityKey:     s.oldIdentityKey,
+			EvidenceKey:     s.oldEvidenceKey,
+			ItemJSON:        itemJSON,
+			SourcesJSON:     sourcesJSON,
+			FilesJSON:       filesJSON,
+			SidecarsJSON:    sidecarsJSON,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74EmbyItemState{
+			V74BaseModel:    V74BaseModel{ID: s.stateID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+			MediaServerType: s.kind,
+			ServerID:        s.serverID,
+			ItemID:          s.itemID,
+			Generation:      bigIntPrecision,
+			SnapshotID:      s.evID,
+			IdentityKey:     s.oldIdentityKey,
+			Revision:        5,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		frozenEv := models.EmbyItemEvidence{
+			BaseModel:       models.BaseModel{ID: s.evID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+			ServerID:        s.serverID,
+			ConfigKey:       s.oldConfigKey,
+			ServerConfigKey: s.oldServerKey,
+			ItemID:          s.itemID,
+			Generation:      bigIntPrecision,
+			IdentityKey:     s.oldIdentityKey,
+			EvidenceKey:     s.oldEvidenceKey,
+			ItemJSON:        itemJSON,
+			SourcesJSON:     sourcesJSON,
+			FilesJSON:       filesJSON,
+			SidecarsJSON:    sidecarsJSON,
+		}
+		ownerRef := models.EmbyDeletionOwnerRef{ItemID: s.itemID, SnapshotID: s.evID, Generation: bigIntPrecision}
+		oldVideoKey := models.EmbyDeletionFileKey(videoFrozen)
+		oldDirKey := "directory:" + oldScopeKey
+		s.oldFileTargetKey = oldVideoKey
+		s.oldDirTargetKey = oldDirKey
+
+		input := models.EmbyDeletionInput{
+			ServerID:        s.serverID,
+			ServerConfigKey: s.oldServerKey,
+			ItemID:          s.itemID,
+			ItemType:        "Movie",
+			Authorized:      true,
+			Owners: []models.EmbyDeletionOwner{{
+				Item:     item,
+				Evidence: frozenEv,
+				Files:    []models.EmbyFrozenFile{videoFrozen},
+				Links: []models.EmbyMediaSyncFile{{
+					BaseModel:  models.BaseModel{ID: s.evID, CreatedAt: linkCreatedSec, UpdatedAt: linkUpdatedSec},
+					SyncPathId: 1,
+					EmbyItemId: s.itemID,
+					SyncFileId: 1,
+					SnapshotID: s.evID,
+					SourceID:   "src-1",
+				}},
+			}},
+			DirectoryScopes: []models.EmbyDirectoryScope{scope},
+			Sidecars:        []models.EmbyFrozenFile{nfoFrozen},
+			ScopedFiles:     []models.EmbyScopedFile{{File: posterFrozen, ScopeDirectoryKey: oldScopeKey}},
+			CandidateKeys:   []string{oldVideoKey},
+		}
+		// 故意将 fileTarget（引用 covered_by）排在 dirTarget（定义 directory:<scope>）之前，验证两遍扫描重写。
+		fileTarget := models.EmbyDeletionTarget{
+			Key:       oldVideoKey,
+			Kind:      "video",
+			File:      videoFrozen,
+			Owners:    []models.EmbyDeletionOwnerRef{ownerRef},
+			CoveredBy: oldDirKey,
+		}
+		dirTarget := models.EmbyDeletionTarget{
+			Key:         oldDirKey,
+			Kind:        "directory",
+			File:        dirFrozen,
+			Directory:   &scope,
+			Owners:      []models.EmbyDeletionOwnerRef{ownerRef},
+			CoveredKeys: []string{oldVideoKey},
+		}
+		plan := models.EmbyDeletionPlan{
+			Input: input,
+			Supplements: []models.EmbyDeletionSupplement{{
+				Owner:  ownerRef,
+				Source: sources[0],
+				File:   videoFrozen,
+				ReadAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+			}},
+			Targets: []models.EmbyDeletionTarget{fileTarget, dirTarget},
+		}
+		obsJSON := models.EmbyJSON([]models.EmbyObservedRef{{
+			EvidenceID:    s.evID,
+			IdentityKey:   s.oldIdentityKey,
+			StateRevision: 5,
+		}})
+
+		if err := conn.Create(&v74EmbyWebhookRecord{
+			V74BaseModel:    V74BaseModel{ID: s.recordID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+			MediaServerType: s.kind,
+			Event:           "library.deleted",
+			ServerID:        s.serverID,
+			ServerConfigKey: s.oldServerKey,
+			ItemID:          s.itemID,
+			ItemType:        "Movie",
+			Authorized:      true,
+			InputJSON:       models.EmbyJSON(input),
+			PlanJSON:        models.EmbyJSON(plan),
+			ObservationJSON: obsJSON,
+			Status:          models.EmbyWebhookPending,
+			ObservedAt:      evCreatedSec + 5,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&[]v74EmbyWebhookTarget{
+			{
+				V74BaseModel:    V74BaseModel{ID: s.fileTargetID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+				RecordID:        s.recordID,
+				TargetKey:       oldVideoKey,
+				ServerID:        s.serverID,
+				ServerConfigKey: s.oldServerKey,
+				TargetJSON:      models.EmbyJSON(fileTarget),
+				Outcome:         models.EmbyDeletionUnresolved,
+			},
+			{
+				V74BaseModel:    V74BaseModel{ID: s.dirTargetID, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+				RecordID:        s.recordID,
+				TargetKey:       oldDirKey,
+				ServerID:        s.serverID,
+				ServerConfigKey: s.oldServerKey,
+				TargetJSON:      models.EmbyJSON(dirTarget),
+				Outcome:         models.EmbyDeletionUnresolved,
+			},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 额外写入一条仅触发 config key JSON 重写的 Jellyfin 记录，验证无关 64 位大整数精度 9007199254740993 完整保留。
+	rawBigIntInput := fmt.Sprintf(`{"server_id":"srv-jf-closure","server_config_key":%q,"config_key":%q,"unrelated_int64":%d}`, oldJFServerKey, oldJFConfigKey, bigIntPrecision)
+	if err := conn.Create(&v74EmbyWebhookRecord{
+		V74BaseModel:    V74BaseModel{ID: 30, CreatedAt: evCreatedSec, UpdatedAt: evUpdatedSec},
+		MediaServerType: models.MediaServerJellyfin,
+		Event:           "library.deleted",
+		ServerID:        "srv-jf-closure",
+		ServerConfigKey: oldJFServerKey,
+		ItemID:          "jf-precision-only",
+		Status:          models.EmbyWebhookDone,
+		InputJSON:       rawBigIntInput,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(); err != nil {
+		t.Fatalf("Emby 冻结证据与身份升级失败：%v", err)
+	}
+
+	// 校验 accounts / sync_paths / sync_root_evidences 新摘要。
+	var newAcc models.Account
+	if err := conn.First(&newAcc, 1).Error; err != nil || newAcc.CreatedAt != accCreatedSec*1000 {
+		t.Fatalf("accounts 升级异常：%+v err=%v", newAcc, err)
+	}
+	newAccIdentity := models.EmbyAccountIdentity(newAcc)
+	if newAccIdentity == oldAccIdentity {
+		t.Fatal("accounts.created_at 升级为毫秒后 account_identity 必须变化")
+	}
+
+	var newRoot models.SyncPath
+	if err := conn.First(&newRoot, 1).Error; err != nil || newRoot.CreatedAt != rootCreatedSec*1000 {
+		t.Fatalf("sync_paths 升级异常：%+v err=%v", newRoot, err)
+	}
+	newAutoRootIdentity := models.EmbyAutoRootIdentity(newRoot, newAccIdentity)
+	if newAutoRootIdentity == oldAutoRootIdentity {
+		t.Fatal("sync_paths.created_at 升级为毫秒后 auto_root_identity 必须变化")
+	}
+
+	var newRootEv models.SyncRootEvidence
+	if err := conn.First(&newRootEv, 1).Error; err != nil || newRootEv.AccountIdentity != newAccIdentity || newRootEv.ObservedAt != rootEvObsSec*1000 {
+		t.Fatalf("sync_root_evidences.account_identity 未同步升级：got=%+v wantAccID=%s err=%v", newRootEv, newAccIdentity, err)
+	}
+
+	var sf1, sf2, sf3 models.SyncFile
+	if err := conn.First(&sf1, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.First(&sf2, 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.First(&sf3, 3).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 逐端核验 Emby 与 Jellyfin（后者合并重编号 id 1 -> 2）。
+	sameFrozenEvidence := func(current, frozen models.EmbyItemEvidence, kind models.MediaServerType) bool {
+		if kind.Validate() != nil || current.MediaServerType != kind {
+			return false
+		}
+		frozen.MediaServerType = kind
+		return current == frozen
+	}
+
+	for _, s := range seeds {
+		var cfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", s.kind).First(&cfg).Error; err != nil {
+			t.Fatalf("读取 %s MediaServerConfig 失败：%v", s.kind, err)
+		}
+		wantServerKey := models.EmbyServerConfigIdentity(&cfg)
+		wantConfigKey := models.EmbyConfigIdentity(&cfg)
+
+		var ev models.EmbyItemEvidence
+		if err := conn.First(&ev, s.evID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ev.CreatedAt != evCreatedSec*1000 || ev.UpdatedAt != evUpdatedSec*1000 ||
+			ev.ServerConfigKey != wantServerKey || ev.ConfigKey != wantConfigKey {
+			t.Fatalf("%s evidence 外层列异常：%+v", s.kind, ev)
+		}
+
+		var evItem models.EmbyMediaItem
+		if err := json.Unmarshal([]byte(ev.ItemJSON), &evItem); err != nil {
+			t.Fatal(err)
+		}
+		if evItem.ItemIdInt != bigIntPrecision || evItem.Generation != bigIntPrecision ||
+			evItem.CreatedAt != itemCreatedSec*1000 || evItem.DateCreatedTime != (itemCreatedSec+2)*1000 || evItem.LastSeenAt != (itemCreatedSec+4)*1000 {
+			t.Fatalf("%s evidence item_json 升级或大整数精度异常：%+v", s.kind, evItem)
+		}
+
+		var evSources []models.EmbySnapshotSource
+		if err := json.Unmarshal([]byte(ev.SourcesJSON), &evSources); err != nil || len(evSources) != 1 {
+			t.Fatalf("%s evidence sources_json 解析异常：%v raw=%s", s.kind, err, ev.SourcesJSON)
+		}
+		if evSources[0].AccountIdentity != newAccIdentity || evSources[0].Reference.AutoRootIdentity != newAutoRootIdentity {
+			t.Fatalf("%s evidence sources_json 身份未升级：%+v", s.kind, evSources[0])
+		}
+
+		var evFiles []models.EmbyFrozenFile
+		if err := json.Unmarshal([]byte(ev.FilesJSON), &evFiles); err != nil || len(evFiles) != 1 {
+			t.Fatalf("%s evidence files_json 解析异常：%v raw=%s", s.kind, err, ev.FilesJSON)
+		}
+		if evFiles[0].FileSize != bigIntPrecision || evFiles[0].AccountIdentity != newAccIdentity || evFiles[0].Reference.AutoRootIdentity != newAutoRootIdentity {
+			t.Fatalf("%s evidence files_json 升级异常：%+v", s.kind, evFiles[0])
+		}
+		if !models.EmbyFrozenMatchesLedger(evFiles[0], sf1) {
+			t.Fatalf("%s 升级后主视频冻结证据与 sync_files 账本不匹配：\nfrozen=%+v\nledger=%+v", s.kind, evFiles[0], sf1)
+		}
+
+		var evMeta models.EmbyMetadataEnvelope
+		if err := json.Unmarshal([]byte(ev.SidecarsJSON), &evMeta); err != nil || evMeta.Version != 2 ||
+			len(evMeta.DirectoryScopes) != 1 || len(evMeta.ExclusiveFiles) != 1 || len(evMeta.ScopedFiles) != 1 {
+			t.Fatalf("%s evidence sidecars_json v2 解析异常：%v raw=%s", s.kind, err, ev.SidecarsJSON)
+		}
+		newScopeKey := models.EmbyDirectoryScopeKey(evMeta.DirectoryScopes[0])
+		if evMeta.DirectoryScopes[0].Root.AccountIdentity != newAccIdentity ||
+			evMeta.DirectoryScopes[0].Root.FileCreatedAt != dirCreatedSec*1000 ||
+			evMeta.DirectoryScopes[0].Root.MTime != dirMtimeSec*1000 ||
+			!models.EmbyFrozenMatchesLedger(evMeta.ExclusiveFiles[0], sf2) ||
+			!models.EmbyFrozenMatchesLedger(evMeta.ScopedFiles[0].File, sf3) ||
+			evMeta.ScopedFiles[0].ScopeDirectoryKey != newScopeKey {
+			t.Fatalf("%s sidecars_json v2 升级或账本核验失败：%+v", s.kind, evMeta)
+		}
+
+		wantIdentityKey := models.EmbySnapshotIdentityKey(evItem, evFiles, evSources)
+		wantEvidenceKey := models.EmbyEvidenceKey(ev.ConfigKey, ev.ItemJSON, ev.SourcesJSON, ev.FilesJSON, ev.SidecarsJSON)
+		if ev.IdentityKey == s.oldIdentityKey || ev.IdentityKey != wantIdentityKey {
+			t.Fatalf("%s evidence.identity_key 未重算正确：got=%s want=%s old=%s", s.kind, ev.IdentityKey, wantIdentityKey, s.oldIdentityKey)
+		}
+		if ev.EvidenceKey == s.oldEvidenceKey || ev.EvidenceKey != wantEvidenceKey {
+			t.Fatalf("%s evidence.evidence_key 未重算正确：got=%s want=%s old=%s", s.kind, ev.EvidenceKey, wantEvidenceKey, s.oldEvidenceKey)
+		}
+
+		var state models.EmbyItemState
+		if err := conn.First(&state, s.stateID).Error; err != nil || state.IdentityKey != wantIdentityKey {
+			t.Fatalf("%s media_server_item_states.identity_key 未同步：got=%+v want=%s err=%v", s.kind, state, wantIdentityKey, err)
+		}
+
+		var rec models.EmbyWebhookRecord
+		if err := conn.First(&rec, s.recordID).Error; err != nil || rec.ServerConfigKey != wantServerKey || rec.ObservedAt != (evCreatedSec+5)*1000 {
+			t.Fatalf("%s media_server_webhook_records 升级异常：%+v err=%v", s.kind, rec, err)
+		}
+		var obsRefs []models.EmbyObservedRef
+		if err := json.Unmarshal([]byte(rec.ObservationJSON), &obsRefs); err != nil || len(obsRefs) != 1 || obsRefs[0].IdentityKey != wantIdentityKey {
+			t.Fatalf("%s observation_json expected_identity_key 未同步：%+v err=%v", s.kind, obsRefs, err)
+		}
+
+		var gotInput models.EmbyDeletionInput
+		if err := json.Unmarshal([]byte(rec.InputJSON), &gotInput); err != nil {
+			t.Fatal(err)
+		}
+		if err := gotInput.BindMediaServerType(s.kind); err != nil {
+			t.Fatal(err)
+		}
+		if len(gotInput.Owners) != 1 || !sameFrozenEvidence(ev, gotInput.Owners[0].Evidence, s.kind) {
+			t.Fatalf("%s input_json 冻结证据与表内证据不满足 sameEmbyFrozenEvidence：\ndb=%+v\nfrozen=%+v", s.kind, ev, gotInput.Owners[0].Evidence)
+		}
+		wantVideoTargetKey := models.EmbyDeletionFileKey(evFiles[0])
+		wantDirTargetKey := "directory:" + newScopeKey
+		if !models.EmbyFrozenMatchesLedger(gotInput.Owners[0].Files[0], sf1) ||
+			gotInput.Owners[0].Links[0].CreatedAt != linkCreatedSec*1000 ||
+			len(gotInput.CandidateKeys) != 1 || gotInput.CandidateKeys[0] != wantVideoTargetKey {
+			t.Fatalf("%s input_json 内部字段/candidate_keys 未同步：%+v", s.kind, gotInput)
+		}
+
+		var gotPlan models.EmbyDeletionPlan
+		if err := json.Unmarshal([]byte(rec.PlanJSON), &gotPlan); err != nil {
+			t.Fatal(err)
+		}
+		if err := gotPlan.Input.BindMediaServerType(s.kind); err != nil {
+			t.Fatal(err)
+		}
+		if len(gotPlan.Input.Owners) != 1 || !sameFrozenEvidence(ev, gotPlan.Input.Owners[0].Evidence, s.kind) {
+			t.Fatalf("%s plan_json 冻结证据与表内证据不满足 sameEmbyFrozenEvidence", s.kind)
+		}
+		if len(gotPlan.Supplements) != 1 || !models.EmbyFrozenMatchesLedger(gotPlan.Supplements[0].File, sf1) ||
+			gotPlan.Supplements[0].Source.AccountIdentity != newAccIdentity {
+			t.Fatalf("%s plan_json supplements 未同步：%+v", s.kind, gotPlan.Supplements)
+		}
+		if len(gotPlan.Targets) != 2 ||
+			gotPlan.Targets[0].Key != wantVideoTargetKey || gotPlan.Targets[0].CoveredBy != wantDirTargetKey ||
+			gotPlan.Targets[1].Key != wantDirTargetKey || len(gotPlan.Targets[1].CoveredKeys) != 1 || gotPlan.Targets[1].CoveredKeys[0] != wantVideoTargetKey {
+			t.Fatalf("%s plan_json targets covered_keys/covered_by 未同步：%+v", s.kind, gotPlan.Targets)
+		}
+
+		var dbFileTgt, dbDirTgt models.EmbyWebhookTarget
+		if err := conn.First(&dbFileTgt, s.fileTargetID).Error; err != nil || dbFileTgt.TargetKey != wantVideoTargetKey || dbFileTgt.ServerConfigKey != wantServerKey {
+			t.Fatalf("%s webhook_targets 文件目标未同步：%+v err=%v", s.kind, dbFileTgt, err)
+		}
+		if err := conn.First(&dbDirTgt, s.dirTargetID).Error; err != nil || dbDirTgt.TargetKey != wantDirTargetKey || dbDirTgt.ServerConfigKey != wantServerKey {
+			t.Fatalf("%s webhook_targets 目录目标未同步：%+v err=%v", s.kind, dbDirTgt, err)
+		}
+		var parsedFileTgt, parsedDirTgt models.EmbyDeletionTarget
+		if err := json.Unmarshal([]byte(dbFileTgt.TargetJSON), &parsedFileTgt); err != nil ||
+			parsedFileTgt.Key != wantVideoTargetKey || parsedFileTgt.CoveredBy != wantDirTargetKey || !models.EmbyFrozenMatchesLedger(parsedFileTgt.File, sf1) {
+			t.Fatalf("%s webhook_targets 文件 target_json 异常：%+v err=%v", s.kind, parsedFileTgt, err)
+		}
+		if err := json.Unmarshal([]byte(dbDirTgt.TargetJSON), &parsedDirTgt); err != nil ||
+			parsedDirTgt.Key != wantDirTargetKey || len(parsedDirTgt.CoveredKeys) != 1 || parsedDirTgt.CoveredKeys[0] != wantVideoTargetKey {
+			t.Fatalf("%s webhook_targets 目录 target_json 异常：%+v err=%v", s.kind, parsedDirTgt, err)
+		}
+	}
+
+	var precisionRec models.EmbyWebhookRecord
+	if err := conn.First(&precisionRec, 30).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(precisionRec.InputJSON, fmt.Sprint(bigIntPrecision)) || strings.Contains(precisionRec.InputJSON, oldJFServerKey) {
+		t.Fatalf("无关 64 位整数精度在配置键重写中丢失或未重写：%s", precisionRec.InputJSON)
+	}
+}
+
+func TestMigratorV74ToV75EmbyFrozenEvidenceAndIdentityClosureSQLite(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "emby_closure.db"))
+	testV74ToV75EmbyFrozenEvidenceAndIdentityClosure(t, conn)
+}
+
+func testV74ToV75UploadSubsecondMtimeRecovery(t *testing.T, conn *gorm.DB) {
+	t.Helper()
+	db.Db = conn
+	createCompleteV74Schema(t, conn)
+
+	const (
+		v74Sec          int64 = 1700000100
+		baseMtimeSec    int64 = 1700000800
+		subsecMtimeNs   int64 = 1700000800456789000
+		wantExactMs     int64 = 1700000800456
+		diffSecMtimeNs  int64 = 1700000801456789000
+		metaPayloadSize int64 = 1024
+	)
+
+	// 创建真实临时元数据文件并写入带亚秒的修改时间，验证升级后的 task.LocalMtime 与文件系统 UnixMilli() 精确一致。
+	metaPath := filepath.Join(t.TempDir(), "movie.nfo")
+	if err := os.WriteFile(metaPath, []byte(strings.Repeat("m", int(metaPayloadSize))), 0o600); err != nil {
+		t.Fatalf("写入临时元数据文件失败：%v", err)
+	}
+	targetTime := time.Unix(0, subsecMtimeNs).UTC()
+	if err := os.Chtimes(metaPath, targetTime, targetTime); err != nil {
+		t.Fatalf("设置临时元数据文件亚秒 mtime 失败：%v", err)
+	}
+	metaInfo, err := os.Stat(metaPath)
+	if err != nil {
+		t.Fatalf("读取临时元数据文件信息失败：%v", err)
+	}
+	if metaInfo.ModTime().UTC().UnixMilli() != wantExactMs {
+		t.Fatalf("临时元数据文件实际毫秒 mtime = %d，期望 %d", metaInfo.ModTime().UTC().UnixMilli(), wantExactMs)
+	}
+	sourceFingerprint := models.BuildDirectoryUploadSourceFingerprint(metaInfo.Size(), metaInfo.ModTime().UnixNano())
+
+	if err := conn.Create(&v74Account{
+		V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+		Name:         "acc-subsec",
+		SourceType:   models.SourceType115,
+		UserId:       "uid-subsec",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&[]v74DbUploadTask{
+		{
+			V74BaseModel:      V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			AccountId:         1,
+			SourceType:        models.SourceType115,
+			Source:            models.UploadSourceDirectoryMonitor,
+			LocalFullPath:     metaPath,
+			RemoteFullPath:    "/media/movie.nfo",
+			FileName:          "movie.nfo",
+			Status:            models.UploadStatusCompleted,
+			FileSize:          metaPayloadSize,
+			LocalMtime:        baseMtimeSec,
+			LocalMtimeNs:      subsecMtimeNs,
+			SourceFingerprint: sourceFingerprint,
+		},
+		{
+			V74BaseModel:   V74BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			AccountId:      1,
+			SourceType:     models.SourceType115,
+			Source:         models.UploadSourceDirectoryMonitor,
+			LocalFullPath:  "/watch/zero_sess.mkv",
+			RemoteFullPath: "/media/zero_sess.mkv",
+			FileName:       "zero_sess.mkv",
+			Status:         models.UploadStatusUploading,
+			FileSize:       metaPayloadSize,
+			LocalMtime:     baseMtimeSec,
+			LocalMtimeNs:   subsecMtimeNs,
+		},
+		{
+			V74BaseModel:   V74BaseModel{ID: 3, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			AccountId:      1,
+			SourceType:     models.SourceType115,
+			Source:         models.UploadSourceDirectoryMonitor,
+			LocalFullPath:  "/watch/diff_sec.mkv",
+			RemoteFullPath: "/media/diff_sec.mkv",
+			FileName:       "diff_sec.mkv",
+			Status:         models.UploadStatusUploading,
+			FileSize:       metaPayloadSize,
+			LocalMtime:     baseMtimeSec,
+			LocalMtimeNs:   diffSecMtimeNs,
+		},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&[]models.UploadSession{
+		{
+			BaseModel:      models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			UploadTaskId:   1,
+			AccountId:      1,
+			FileSize:       metaPayloadSize,
+			LocalMtime:     baseMtimeSec,
+			FileSha1:       "aabbcc112233",
+			Preid:          "pre456",
+			LocalSignature: "1024:1700000800:aabbcc112233:pre456",
+			UploadId:       "up-subsec-1",
+		},
+		{
+			BaseModel:      models.BaseModel{ID: 2, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			UploadTaskId:   2,
+			AccountId:      1,
+			FileSize:       metaPayloadSize,
+			LocalMtime:     0,
+			FileSha1:       "zero1122",
+			Preid:          "pre0",
+			LocalSignature: "1024:1700000800:zero1122:pre0",
+			UploadId:       "up-zero-2",
+		},
+		{
+			BaseModel:      models.BaseModel{ID: 3, CreatedAt: v74Sec, UpdatedAt: v74Sec},
+			UploadTaskId:   3,
+			AccountId:      1,
+			FileSize:       metaPayloadSize,
+			LocalMtime:     baseMtimeSec,
+			FileSha1:       "diff1122",
+			Preid:          "prediff",
+			LocalSignature: "1024:1700000800:diff1122:prediff",
+			UploadId:       "up-diff-3",
+		},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(); err != nil {
+		t.Fatalf("v74 -> v75 升级失败：%v", err)
+	}
+
+	// 1. 同秒 local_mtime_ns 精确恢复至 upload_tasks.local_mtime，并与真实文件 info.ModTime().UTC().UnixMilli() 精确一致。
+	var task1 models.DbUploadTask
+	if err := conn.First(&task1, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task1.LocalMtime != wantExactMs || task1.LocalMtimeNs != subsecMtimeNs || task1.SourceFingerprint != sourceFingerprint {
+		t.Fatalf("upload_tasks #1 亚秒恢复异常：%+v，期望 LocalMtime=%d LocalMtimeNs=%d", task1, wantExactMs, subsecMtimeNs)
+	}
+	if task1.LocalMtime != metaInfo.ModTime().UTC().UnixMilli() {
+		t.Fatalf("upload_tasks #1 LocalMtime=%d 与真实文件 ModTime().UTC().UnixMilli()=%d 不一致", task1.LocalMtime, metaInfo.ModTime().UTC().UnixMilli())
+	}
+
+	// 2. 关联 upload_sessions 同秒精确恢复 local_mtime 与 local_signature。
+	var sess1 models.UploadSession
+	if err := conn.First(&sess1, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantSess1Sig := "1024:1700000800456:aabbcc112233:pre456"
+	if sess1.LocalMtime != wantExactMs || sess1.LocalSignature != wantSess1Sig {
+		t.Fatalf("upload_sessions #1 亚秒恢复异常：%+v，期望 LocalMtime=%d LocalSignature=%q", sess1, wantExactMs, wantSess1Sig)
+	}
+
+	// 3. local_mtime == 0 的 upload_sessions 边界记录原样保留，不得改写 local_signature。
+	var sess2 models.UploadSession
+	if err := conn.First(&sess2, 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sess2.LocalMtime != 0 || sess2.LocalSignature != "1024:1700000800:zero1122:pre0" {
+		t.Fatalf("upload_sessions #2 local_mtime=0 边界签名被错误改写：%+v", sess2)
+	}
+
+	// 4. 跨秒不一致的 local_mtime_ns 不得误改 upload_tasks / upload_sessions。
+	var task3 models.DbUploadTask
+	if err := conn.First(&task3, 3).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task3.LocalMtime != baseMtimeSec*1000 || task3.LocalMtimeNs != diffSecMtimeNs {
+		t.Fatalf("upload_tasks #3 跨秒 local_mtime_ns 不应覆盖整秒放大值：%+v", task3)
+	}
+	var sess3 models.UploadSession
+	if err := conn.First(&sess3, 3).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sess3.LocalMtime != baseMtimeSec*1000 || sess3.LocalSignature != "1024:1700000800000:diff1122:prediff" {
+		t.Fatalf("upload_sessions #3 跨秒不应误改：%+v", sess3)
+	}
+}
+
+func TestMigratorV74ToV75UploadSubsecondMtimeRecoverySQLite(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "upload_subsec_recovery.db"))
+	testV74ToV75UploadSubsecondMtimeRecovery(t, conn)
 }

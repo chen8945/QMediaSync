@@ -115,10 +115,10 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 			t.Fatalf("method 列类型与模型 varchar(10) 不一致: %+v", methodCol)
 		}
 
-		const fixedNow int64 = 1_800_001_234
+		const fixedNow int64 = 1_800_001_234_567
 		single := []*models.RequestStat{
 			{
-				RequestTime: 1_800_001_000,
+				RequestTime: 1_800_001_000_123,
 				URL:         "https://proapi.115.com/open/ufile/files?cid=0&name=中文",
 				Method:      "PROPFIND10", // 精确 10 字节边界，验证 text[] -> varchar(10) 对齐
 				Duration:    128,
@@ -134,10 +134,10 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 		explicit := []*models.RequestStat{
 			{
 				BaseModel: models.BaseModel{
-					CreatedAt: 1_700_000_111,
-					UpdatedAt: 1_700_000_222,
+					CreatedAt: 1_700_000_111_222,
+					UpdatedAt: 1_700_000_222_333,
 				},
-				RequestTime: 1_800_001_001,
+				RequestTime: 1_800_001_001_456,
 				URL:         "/open/user/info",
 				Method:      "GET",
 				Duration:    15,
@@ -157,13 +157,13 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 			t.Fatalf("写入记录数 = %d，期望 2", len(rows))
 		}
 		if rows[0].CreatedAt != fixedNow || rows[0].UpdatedAt != fixedNow ||
-			rows[0].RequestTime != 1_800_001_000 || rows[0].URL != single[0].URL ||
+			rows[0].RequestTime != 1_800_001_000_123 || rows[0].URL != single[0].URL ||
 			rows[0].Method != "PROPFIND10" || rows[0].Duration != 128 ||
 			!rows[0].IsThrottled || rows[0].AccountID != 7 {
 			t.Fatalf("首条记录 8 列内容不符: %+v", rows[0])
 		}
-		if rows[1].CreatedAt != 1_700_000_111 || rows[1].UpdatedAt != 1_700_000_222 ||
-			rows[1].RequestTime != 1_800_001_001 || rows[1].URL != "/open/user/info" ||
+		if rows[1].CreatedAt != 1_700_000_111_222 || rows[1].UpdatedAt != 1_700_000_222_333 ||
+			rows[1].RequestTime != 1_800_001_001_456 || rows[1].URL != "/open/user/info" ||
 			rows[1].Method != "GET" || rows[1].Duration != 15 ||
 			rows[1].IsThrottled || rows[1].AccountID != 9 {
 			t.Fatalf("第二条记录 8 列内容不符: %+v", rows[1])
@@ -172,7 +172,7 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 		// 超过 varchar(10) 的 method 必须由 PostgreSQL 拒绝，不得静默截断。
 		tooLong := []*models.RequestStat{
 			{
-				RequestTime: 1_800_001_999,
+				RequestTime: 1_800_001_999_000,
 				URL:         "/too-long",
 				Method:      "OVER10CHARS",
 				Duration:    1,
@@ -202,12 +202,12 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 		}
 
 		const total = requestStatBatchSize + 45 // 301 条，跨越 256 单批边界
-		const fixedNow int64 = 1_800_002_000
+		const fixedNow int64 = 1_800_002_000_000
 		methods := []string{"GET", "POST", "PUT", "DELETE", "PROPFIND10"}
 		batch := make([]*models.RequestStat, total)
 		for i := range total {
 			stat := &models.RequestStat{
-				RequestTime: 1_800_002_000 + int64(i),
+				RequestTime: 1_800_002_000_000 + int64(i),
 				URL:         fmt.Sprintf("/api/v115/item/%d", i),
 				Method:      methods[i%len(methods)],
 				Duration:    int64(i*3 + 1),
@@ -285,7 +285,7 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 			if i%3 == 0 {
 				method = "POST"
 			}
-			writer.Enqueue(1_800_003_000+int64(i), fmt.Sprintf("/open/file/%d", i), method, int64(10+i), i%11 == 0)
+			writer.Enqueue(1_800_003_000_000+int64(i), fmt.Sprintf("/open/file/%d", i), method, int64(10+i), i%11 == 0)
 		}
 		writer.Close()
 
@@ -313,8 +313,8 @@ func TestRequestStatWriterPostgresBatchAndColumns(t *testing.T) {
 			if i%3 == 0 {
 				wantMethod = "POST"
 			}
-			if got.CreatedAt == 0 || got.UpdatedAt == 0 ||
-				got.RequestTime != 1_800_003_000+int64(i) ||
+			if got.CreatedAt < 1_000_000_000_000 || got.UpdatedAt < 1_000_000_000_000 ||
+				got.RequestTime != 1_800_003_000_000+int64(i) ||
 				got.URL != fmt.Sprintf("/open/file/%d", i) ||
 				got.Method != wantMethod ||
 				got.Duration != int64(10+i) ||

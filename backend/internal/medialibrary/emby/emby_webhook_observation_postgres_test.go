@@ -53,7 +53,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().Unix() + 10
+	now := time.Now().UTC().UnixMilli() + 10_000
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.modified", snapshot.Item.ItemId)); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err := MarkEmbyWebhookObserved(t.Context(), older); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishEmbyWebhook(t.Context(), older, models.EmbyWebhookRetry, "temporary GET failure", now+3600, true); err != nil {
+	if err := FinishEmbyWebhook(t.Context(), older, models.EmbyWebhookRetry, "temporary GET failure", now+3_600_000, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.modified", snapshot.Item.ItemId)); err != nil {
@@ -71,7 +71,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err := SaveEmbyObservedEvidence(t.Context(), newer, token, []EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishEmbyWebhook(t.Context(), newer, models.EmbyWebhookRetry, "index busy", now+7200, false); err != nil {
+	if err := FinishEmbyWebhook(t.Context(), newer, models.EmbyWebhookRetry, "index busy", now+7_200_000, false); err != nil {
 		t.Fatal(err)
 	}
 	var file models.SyncFile
@@ -83,7 +83,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot.Sources[0].PickCode = file.V115PickCode
-	recovered := claimEmbyWebhookPostgres(t, now+3601)
+	recovered := claimEmbyWebhookPostgres(t, now+3_601_000)
 	if recovered.ID != older.ID {
 		t.Fatalf("recovered receipt=%d want=%d", recovered.ID, older.ID)
 	}
@@ -94,7 +94,7 @@ func TestEmbyWebhookPostgresObservationUsesSuccessfulReadOrder(t *testing.T) {
 	if err := SaveEmbyObservedEvidence(t.Context(), recovered, fresh, []EmbyItemSnapshot{snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishEmbyWebhook(t.Context(), recovered, models.EmbyWebhookRetry, "index busy", now+7200, false); err != nil {
+	if err := FinishEmbyWebhook(t.Context(), recovered, models.EmbyWebhookRetry, "index busy", now+7_200_000, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Model(&models.EmbyWebhookRecord{}).Where("id IN ?", []uint{older.ID, newer.ID}).Update("observed_at", now).Error; err != nil {

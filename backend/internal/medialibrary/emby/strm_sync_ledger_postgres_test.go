@@ -99,14 +99,14 @@ func TestSyncLedgerPostgresSerializesBeforeSourceRows(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			directory := models.SyncFile{BaseModel: models.BaseModel{CreatedAt: 100, UpdatedAt: 100},
+			directory := models.SyncFile{BaseModel: models.BaseModel{CreatedAt: 100_000, UpdatedAt: 100_000},
 				SourceType: account.SourceType, AccountId: account.ID, SyncPathId: root.ID,
 				FileId: "movie-directory", RemoteObjectId: "movie-directory", ParentId: "root", FileType: cloudtypes.TypeDir, RemoteDirPath: "/movies", FileName: "Movie",
 				LocalFilePath: filepath.Join(root.GetFullLocalPath(), "Movie")}
-			video := models.SyncFile{BaseModel: models.BaseModel{CreatedAt: 100, UpdatedAt: 100},
+			video := models.SyncFile{BaseModel: models.BaseModel{CreatedAt: 100_000, UpdatedAt: 100_000},
 				SourceType: account.SourceType, AccountId: account.ID, SyncPathId: root.ID,
 				FileId: "video", RemoteObjectId: "video", ParentId: directory.FileId, FileType: cloudtypes.TypeFile, RemoteDirPath: "/movies/Movie", FileName: "movie.mkv",
-				LocalFilePath: filepath.Join(directory.LocalFilePath, "movie.strm"), V115PickCode: "movie-pick", ContentSHA1: "old-sha", FileSize: 42, ModifiedAt: 123, IsVideo: true}
+				LocalFilePath: filepath.Join(directory.LocalFilePath, "movie.strm"), V115PickCode: "movie-pick", ContentSHA1: "old-sha", FileSize: 42, ModifiedAt: 123_000, IsVideo: true}
 			directory.LocalFilePath = models.SyncFileLocalPathForWrite(directory.LocalFilePath)
 			video.LocalFilePath = models.SyncFileLocalPathForWrite(video.LocalFilePath)
 			for _, row := range []any{&directory, &video} {
@@ -271,7 +271,7 @@ func TestSyncLedgerPostgresSerializesBeforeSourceRows(t *testing.T) {
 			if savedVideo.LocalFilePath != wantSavedVideoPath {
 				t.Fatalf("ledger saved path=%q, want %q", savedVideo.LocalFilePath, wantSavedVideoPath)
 			}
-			if sourceWrites.Load() != 2 || savedVideo.ContentSHA1 != "new-sha" || savedDirectory.UpdatedAt != 300 || cache.Count() != 0 {
+			if sourceWrites.Load() != 2 || savedVideo.ContentSHA1 != "new-sha" || savedDirectory.UpdatedAt != 300_000 || cache.Count() != 0 {
 				t.Fatalf("ledger did not commit both its unchanged directory and changed video: writes=%d video=%+v directory=%+v", sourceWrites.Load(), savedVideo, savedDirectory)
 			}
 			var guard models.EmbyIndexState

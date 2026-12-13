@@ -33,7 +33,7 @@ type SessionClaimsInput struct {
 	Username  string
 	SessionID string
 	TokenID   string
-	ExpiresAt int64
+	ExpiresAt int64 // 会话过期时间（UTC Unix 毫秒），签发 JWT 时按 RFC 7519 转为秒级 NumericDate
 }
 
 func SignSessionJWT(input SessionClaimsInput) (string, error) {
@@ -43,7 +43,7 @@ func SignSessionJWT(input SessionClaimsInput) (string, error) {
 		SessionID: input.SessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        input.TokenID,
-			ExpiresAt: jwt.NewNumericDate(time.Unix(input.ExpiresAt, 0)),
+			ExpiresAt: jwt.NewNumericDate(time.UnixMilli(input.ExpiresAt)),
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

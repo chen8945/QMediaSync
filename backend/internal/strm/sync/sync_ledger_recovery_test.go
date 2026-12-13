@@ -406,7 +406,7 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		t.Fatalf("初次扫描记录不完整：%d", len(original))
 	}
 	for _, row := range original {
-		mtime := time.Unix(row.ModifiedAt+3600, 0)
+		mtime := time.UnixMilli(row.ModifiedAt).Add(time.Hour)
 		if err := os.Chtimes(filepath.Join(syncPath.RemotePath, row.FileName), mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
@@ -457,7 +457,7 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 	for i, row := range rows {
 		wantMtime := original[i].ModifiedAt
 		if i < 256 {
-			wantMtime += 3600
+			wantMtime += 3600 * 1000
 		}
 		if row.ID != original[i].ID || row.ModifiedAt != wantMtime {
 			t.Fatalf("变化行取消未保留已提交页或未回滚失败页：index=%d row=%+v want_mtime=%d", i, row, wantMtime)
@@ -473,7 +473,7 @@ func TestLedgerRecoveryChangedPageCancellation(t *testing.T) {
 		t.Fatalf("变化行取消后的新扫描未恢复完整账本：rows=%d", len(rows))
 	}
 	for i, row := range rows {
-		if row.ID != original[i].ID || row.ModifiedAt != original[i].ModifiedAt+3600 {
+		if row.ID != original[i].ID || row.ModifiedAt != original[i].ModifiedAt+3600*1000 {
 			t.Fatalf("取消后的新扫描未恢复最新事实：%+v", row)
 		}
 	}
@@ -509,7 +509,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 					if name, ok := remote[id]; ok {
 						files = append(files, &SyncFileCache{SourceType: models.SourceTypeBaiduPan,
 							FileId: "/media/" + name, ParentId: "/media", Path: "/media", FileName: name,
-							PickCode: strconv.FormatUint(id, 10), FileType: cloudtypes.TypeFile, FileSize: 2048, MTime: 100})
+							PickCode: strconv.FormatUint(id, 10), FileType: cloudtypes.TypeFile, FileSize: 2048, MTime: 100_000})
 					}
 				}
 				return files, nil
@@ -586,7 +586,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 		found := false
 		for _, row := range rows {
 			if row.RemoteObjectId == strconv.FormatUint(movedID, 10) {
-				if row.FileId != "/media/renamed.mkv" || row.ModifiedAt != 200 || row.FileSize != 4096 {
+				if row.FileId != "/media/renamed.mkv" || row.ModifiedAt != 200_000 || row.FileSize != 4096 {
 					t.Fatalf("新事实被旧账本覆盖：%+v", row)
 				}
 				found = true
@@ -602,7 +602,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 	}
 	// 将上次全量的日期设为昨日，走原有“每天首次全量”的选择条件。
 	if err := db.Db.Model(&models.Sync{}).Where("id = ?", first.Sync.ID).
-		UpdateColumn("finished_at", time.Now().AddDate(0, 0, -1).Unix()).Error; err != nil {
+		UpdateColumn("finished_at", time.Now().AddDate(0, 0, -1).UTC().UnixMilli()).Error; err != nil {
 		t.Fatal(err)
 	}
 	full := newSync()

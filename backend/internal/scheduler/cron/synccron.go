@@ -69,7 +69,7 @@ type pendingToken struct {
 	token           string
 	refreshToken    string
 	expiresIn       int64
-	rotatedAt       int64 // 轮换完成时刻，补写时按它锚定过期时间
+	rotatedAt       int64 // 轮换完成时刻（Unix 毫秒），补写时按它锚定过期时间
 }
 
 var pendingTokenPersists = make(map[uint]pendingToken)
@@ -191,7 +191,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 		helpers.AppLogger.Errorf("查询账号列表失败，本轮跳过凭证刷新与待写补传：%v", err)
 		return
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	for _, account := range accounts {
 		if ctx.Err() != nil {
 			return
@@ -207,9 +207,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 			continue
 		}
 		if account.SourceType == models.SourceType115 {
-			// helpers.AppLogger.Infof("当前时间：%d, 过期时间：%d", now, account.TokenExpiriesTime-3600)
-			if account.TokenExpiriesTime-1800 > now {
-				// helpers.AppLogger.Infof("115 账号 Token 未过期，账号 ID：%d，115 用户名：%s，过期时间：%s", account.ID, account.Username, time.Unix(account.TokenExpiriesTime-1800, 0).Format("2006-01-02 15:04:05"))
+			if account.TokenExpiriesTime-1800*1000 > now {
 				continue
 			}
 			helpers.AppLogger.Infof("开始刷新 115 账号 Token，账号 ID：%d，115 用户名：%s", account.ID, account.Username)
@@ -253,7 +251,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 						token:           tokenData.AccessToken,
 						refreshToken:    tokenData.RefreshToken,
 						expiresIn:       tokenData.ExpiresIn,
-						rotatedAt:       time.Now().Unix(),
+						rotatedAt:       helpers.NowUnixMilli(),
 					}
 					helpers.AppLogger.Errorf("更新 115 账号 Token 失败，已保留待写记录等待下轮补写，账号 ID：%d", account.ID)
 				}
@@ -262,13 +260,12 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 			// 更新其他客户端的 Token
 			v115open.UpdateTokenIfCurrent(account.ID, expectedToken, expectedRefreshToken, tokenData.AccessToken, tokenData.RefreshToken)
 			// 刷新成功，更新账号的 Token
-			helpers.AppLogger.Infof("刷新 115 账号 Token 成功，账号 ID：%d，新到期时间：%d => %s", account.ID, tokenData.ExpiresIn, time.Unix(account.TokenExpiriesTime, 0).Format("2006-01-02 15:04:05"))
+			helpers.AppLogger.Infof("刷新 115 账号 Token 成功，账号 ID：%d，新到期时间：%d => %s", account.ID, tokenData.ExpiresIn, helpers.FormatTimestampMs(account.TokenExpiriesTime))
 			continue
 		}
 		if account.SourceType == models.SourceTypeBaiduPan {
 			// 刷新百度网盘的访问凭证
-			if account.TokenExpiriesTime-86400 > now {
-				// helpers.AppLogger.Infof("百度网盘账号 Token 未过期，账号 ID：%d，百度网盘用户名：%s，过期时间：%s", account.ID, account.Username, time.Unix(account.TokenExpiriesTime-86400, 0).Format("2006-01-02 15:04:05"))
+			if account.TokenExpiriesTime-86400*1000 > now {
 				continue
 			}
 			expectedToken := account.Token
@@ -311,7 +308,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 						token:           resp.AccessToken,
 						refreshToken:    resp.RefreshToken,
 						expiresIn:       resp.ExpiresIn,
-						rotatedAt:       time.Now().Unix(),
+						rotatedAt:       helpers.NowUnixMilli(),
 					}
 					helpers.AppLogger.Errorf("更新百度网盘账号 Token 失败，已保留待写记录等待下轮补写，账号 ID：%d", account.ID)
 				}
@@ -320,7 +317,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 			// 更新其他客户端的 Token
 			baidupan.UpdateTokenIfCurrent(account.ID, expectedToken, resp.AccessToken)
 			// 刷新成功，更新账号的 Token
-			helpers.AppLogger.Infof("刷新百度网盘账号 Token 成功，账号 ID：%d，新到期时间：%d => %s", account.ID, resp.ExpiresIn, time.Unix(resp.ExpiresIn, 0).Format("2006-01-02 15:04:05"))
+			helpers.AppLogger.Infof("刷新百度网盘账号 Token 成功，账号 ID：%d，新到期时间：%d => %s", account.ID, resp.ExpiresIn, helpers.FormatTimestampMs(account.TokenExpiriesTime))
 			continue
 		}
 	}
@@ -382,7 +379,8 @@ func replayPendingTokenPersist(ctx context.Context, account *models.Account, pen
 		return
 	}
 	// 按轮换时刻锚定过期时间，补写延迟不得延长凭证有效期
-	expiresIn := max(pending.rotatedAt+pending.expiresIn-time.Now().Unix(), 1)
+	remainingMs := pending.rotatedAt + pending.expiresIn*1000 - helpers.NowUnixMilli()
+	expiresIn := max(remainingMs/1000, 1)
 	if err := persistTokenWithRetry(ctx, account, pending.token, pending.refreshToken, expiresIn); err != nil {
 		if models.IsTokenCredentialsChanged(err) {
 			delete(pendingTokenPersists, account.ID)

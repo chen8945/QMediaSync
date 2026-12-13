@@ -94,7 +94,7 @@ func buildScrapeAIClient(settings models.ScrapeSettings, effectiveMode models.Ai
 		return nil, fmt.Errorf("不支持的 AI 识别模式：%s", effectiveMode)
 	}
 
-	timeoutSeconds := settings.AiTimeout
+	timeoutSeconds := settings.AiTimeoutSeconds
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = ai.DefaultTimeoutSeconds
 	}

@@ -27,7 +27,7 @@ const defaultAiData = {
   ai_api_key: '',
   ai_model_name: '',
   ai_prompt: '',
-  ai_timeout: 60,
+  ai_timeout_seconds: 60,
 }
 
 const defaultNetworkData = (outboundProxyUrl = '') => ({

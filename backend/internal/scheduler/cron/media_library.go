@@ -23,7 +23,7 @@ func selectScheduledEmbySyncMode(config *models.MediaServerConfig, now time.Time
 	}
 
 	loc := now.Location()
-	lastFullSyncAt := time.Unix(config.LastFullSyncAt, 0).In(loc)
+	lastFullSyncAt := time.UnixMilli(config.LastFullSyncAt).In(loc)
 	now = now.In(loc)
 	nowYear, nowMonth, nowDay := now.Date()
 	lastYear, lastMonth, lastDay := lastFullSyncAt.Date()

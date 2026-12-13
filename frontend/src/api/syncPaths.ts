@@ -1,4 +1,5 @@
 import { directoryOperationRequest, readDirectoryOperationSubmission } from './directoryOperations'
+import { listDirectoryUploads } from './directoryUploads'
 import { SERVER_URL } from '@/constants/http'
 import type { AxiosInstance } from 'axios'
 import { HttpResponseError, type ParsedHttpError } from '@/http/errors'
@@ -12,7 +13,7 @@ export interface SyncPathSettingPayload {
   local_proxy: number
   strm_base_url: string
   cron: string
-  min_video_size: number
+  min_video_size_bytes: number
   video_ext_arr: string[]
   meta_ext_arr: string[]
   exclude_name_arr: string[]
@@ -240,14 +241,11 @@ export async function fetchDirectoryUploadRules(
   http: AxiosInstance,
   syncPathId?: number,
 ): Promise<DirectoryUploadRule[]> {
-  const response = await http.get<APIResponse<{ list: DirectoryUploadRule[] | null }>>(
-    `${SERVER_URL}/directory-upload/rules`,
-    syncPathId === undefined ? undefined : { params: { sync_path_id: syncPathId } },
+  const result = await listDirectoryUploads(
+    http,
+    syncPathId === undefined || syncPathId <= 0 ? undefined : { sync_path_id: syncPathId },
   )
-  const data = unwrapResponse(response).data
-  if (!asRecord(data) || (data.list !== null && !Array.isArray(data.list)))
-    throw new HttpResponseError(response)
-  return data.list ?? []
+  return result.items
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' }

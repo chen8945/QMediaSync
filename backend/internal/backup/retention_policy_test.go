@@ -67,7 +67,7 @@ func testBackupRetentionPolicy(t *testing.T, setup func(*testing.T) *gorm.DB) {
 			now := time.Now()
 			var records []models.BackupRecord
 			for i, age := range tc.ages {
-				records = append(records, seedRetentionRecord(t, conn, fmt.Sprintf("managed-%d.zip", i), models.BackupStatusCompleted, now.Add(-age).Unix()))
+				records = append(records, seedRetentionRecord(t, conn, fmt.Sprintf("managed-%d.zip", i), models.BackupStatusCompleted, now.Add(-age).UnixMilli()))
 			}
 			// 任务结果不是 completed 的记录不纳入保留计数，也不按文件时间猜测结果。
 			var protected []models.BackupRecord
@@ -75,7 +75,7 @@ func testBackupRetentionPolicy(t *testing.T, setup func(*testing.T) *gorm.DB) {
 				models.BackupStatusPending, models.BackupStatusRunning, models.BackupStatusFailed,
 				models.BackupStatusCancelled, models.BackupStatusTimeout, models.BackupStatusUnconfirmed,
 			} {
-				protected = append(protected, seedRetentionRecord(t, conn, status+".zip", status, now.Add(-365*24*time.Hour).Unix()))
+				protected = append(protected, seedRetentionRecord(t, conn, status+".zip", status, now.Add(-365*24*time.Hour).UnixMilli()))
 			}
 			var untracked []string
 			for _, name := range []string{"copied.zip", "uploaded.zip"} {
@@ -417,9 +417,9 @@ func testBackupReconcileInterrupted(t *testing.T, setup func(*testing.T) *gorm.D
 		models.BackupStatusUnconfirmed,
 	} {
 		record := models.BackupRecord{
-			BaseModel: models.BaseModel{CreatedAt: 100, UpdatedAt: 101},
+			BaseModel: models.BaseModel{CreatedAt: 100000, UpdatedAt: 101000},
 			Status:    status, FilePath: filepath.Join(helpers.ConfigDir, "backups", status+".zip"),
-			CompletedAt: int64(i) * 200, BackupDuration: 30, FailureReason: "existing diagnostic",
+			CompletedAt: int64(i) * 200000, DurationMs: 30000, FailureReason: "existing diagnostic",
 		}
 		if err := conn.Create(&record).Error; err != nil {
 			t.Fatal(err)

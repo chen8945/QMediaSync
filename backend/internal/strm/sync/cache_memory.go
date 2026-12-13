@@ -24,7 +24,7 @@ type SyncFileCache struct {
 	Path          string `json:"path"`            // 绝对路径，不包含 FileName
 	LocalFilePath string `json:"local_file_path"` // 本地完整路径（TargetPath + Path + FileName）
 	FileSize      int64  `json:"file_size"`
-	MTime         int64  `json:"mtime"` // 最后修改时间
+	MTime         int64  `json:"mtime"` // 最后修改时间（Unix 毫秒）
 	PickCode      string `json:"pick_code"`
 
 	// 类型标识

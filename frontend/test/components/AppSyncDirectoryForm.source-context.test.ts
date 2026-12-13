@@ -19,7 +19,7 @@ const directory = {
   meta_ext_arr: [],
   exclude_name_arr: [],
   exclude_name_regex_arr: [],
-  min_video_size: -1,
+  min_video_size_bytes: -1,
   upload_meta: -1,
   download_meta: -1,
   delete_dir: -1,

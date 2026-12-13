@@ -120,7 +120,7 @@ func TestSyncPerFileSkipDiagnosticsAreDebugOnly(t *testing.T) {
 			s.TmpSyncPath = true
 			s.Config.VideoExt = []string{".mkv"}
 			s.Config.MetaExt = []string{".nfo"}
-			s.Config.MinVideoSize = 1
+			s.Config.MinVideoSizeBytes = 1 * 1024 * 1024
 			s.Config.ExcludeNames = []string{"excluded.mkv"}
 			if err := s.processNetFile(&SyncFileCache{SourceType: models.SourceType115, FileId: "file-123", PickCode: "pick-123", FileName: "movie.mkv", Path: "/source"}); err != nil {
 				t.Fatal(err)

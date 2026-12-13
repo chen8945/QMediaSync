@@ -280,10 +280,10 @@ func TestSuccessfulFullSyncUsesLocalDayAndRealSuccess(t *testing.T) {
 	setupSyncStateTestDB(t)
 	now := time.Date(2026, 10, 2, 0, 1, 0, 0, time.FixedZone("UTC+8", 8*3600))
 	for _, record := range []models.Sync{
-		{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: true, FinishAt: now.Add(-2 * time.Minute).Unix()},
-		{SyncPathId: 7, Status: models.SyncStatusInProgress, IsFullSync: true, FinishAt: now.Unix()},
-		{SyncPathId: 7, Status: models.SyncStatusFailed, IsFullSync: true, FinishAt: now.Unix()},
-		{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: false, FinishAt: now.Unix()},
+		{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: true, FinishAt: now.Add(-2 * time.Minute).UTC().UnixMilli()},
+		{SyncPathId: 7, Status: models.SyncStatusInProgress, IsFullSync: true, FinishAt: now.UTC().UnixMilli()},
+		{SyncPathId: 7, Status: models.SyncStatusFailed, IsFullSync: true, FinishAt: now.UTC().UnixMilli()},
+		{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: false, FinishAt: now.UTC().UnixMilli()},
 	} {
 		if err := db.Db.Create(&record).Error; err != nil {
 			t.Fatal(err)
@@ -292,7 +292,7 @@ func TestSuccessfulFullSyncUsesLocalDayAndRealSuccess(t *testing.T) {
 	if got, err := models.GetTodaySuccessfulFullSyncByPathID(t.Context(), 7, 0, now); err != nil || got != nil {
 		t.Fatalf("历史/失败/增量误作今日全量: %+v %v", got, err)
 	}
-	success := models.Sync{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: true, FinishAt: now.Unix()}
+	success := models.Sync{SyncPathId: 7, Status: models.SyncStatusCompleted, IsFullSync: true, FinishAt: now.UTC().UnixMilli()}
 	if err := db.Db.Create(&success).Error; err != nil {
 		t.Fatal(err)
 	}

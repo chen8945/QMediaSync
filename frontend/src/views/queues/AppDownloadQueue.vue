@@ -108,7 +108,7 @@
                 <span class="mobile-task-file-name">{{ getDownloadTaskName(scope.row) }}</span>
               </div>
               <div class="mobile-task-metrics qms-tabular">
-                文件大小：{{ formatFileSize(scope.row.size) }}
+                文件大小：{{ formatFileSize(scope.row.file_size) }}
               </div>
             </div>
           </template>
@@ -218,10 +218,10 @@
             </template>
           </template>
         </el-table-column>
-        <el-table-column prop="size" label="大小" width="104">
+        <el-table-column prop="file_size" label="大小" width="104">
           <template #default="scope">
             <span v-if="scope.$index >= 0" class="qms-tabular">{{
-              formatFileSize(scope.row.size)
+              formatFileSize(scope.row.file_size)
             }}</span>
           </template>
         </el-table-column>

@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -105,7 +104,7 @@ type StrmGenerationTask struct {
 	FileName       string `json:"file_name" gorm:"size:512"`
 	FileSize       int64  `json:"file_size"`
 	Sha1           string `json:"sha1" gorm:"size:64"`
-	Mtime          int64  `json:"mtime"`
+	Mtime          int64  `json:"mtime"` // 文件修改时间（Unix 毫秒）
 
 	DirectoryId   string `json:"directory_id" gorm:"size:128;index"`
 	DirectoryPath string `json:"directory_path" gorm:"type:text;size:1024"`
@@ -123,7 +122,7 @@ type StrmGenerationTask struct {
 	Status        StrmGenerationStatus `json:"status" gorm:"size:32;index"`
 	RequestHash   string               `json:"request_hash" gorm:"size:255;uniqueIndex:idx_strm_generation_tasks_request_hash,where:request_hash <> ''"`
 	RetryCount    int                  `json:"retry_count" gorm:"default:0"`
-	LastRetryTime int64                `json:"last_retry_time" gorm:"column:last_retried_at"`
+	LastRetryTime int64                `json:"last_retry_time" gorm:"column:last_retried_at"` // 最近重试时间（Unix 毫秒）
 	LastError     string               `json:"last_error" gorm:"type:text"`
 }
 
@@ -552,7 +551,7 @@ func (task *StrmGenerationTask) MarkFailed(message string) error {
 	if task == nil {
 		return errors.New("STRM 生成任务为空")
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	model := *task
 	model.Status = StrmGenerationStatusFailed
 	model.LastRetryTime = now
@@ -585,7 +584,7 @@ func (task *StrmGenerationTask) MarkFailed(message string) error {
 
 // MarkRunningFinalizationFailed 仅将仍在运行的独立文件任务记为收尾失败，不覆盖其他终态。
 func (task *StrmGenerationTask) MarkRunningFinalizationFailed(ctx context.Context, message string) error {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ? AND COALESCE(parent_task_id, 0) = 0", task.ID, StrmGenerationStatusRunning).
 		Where("COALESCE(task_type, '') IN ?", []StrmGenerationTaskType{StrmGenerationTaskTypeFile, StrmGenerationTaskTypeFileDelete, ""}).
@@ -665,7 +664,7 @@ func MarkStrmGenerationChildFailed(childTaskID uint, parentTaskID uint, message 
 	if parentTaskID == 0 {
 		return nil, errors.New("STRM 父任务为空")
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	var parent *StrmGenerationTask
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&StrmGenerationTask{}).
@@ -978,10 +977,11 @@ func GetStrmGenerationTaskByRequestID(ctx context.Context, requestID string) (*S
 
 // StrmGenerationQueueOrder 和 StrmGenerationQueueActive 是 STRM 队列排序索引与查询共用的 SQL 片段。
 const (
-	StrmGenerationQueueOrder  = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
-	StrmGenerationQueueActive = "status IN ('pending', 'finalizing')"
-	strmGenerationQueueOrder  = StrmGenerationQueueOrder
-	strmGenerationQueueActive = StrmGenerationQueueActive
+	StrmGenerationQueueOrder               = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
+	StrmGenerationQueueActive              = "status IN ('pending', 'finalizing')"
+	strmGenerationQueueOrder               = StrmGenerationQueueOrder
+	strmGenerationQueueActive              = StrmGenerationQueueActive
+	strmGenerationFinalizingRetryBackoffMs = int64(5000)
 )
 
 // StrmGenerationTaskCursor 保存队列排序位置，避免前页状态变化导致跳过后续项。
@@ -1001,16 +1001,16 @@ func (task *StrmGenerationTask) QueueCursor() *StrmGenerationTaskCursor {
 
 // GetPendingStrmGenerationTasks 获取已到执行时间的任务，较早等待的任务优先。
 func GetPendingStrmGenerationTasks(limit int) ([]*StrmGenerationTask, error) {
-	return GetPendingStrmGenerationTaskPage(limit, nil, time.Now().Unix())
+	return GetPendingStrmGenerationTaskPage(limit, nil, helpers.NowUnixMilli())
 }
 
-func pendingStrmGenerationTaskQuery(conn *gorm.DB, limit int, after *StrmGenerationTaskCursor, now int64) *gorm.DB {
+func pendingStrmGenerationTaskQuery(conn *gorm.DB, limit int, after *StrmGenerationTaskCursor, nowMs int64) *gorm.DB {
 	if limit <= 0 {
 		limit = 10
 	}
 	// 固定状态谓词与部分索引一致，PostgreSQL 的预备语句也能确定索引适用。
 	query := conn.Model(&StrmGenerationTask{}).Where(strmGenerationQueueActive).
-		Where("status = 'pending' OR last_retried_at IS NULL OR last_retried_at = 0 OR last_retried_at <= ?", now-5)
+		Where("status = 'pending' OR last_retried_at IS NULL OR last_retried_at = 0 OR last_retried_at <= ?", nowMs-strmGenerationFinalizingRetryBackoffMs)
 	if after != nil {
 		// SQLite 对表达式元组比较只做过滤；显式下界让它从游标时间开始索引查找。
 		query = query.Where(strmGenerationQueueOrder+" >= ?", after.Time).
@@ -1020,9 +1020,9 @@ func pendingStrmGenerationTaskQuery(conn *gorm.DB, limit int, after *StrmGenerat
 }
 
 // GetPendingStrmGenerationTaskPage 按排序游标筛选依赖；筛选完成前不要更新队列。
-func GetPendingStrmGenerationTaskPage(limit int, after *StrmGenerationTaskCursor, now int64) ([]*StrmGenerationTask, error) {
+func GetPendingStrmGenerationTaskPage(limit int, after *StrmGenerationTaskCursor, nowMs int64) ([]*StrmGenerationTask, error) {
 	var tasks []*StrmGenerationTask
-	err := pendingStrmGenerationTaskQuery(db.Db, limit, after, now).Find(&tasks).Error
+	err := pendingStrmGenerationTaskQuery(db.Db, limit, after, nowMs).Find(&tasks).Error
 	return tasks, err
 }
 
@@ -1036,7 +1036,7 @@ func GetStrmGenerationFinalizingRetries() ([]*StrmGenerationTask, error) {
 // MarkRefreshFinalizing 保留已生成文件的刷新目标，重试时不再次生成。
 func (task *StrmGenerationTask) MarkRefreshFinalizing(ctx context.Context, targets []EmbyRefreshTarget, message string) error {
 	task.SetRefreshTargets(targets)
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ?", task.ID, StrmGenerationStatusRunning).
 		Updates(map[string]any{
@@ -1068,7 +1068,7 @@ func (task *StrmGenerationTask) MarkParentRefreshFinalizing(ctx context.Context,
 	if task == nil || task.ID == 0 {
 		return errors.New("STRM 父任务为空")
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ? AND refresh_submitted = ?", task.ID, StrmGenerationStatusCompleted, false).
 		Updates(map[string]any{
@@ -1091,7 +1091,7 @@ func (task *StrmGenerationTask) MarkParentRefreshFinalizing(ctx context.Context,
 
 // MarkFinalizingRetry 保存收尾错误；生成结果和父任务计数保持不变。
 func (task *StrmGenerationTask) MarkFinalizingRetry(message string) error {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	result := db.Db.Model(&StrmGenerationTask{}).Where("id = ? AND status = ?", task.ID, StrmGenerationStatusFinalizing).
 		Updates(map[string]any{"retry_count": gorm.Expr("COALESCE(retry_count, 0) + 1"), "last_retried_at": now, "last_error": message})
 	if result.Error != nil {

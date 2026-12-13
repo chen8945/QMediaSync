@@ -115,7 +115,7 @@ func TestServiceGetLastReleasesFilteringAndCache(t *testing.T) {
 	if len(list) != 2 || !list[0].Latest || list[0].Current || list[1].Latest || !list[1].Current {
 		t.Fatalf("版本标记不符合预期：%+v", list)
 	}
-	if list[0].PublishedAt != published.Unix() || list[0].Date != "2026-06-15 10:20:30" {
+	if list[0].PublishedAt != published.UTC().UnixMilli() || list[0].Date != "2026-06-15 10:20:30" {
 		t.Fatalf("发布时间字段不符合预期：%+v", list[0])
 	}
 	if listCalls.Load() != 1 {
@@ -137,8 +137,8 @@ func TestServiceGetLastReleasesFilteringAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("旧缓存回填失败：%v", err)
 	}
-	wantUnix := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC).Unix()
-	if len(backfilled) != 1 || backfilled[0].PublishedAt != wantUnix {
+	wantMilli := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC).UTC().UnixMilli()
+	if len(backfilled) != 1 || backfilled[0].PublishedAt != wantMilli {
 		t.Fatalf("回填 published_at 失败：%+v", backfilled)
 	}
 

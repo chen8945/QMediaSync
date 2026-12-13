@@ -41,7 +41,7 @@ func (c *embyDeletion115PathClient) GetFsDetailByCidForDeletion(_ context.Contex
 	return &v115open.FileDetail{
 		FileId: file.FileID, FileName: file.FileName, FileCategory: v115open.TypeFile,
 		Path: file.Path, Paths: []v115open.FileDetailPath{{FileId: file.ParentID}},
-		PickCode: file.PickCode, Sha1: file.SHA1, FileSizeByte: file.FileSize, Utime: strconv.FormatInt(file.MTime, 10),
+		PickCode: file.PickCode, Sha1: file.SHA1, FileSizeByte: file.FileSize, Utime: strconv.FormatInt(file.MTime/1000, 10),
 	}, nil
 }
 
@@ -57,7 +57,7 @@ func (c *embyDeletion115PathClient) GetFsListWithOptions(_ context.Context, pare
 	for _, file := range c.files {
 		response.Data = append(response.Data, v115open.File{
 			FileId: file.FileID, Pid: file.ParentID, FileName: file.FileName, FileCategory: v115open.TypeFile,
-			PickCode: file.PickCode, Sha1: file.SHA1, FileSize: file.FileSize, Utime: file.MTime,
+			PickCode: file.PickCode, Sha1: file.SHA1, FileSize: file.FileSize, Utime: file.MTime / 1000,
 		})
 	}
 	slices.SortFunc(response.Data, func(a, b v115open.File) int { return strings.Compare(a.FileName, b.FileName) })
@@ -133,7 +133,7 @@ func setupEmbyDeletion115Paths(t *testing.T, directory, kind string) (models.Emb
 			FileName:      entry.name,
 			FileSize:      100,
 			ContentSHA1:   "sha-" + entry.id,
-			ModifiedAt:    123,
+			ModifiedAt:    123_000,
 			IsVideo:       video,
 			IsMeta:        !video,
 		}
@@ -227,7 +227,7 @@ func TestEmbyDeletion115PathIdentityBoundaries(t *testing.T) {
 		{"different name", func(f *models.EmbyRemoteFile) { f.FileName = "Other.mkv" }},
 		{"different hash", func(f *models.EmbyRemoteFile) { f.SHA1 = "new-hash" }},
 		{"different size", func(f *models.EmbyRemoteFile) { f.FileSize++ }},
-		{"different mtime", func(f *models.EmbyRemoteFile) { f.MTime++ }},
+		{"different mtime", func(f *models.EmbyRemoteFile) { f.MTime += 1000 }},
 		{"different pickcode", func(f *models.EmbyRemoteFile) { f.PickCode = "different" }},
 		{"parent traversal", func(f *models.EmbyRemoteFile) { f.Path = "media/../media" }},
 		{"root escape", func(f *models.EmbyRemoteFile) { f.Path = "../media" }},
@@ -323,7 +323,7 @@ func (c *embyDeletionOtherPathClient) GetFileListWithOptions(_ context.Context, 
 	if directory != c.file.Path || folder != 0 || empty != 1 || offset != 0 || limit != embyDeleteListPageSize {
 		return nil, fmt.Errorf("Baidu list arguments changed")
 	}
-	return []*baidupan.FileInfo{{FsId: 10, Path: path.Join(c.file.Path, c.file.FileName), ServerFilename: c.file.FileName, Size: uint64(c.file.FileSize), ServerMtime: uint64(c.file.MTime), Md5: c.file.SHA1}}, nil
+	return []*baidupan.FileInfo{{FsId: 10, Path: path.Join(c.file.Path, c.file.FileName), ServerFilename: c.file.FileName, Size: uint64(c.file.FileSize), ServerMtime: uint64(c.file.MTime / 1000), Md5: c.file.SHA1}}, nil
 }
 
 func (c *embyDeletionOtherPathClient) Del(_ context.Context, paths []string) error {
@@ -338,14 +338,14 @@ func (c *embyDeletionOtherPathClient) FileDetailContext(_ context.Context, fullP
 	if fullPath != path.Join(c.file.Path, c.file.FileName) {
 		return nil, fmt.Errorf("OpenList detail path changed")
 	}
-	return &openlist.FileDetail{Name: c.file.FileName, ID: c.file.OpenlistObjectID, Size: c.file.FileSize, Modified: time.Unix(c.file.MTime, 0).UTC().Format(time.RFC3339)}, nil
+	return &openlist.FileDetail{Name: c.file.FileName, ID: c.file.OpenlistObjectID, Size: c.file.FileSize, Modified: time.UnixMilli(c.file.MTime).UTC().Format(time.RFC3339)}, nil
 }
 
 func (c *embyDeletionOtherPathClient) FileListWithRefresh(_ context.Context, directory string, page, limit int, refresh bool) (*openlist.FileListResp, error) {
 	if directory != c.file.Path || page != 1 || limit != embyDeleteListPageSize || !refresh {
 		return nil, fmt.Errorf("OpenList list arguments changed")
 	}
-	return &openlist.FileListResp{Total: 1, Content: []openlist.FileListItemInfo{{Name: c.file.FileName, ID: c.file.OpenlistObjectID, Size: c.file.FileSize, Modified: time.Unix(c.file.MTime, 0).UTC().Format(time.RFC3339)}}}, nil
+	return &openlist.FileListResp{Total: 1, Content: []openlist.FileListItemInfo{{Name: c.file.FileName, ID: c.file.OpenlistObjectID, Size: c.file.FileSize, Modified: time.UnixMilli(c.file.MTime).UTC().Format(time.RFC3339)}}}, nil
 }
 
 func (c *embyDeletionOtherPathClient) DelContext(_ context.Context, directory string, names []string) error {
@@ -377,7 +377,7 @@ func TestEmbyDeletionOtherProviderRootRepresentations(t *testing.T) {
 				if err := db.Db.Save(&root).Error; err != nil {
 					t.Fatal(err)
 				}
-				file := models.SyncFile{SourceType: source, AccountId: account.ID, SyncPathId: root.ID, FileId: "10", ParentId: "7", RemoteDirPath: "/media", FileName: "Movie.mkv", LocalFilePath: root.GetFullLocalPath() + "/Movie.strm", IsVideo: true, FileSize: 100, ContentMD5: "hash", ModifiedAt: 123}
+				file := models.SyncFile{SourceType: source, AccountId: account.ID, SyncPathId: root.ID, FileId: "10", ParentId: "7", RemoteDirPath: "/media", FileName: "Movie.mkv", LocalFilePath: root.GetFullLocalPath() + "/Movie.strm", IsVideo: true, FileSize: 100, ContentMD5: "hash", ModifiedAt: 123_000}
 				if source == models.SourceTypeOpenList {
 					file.FileId, file.ParentId, file.RemoteObjectId, file.ContentMD5 = "/media/Movie.mkv", "/media", "object-A", ""
 				}

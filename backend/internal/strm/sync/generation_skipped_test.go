@@ -30,7 +30,7 @@ func testGenerationSkipped(t *testing.T, account *models.Account, sp *models.Syn
 	service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
 		s, err := build(p, a, c)
 		s.Config.ExcludeNames = []string{"skip.mkv"}
-		s.Config.MinVideoSize = 1
+		s.Config.MinVideoSizeBytes = 1 * 1024 * 1024
 		return s, err
 	}
 	service.processStrmFile = func(*SyncStrm, *SyncFileCache) error {
@@ -45,7 +45,7 @@ func testGenerationSkipped(t *testing.T, account *models.Account, sp *models.Syn
 		if i == 1 && kind != "all" {
 			name = "ok.mkv"
 		}
-		task := &models.StrmGenerationTask{Source: models.StrmGenerationSourceUploadCompleted, TaskType: models.StrmGenerationTaskTypeFile, ParentTaskId: parent.ID, SyncPathId: sp.ID, AccountId: account.ID, Status: models.StrmGenerationStatusPending, FileId: name, PickCode: name, ParentId: "root", Path: "/remote", FileName: name, FileSize: 2 * 1024 * 1024, Mtime: 123}
+		task := &models.StrmGenerationTask{Source: models.StrmGenerationSourceUploadCompleted, TaskType: models.StrmGenerationTaskTypeFile, ParentTaskId: parent.ID, SyncPathId: sp.ID, AccountId: account.ID, Status: models.StrmGenerationStatusPending, FileId: name, PickCode: name, ParentId: "root", Path: "/remote", FileName: name, FileSize: 2 * 1024 * 1024, Mtime: 123_000}
 		if err := db.Db.Create(task).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestGenerationSkippedRules(t *testing.T) {
 					case "parent":
 						s.Config.ExcludeNames = []string{"remote"}
 					case "size":
-						s.Config.MinVideoSize = 2
+						s.Config.MinVideoSizeBytes = 2 * 1024 * 1024
 					}
 					if e := s.Config.compileExcludeNameRegexes(); e != nil {
 						t.Fatal(e)
@@ -114,7 +114,7 @@ func TestGenerationSkippedRules(t *testing.T) {
 					t.Fatal("跳过项不应检查归属")
 					return false, nil
 				}
-				task := &models.StrmGenerationTask{Source: source, TaskType: models.StrmGenerationTaskTypeFile, SyncPathId: sp.ID, AccountId: account.ID, FileId: "1", PickCode: "pick", ParentId: "root", Path: "/remote", FileName: "Movie.mkv", FileSize: 1024 * 1024, Mtime: 1, Sha1: "sha"}
+				task := &models.StrmGenerationTask{Source: source, TaskType: models.StrmGenerationTaskTypeFile, SyncPathId: sp.ID, AccountId: account.ID, FileId: "1", PickCode: "pick", ParentId: "root", Path: "/remote", FileName: "Movie.mkv", FileSize: 1024 * 1024, Mtime: 1_000, Sha1: "sha"}
 				result, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
 				if err != nil || result == nil || result.SkipReason == "" || result.SyncFile != nil {
 					t.Fatalf("result=%+v err=%v", result, err)
@@ -147,7 +147,7 @@ func testGenerationSkippedRefreshRecovery(t *testing.T, account *models.Account,
 	build := service.buildSyncer
 	service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
 		s, err := build(p, a, c)
-		s.Config.MinVideoSize = 1
+		s.Config.MinVideoSizeBytes = 1 * 1024 * 1024
 		return s, err
 	}
 	service.requestEmbyRefreshTargets = func(uint, []models.EmbyRefreshTarget) error { return errors.New("refresh failed") }
@@ -212,7 +212,7 @@ func TestGenerationSkippedDirectoryRechecksNextBatch(t *testing.T) {
 		t.Fatalf("total %+v", parent)
 	}
 	// 展开后改变规则，下一批必须按新规则跳过两项。
-	if err := db.Db.Model(sp).Update("min_video_size_mb", 1).Error; err != nil {
+	if err := db.Db.Model(sp).Update("min_video_size_bytes", 1*1024*1024).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n, err := ProcessPendingStrmGenerationTasks(context.Background(), service, 5); n != 2 || err != nil {

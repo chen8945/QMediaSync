@@ -84,19 +84,15 @@ func (c *BackupConfig) AfterFind(_ *gorm.DB) error {
 // BackupRecord 备份记录（历史记录）
 type BackupRecord struct {
 	BaseModel
-	TaskID           uint    `json:"task_id"`                                              // 关联的任务 ID
-	Status           string  `json:"status"`                                               // 任务状态；unconfirmed 表示上一进程未记录结果
-	FilePath         string  `json:"file_path"`                                            // 备份文件路径
-	FileSize         int64   `json:"file_size"`                                            // 备份文件大小（字节）
-	DatabaseSize     int64   `json:"database_size"`                                        // 数据库大小（字节）
-	TableCount       int     `json:"table_count"`                                          // 表数量
-	BackupDuration   int64   `json:"backup_duration" gorm:"column:duration_seconds"`       // 备份耗时（秒）
-	BackupType       string  `json:"backup_type"`                                          // 备份类型：manual/auto
-	CreatedReason    string  `json:"created_reason"`                                       // 创建原因
-	FailureReason    string  `json:"failure_reason"`                                       // 失败原因
-	CompressionRatio float64 `json:"compression_ratio"`                                    // 压缩比例
-	IsCompressed     bool    `json:"is_compressed" gorm:"column:compressed;default:false"` // 是否已压缩
-	CompletedAt      int64   `json:"completed_at"`                                         // 完成时间戳
+	Status        string `json:"status"`                                // 任务状态；unconfirmed 表示上一进程未记录结果
+	FilePath      string `json:"file_path"`                             // 备份文件路径
+	FileSize      int64  `json:"file_size"`                             // 备份文件大小（字节）
+	TableCount    int    `json:"table_count"`                           // 表数量
+	DurationMs    int64  `json:"duration_ms" gorm:"column:duration_ms"` // 备份耗时（毫秒）
+	BackupType    string `json:"backup_type"`                           // 备份类型：manual/auto
+	CreatedReason string `json:"created_reason"`                        // 创建原因
+	FailureReason string `json:"failure_reason"`                        // 失败原因
+	CompletedAt   int64  `json:"completed_at"`                          // 完成时间戳（Unix 毫秒）
 }
 
 func (BackupRecord) TableName() string {
@@ -195,8 +191,8 @@ func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
 		return fmt.Errorf("查询旧备份记录失败：%w", err)
 	}
 
-	now := time.Now().Unix()
-	retentionSeconds := int64(config.BackupRetention) * 24 * 60 * 60
+	now := helpers.NowUnixMilli()
+	retentionMs := int64(config.BackupRetention) * 24 * 60 * 60 * 1000
 	maxCount := config.BackupMaxCount
 	if reserveNewBackup && maxCount > 0 {
 		maxCount--
@@ -211,7 +207,7 @@ func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
 			reason = "超过最大备份数量"
 		}
 
-		if config.BackupRetention > 0 && (now-record.CreatedAt) > retentionSeconds {
+		if config.BackupRetention > 0 && (now-record.CreatedAt) > retentionMs {
 			shouldDelete = true
 			reason = "超过保留天数"
 		}
@@ -317,7 +313,7 @@ func (s *BackupService) GetBackupRecords(page, pageSize int, backupType string) 
 	query.Count(&total)
 
 	offset := (page - 1) * pageSize
-	if err := query.Order("created_at DESC").
+	if err := query.Order("created_at DESC, id DESC").
 		Offset(offset).Limit(pageSize).
 		Find(&records).Error; err != nil {
 		return nil, 0, err

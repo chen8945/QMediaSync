@@ -170,25 +170,30 @@
             </div>
           </el-form-item>
           <div class="form-section-title">文件过滤与排除规则</div>
-          <el-form-item label="最小视频文件大小" prop="min_video_size">
+          <el-form-item
+            label="最小视频文件大小"
+            prop="min_video_size_mib"
+            :error="getSyncPathFieldError('min_video_size_mib')"
+          >
             <div class="setting-number-control">
               <el-input-number
-                v-model="form.min_video_size"
+                v-model="form.min_video_size_mib"
                 :min="-1"
-                :max="1000"
+                :max="MAX_SAFE_MIB"
                 :step="1"
-                :precision="0"
                 :value-on-clear="-1"
                 controls-position="right"
                 class="setting-number-input qms-tabular"
+                @update:model-value="handleMinVideoSizeChange"
               />
-              <span class="field-unit">MB</span>
+              <span class="field-unit">MiB</span>
             </div>
             <div class="form-help">
               <p>
-                小于此大小的视频文件将不会生成 STRM 文件，单位为 MB。设置为 -1 表示使用 STRM
+                小于此大小的视频文件将不会生成 STRM 文件，单位为 MiB。设置为 -1 表示使用 STRM
                 设置，设置为 0 表示不限制文件大小
               </p>
+              <p v-if="minVideoSizeExactHint">{{ minVideoSizeExactHint }}</p>
             </div>
           </el-form-item>
           <el-form-item label="视频扩展名" prop="video_ext">
@@ -628,6 +633,13 @@ import CronPreviewInput, {
   DEFAULT_CRON_PRESET_EXAMPLES,
 } from '@/components/common/CronPreviewInput.vue'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
+import {
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  MAX_SAFE_MIB,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import type { CloudAccount } from '@/types/account'
@@ -674,7 +686,7 @@ const form = reactive({
   exclude_name_regex: [] as string[],
   remote_path: '',
   root_path_parts: undefined as DirInfo['root_path_parts'],
-  min_video_size: -1,
+  min_video_size_mib: -1,
   upload_meta: STRM_CUSTOM_OPTIONS.uploadMeta[0] as -1 | 0 | 1 | 2,
   download_meta: STRM_CUSTOM_OPTIONS.downloadMeta[0] as -1 | 0 | 1,
   delete_dir: STRM_CUSTOM_OPTIONS.deleteDir[0] as -1 | 0 | 1,
@@ -685,11 +697,40 @@ const form = reactive({
   strm_base_url: '',
 })
 
+const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
+  createLosslessMiBBaseline(-1, { inheritValue: -1 }),
+)
+const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
+
+const handleMinVideoSizeChange = () => {
+  minVideoSizeBaseline.edited = true
+  clearSyncPathFieldError('min_video_size_mib')
+}
+
 function generateCreateIdempotencyKey() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
 }
 
 const formRules: FormRules = {
+  min_video_size_mib: [
+    {
+      validator: (_rule, value: unknown, callback) => {
+        if (value === -1) {
+          callback()
+          return
+        }
+        if (
+          typeof value !== 'number' ||
+          resolveLosslessBytes(minVideoSizeBaseline, value) === null
+        ) {
+          callback(new Error('请输入 -1（使用 STRM 设置）或大于等于 0 的有效数字'))
+          return
+        }
+        callback()
+      },
+      trigger: ['blur', 'change'],
+    },
+  ],
   exclude_name_regex: [
     {
       validator: (_rule, value: string[], callback) => {
@@ -794,7 +835,12 @@ const setSyncPathFieldError = (field: string, message: string) => {
       : message
     return
   }
-  const normalizedField = field === 'remote_path' ? 'base_cid' : field
+  const normalizedField =
+    field === 'remote_path'
+      ? 'base_cid'
+      : field === 'min_video_size_bytes'
+        ? 'min_video_size_mib'
+        : field
   if (normalizedField in form) {
     syncPathFieldErrors.value[normalizedField as keyof typeof form] = message
   }
@@ -930,7 +976,10 @@ const buildSaveSyncPathPayload = (): SaveSyncPathPayload => ({
       local_proxy: 0,
       strm_base_url: form.strm_base_url.trim(),
       cron: form.cron.trim(),
-      min_video_size: form.min_video_size,
+      min_video_size_bytes:
+        form.min_video_size_mib < 0
+          ? -1
+          : (resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) ?? 0),
       video_ext_arr: form.video_ext,
       meta_ext_arr: form.meta_ext,
       exclude_name_arr: form.exclude_name,
@@ -1131,7 +1180,11 @@ const loadDirectoryData = async (id: number) => {
     form.exclude_name_regex = directory.exclude_name_regex_arr || []
     form.remote_path = directory.remote_path
     selectedDirPath.value = directory.remote_path
-    form.min_video_size = directory.min_video_size
+    Object.assign(
+      minVideoSizeBaseline,
+      createLosslessMiBBaseline(directory.min_video_size_bytes, { inheritValue: -1 }),
+    )
+    form.min_video_size_mib = minVideoSizeBaseline.displayMiB
     form.upload_meta = directory.upload_meta
     form.download_meta = directory.download_meta
     form.delete_dir = directory.delete_dir

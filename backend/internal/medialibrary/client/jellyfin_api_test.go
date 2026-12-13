@@ -90,7 +90,7 @@ func TestJellyfinNativeManagement(t *testing.T) {
 				t.Fatalf("users=%v error=%v", users, err)
 			}
 			var items []BaseItemDtoV2
-			err = client.FetchMediaItemsByLibraryID(t.Context(), EmbyItemsQuery{LibraryID: jellyfinTestLibrary, Limit: 1, SortBy: "DateLastSaved", MinDateLastSaved: "2026-01-01T00:00:00Z", LastDateCreatedAt: 1767225600}, func(item BaseItemDtoV2) error { items = append(items, item); return nil })
+			err = client.FetchMediaItemsByLibraryID(t.Context(), EmbyItemsQuery{LibraryID: jellyfinTestLibrary, Limit: 1, SortBy: "DateLastSaved", MinDateLastSaved: "2026-01-01T00:00:00Z", LastDateCreatedAt: 1_767_225_600_000}, func(item BaseItemDtoV2) error { items = append(items, item); return nil })
 			if err != nil || len(items) != 2 {
 				t.Fatalf("items=%v error=%v", items, err)
 			}

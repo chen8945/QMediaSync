@@ -129,7 +129,7 @@ func setupDeleteAllTestEnv(t *testing.T) (string, *models.User, *models.UserSess
 		Username:  user.Username,
 		UserAgent: "test-browser",
 		IPAddress: "127.0.0.1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建测试会话失败: %v", err)

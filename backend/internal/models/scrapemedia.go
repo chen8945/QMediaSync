@@ -101,7 +101,7 @@ type AudioCodec struct {
 	Codec        string `json:"codec"`         // 音频编码
 	Micodec      string `json:"micodec"`       // 音频编码，例如：aac
 	Bitrate      int64  `json:"bitrate"`       // 音频码率，单位：bps
-	SamplingRate int64  `json:"sampling_rate"` // 音频采样率，单位：kHz
+	SamplingRate int64  `json:"sampling_rate"` // 音频采样率，单位：Hz
 	Channels     int64  `json:"channels"`      // 音频通道数
 	Language     string `json:"language"`      // 音频语言
 	Scantype     string `json:"scantype"`      // 音频扫描类型
@@ -200,9 +200,9 @@ type ScrapeMediaFile struct {
 	SubtitleCodecJson    string            `json:"-"`                                                    // 内封字幕流 JSON 字符串
 	Status               ScrapeMediaStatus `json:"status"`                                               // 媒体状态
 	FailedReason         string            `gorm:"column:failure_reason" json:"failed_reason"`           // 刮削失败原因
-	ScanTime             int64             `gorm:"column:scanned_at" json:"scan_time"`                   // 识别时间
-	ScrapeTime           int64             `gorm:"column:scraped_at" json:"scrape_time"`                 // 刮削时间
-	RenameTime           int64             `gorm:"column:renamed_at" json:"rename_time"`                 // 重命名时间
+	ScanTime             int64             `gorm:"column:scanned_at" json:"scan_time"`                   // 识别时间（Unix 毫秒）
+	ScrapeTime           int64             `gorm:"column:scraped_at" json:"scrape_time"`                 // 刮削时间（Unix 毫秒）
+	RenameTime           int64             `gorm:"column:renamed_at" json:"rename_time"`                 // 重命名时间（Unix 毫秒）
 	CategoryName         string            `json:"category_name"`                                        // 分类名称
 	ScrapePathCategoryId uint              `json:"scrape_path_category_id"`                              // 分类目录 ID
 	NewPathName          string            `json:"new_path_name"`                                        // 新路径名称，不含二级分类
@@ -211,7 +211,7 @@ type ScrapeMediaFile struct {
 	NewSeasonPathId      string            `json:"new_season_path_id"`                                   // 新季路径 ID
 	NewVideoBaseName     string            `json:"new_video_base_name"`                                  // 新视频文件名（不含扩展名）
 	VideoExt             string            `json:"video_ext"`                                            // 视频文件扩展名
-	ReScrapeTime         int64             `gorm:"column:re_scraped_at" json:"re_scrape_time"`           // 重新刮削时间
+	ReScrapeTime         int64             `gorm:"column:re_scraped_at" json:"re_scrape_time"`           // 重新刮削时间（Unix 毫秒）
 	IsReScrape           bool              `gorm:"column:re_scrape_needed" json:"is_re_scrape"`          // 是否重新刮削
 	BatchNo              string            `json:"batch_no" gorm:"index:idx_batch_no_tvshow"`            // 批次号（同一次扫描共用同一个批次）
 	TvIsRename           bool              `gorm:"column:tv_renamed" json:"tv_is_rename"`                // 是否重命名剧集
@@ -371,7 +371,7 @@ func (sm *ScrapeMediaFile) queryRelation() error {
 func (sm *ScrapeMediaFile) Failed(reason string) {
 	sm.Status = ScrapeMediaStatusScrapeFailed
 	sm.FailedReason = reason
-	sm.ScrapeTime = time.Now().Unix()
+	sm.ScrapeTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
@@ -394,7 +394,7 @@ func (sm *ScrapeMediaFile) Failed(reason string) {
 // 状态改为已识别
 func (sm *ScrapeMediaFile) Scanned() {
 	sm.Status = ScrapeMediaStatusScanned
-	sm.ScanTime = time.Now().Unix()
+	sm.ScanTime = helpers.NowUnixMilli()
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
 	updateData["failure_reason"] = ""
@@ -420,7 +420,7 @@ func (sm *ScrapeMediaFile) Scraping() {
 // 状态改为刮削完成
 func (sm *ScrapeMediaFile) ScrapeFinish() {
 	sm.Status = ScrapeMediaStatusScraped
-	sm.ScrapeTime = time.Now().Unix()
+	sm.ScrapeTime = helpers.NowUnixMilli()
 	sm.FailedReason = ""
 	sm.IsReScrape = false
 	// 保存到数据库
@@ -442,7 +442,7 @@ func (sm *ScrapeMediaFile) ScrapeFinish() {
 
 func (sm *ScrapeMediaFile) StatusScrapeFinish() {
 	sm.Status = ScrapeMediaStatusScraped
-	sm.RenameTime = time.Now().Unix()
+	sm.RenameTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
@@ -464,7 +464,7 @@ func (sm *ScrapeMediaFile) Renaming() {
 
 func (sm *ScrapeMediaFile) StatusFinish() {
 	sm.Status = ScrapeMediaStatusRenamed
-	sm.RenameTime = time.Now().Unix()
+	sm.RenameTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
@@ -477,7 +477,7 @@ func (sm *ScrapeMediaFile) StatusFinish() {
 func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 	sm.Status = ScrapeMediaStatusRenameFailed
 	sm.FailedReason = reason
-	sm.RenameTime = time.Now().Unix()
+	sm.RenameTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
 	updateData["status"] = sm.Status
@@ -748,7 +748,7 @@ func (sm *ScrapeMediaFile) FinishFromRenaming() error {
 		return nil
 	}
 	sm.Status = ScrapeMediaStatusRenamed
-	sm.RenameTime = time.Now().Unix()
+	sm.RenameTime = helpers.NowUnixMilli()
 	return sm.save()
 }
 
@@ -780,7 +780,7 @@ func (sm *ScrapeMediaFile) ReScrape(ctx context.Context, name string, year int, 
 
 // ApplyReScrapeReset 持久化待刮削/失败记录的重新刮削状态重置，并清理旧媒体关联。
 func (sm *ScrapeMediaFile) ApplyReScrapeReset(mediaId uint) error {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	if sm.MediaType == MediaTypeTvShow {
 		updateData := map[string]any{
 			"re_scrape_needed": true,

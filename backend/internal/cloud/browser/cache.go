@@ -156,7 +156,7 @@ func (c *BatchCache) getOrFetch(
 			return Batch{}, err
 		}
 		now := time.Now()
-		batch.CachedAt, batch.ExpiresAt = now.Unix(), now.Add(c.ttl).Unix()
+		batch.CachedAt, batch.ExpiresAt = now.UTC().UnixMilli(), now.Add(c.ttl).UTC().UnixMilli()
 		c.setIfGeneration(key, batch, now, generation, refresh)
 		return batch, nil
 	}
@@ -195,7 +195,7 @@ func (c *BatchCache) Get(key CacheKey, now time.Time) (Batch, bool) {
 	if !ok {
 		return Batch{}, false
 	}
-	if entry.batch.ExpiresAt > 0 && now.Unix() >= entry.batch.ExpiresAt {
+	if entry.batch.ExpiresAt > 0 && now.UTC().UnixMilli() >= entry.batch.ExpiresAt {
 		c.deleteLocked(key)
 		return Batch{}, false
 	}
@@ -223,7 +223,7 @@ func (c *BatchCache) setIfGeneration(key CacheKey, batch Batch, now time.Time, g
 		return false
 	}
 	// 普通请求可能在刷新期间开始，完成较晚时不能覆盖已刷新的同一批次。
-	if current, exists := c.items[key]; !overwrite && exists && (current.batch.ExpiresAt <= 0 || now.Unix() < current.batch.ExpiresAt) {
+	if current, exists := c.items[key]; !overwrite && exists && (current.batch.ExpiresAt <= 0 || now.UTC().UnixMilli() < current.batch.ExpiresAt) {
 		return false
 	}
 	c.setLocked(key, batch, now)
@@ -260,8 +260,8 @@ func (c *BatchCache) setLocked(key CacheKey, batch Batch, now time.Time) {
 	if c.order == nil {
 		c.order = list.New()
 	}
-	batch.CachedAt = now.Unix()
-	batch.ExpiresAt = now.Add(c.ttl).Unix()
+	batch.CachedAt = now.UTC().UnixMilli()
+	batch.ExpiresAt = now.Add(c.ttl).UTC().UnixMilli()
 	if entry, exists := c.items[key]; exists {
 		entry.batch = batch
 		if entry.elem != nil {

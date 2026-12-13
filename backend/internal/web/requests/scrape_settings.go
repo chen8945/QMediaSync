@@ -42,14 +42,14 @@ func (r TMDBSettingsRequest) Validate() error {
 
 // AISettingsRequest AI 设置请求。
 type AISettingsRequest struct {
-	EnableAI      models.AiAction `json:"enable_ai" form:"enable_ai"`
-	AIProtocol    string          `json:"ai_protocol" form:"ai_protocol"`
-	AIEnableProxy bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
-	AIAPIKey      string          `json:"ai_api_key" form:"ai_api_key"`
-	AIBaseURL     string          `json:"ai_base_url" form:"ai_base_url"`
-	AIModelName   string          `json:"ai_model_name" form:"ai_model_name"`
-	AIPrompt      string          `json:"ai_prompt" form:"ai_prompt"`
-	AITimeout     int             `json:"ai_timeout" form:"ai_timeout"`
+	EnableAI         models.AiAction `json:"enable_ai" form:"enable_ai"`
+	AIProtocol       string          `json:"ai_protocol" form:"ai_protocol"`
+	AIEnableProxy    bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
+	AIAPIKey         string          `json:"ai_api_key" form:"ai_api_key"`
+	AIBaseURL        string          `json:"ai_base_url" form:"ai_base_url"`
+	AIModelName      string          `json:"ai_model_name" form:"ai_model_name"`
+	AIPrompt         string          `json:"ai_prompt" form:"ai_prompt"`
+	AITimeoutSeconds int             `json:"ai_timeout_seconds" form:"ai_timeout_seconds"`
 }
 
 // Validate 校验 AI 设置请求。
@@ -76,8 +76,8 @@ func (r AISettingsRequest) Validate() error {
 			return err
 		}
 	}
-	if r.AITimeout != 0 {
-		return validation.RangeInt("ai_timeout", r.AITimeout, ai.MinTimeoutSeconds, ai.MaxTimeoutSeconds)
+	if r.AITimeoutSeconds != 0 {
+		return validation.RangeInt("ai_timeout_seconds", r.AITimeoutSeconds, ai.MinTimeoutSeconds, ai.MaxTimeoutSeconds)
 	}
 	return nil
 }
@@ -104,23 +104,23 @@ func (r AISettingsRequest) NormalizedAIModelName() string {
 
 // NormalizedAITimeout 返回生效的超时时间（秒），0 默认回退为 60 秒。
 func (r AISettingsRequest) NormalizedAITimeout() int {
-	if r.AITimeout == 0 {
+	if r.AITimeoutSeconds == 0 {
 		return ai.DefaultTimeoutSeconds
 	}
-	return r.AITimeout
+	return r.AITimeoutSeconds
 }
 
 // ToModel 将 AI 设置请求转换为模型持久化输入。
 func (r AISettingsRequest) ToModel() models.ScrapeSettings {
 	return models.ScrapeSettings{
-		EnableAi:      r.EnableAI,
-		AIProtocol:    r.NormalizedAIProtocol(),
-		AIEnableProxy: r.AIEnableProxy,
-		AiApiKey:      r.NormalizedAIAPIKey(),
-		AiBaseUrl:     r.NormalizedAIBaseURL(),
-		AiModelName:   r.NormalizedAIModelName(),
-		AiPrompt:      r.AIPrompt,
-		AiTimeout:     r.NormalizedAITimeout(),
+		EnableAi:         r.EnableAI,
+		AIProtocol:       r.NormalizedAIProtocol(),
+		AIEnableProxy:    r.AIEnableProxy,
+		AiApiKey:         r.NormalizedAIAPIKey(),
+		AiBaseUrl:        r.NormalizedAIBaseURL(),
+		AiModelName:      r.NormalizedAIModelName(),
+		AiPrompt:         r.AIPrompt,
+		AiTimeoutSeconds: r.NormalizedAITimeout(),
 	}
 }
 

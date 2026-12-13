@@ -7,7 +7,7 @@ import { httpKey } from '@/http/client'
 import { formatDateTime } from '@/utils/timeUtils'
 
 enableAutoUnmount(afterEach)
-const start = 1795996800
+const start = 1795996800000
 const data = (hours: HourlyStatsData['hourly_stats']): HourlyStatsData => ({
   start_date: '2026-11-30',
   end_date: '2026-12-01',
@@ -17,8 +17,8 @@ const data = (hours: HourlyStatsData['hourly_stats']): HourlyStatsData => ({
   query_time_range_days: 1,
 })
 const hours = [
-  { hour_ts: start, total_requests: 12, throttled_requests: 2, avg_duration: '80.4' },
-  { hour_ts: start + 3600, total_requests: 40, throttled_requests: 6, avg_duration: '200' },
+  { hour_ts: start, total_requests: 12, throttled_requests: 2, avg_duration: 80.4 },
+  { hour_ts: start + 3600000, total_requests: 40, throttled_requests: 6, avg_duration: 200 },
 ]
 const response = (value: HourlyStatsData | null) => ({
   status: 200,
@@ -96,7 +96,7 @@ describe('首页小时趋势', () => {
     expect(detail.get('time').text()).toBe(formatDateTime(start))
     await plot.trigger('keydown', { key: 'Home' })
     await plot.trigger('keydown', { key: 'ArrowLeft' })
-    expect(detail.findAll('dd')[2]!.text()).toBe('80 ms')
+    expect(detail.findAll('dd')[2]!.text()).toBe('80.4 ms')
     await plot.trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('time').exists()).toBe(false)
     await plot.trigger('keydown', { key: 'End' })
@@ -120,7 +120,7 @@ describe('首页小时趋势', () => {
     expect(wrapper.find('time').exists()).toBe(false)
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'touch' })
     await svg.trigger('pointerleave', { pointerType: 'touch' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
   })
 
   it('鼠标 pointermove 使用 rAF 节流合并同帧读取，并在移出或卸载时取消待执行帧', async () => {
@@ -161,7 +161,7 @@ describe('首页小时趋势', () => {
     firstCallback(16)
     await nextTick()
     expect(rectSpy).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
 
     // 同一帧内移动后立刻移出图表，应取消尚未执行的 rAF，不复活悬停态
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
@@ -187,7 +187,14 @@ describe('首页小时趋势', () => {
 
   it('单点、全零及无效指标生成有限坐标，不把零请求画成柱形', async () => {
     const { wrapper } = await render(
-      data([{ ...hours[0]!, total_requests: 0, throttled_requests: -1, avg_duration: 'Infinity' }]),
+      data([
+        {
+          ...hours[0]!,
+          total_requests: 0,
+          throttled_requests: -1,
+          avg_duration: Number.POSITIVE_INFINITY,
+        },
+      ]),
     )
     expect(wrapper.findAll('rect.requests, rect.throttled')).toHaveLength(0)
     expect(wrapper.find('circle').exists()).toBe(true)
@@ -217,7 +224,7 @@ describe('首页小时趋势', () => {
     reject(new Error('offline'))
     await flushPromises()
     expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
     expect(refresh.attributes('disabled')).toBeUndefined()
     get.mockResolvedValueOnce(response(null))
     await refresh.trigger('click')
@@ -250,7 +257,7 @@ describe('首页小时趋势', () => {
 
     // 点击其他柱条切换锁定，再次点击同一柱条解除锁定
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600))
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
     expect(wrapper.find('time').exists()).toBe(false)
     expect(wrapper.find('.chart-detail').exists()).toBe(true)

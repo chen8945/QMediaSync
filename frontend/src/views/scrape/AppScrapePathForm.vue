@@ -217,19 +217,24 @@
             从视频文件名中提取影视剧标题前会先删除这些关键词，有助于提升识别准确率
           </div>
         </el-form-item>
-        <el-form-item label="最小视频文件大小" prop="min_video_file_size">
+        <el-form-item label="最小视频文件大小" prop="min_video_size_mib">
           <div class="setting-number-control">
             <el-input-number
-              v-model="form.min_video_file_size"
+              v-model="form.min_video_size_mib"
               :min="0"
+              :max="MAX_SAFE_MIB"
               :step="1"
               controls-position="right"
               class="setting-number-input qms-tabular"
               placeholder="请输入最小视频文件大小"
+              @update:model-value="minVideoSizeBaseline.edited = true"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
-          <div class="form-tip">单位：MB，小于此值的视频文件将被忽略</div>
+          <div class="form-tip">
+            单位：MiB，小于此值的视频文件将被忽略
+            <template v-if="minVideoSizeExactHint">（{{ minVideoSizeExactHint }}）</template>
+          </div>
         </el-form-item>
         <el-form-item label="视频文件扩展名" prop="video_ext_list">
           <MetadataExtInput
@@ -427,6 +432,13 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { showOperationResult } from '@/utils/operationFeedback'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
+import {
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  MAX_SAFE_MIB,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
@@ -455,9 +467,10 @@ const formDisabled = computed(() => loading.value || (isEditMode.value && !direc
 
 const formRef = useTemplateRef<FormInstance>('formRef')
 const form = reactive<
-  Omit<ScrapePath, 'is_running' | 'cron_expression' | 'account_id'> & {
+  Omit<ScrapePath, 'is_running' | 'cron_expression' | 'account_id' | 'min_video_size_bytes'> & {
     account_id: number | ''
     cron_expression: string
+    min_video_size_mib: number
   }
 >({
   id: 0,
@@ -474,7 +487,7 @@ const form = reactive<
   folder_name_template: '{title} ({year})',
   file_name_template: '{title} ({year})',
   delete_keyword: [] as string[],
-  min_video_file_size: 0,
+  min_video_size_mib: 0,
   video_ext_list: [
     '.mp4',
     '.mkv',
@@ -500,6 +513,9 @@ const form = reactive<
   max_threads: SCRAPE_THREAD_LIMITS.remoteMax,
 })
 
+const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(0))
+const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
+
 const formRules: FormRules = {
   source_type: [{ required: true, message: '请选择来源类型', trigger: 'change' }],
   account_id: [{ required: true, message: '请选择网盘账号', trigger: 'change' }],
@@ -520,8 +536,20 @@ const formRules: FormRules = {
       trigger: 'change',
     },
   ],
-  min_video_file_size: [
-    { type: 'number', min: 0, message: '最小视频文件大小必须大于等于 0', trigger: 'change' },
+  min_video_size_mib: [
+    {
+      validator: (_rule, value: unknown, callback) => {
+        if (
+          typeof value !== 'number' ||
+          resolveLosslessBytes(minVideoSizeBaseline, value) === null
+        ) {
+          callback(new Error('最小视频文件大小必须是大于等于 0 的有效数字'))
+          return
+        }
+        callback()
+      },
+      trigger: ['blur', 'change'],
+    },
   ],
   video_ext_list: [
     { type: 'array', required: true, message: '请至少添加一个视频文件扩展名', trigger: 'change' },
@@ -634,7 +662,11 @@ const loadDirectoryData = async (id: number) => {
     form.folder_name_template = directory.folder_name_template
     form.file_name_template = directory.file_name_template
     form.delete_keyword = [...directory.delete_keyword]
-    form.min_video_file_size = directory.min_video_file_size || 0
+    Object.assign(
+      minVideoSizeBaseline,
+      createLosslessMiBBaseline(directory.min_video_size_bytes || 0),
+    )
+    form.min_video_size_mib = minVideoSizeBaseline.displayMiB
     form.video_ext_list = directory.video_ext_list || []
     form.exclude_no_image_actor = directory.exclude_no_image_actor || false
     form.enable_ai =
@@ -775,7 +807,8 @@ const handleSubmit = async () => {
         folder_name_template: form.folder_name_template,
         file_name_template: form.file_name_template,
         delete_keyword: form.delete_keyword,
-        min_video_file_size: form.min_video_file_size,
+        min_video_size_bytes:
+          resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) ?? 0,
         video_ext_list: form.video_ext_list,
         exclude_no_image_actor: form.exclude_no_image_actor,
         enable_ai: form.enable_ai,

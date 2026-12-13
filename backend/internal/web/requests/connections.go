@@ -6,35 +6,6 @@ import (
 	"qmediasync/internal/validation"
 )
 
-// HTTPProxyRequest HTTP 代理请求。
-type HTTPProxyRequest struct {
-	HTTPProxy                string `form:"http_proxy" json:"http_proxy"`
-	Detailed                 int    `form:"detailed" json:"detailed"`
-	PreserveProxyCredentials *bool  `form:"preserve_proxy_credentials" json:"preserve_proxy_credentials"`
-}
-
-// NormalizedHTTPProxy 返回去除首尾空白后的代理地址。
-// 校验层对副本做 TrimSpace，保存和拨号必须用同一份规范化结果，否则带首尾空白的地址会通过校验但解析失败。
-func (r HTTPProxyRequest) NormalizedHTTPProxy() string {
-	return strings.TrimSpace(r.HTTPProxy)
-}
-
-// ValidateSave 校验保存 HTTP 代理请求。
-func (r HTTPProxyRequest) ValidateSave() error {
-	if err := validation.ProxyURL("http_proxy", r.HTTPProxy, true); err != nil {
-		return err
-	}
-	return validation.OneOfInt("detailed", r.Detailed, []int{0, 1})
-}
-
-// ValidateTest 校验测试 HTTP 代理请求。
-func (r HTTPProxyRequest) ValidateTest() error {
-	if err := validation.ProxyURL("http_proxy", r.HTTPProxy, false); err != nil {
-		return err
-	}
-	return validation.OneOfInt("detailed", r.Detailed, []int{0, 1})
-}
-
 // AccountIDRequest 账号 ID 请求。
 type AccountIDRequest struct {
 	AccountID uint `json:"account_id" form:"account_id"`

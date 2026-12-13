@@ -15,6 +15,7 @@ import (
 	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -151,8 +152,13 @@ func (p *embyDeleteProvider) statFresh(ctx context.Context, file models.EmbyFroz
 				return models.EmbyRemoteFile{}, err
 			}
 		}
-		createdAt, _ := strconv.ParseInt(detail.Ptime, 10, 64)
-		return models.EmbyRemoteFile{FileID: detail.FileId, ParentID: detail.Paths[len(detail.Paths)-1].FileId, FileName: detail.FileName, Path: directory, PickCode: detail.PickCode, SHA1: detail.Sha1, FileSize: detail.FileSizeByte, MTime: detail.ModifiedAt(), FileCreatedAt: createdAt, IsDir: detail.FileCategory == v115open.TypeDir}, nil
+		createdAtSec, _ := strconv.ParseInt(detail.Ptime, 10, 64)
+		mtimeMs, mtimeOK := helpers.SafeMultiplyInt64(detail.ModifiedAt(), 1000)
+		createdAtMs, createdOK := helpers.SafeMultiplyInt64(createdAtSec, 1000)
+		if !mtimeOK || !createdOK {
+			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
+		}
+		return models.EmbyRemoteFile{FileID: detail.FileId, ParentID: detail.Paths[len(detail.Paths)-1].FileId, FileName: detail.FileName, Path: directory, PickCode: detail.PickCode, SHA1: detail.Sha1, FileSize: detail.FileSizeByte, MTime: mtimeMs, FileCreatedAt: createdAtMs, IsDir: detail.FileCategory == v115open.TypeDir}, nil
 	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
 		// 无结构化 not-found 的客户端用完整新鲜目录证明缺失，不能解析错误文案。
 		files, err := p.List(ctx, file)
@@ -208,7 +214,11 @@ func (p *embyDeleteProvider) statOpenListDetail(ctx context.Context, file models
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	observed, err := embyRemoteOpenList(file.Path, openlist.FileListItemInfo{Name: detail.Name, ID: detail.ID, Size: detail.Size, IsDir: detail.IsDir, Modified: detail.Modified, HashInfoMap: detail.HashInfoMap})
-	if err != nil || observed != listed {
+	sameMTime := (observed.MTime == 0 && listed.MTime == 0) ||
+		(observed.MTime != 0 && listed.MTime != 0 && helpers.SameSecondUnixMilli(observed.MTime, listed.MTime))
+	observedNoMTime, listedNoMTime := observed, listed
+	observedNoMTime.MTime, listedNoMTime.MTime = 0, 0
+	if err != nil || !sameMTime || observedNoMTime != listedNoMTime {
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	return observed, nil
@@ -245,7 +255,7 @@ func (p *embyDeleteProvider) statExternalBaidu(ctx context.Context, file models.
 	if err != nil {
 		return models.EmbyRemoteFile{}, EmbyDeleteProviderError("百度网盘原文件详情", err)
 	}
-	if detail == nil || detail.FsID == 0 || strconv.FormatUint(detail.FsID, 10) != identity || detail.IsDir != 0 || detail.Size > math.MaxInt64 || detail.ServerMtime > math.MaxInt64 || detail.ServerCtime > math.MaxInt64 || !EmbyDeleteBasename(detail.FileName) || path.Base(detail.Path) != detail.FileName {
+	if detail == nil || detail.FsID == 0 || strconv.FormatUint(detail.FsID, 10) != identity || detail.IsDir != 0 || detail.Size > math.MaxInt64 || detail.ServerMtime > math.MaxInt64/1000 || detail.ServerCtime > math.MaxInt64/1000 || !EmbyDeleteBasename(detail.FileName) || path.Base(detail.Path) != detail.FileName {
 		return models.EmbyRemoteFile{}, models.ErrEmbyIdentityAmbiguous
 	}
 	full, valid := models.EmbyRemoteDirectory(detail.Path)
@@ -253,7 +263,7 @@ func (p *embyDeleteProvider) statExternalBaidu(ctx context.Context, file models.
 		return models.EmbyRemoteFile{}, models.ErrEmbyIdentityAmbiguous
 	}
 	directory := path.Dir(full)
-	return models.EmbyRemoteFile{FileID: identity, ParentID: directory, Path: directory, FileName: detail.FileName, FileSize: int64(detail.Size), MTime: int64(detail.ServerMtime), FileCreatedAt: int64(detail.ServerCtime)}, nil
+	return models.EmbyRemoteFile{FileID: identity, ParentID: directory, Path: directory, FileName: detail.FileName, FileSize: int64(detail.Size), MTime: int64(detail.ServerMtime) * 1000, FileCreatedAt: int64(detail.ServerCtime) * 1000}, nil
 }
 
 // List 只在当前持有范围的执行内复用完整清单；旧单目标调用仍每次读取。
@@ -315,7 +325,11 @@ func (p *embyDeleteProvider) listFresh(ctx context.Context, file models.EmbyFroz
 				if f.Pid != file.ParentID || f.FileId == "" || (f.FileCategory != v115open.TypeFile && f.FileCategory != v115open.TypeDir) || (f.Aid != "" && f.Aid != "1") {
 					return nil, models.ErrEmbyDeleteUnverified
 				}
-				page = append(page, models.EmbyRemoteFile{FileID: f.FileId, ParentID: f.Pid, FileName: f.FileName, Path: file.Path, PickCode: f.PickCode, SHA1: f.Sha1, FileSize: f.FileSize, MTime: f.ModifiedAt(), IsDir: f.FileCategory == v115open.TypeDir})
+				mtimeMs, ok := helpers.SafeMultiplyInt64(f.ModifiedAt(), 1000)
+				if !ok {
+					return nil, models.ErrEmbyDeleteUnverified
+				}
+				page = append(page, models.EmbyRemoteFile{FileID: f.FileId, ParentID: f.Pid, FileName: f.FileName, Path: file.Path, PickCode: f.PickCode, SHA1: f.Sha1, FileSize: f.FileSize, MTime: mtimeMs, IsDir: f.FileCategory == v115open.TypeDir})
 			}
 		case models.SourceTypeBaiduPan:
 			if offset > math.MaxInt32 {
@@ -330,10 +344,10 @@ func (p *embyDeleteProvider) listFresh(ctx context.Context, file models.EmbyFroz
 				return nil, models.ErrEmbyDeleteUnverified
 			}
 			for _, f := range response {
-				if f == nil || f.FsId == 0 || f.Size > math.MaxInt64 || f.ServerMtime > math.MaxInt64 || f.IsDir > 1 || path.Dir(f.Path) != EmbyDeleteDirectory(file.Path) || path.Base(f.Path) != f.ServerFilename {
+				if f == nil || f.FsId == 0 || f.Size > math.MaxInt64 || f.ServerMtime > math.MaxInt64/1000 || f.IsDir > 1 || path.Dir(f.Path) != EmbyDeleteDirectory(file.Path) || path.Base(f.Path) != f.ServerFilename {
 					return nil, models.ErrEmbyDeleteUnverified
 				}
-				page = append(page, models.EmbyRemoteFile{FileID: strconv.FormatUint(f.FsId, 10), ParentID: file.ParentID, FileName: f.ServerFilename, Path: file.Path, SHA1: f.Md5, FileSize: int64(f.Size), MTime: int64(f.ServerMtime), IsDir: f.IsDir == 1})
+				page = append(page, models.EmbyRemoteFile{FileID: strconv.FormatUint(f.FsId, 10), ParentID: file.ParentID, FileName: f.ServerFilename, Path: file.Path, SHA1: f.Md5, FileSize: int64(f.Size), MTime: int64(f.ServerMtime) * 1000, IsDir: f.IsDir == 1})
 			}
 		case models.SourceTypeOpenList:
 			response, err := p.openlist.FileListWithRefresh(ctx, file.Path, offset/embyDeleteListPageSize+1, embyDeleteListPageSize, true)
@@ -393,11 +407,11 @@ func embyRemoteOpenList(directory string, f openlist.FileListItemInfo) (models.E
 	}
 	mtime := int64(0)
 	if f.Modified != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, f.Modified)
+		parsedMs, err := helpers.ParseRFC3339UnixMilli(f.Modified)
 		if err != nil {
 			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 		}
-		mtime = parsed.Unix()
+		mtime = parsedMs
 	}
 	sha1, md5 := openlist.KnownHashes(f.HashInfoMap)
 	return models.EmbyRemoteFile{FileID: path.Join(directory, f.Name), ParentID: directory, FileName: f.Name, Path: directory, OpenlistObjectID: f.ID, OpenlistSHA1: sha1, OpenlistMD5: md5, FileSize: f.Size, MTime: mtime, IsDir: f.IsDir}, nil

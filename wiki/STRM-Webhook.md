@@ -141,7 +141,7 @@ curl --request POST 'http://qms.example:12333/api/strm/webhook/directories' \
 | `directory_upload_rule_id` | 可选（仅单文件接口），指向「目录监控」规则编号，用于关联独立目录监控规则 |
 | `source_type` | 可选，限定来源类型：`115`、`baidupan`、`openlist` 或 `local` |
 | `account_id` | 可选，多网盘账号时用于限定具体账号 |
-| `file_id` / `pick_code` / `parent_id` / `file_size` / `sha1` / `mtime` | 可选补充字段，通常省略即可；仅提供 `pick_code` 无法定位文件 |
+| `file_id` / `pick_code` / `parent_id` / `file_size` / `sha1` / `mtime` | 可选补充字段，通常省略即可；`file_size` 为非负字节数、`mtime` 为 UTC Unix 毫秒整数（`int64`）；仅提供 `pick_code` 无法定位文件 |
 
 未填写 `sync_path_id` 时，系统会自动匹配覆盖目标路径且**路径最具体**的同步目录；如果找不到匹配目录，或有多个同样具体的同步目录产生歧义，请补建同步目录或显式传入 `sync_path_id`（或 `source_type` + `account_id`）。批量请求中所有条目需归属同一个同步目录，跨目录请拆分请求。
 

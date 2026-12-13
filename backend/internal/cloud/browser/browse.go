@@ -7,7 +7,6 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/cloud/clients"
@@ -460,6 +459,17 @@ func fetchBaiduNetFileBatch(ctx context.Context, account *models.Account, parent
 	}
 	items := make([]*FileItem, 0, len(fileList))
 	for _, item := range fileList {
+		if item == nil {
+			continue
+		}
+		sizeBytes, err := baidupan.SafeFileSize(item.Size)
+		if err != nil {
+			return Batch{}, err
+		}
+		modifiedAt, err := baidupan.SafeUnixSecondsToMilli(item.ServerMtime)
+		if err != nil {
+			return Batch{}, err
+		}
 		name := item.ServerFilename
 		if name == "" {
 			name = filepath.Base(item.Path)
@@ -468,8 +478,8 @@ func fetchBaiduNetFileBatch(ctx context.Context, account *models.Account, parent
 			Id:          item.Path,
 			IsDirectory: item.IsDir == 1,
 			Name:        name,
-			Size:        int64(item.Size),
-			ModifiedAt:  int64(item.ServerMtime),
+			Size:        sizeBytes,
+			ModifiedAt:  modifiedAt,
 		})
 	}
 	total, hasMore := BuildBaiduSyntheticTotal(start, len(fileList), size)
@@ -508,8 +518,8 @@ func fetchOpenListNetFileBatch(ctx context.Context, account *models.Account, par
 		}
 		for _, item := range resp.Content {
 			modifiedAt := int64(0)
-			if parsedAt, parseErr := time.Parse(time.RFC3339, item.Modified); parseErr == nil {
-				modifiedAt = parsedAt.Unix()
+			if parsedAt, parseErr := helpers.ParseRFC3339UnixMilli(item.Modified); parseErr == nil {
+				modifiedAt = parsedAt
 			}
 			items = append(items, &FileItem{
 				Id:          JoinOpenListPath(parentPath, item.Name),

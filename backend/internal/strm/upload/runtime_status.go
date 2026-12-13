@@ -121,7 +121,7 @@ func (runtime *RuleRuntime) recordScan(now time.Time, startedAt time.Time, candi
 
 	runtime.statusMu.Lock()
 	defer runtime.statusMu.Unlock()
-	runtime.lastScanAt = now.Unix()
+	runtime.lastScanAt = now.UTC().UnixMilli()
 	runtime.lastScanDurationMs = durationMs
 	runtime.lastScanCandidates = candidates
 	runtime.lastScanSkipped = skipped

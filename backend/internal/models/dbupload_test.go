@@ -415,9 +415,9 @@ func TestRetryFailedUploadTasksSkipsTaskWithActiveTarget(t *testing.T) {
 func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	setupQueueStatusTestDB(t)
 
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	oldPending := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -425,7 +425,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusPending,
 	}
 	oldUploading := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -433,7 +433,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusUploading,
 	}
 	oldPendingFinalize := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -441,7 +441,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusRemoteCompletedPendingFinalize,
 	}
 	recentCompleted := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 6*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 6*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -449,7 +449,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusCompleted,
 	}
 	oldCompleted := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -457,7 +457,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusCompleted,
 	}
 	oldFailed := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -465,7 +465,7 @@ func TestClearExpireUploadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 		Status:         UploadStatusFailed,
 	}
 	oldCancelled := &DbUploadTask{
-		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600},
+		BaseModel:      BaseModel{CreatedAt: now - 8*24*3600*1000},
 		Source:         UploadSourceStrm,
 		SourceType:     SourceType115,
 		AccountId:      1,
@@ -573,10 +573,10 @@ func TestClearExpiredUploadTasksWithDBProtectsDependenciesAndRecentEndTime(t *te
 		t.Fatalf("迁移关联表失败: %v", err)
 	}
 
-	now := time.Unix(1_800_000_000, 0)
-	cutoff := now.AddDate(0, 0, -7).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	cutoff := now.AddDate(0, 0, -7).UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UnixMilli()
 
 	// (a) 超过 7 天的已完成任务但仍在等待源文件清理：必须保留任务及其会话。
 	pendingCleanupTask := &DbUploadTask{
@@ -897,8 +897,8 @@ func TestUploadTaskCleanupsDeleteParentBeforeOrphanSessionsAndKeepActiveCheckpoi
 
 	t.Run("ClearExpiredUploadTasksWithDB先删父表再清无主会话", func(t *testing.T) {
 		setupQueueStatusTestDB(t)
-		cutoff := time.Now().Unix()
-		oldEnded := cutoff - 3600
+		cutoff := helpers.NowUnixMilli()
+		oldEnded := cutoff - 3600*1000
 		expiredTask := &DbUploadTask{AccountId: 1, FileName: "expired.mkv", Status: UploadStatusCompleted, EndTime: oldEnded}
 		retriedExpired := &DbUploadTask{AccountId: 1, FileName: "expired-retried.mkv", Status: UploadStatusFailed, EndTime: oldEnded}
 		for _, task := range []*DbUploadTask{expiredTask, retriedExpired} {
@@ -961,4 +961,32 @@ func TestUploadTaskCleanupsDeleteParentBeforeOrphanSessionsAndKeepActiveCheckpoi
 			t.Fatalf("剩余会话 = %+v，期望仅保留并发重试活跃任务 %d 的断点", remainingSessions, retriedExpired.ID)
 		}
 	})
+}
+
+func TestDbUploadTaskJSONOmitsLocalMtimeNs(t *testing.T) {
+	task := DbUploadTask{
+		FileName:     "movie.mkv",
+		FileSize:     5_368_709_120,
+		LocalMtime:   1_700_000_000_123,
+		LocalMtimeNs: 1_700_000_000_123_456_789, // 超出 JS MAX_SAFE_INTEGER，严禁序列化到 JSON
+	}
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatalf("序列化 DbUploadTask 失败: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("反序列化 DbUploadTask JSON 失败: %v", err)
+	}
+	if _, leaked := decoded["local_mtime_ns"]; leaked {
+		t.Fatalf("DbUploadTask JSON 严禁暴露 local_mtime_ns: %s", string(raw))
+	}
+	gotMtime, ok := decoded["local_mtime"].(float64)
+	if !ok || int64(gotMtime) != task.LocalMtime {
+		t.Fatalf("DbUploadTask JSON local_mtime = %v，期望 %d", decoded["local_mtime"], task.LocalMtime)
+	}
+	gotSize, ok := decoded["file_size"].(float64)
+	if !ok || int64(gotSize) != task.FileSize {
+		t.Fatalf("DbUploadTask JSON file_size = %v，期望 %d", decoded["file_size"], task.FileSize)
+	}
 }

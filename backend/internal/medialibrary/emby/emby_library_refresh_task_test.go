@@ -158,13 +158,13 @@ func TestEmbyLibraryRefreshTaskSyncPathIds(t *testing.T) {
 }
 
 func TestRefreshTaskDefaultTimings(t *testing.T) {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-1", "电影", []uint{1}, now)
-	if task.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceSeconds {
-		t.Fatalf("refresh_after_at = %d，期望 %d", task.RefreshAfterAt, now+models.DefaultEmbyRefreshDebounceSeconds)
+	if task.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceMs {
+		t.Fatalf("refresh_after_at = %d，期望 %d", task.RefreshAfterAt, now+models.DefaultEmbyRefreshDebounceMs)
 	}
-	if task.DeadlineAt != now+models.DefaultEmbyRefreshMaxWaitSeconds {
-		t.Fatalf("deadline_at = %d，期望 %d", task.DeadlineAt, now+models.DefaultEmbyRefreshMaxWaitSeconds)
+	if task.DeadlineAt != now+models.DefaultEmbyRefreshMaxWaitMs {
+		t.Fatalf("deadline_at = %d，期望 %d", task.DeadlineAt, now+models.DefaultEmbyRefreshMaxWaitMs)
 	}
 	if models.DefaultEmbyRefreshDownloadEventBatchSeconds != 5 {
 		t.Fatalf("下载事件批量处理间隔 = %d，期望 5", models.DefaultEmbyRefreshDownloadEventBatchSeconds)
@@ -321,7 +321,7 @@ func TestRefreshTaskWaitsForActiveSyncTask(t *testing.T) {
 
 func TestRefreshTaskWaitsForSameLibraryQueuedSyncPath(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 11})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-100)
@@ -345,7 +345,7 @@ func TestRefreshTaskWaitsForSameLibraryQueuedSyncPath(t *testing.T) {
 
 func TestRefreshTaskWaitsForSameLibraryDownloadOutsideTaskSyncPaths(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 11})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-100)
@@ -392,7 +392,7 @@ func TestRefreshTaskItemUsesFallbackLibraryForWaitSyncPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 			db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
 			task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
@@ -426,7 +426,7 @@ func TestRefreshTaskItemUsesFallbackLibraryForWaitSyncPaths(t *testing.T) {
 
 func TestRefreshTaskItemUsesIndexedLibraryForWaitSyncPathsWhenFallbackMissing(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
 	db.Db.Create(&models.EmbyMediaItem{ItemId: "301", ItemIdInt: 301, LibraryId: "lib-tv", Name: "第一季", Type: "Season"})
@@ -457,7 +457,7 @@ func TestRefreshTaskItemUsesIndexedLibraryForWaitSyncPathsWhenFallbackMissing(t 
 
 func TestRefreshTaskItemPrefersIndexedLibraryOverIncorrectFallbackForWaitSyncPaths(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
@@ -487,7 +487,7 @@ func TestRefreshTaskItemPrefersIndexedLibraryOverIncorrectFallbackForWaitSyncPat
 
 func TestRefreshTaskDownloadEventPrefersIndexedLibraryOverIncorrectFallback(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
@@ -554,8 +554,8 @@ func TestRefreshItemFailureRepairsIncorrectFallbackBeforeLibraryRefresh(t *testi
 		ItemType:            "Episode",
 		FallbackLibraryId:   "lib-movie",
 		FallbackLibraryName: "电影",
-	}, 10, models.NowUnix()-100)
-	task.RefreshAfterAt = models.NowUnix() - 1
+	}, 10, helpers.NowUnixMilli()-100)
+	task.RefreshAfterAt = helpers.NowUnixMilli() - 1
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建刷新任务失败: %v", err)
 	}
@@ -699,17 +699,17 @@ func TestRefreshTaskWaitsForDownloadingDownload(t *testing.T) {
 
 func TestScheduleNextEmbyLibraryRefreshCheckUsesEarliestFuturePendingTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	dueTask := models.NewPendingEmbyLibraryRefreshTask("lib-due", "已到期", []uint{10}, now)
 	dueTask.ServerID = "server-a"
 	dueTask.RefreshAfterAt = now - 1
 	firstFutureTask := models.NewPendingEmbyLibraryRefreshTask("lib-first", "最早未来任务", []uint{11}, now)
-	firstFutureTask.RefreshAfterAt = now + 10
+	firstFutureTask.RefreshAfterAt = now + 10_000
 	secondFutureTask := models.NewPendingEmbyLibraryRefreshTask("lib-second", "较晚未来任务", []uint{12}, now)
-	secondFutureTask.RefreshAfterAt = now + 30
+	secondFutureTask.RefreshAfterAt = now + 30_000
 	completedTask := models.NewPendingEmbyLibraryRefreshTask("lib-completed", "已完成任务", []uint{13}, now)
 	completedTask.Status = models.EmbyLibraryRefreshStatusCompleted
-	completedTask.RefreshAfterAt = now + 5
+	completedTask.RefreshAfterAt = now + 5_000
 	if err := db.Db.Create([]*models.EmbyLibraryRefreshTask{dueTask, firstFutureTask, secondFutureTask, completedTask}).Error; err != nil {
 		t.Fatalf("创建测试刷新任务失败: %v", err)
 	}
@@ -722,9 +722,9 @@ func TestScheduleNextEmbyLibraryRefreshCheckUsesEarliestFuturePendingTask(t *tes
 func TestScheduleNextEmbyLibraryRefreshCheckDoesNotTriggerFuturePendingTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	drainEmbyRefreshCheckChan()
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-future", "未来任务", []uint{10}, now)
-	task.RefreshAfterAt = now + 10
+	task.RefreshAfterAt = now + 10_000
 	task.LastCheckedAt = 0
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建测试刷新任务失败: %v", err)
@@ -742,19 +742,19 @@ func TestScheduleNextEmbyLibraryRefreshCheckDoesNotTriggerFuturePendingTask(t *t
 
 func TestSetNextEmbyLibraryRefreshCheckTimerKeepsEarlierScheduleWhenLaterResultArrives(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
-	earlierCheckAt := now + 10
+	now := helpers.NowUnixMilli()
+	earlierCheckAt := now + 10_000
 
 	setNextEmbyLibraryRefreshCheckTimer(earlierCheckAt, true)
-	setNextEmbyLibraryRefreshCheckTimer(now+30, true)
+	setNextEmbyLibraryRefreshCheckTimer(now+30_000, true)
 
 	assertScheduledEmbyRefreshCheckAt(t, earlierCheckAt)
 }
 
 func TestSetNextEmbyLibraryRefreshCheckTimerKeepsEarlierScheduleWhenNoTaskResultArrives(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
-	earlierCheckAt := now + 10
+	now := helpers.NowUnixMilli()
+	earlierCheckAt := now + 10_000
 
 	setNextEmbyLibraryRefreshCheckTimer(earlierCheckAt, true)
 	setNextEmbyLibraryRefreshCheckTimer(0, false)
@@ -764,7 +764,7 @@ func TestSetNextEmbyLibraryRefreshCheckTimerKeepsEarlierScheduleWhenNoTaskResult
 
 func TestScheduleNextEmbyLibraryRefreshCheckIgnoresAlreadyCheckedDuePendingTasks(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-due", "已到期", []uint{10}, now)
 	task.RefreshAfterAt = now - 1
 	task.LastCheckedAt = now
@@ -780,12 +780,12 @@ func TestScheduleNextEmbyLibraryRefreshCheckIgnoresAlreadyCheckedDuePendingTasks
 func TestScheduleNextEmbyLibraryRefreshCheckTriggersDueUncheckedTaskAndKeepsFutureTimer(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	drainEmbyRefreshCheckChan()
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	dueTask := models.NewPendingEmbyLibraryRefreshTask("lib-due", "已到期未检查", []uint{10}, now)
 	dueTask.RefreshAfterAt = now - 1
 	dueTask.LastCheckedAt = 0
 	futureTask := models.NewPendingEmbyLibraryRefreshTask("lib-future", "未来任务", []uint{11}, now)
-	futureTask.RefreshAfterAt = now + 10
+	futureTask.RefreshAfterAt = now + 10_000
 	if err := db.Db.Create([]*models.EmbyLibraryRefreshTask{dueTask, futureTask}).Error; err != nil {
 		t.Fatalf("创建测试刷新任务失败: %v", err)
 	}
@@ -802,7 +802,7 @@ func TestScheduleNextEmbyLibraryRefreshCheckTriggersDueUncheckedTaskAndKeepsFutu
 
 func TestDownloadTaskChangedSchedulesNextEmbyRefreshCheck(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-100)
 	task.RefreshAfterAt = now - 1
@@ -826,7 +826,7 @@ func TestDownloadTaskChangedSchedulesNextEmbyRefreshCheck(t *testing.T) {
 
 func TestRefreshTaskDownloadEventDelaysItemByFallbackLibrary(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
 	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
@@ -859,7 +859,7 @@ func TestRefreshTaskDownloadEventDelaysItemByFallbackLibrary(t *testing.T) {
 
 func TestRefreshTaskDownloadEventMatchesItemOwnSyncPathWhenLibraryUnresolved(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 		TargetType: models.EmbyRefreshTargetTypeItem,
 		ItemID:     "unresolved-item",
@@ -884,9 +884,9 @@ func TestRefreshTaskDownloadEventMatchesItemOwnSyncPathWhenLibraryUnresolved(t *
 
 func TestCheckPendingEmbyLibraryRefreshTasksReschedulesFutureTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-future", "未来任务", []uint{10}, now)
-	task.RefreshAfterAt = now + 10
+	task.RefreshAfterAt = now + 10_000
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建媒体库刷新任务失败: %v", err)
 	}
@@ -915,12 +915,12 @@ func TestCheckPendingEmbyLibraryRefreshTasksRefreshesOnlyDueLibraries(t *testing
 		t.Fatal(err)
 	}
 
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	dueTask := models.NewPendingEmbyLibraryRefreshTask("lib-due", "已到期媒体库", []uint{10}, now-100)
 	dueTask.ServerID = "server-a"
 	dueTask.RefreshAfterAt = now - 1
 	futureTask := models.NewPendingEmbyLibraryRefreshTask("lib-future", "未来媒体库", []uint{11}, now)
-	futureTask.RefreshAfterAt = now + 10
+	futureTask.RefreshAfterAt = now + 10_000
 	if err := db.Db.Create([]*models.EmbyLibraryRefreshTask{dueTask, futureTask}).Error; err != nil {
 		t.Fatalf("创建媒体库刷新任务失败: %v", err)
 	}
@@ -961,16 +961,16 @@ func TestCheckPendingEmbyLibraryRefreshTasksRefreshesOnlyDueLibraries(t *testing
 func TestEmbyRefreshTimerTriggersCheckChannel(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	drainEmbyRefreshCheckChan()
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-timer", "定时唤醒", []uint{10}, now)
-	task.RefreshAfterAt = now + 1
+	task.RefreshAfterAt = now + 200
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建媒体库刷新任务失败: %v", err)
 	}
 
 	ScheduleNextRefreshCheck()
 
-	timeout := max(time.Until(time.Unix(task.RefreshAfterAt, 0))+500*time.Millisecond, 500*time.Millisecond)
+	timeout := max(time.Until(time.UnixMilli(task.RefreshAfterAt))+500*time.Millisecond, 500*time.Millisecond)
 	select {
 	case <-refreshCheckSignalChanForTest():
 	case <-time.After(timeout):
@@ -980,7 +980,7 @@ func TestEmbyRefreshTimerTriggersCheckChannel(t *testing.T) {
 
 func TestClearDownloadPendingTasksCancelsPendingEmbyRefreshTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now)
 	if err := db.Db.Create(task).Error; err != nil {
@@ -1012,7 +1012,7 @@ func TestClearDownloadPendingTasksCancelsPendingEmbyRefreshTask(t *testing.T) {
 
 func TestRefreshTaskClearDownloadPendingCancelsItemByFallbackLibrary(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-tv", LibraryName: "剧集", SyncPathId: 11})
 	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
@@ -1053,7 +1053,7 @@ func TestRefreshTaskClearDownloadPendingCancelsItemByFallbackLibrary(t *testing.
 
 func TestRefreshTaskClearDownloadPendingCancelsUnresolvedItemByOwnSyncPath(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 		TargetType: models.EmbyRefreshTargetTypeItem,
 		ItemID:     "unresolved-item",
@@ -1080,7 +1080,7 @@ func TestRefreshTaskClearDownloadPendingCancelsUnresolvedItemByOwnSyncPath(t *te
 
 func TestRetryFailedDownloadTasksKeepsPendingEmbyRefreshTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now)
 	if err := db.Db.Create(task).Error; err != nil {
@@ -1124,8 +1124,8 @@ func TestRefreshTaskCancelsAfterDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := models.NowUnix()
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-models.DefaultEmbyRefreshMaxWaitSeconds-1)
+	now := helpers.NowUnixMilli()
+	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-models.DefaultEmbyRefreshMaxWaitMs-1000)
 	task.RefreshAfterAt = now - 1
 	task.DeadlineAt = now - 1
 	db.Db.Create(task)
@@ -1147,7 +1147,7 @@ func TestRefreshTaskCancelsAfterDeadline(t *testing.T) {
 
 func TestDownloadTaskChangedEventIsBatched(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-100)
 	task.RefreshAfterAt = now - 1
@@ -1174,7 +1174,7 @@ func TestDownloadTaskChangedEventIsBatched(t *testing.T) {
 
 func TestDownloadTaskChangedEventUsesSyncPathId(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-100)
 	task.RefreshAfterAt = now - 1
@@ -1195,7 +1195,7 @@ func TestDownloadTaskChangedEventUsesSyncPathId(t *testing.T) {
 
 func TestMarkEmbyRefreshTaskCompleted(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, models.NowUnix())
+	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, helpers.NowUnixMilli())
 	task.Status = models.EmbyLibraryRefreshStatusRefreshing
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建刷新任务失败: %v", err)
@@ -1217,7 +1217,7 @@ func TestMarkEmbyRefreshTaskCompleted(t *testing.T) {
 
 func TestReconcilePendingEmbyRefreshTasksPromotesTenItems(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	for i := range models.EmbyRefreshItemAggregationThreshold {
 		task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 			TargetType:          models.EmbyRefreshTargetTypeItem,
@@ -1268,7 +1268,7 @@ func TestReconcilePendingEmbyRefreshTasksHandlesCreateConflict(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			expectedItemIDs := []string{"existing-item"}
 			expectedSyncPathIDs := make([]uint, 0, models.EmbyRefreshItemAggregationThreshold+1)
 			for i := range models.EmbyRefreshItemAggregationThreshold {
@@ -1424,7 +1424,7 @@ func TestReconcilePendingEmbyRefreshTasksThresholdBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			for i := 0; i < tc.count; i++ {
 				task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 					TargetType:          models.EmbyRefreshTargetTypeItem,
@@ -1502,7 +1502,7 @@ func TestReconcilePendingEmbyRefreshTasksRepairsStaleFallbackBeforeGrouping(t *t
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			for _, relation := range []models.EmbyLibrarySyncPath{
 				{LibraryId: "lib-a", LibraryName: "媒体库 A", SyncPathId: 10},
 				{LibraryId: "lib-b", LibraryName: "媒体库 B", SyncPathId: 10},
@@ -1603,7 +1603,7 @@ func TestReconcilePendingEmbyRefreshTasksResetsHistoricalItemIDsForNewCycle(t *t
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			libraryTask := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 			libraryTask.Status = tt.status
 			libraryTask.SetItemIds([]string{"historical-item"})
@@ -1646,8 +1646,8 @@ func TestReconcilePendingEmbyRefreshTasksResetsHistoricalItemIDsForNewCycle(t *t
 
 func TestReconcilePendingEmbyRefreshTasksKeepsNineItemsAndSharesDebounce(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
-	maxRefreshAfter := now + 20
+	now := helpers.NowUnixMilli()
+	maxRefreshAfter := now + 20_000
 	for i := range models.EmbyRefreshItemAggregationThreshold - 1 {
 		task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 			TargetType:          models.EmbyRefreshTargetTypeItem,
@@ -1688,9 +1688,9 @@ func TestReconcilePendingEmbyRefreshTasksKeepsNineItemsAndSharesDebounce(t *test
 
 func TestReconcilePendingEmbyRefreshTasksLibraryFallbackAbsorbsItems(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	libraryTask := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now)
-	libraryTask.RefreshAfterAt = now + 30
+	libraryTask.RefreshAfterAt = now + 30_000
 	if err := db.Db.Create(libraryTask).Error; err != nil {
 		t.Fatalf("创建媒体库刷新任务失败: %v", err)
 	}
@@ -1732,7 +1732,7 @@ func TestReconcilePendingEmbyRefreshTasksLibraryFallbackAbsorbsItems(t *testing.
 
 func TestReconcilePendingEmbyRefreshTasksExcludesUnresolvedItem(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	for i := range models.EmbyRefreshItemAggregationThreshold - 1 {
 		task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
 			TargetType:          models.EmbyRefreshTargetTypeItem,
@@ -1773,7 +1773,7 @@ func TestReconcilePendingEmbyRefreshTasksExcludesUnresolvedItem(t *testing.T) {
 
 func TestReconcilePendingEmbyRefreshTasksKeepsLibrariesIndependent(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	for i := range models.EmbyRefreshItemAggregationThreshold {
 		for _, libraryID := range []string{"lib-a", "lib-b"} {
 			task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{
@@ -1805,7 +1805,7 @@ func TestReconcilePendingEmbyRefreshTasksKeepsLibrariesIndependent(t *testing.T)
 
 func TestReconcilePendingEmbyRefreshTasksDoesNotAbsorbIntoRefreshingLibrary(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	libraryTask := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now)
 	libraryTask.Status = models.EmbyLibraryRefreshStatusRefreshing
 	if err := db.Db.Create(libraryTask).Error; err != nil {
@@ -1842,7 +1842,7 @@ func TestReconcilePendingEmbyRefreshTasksDoesNotAbsorbIntoRefreshingLibrary(t *t
 
 func TestMarkEmbyRefreshTaskCompletedDoesNotOverwriteRequeuedPendingTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, models.NowUnix())
+	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, helpers.NowUnixMilli())
 	task.Status = models.EmbyLibraryRefreshStatusRefreshing
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建刷新任务失败: %v", err)
@@ -1867,7 +1867,7 @@ func TestMarkEmbyRefreshTaskCompletedDoesNotOverwriteRequeuedPendingTask(t *test
 
 func TestMarkEmbyRefreshTaskFailedDoesNotOverwriteRequeuedPendingTask(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, models.NowUnix())
+	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, helpers.NowUnixMilli())
 	task.Status = models.EmbyLibraryRefreshStatusRefreshing
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建刷新任务失败: %v", err)
@@ -1890,7 +1890,7 @@ func TestMarkEmbyRefreshTaskFailedDoesNotOverwriteRequeuedPendingTask(t *testing
 
 func TestUpsertEmbyLibraryRefreshTaskKeepsActiveDeadlineWhenAddingSyncPath(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 	task.DeadlineAt = now + 120
 	task.SetItemIds([]string{"current-cycle-item"})
@@ -1919,7 +1919,7 @@ func TestUpsertEmbyLibraryRefreshTaskKeepsActiveDeadlineWhenAddingSyncPath(t *te
 
 func TestUpsertEmbyItemRefreshTaskKeepsActiveDeadlineWhenAddingSyncPath(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	for _, syncPathID := range []uint{10, 11} {
 		if err := db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影库", SyncPathId: syncPathID}).Error; err != nil {
 			t.Fatalf("创建媒体库关联失败: %v", err)
@@ -1962,7 +1962,7 @@ func TestUpsertEmbyLibraryRefreshTaskStartsNewDeadlineForTerminalStatus(t *testi
 	} {
 		t.Run(status, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 			task.Status = status
 			task.DeadlineAt = now + 120
@@ -1981,8 +1981,8 @@ func TestUpsertEmbyLibraryRefreshTaskStartsNewDeadlineForTerminalStatus(t *testi
 			if updated.Status != models.EmbyLibraryRefreshStatusPending {
 				t.Fatalf("状态=%s，期望 pending", updated.Status)
 			}
-			if updated.DeadlineAt != now+models.DefaultEmbyRefreshMaxWaitSeconds {
-				t.Fatalf("terminal 任务 deadline_at=%d，期望 %d", updated.DeadlineAt, now+models.DefaultEmbyRefreshMaxWaitSeconds)
+			if updated.DeadlineAt != now+models.DefaultEmbyRefreshMaxWaitMs {
+				t.Fatalf("terminal 任务 deadline_at=%d，期望 %d", updated.DeadlineAt, now+models.DefaultEmbyRefreshMaxWaitMs)
 			}
 			if len(updated.GetItemIds()) != 0 {
 				t.Fatalf("terminal 任务新周期 item_ids=%v，期望清空", updated.GetItemIds())
@@ -2014,7 +2014,7 @@ func TestEmbyRefreshAggregationCoversPendingItemsAcrossSubmissions(t *testing.T)
 		}
 	}
 
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).
 		Where("target_type = ? AND status = ?", models.EmbyLibraryRefreshTargetTypeItem, models.EmbyLibraryRefreshStatusPending).
 		Updates(map[string]any{"refresh_after_at": now - 1}).Error; err != nil {
@@ -2035,7 +2035,7 @@ func TestEmbyRefreshAggregationCoversPendingItemsAcrossSubmissions(t *testing.T)
 
 func TestReconcilePendingEmbyRefreshTasksCancelsExpiredLibraryBeforeAggregation(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	libraryTask := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 	libraryTask.DeadlineAt = now - 1
 	if err := db.Db.Create(libraryTask).Error; err != nil {
@@ -2089,7 +2089,7 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultDoesNotOverwriteChangedTask(t *t
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 			task.RefreshAfterAt = now - 1
 			task.DeadlineAt = now + 100
@@ -2109,7 +2109,7 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultDoesNotOverwriteChangedTask(t *t
 				updatedTask.SetSyncPathIds([]uint{10, 11})
 				if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("id = ?", task.ID).Updates(map[string]any{
 					"last_event_at":      now + 1,
-					"refresh_after_at":   now + models.DefaultEmbyRefreshDebounceSeconds + 1,
+					"refresh_after_at":   now + models.DefaultEmbyRefreshDebounceMs + 1,
 					"deadline_at":        now + 200,
 					"sync_path_ids_json": updatedTask.SyncPathIdsStr,
 					"error":              "",
@@ -2131,7 +2131,7 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultDoesNotOverwriteChangedTask(t *t
 					t.Fatalf("并发状态=%s，期望 %s", current.Status, tt.concurrentStatus)
 				}
 			} else {
-				if current.LastEventAt != now+1 || current.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceSeconds+1 || current.DeadlineAt != now+200 {
+				if current.LastEventAt != now+1 || current.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceMs+1 || current.DeadlineAt != now+200 {
 					t.Fatalf("新事件时间被旧快照覆盖: last_event_at=%d refresh_after_at=%d deadline_at=%d", current.LastEventAt, current.RefreshAfterAt, current.DeadlineAt)
 				}
 				if !reflect.DeepEqual(current.GetSyncPathIds(), []uint{10, 11}) {
@@ -2157,7 +2157,7 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultUpdatesCurrentTask(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupEmbyRefreshTestDB(t)
-			now := models.NowUnix()
+			now := helpers.NowUnixMilli()
 			task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 			task.RefreshAfterAt = now - 1
 			task.Error = "原错误"
@@ -2182,7 +2182,7 @@ func TestUpdatePendingEmbyRefreshTaskCheckResultUpdatesCurrentTask(t *testing.T)
 
 func TestMarkEmbyRefreshTaskCancelledDoesNotCancelRenewedDeadline(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 	task.RefreshAfterAt = now - 10
 	task.DeadlineAt = now - 1
@@ -2194,7 +2194,7 @@ func TestMarkEmbyRefreshTaskCancelledDoesNotCancelRenewedDeadline(t *testing.T) 
 	newDeadlineAt := now + 120
 	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("id = ?", task.ID).Updates(map[string]any{
 		"last_event_at":    now + 1,
-		"refresh_after_at": now + models.DefaultEmbyRefreshDebounceSeconds + 1,
+		"refresh_after_at": now + models.DefaultEmbyRefreshDebounceMs + 1,
 		"deadline_at":      newDeadlineAt,
 	}).Error; err != nil {
 		t.Fatalf("模拟新事件续期失败: %v", err)
@@ -2228,14 +2228,14 @@ func TestRefreshEmbyLibraryTaskDoesNotClaimExtendedDebounceTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影库", []uint{10}, now-100)
 	task.RefreshAfterAt = now - 1
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建媒体库刷新任务失败: %v", err)
 	}
 	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("id = ?", task.ID).
-		Update("refresh_after_at", now+30).Error; err != nil {
+		Update("refresh_after_at", now+30_000).Error; err != nil {
 		t.Fatalf("模拟并发事件延长防抖失败: %v", err)
 	}
 

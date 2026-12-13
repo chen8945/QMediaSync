@@ -16,7 +16,7 @@ func TestEmbyWebhookPostgresLegacyLinkJSONRecovery(t *testing.T) {
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.deleted", "9101")); err != nil {
 		t.Fatal(err)
 	}
-	record := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	record := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	inputJSON := strings.ReplaceAll(record.InputJSON, `"emby_item_id":"9101"`, `"emby_item_id":9101`)
 	if inputJSON == record.InputJSON {
 		t.Fatal("测试收件缺少旧数字关联")
@@ -37,7 +37,7 @@ func TestEmbyWebhookPostgresLegacyLinkJSONRecovery(t *testing.T) {
 	if err := RecoverEmbyWebhookWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	recovered := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	recovered := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	if recovered.InputJSON != inputJSON || recovered.PlanJSON != planJSON || recovered.ClaimToken == record.ClaimToken {
 		t.Fatal("重开连接后冻结 JSON 被改写或领取未恢复")
 	}

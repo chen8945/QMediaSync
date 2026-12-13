@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.yaml.in/yaml/v3"
@@ -18,6 +20,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	"qmediasync/internal/web/controllers"
 )
@@ -76,20 +79,211 @@ func TestSyncPathAggregateWriteRoutesReplaceLegacyRoutes(t *testing.T) {
 	for _, removed := range []string{
 		"POST /api/sync/path-add",
 		"POST /api/sync/path-update",
+		"POST /api/sync/path-delete",
+		"GET /api/setting/http-proxy",
+		"POST /api/setting/http-proxy",
+		"POST /api/setting/test-http-proxy",
+		"GET /api/setting/strm-config",
+		"POST /api/setting/strm-config",
+		"GET /api/setting/threads",
+		"POST /api/setting/threads",
+		"GET /api/directory-upload/rules",
+		"GET /api/directory-upload/runtime-status",
 	} {
 		if _, ok := routes[removed]; ok {
-			t.Fatalf("旧写路由仍存在：%s", removed)
+			t.Fatalf("旧路由仍存在：%s", removed)
 		}
 	}
 	for _, retained := range []string{
 		"GET /api/sync/path/:id",
-		"GET /api/directory-upload/rules",
+		"GET /api/directory-uploads",
 		"POST /api/directory-upload/sync-paths/:sync_path_id/scan",
-		"GET /api/directory-upload/runtime-status",
+		"GET /115/newurl",
 	} {
 		if _, ok := routes[retained]; !ok {
 			t.Fatalf("应保留的查询或运行接口缺失：%s", retained)
 		}
+	}
+}
+
+func TestRetiredCompatibilityRoutesReturn404AndRetainedRoutesReachable(t *testing.T) {
+	oldDB := db.Db
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	db.Db = testDB
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = oldDB
+	})
+	if err := db.Db.AutoMigrate(&models.User{}, &models.UserSession{}, &models.ApiKey{}); err != nil {
+		t.Fatalf("迁移鉴权表失败: %v", err)
+	}
+	user := &models.User{Username: "route-admin", Password: "hashed-password"}
+	if err := db.Db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldJWTSecret := helpers.GlobalConfig.JwtSecret
+	helpers.GlobalConfig.JwtSecret = "router-regression-jwt-secret"
+	t.Cleanup(func() { helpers.GlobalConfig.JwtSecret = oldJWTSecret })
+
+	session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
+		UserID:    user.ID,
+		Username:  user.Username,
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtToken, err := controllers.SignSessionJWT(controllers.SessionClaimsInput{
+		UserID:    user.ID,
+		Username:  user.Username,
+		SessionID: session.SessionID,
+		TokenID:   session.TokenID,
+		ExpiresAt: session.ExpiresAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	router := testMainRouter(t)
+	newSessionReq := func(method, path string) *http.Request {
+		var body *strings.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader(`{}`)
+		} else {
+			body = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, path, body)
+		req.Host = "localhost:12333"
+		req.Header.Set("Origin", "http://localhost:12333")
+		req.Header.Set("X-CSRF-Token", csrfToken)
+		req.AddCookie(&http.Cookie{Name: "auth_token", Value: jwtToken})
+		req.AddCookie(&http.Cookie{Name: "csrf_token", Value: csrfToken})
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return req
+	}
+
+	retired := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/setting/http-proxy"},
+		{http.MethodPost, "/api/setting/http-proxy"},
+		{http.MethodPost, "/api/setting/test-http-proxy"},
+		{http.MethodGet, "/api/setting/strm-config"},
+		{http.MethodPost, "/api/setting/strm-config"},
+		{http.MethodGet, "/api/setting/threads"},
+		{http.MethodPost, "/api/setting/threads"},
+		{http.MethodPost, "/api/sync/path-delete"},
+		{http.MethodGet, "/api/directory-upload/rules"},
+		{http.MethodGet, "/api/directory-upload/runtime-status"},
+	}
+	for _, tc := range retired {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, newSessionReq(tc.method, tc.path))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("已删旧路由 %s %s 应返回 404，实际 %d body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 保留路由 POST /api/directory-upload/sync-paths/:sync_path_id/scan 仍受鉴权保护并进入处理器参数校验。
+	scanUnauth := httptest.NewRecorder()
+	router.ServeHTTP(scanUnauth, httptest.NewRequest(http.MethodPost, "/api/directory-upload/sync-paths/1/scan", nil))
+	if scanUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("POST /api/directory-upload/sync-paths/1/scan 未鉴权应返回 401，实际 %d body=%s", scanUnauth.Code, scanUnauth.Body.String())
+	}
+	scanAuthed := httptest.NewRecorder()
+	router.ServeHTTP(scanAuthed, newSessionReq(http.MethodPost, "/api/directory-upload/sync-paths/0/scan"))
+	if scanAuthed.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/directory-upload/sync-paths/0/scan 应到达控制器并返回 400，实际 %d body=%s", scanAuthed.Code, scanAuthed.Body.String())
+	}
+
+	// 保留路由 GET /115/newurl 仍挂载可达，缺少参数时进入控制器校验返回 400（非 404）。
+	newURLRec := httptest.NewRecorder()
+	router.ServeHTTP(newURLRec, httptest.NewRequest(http.MethodGet, "/115/newurl", nil))
+	if newURLRec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /115/newurl 缺少参数应返回 400，实际 %d body=%s", newURLRec.Code, newURLRec.Body.String())
+	}
+}
+
+func TestParseBuildUnixTimeAndVersionEndpointReturnMillis(t *testing.T) {
+	wantUTC := time.Date(2026, 12, 13, 5, 0, 0, 0, time.UTC).UnixMilli()
+	wantDateOnly := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC).UnixMilli()
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want int64
+	}{
+		{name: "RFC3339 UTC", raw: "2026-12-13T05:00:00Z", want: wantUTC},
+		{name: "RFC3339 offset", raw: "2026-12-13T13:00:00+08:00", want: wantUTC},
+		{name: "datetime", raw: "2026-12-13 05:00:00", want: wantUTC},
+		{name: "date only", raw: "2026-12-13", want: wantDateOnly},
+		{name: "empty", raw: "", want: 0},
+		{name: "invalid", raw: "not-a-date", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseBuildUnixTime(tc.raw); got != tc.want {
+				t.Fatalf("parseBuildUnixTime(%q) = %d, want %d", tc.raw, got, tc.want)
+			}
+		})
+	}
+
+	oldDB := db.Db
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Db = testDB
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = oldDB
+	})
+	if err := db.Db.AutoMigrate(&models.User{}, &models.ApiKey{}); err != nil {
+		t.Fatal(err)
+	}
+	user := &models.User{Username: "ver-admin", Password: "hashed-password"}
+	if err := db.Db.Create(user).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, rawAPIKey, err := models.CreateAPIKey(user.ID, "version-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldBuild := build
+	build.PublishDate = "2026-12-13T05:00:00Z"
+	t.Cleanup(func() { build = oldBuild })
+
+	router := testMainRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/version", nil)
+	req.Header.Set("X-API-Key", rawAPIKey)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/version HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	buildTime, ok := resp.Data["build_time"].(float64)
+	if !ok || int64(buildTime) != wantUTC || int64(buildTime) < 1_000_000_000_000 {
+		t.Fatalf("GET /api/version build_time = %v, want %d (ms)", resp.Data["build_time"], wantUTC)
+	}
+	if resp.Data["date"] != build.PublishDate {
+		t.Fatalf("GET /api/version date = %v, want %q", resp.Data["date"], build.PublishDate)
 	}
 }
 

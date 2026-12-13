@@ -23,7 +23,7 @@ type Receipt struct {
 type Path struct {
 	ID                                    uint   // 目录配置 ID。
 	Source, Target, SourceType, MediaType string // 原始路径、目标路径、来源平台和媒体类型。
-	UpdatedAt                             int64  // 目录更新时间，Unix 秒。
+	UpdatedAt                             int64  // 目录更新时间，Unix 毫秒。
 	Status                                int    // 队列状态：空闲、等待或运行中。
 }
 type batch struct {

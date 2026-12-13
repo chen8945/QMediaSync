@@ -42,7 +42,7 @@ export interface DirectoryUploadRule {
   meta_exts_json?: string
   exclude_names_json?: string
   exclude_name_regexes_json?: string
-  min_video_size_mb?: number | null
+  min_video_size_bytes?: number | null
   refresh_media_servers?: boolean
   created_at?: number
   updated_at?: number

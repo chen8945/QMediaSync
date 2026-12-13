@@ -118,7 +118,7 @@ func testRestoreAuthenticationAndSessionPolicy(t *testing.T, conn *gorm.DB) {
 	if err := conn.Model(&key).UpdateColumn("enabled", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	session := models.UserSession{UserID: user.ID, Username: user.Username, SessionID: "browser", TokenID: "browser-token", CSRFTokenHash: "browser-csrf", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	session := models.UserSession{UserID: user.ID, Username: user.Username, SessionID: "browser", TokenID: "browser-token", CSRFTokenHash: "browser-csrf", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
 	if err := conn.Create(&session).Error; err != nil {
 		t.Fatal(err)
 	}

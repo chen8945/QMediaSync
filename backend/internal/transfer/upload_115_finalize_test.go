@@ -63,7 +63,7 @@ func TestUpload115CallbackKeepsResultAndSafeFailureReason(t *testing.T) {
 				t.Fatalf("callback处理改变输入或上传状态: session=%+v err=%v calls=%d", saved, readErr, calls)
 			}
 			if success {
-				if err != nil || result.CompletedRemoteFileId != "completed-file" || result.CompletedSha1 != "remote-sha1" || saved.Status != models.UploadSessionStatusCompleted || saved.CompletedMtime != 123 {
+				if err != nil || result.CompletedRemoteFileId != "completed-file" || result.CompletedSha1 != "remote-sha1" || saved.Status != models.UploadSessionStatusCompleted || saved.CompletedMtime != 123_000 {
 					t.Fatalf("成功 callback 结果被改变: result=%+v session=%+v err=%v", result, saved, err)
 				}
 			} else {
@@ -424,8 +424,8 @@ func TestUpload115CompletionMarksDirectoryMonitorProcessedUploaded(t *testing.T)
 				SourceFingerprint: task.SourceFingerprint,
 				Result:            models.DirectoryUploadProcessedResultQueued,
 				UploadTaskId:      task.ID,
-				ProcessedAt:       time.Unix(100, 0).Unix(),
-				LastSeenAt:        time.Unix(100, 0).Unix(),
+				ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+				LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 			}
 			if err := db.Db.Create(record).Error; err != nil {
 				t.Fatalf("创建 processed 记录失败: %v", err)
@@ -493,8 +493,8 @@ func TestUpload115CompletionDoesNotAdvanceDirectoryLedgerWhenFinalizePersistFail
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultQueued,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
 	}
@@ -572,8 +572,8 @@ func TestUpload115CompletionMarksDirectoryMonitorProcessedPendingStrmBeforeEnque
 				SourceFingerprint: task.SourceFingerprint,
 				Result:            models.DirectoryUploadProcessedResultQueued,
 				UploadTaskId:      task.ID,
-				ProcessedAt:       time.Unix(100, 0).Unix(),
-				LastSeenAt:        time.Unix(100, 0).Unix(),
+				ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+				LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 			}
 			if err := db.Db.Create(record).Error; err != nil {
 				t.Fatalf("创建 processed 记录失败: %v", err)
@@ -611,8 +611,8 @@ func TestUpload115SkippedAfterRapidWaitDoesNotMarkDirectoryMonitorProcessedUploa
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultQueued,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -664,8 +664,8 @@ func TestUpload115StrmEnqueueFailureDoesNotMarkDirectoryMonitorProcessedFailed(t
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultUploadedPendingStrm,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -837,8 +837,8 @@ func TestUpload115StrmEnqueueUsesUploadTaskScopedShortRequestHash(t *testing.T) 
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultUploadedPendingStrm,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -908,8 +908,8 @@ func TestUpload115StrmEnqueueFailureMarksRemoteExistsProcessedFailed(t *testing.
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultQueued,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -963,8 +963,8 @@ func TestUpload115MissingCompletedRemoteInfoMarksDirectoryMonitorProcessedStrmEn
 		SourceFingerprint: task.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultQueued,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Unix(100, 0).Unix(),
-		LastSeenAt:        time.Unix(100, 0).Unix(),
+		ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+		LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -1174,7 +1174,7 @@ func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
 		RemotePathId:          "cid-s01",
 		FileName:              "ep01.mkv",
 		FileSize:              info.Size(),
-		LocalMtime:            info.ModTime().Unix(),
+		LocalMtime:            info.ModTime().UTC().UnixMilli(),
 		LocalMtimeNs:          info.ModTime().UnixNano(),
 		Status:                models.UploadStatusPending,
 		SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
@@ -1206,7 +1206,7 @@ func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
 		CompletedPickCode:     "pick-pure-1",
 		CompletedSha1:         "sha1-pure-1",
 		CompletedSize:         info.Size(),
-		CompletedMtime:        info.ModTime().Unix(),
+		CompletedMtime:        info.ModTime().UTC().UnixMilli(),
 		UploadedBytes:         info.Size(),
 	}}
 	SetUpload115RunnerForTesting(t, runner)
@@ -1306,7 +1306,7 @@ func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {
 		RemotePathId:          "cid-unbound",
 		FileName:              "movie.mkv",
 		FileSize:              info.Size(),
-		LocalMtime:            info.ModTime().Unix(),
+		LocalMtime:            info.ModTime().UTC().UnixMilli(),
 		LocalMtimeNs:          info.ModTime().UnixNano(),
 		Status:                models.UploadStatusPending,
 		SourceCleanupStatus:   models.UploadSourceCleanupStatusNone,
@@ -1338,7 +1338,7 @@ func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {
 		CompletedPickCode:     "pick-ub-1",
 		CompletedSha1:         "sha1-ub-1",
 		CompletedSize:         info.Size(),
-		CompletedMtime:        info.ModTime().Unix(),
+		CompletedMtime:        info.ModTime().UTC().UnixMilli(),
 		UploadedBytes:         info.Size(),
 	}}
 	SetUpload115RunnerForTesting(t, runner)

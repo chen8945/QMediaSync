@@ -275,7 +275,7 @@ func (w StrmWriter) WriteAtomic(targetPath string, content string, mtime int64) 
 	cleanupTmp = false
 
 	if mtime > 0 {
-		ts := time.Unix(mtime, 0)
+		ts := time.UnixMilli(mtime)
 		if err := os.Chtimes(targetPath, ts, ts); err != nil {
 			return fmt.Errorf("修改 STRM 文件时间失败：%w", err)
 		}

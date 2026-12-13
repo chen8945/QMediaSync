@@ -17,7 +17,7 @@ describe('QueueTaskDetails', () => {
             label: '传输信息',
             columns: 3,
             fields: [
-              { key: 'size', label: '文件大小', value: '1 KB' },
+              { key: 'size', label: '文件大小', value: '1 KiB' },
               { key: 'phase', label: '上传阶段', value: '上传失败' },
               { key: 'retry-count', label: '重试次数', value: '1 次' },
               { key: 'last-retry-time', label: '最近重试时间', value: '2026-07-26 12:00:00' },
@@ -62,7 +62,7 @@ describe('QueueTaskDetails', () => {
             label: '传输信息',
             columns: 2,
             fields: [
-              { key: 'size', label: '文件大小', value: '1 KB' },
+              { key: 'size', label: '文件大小', value: '1 KiB' },
               { key: 'local-path', label: '本地路径', value: '-' },
               { key: 'remote-path', label: '远端路径', value: '/media/movie.mkv' },
               { key: 'error', label: '失败原因', value: '远端服务不可用', fullWidth: true },

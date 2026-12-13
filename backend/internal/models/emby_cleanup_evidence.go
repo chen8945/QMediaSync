@@ -59,3 +59,9 @@ type EmbyMediaDirectory struct {
 	SeasonNumber *int   `json:"season_number,omitempty"`
 	EvidenceKind string `json:"evidence_kind,omitempty"`
 }
+
+// EmbyDirectoryScopeKey 对目录角色和固定对象去重，不按目录 mtime 或未知子项取键。
+func EmbyDirectoryScopeKey(scope EmbyDirectoryScope) string {
+	file := scope.Root
+	return embyDigest([]any{file.SourceType, file.AccountID, file.AccountIdentity, file.SyncPathID, file.FileID, file.ParentID, file.Path, file.FileName, scope.MediaType, scope.ItemID})
+}

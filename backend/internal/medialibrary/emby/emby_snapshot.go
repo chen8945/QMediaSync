@@ -388,7 +388,7 @@ func detachEmbyMembership(tx *gorm.DB, token EmbyIndexToken, member models.EmbyM
 	}
 	evidence.ID = 0 // 保留原观察时间与 FilesJSON；这次没有重新读取 Emby 或网盘身份。
 	evidence.ItemJSON = models.EmbyJSON(frozenItem)
-	evidence.EvidenceKey = models.EmbyDigest([]string{evidence.ConfigKey, evidence.ItemJSON, evidence.SourcesJSON, evidence.FilesJSON, evidence.SidecarsJSON})
+	evidence.EvidenceKey = models.EmbyEvidenceKey(evidence.ConfigKey, evidence.ItemJSON, evidence.SourcesJSON, evidence.FilesJSON, evidence.SidecarsJSON)
 	if err := tx.Create(&evidence).Error; err != nil {
 		return err
 	}
@@ -492,7 +492,7 @@ func buildEmbySnapshotEvidence(tx *gorm.DB, token EmbyIndexToken, snapshot *Emby
 		return models.EmbyItemEvidence{}, nil, err
 	}
 	snapshot.frozenSources = safeSources
-	identityKey := embySnapshotIdentity(*item, files, safeSources)
+	identityKey := models.EmbySnapshotIdentityKey(*item, files, safeSources)
 	if state.ID != 0 && state.IdentityKey == identityKey {
 		var current models.EmbyMediaItem
 		if cache != nil {
@@ -565,7 +565,7 @@ func buildEmbySnapshotEvidence(tx *gorm.DB, token EmbyIndexToken, snapshot *Emby
 		return models.EmbyItemEvidence{}, nil, err
 	}
 	evidence.SidecarsJSON = models.EmbyJSON(metadata)
-	evidence.EvidenceKey = models.EmbyDigest([]string{evidence.ConfigKey, evidence.ItemJSON, evidence.SourcesJSON, evidence.FilesJSON, evidence.SidecarsJSON})
+	evidence.EvidenceKey = models.EmbyEvidenceKey(evidence.ConfigKey, evidence.ItemJSON, evidence.SourcesJSON, evidence.FilesJSON, evidence.SidecarsJSON)
 	if err := checkEmbyWebhookSize(evidence); err != nil {
 		return models.EmbyItemEvidence{}, nil, err
 	}
@@ -723,24 +723,8 @@ func resolveEmbySnapshotFiles(tx *gorm.DB, snapshot EmbyItemSnapshot) ([]models.
 	return files, nil
 }
 
-// syncFileFrozenHashes 将 v75 SyncFile 拆位后的对象 ID 与哈希映射回 EmbyFrozenFile 兼容字段。
-func syncFileFrozenHashes(file models.SyncFile) (sha1, openlistObjectID, openlistSHA1, openlistMD5 string) {
-	switch file.SourceType {
-	case models.SourceTypeOpenList:
-		return "", file.RemoteObjectId, file.ContentSHA1, file.ContentMD5
-	case models.SourceTypeBaiduPan:
-		hash := file.ContentMD5
-		if hash == "" {
-			hash = file.ContentSHA1
-		}
-		return hash, "", "", ""
-	default:
-		return file.ContentSHA1, "", "", ""
-	}
-}
-
 func embyFrozenFileFromSyncFile(file models.SyncFile, accountIdentity, sourceID string) models.EmbyFrozenFile {
-	sha1, openlistObjectID, openlistSHA1, openlistMD5 := syncFileFrozenHashes(file)
+	sha1, openlistObjectID, openlistSHA1, openlistMD5 := models.SyncFileFrozenHashes(file)
 	return models.EmbyFrozenFile{
 		SyncFileID:       file.ID,
 		SyncPathID:       file.SyncPathId,

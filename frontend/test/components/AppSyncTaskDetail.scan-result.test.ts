@@ -16,19 +16,19 @@ const reconnect = vi.fn()
 const baseTask: SyncTask = {
   id: 8,
   sync_path_id: 2,
-  created_at: 10,
-  updated_at: 20,
-  finish_at: 20,
+  created_at: 10_000,
+  updated_at: 20_000,
+  finish_at: 20_000,
   status: 2,
   sub_status: 2,
   total: 6,
   new_strm: 2,
   new_meta: 0,
   new_upload: 0,
-  net_file_start_at: 10,
-  net_file_finish_at: 15,
-  local_file_start_at: 15,
-  local_file_finish_at: 20,
+  net_file_start_at: 10_000,
+  net_file_finish_at: 15_000,
+  local_file_start_at: 15_000,
+  local_file_finish_at: 20_000,
   local_path: '/strm',
   remote_path: '/cloud',
   fail_reason: '',
@@ -110,7 +110,7 @@ describe('同步任务后台结果与双耗时', () => {
       generation_duration_ms: 1234,
       total_duration_ms: 61230,
       ledger_status: 'completed',
-      ledger_finished_at: 72,
+      ledger_finished_at: 72_000,
     }
     const wrapper = shallowMount(AppSyncTaskDetail, {
       global: { renderStubDefaultSlot: true, directives: { loading: () => {} } },
@@ -132,14 +132,14 @@ describe('同步任务后台结果与双耗时', () => {
   it.each<[SyncLedgerState, string, string]>([
     [{ ledger_status: 'pending' }, '等待后台更新记录', '统计中'],
     [{ ledger_status: 'running' }, '后台更新记录中', '统计中'],
-    [{ ledger_status: 'completed', ledger_finished_at: 28 }, '记录更新完成', '18 秒'],
-    [{ ledger_status: 'completed', ledger_finished_at: 18 }, '记录更新完成', '10 秒'],
+    [{ ledger_status: 'completed', ledger_finished_at: 28_000 }, '记录更新完成', '18 秒'],
+    [{ ledger_status: 'completed', ledger_finished_at: 18_000 }, '记录更新完成', '10 秒'],
     [
-      { ledger_status: 'failed', ledger_finished_at: 28, ledger_error: '事务写入失败' },
+      { ledger_status: 'failed', ledger_finished_at: 28_000, ledger_error: '事务写入失败' },
       '记录更新失败',
       '18 秒',
     ],
-    [{ ledger_status: 'interrupted', ledger_finished_at: 25 }, '记录更新中断', '15 秒'],
+    [{ ledger_status: 'interrupted', ledger_finished_at: 25_000 }, '记录更新中断', '15 秒'],
     [{ ledger_status: 'interrupted', ledger_finished_at: null }, '记录更新中断', '未完整统计'],
     [{ ledger_status: 'not_required' }, '无需更新记录', '10 秒'],
     [{ ledger_status: null }, '未记录', '未记录'],
@@ -170,7 +170,7 @@ describe('同步任务后台结果与双耗时', () => {
     task.value = {
       ...baseTask,
       ledger_status: 'failed',
-      ledger_finished_at: 28,
+      ledger_finished_at: 28_000,
       ledger_error: '数据库不可用',
     }
     await nextTick()

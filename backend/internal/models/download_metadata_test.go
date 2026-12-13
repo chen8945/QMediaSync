@@ -71,7 +71,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 				BaseModel: BaseModel{ID: 1}, SourceType: tt.sourceType,
 				AccountId: 1, SyncPathId: 1, FileId: "remote-id",
 				RemoteDirPath: "/movies", FileName: "movie.nfo", LocalFilePath: target,
-				FileSize: int64(len(body)), ModifiedAt: 1596078161,
+				FileSize: int64(len(body)), ModifiedAt: 1_596_078_161_000,
 				ContentSHA1: tt.sha1, ContentMD5: tt.md5,
 			}
 			switch tt.sourceType {
@@ -122,7 +122,7 @@ func TestMetadataDownloadSourceHashes(t *testing.T) {
 					t.Fatalf("published=%q error=%v", got, err)
 				}
 				info, err := os.Stat(target)
-				if err != nil || info.ModTime().Unix() != file.ModifiedAt {
+				if err != nil || info.ModTime().UTC().UnixMilli() != file.ModifiedAt {
 					t.Fatalf("published metadata mtime mismatch: info=%v error=%v", info, err)
 				}
 			}

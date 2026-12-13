@@ -47,7 +47,7 @@ func retryParent(t *testing.T, child *models.StrmGenerationTask) {
 
 func retryDue(t *testing.T, task *models.StrmGenerationTask) {
 	t.Helper()
-	if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
+	if err := db.Db.Model(task).Update("last_retried_at", time.Now().UTC().UnixMilli()-6*1000).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,7 +195,7 @@ func TestGenerationRetryDependencyPaging(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
+			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().UTC().UnixMilli()}).Error; err != nil {
 				t.Fatal(err)
 			}
 			other := *sp
@@ -329,7 +329,7 @@ func TestGenerationRetryRechecksTargetAfterClaim(t *testing.T) {
 	account, sp := setupStrmGenerationServiceTestDB(t)
 	first := retryFile(t, sp, "first")
 	retryParent(t, first)
-	if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
+	if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().UTC().UnixMilli()}).Error; err != nil {
 		t.Fatal(err)
 	}
 	otherAccount := *account
@@ -396,7 +396,7 @@ func TestGenerationRetryConfirmedDetailWaits(t *testing.T) {
 			_, sp := setupStrmGenerationServiceTestDB(t)
 			first := retryFile(t, sp, "first")
 			retryParent(t, first)
-			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().Unix()}).Error; err != nil {
+			if err := db.Db.Model(first).Updates(map[string]any{"retry_count": 1, "last_retried_at": time.Now().UTC().UnixMilli()}).Error; err != nil {
 				t.Fatal(err)
 			}
 			moved := retryFile(t, sp, "moved")

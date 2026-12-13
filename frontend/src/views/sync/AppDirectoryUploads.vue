@@ -606,7 +606,7 @@ const buildTogglePayload = (
   meta_exts_json: rule.meta_exts_json ?? '',
   exclude_names_json: rule.exclude_names_json ?? '',
   exclude_name_regexes_json: rule.exclude_name_regexes_json ?? '',
-  min_video_size_mb: rule.min_video_size_mb ?? null,
+  min_video_size_bytes: rule.min_video_size_bytes ?? null,
   refresh_media_servers: rule.refresh_media_servers !== false,
 })
 

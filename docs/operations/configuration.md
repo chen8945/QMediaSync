@@ -25,12 +25,12 @@
 
 | 设置域 | 持久化表与列 | 接口入口（均含相应网页设置入口） | 默认值、范围与热生效行为 |
 | --- | --- | --- | --- |
-| 1. 日志设置 | `settings.{log_level, log_max_size_mb, log_max_backups, log_max_age_days}` | `GET/POST /api/setting/log` | 默认 `info` / `10` MiB / `15` 份 / `7` 天；连库前受 `QMS_BOOT_LOG_LEVEL` 临时覆盖，保存调 `helpers.ApplyRuntimeLogSettings` 立即热发布 |
+| 1. 日志设置 | `settings.{log_level, log_max_size_bytes, log_max_backups, log_max_age_days}` | `GET/POST /api/setting/log`（`{level, max_size_bytes, max_backups, max_age_days}`） | 默认 `info` / `10485760`（`10 MiB`，范围 `1–1024 MiB`）/ `15` 份 / `7` 天；连库前受 `QMS_BOOT_LOG_LEVEL` 临时覆盖，保存调 `helpers.ApplyRuntimeLogSettings` 立即热发布 |
 | 2. 访问与代理 | `settings.{trusted_origins_json, trusted_proxies_json}` | `GET/POST /api/setting/access-security`（仅浏览器会话） | `trusted_proxies` 默认回环 + RFC1918/ULA 私网段（显式 `[]` 禁用），模型与解析规则见 [认证会话](../architecture/authentication-sessions.md#可信来源可信代理与下载代理) |
-| 3. 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | `GET/POST /api/setting/network`、`POST /api/setting/network/test`（兼容 `/api/setting/*http-proxy`） | 代理支持 `http`/`https`/`socks5`/`socks5h`；镜像支持前缀或 `{url}` 模板，保存即清探测缓存并热更新 GitHub 通道、网盘与通知代理 |
+| 3. 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | `GET/POST /api/setting/network`、`POST /api/setting/network/test` | 代理支持 `http`/`https`/`socks5`/`socks5h`；镜像支持前缀或 `{url}` 模板，保存即清探测缓存并热更新 GitHub 通道、网盘与通知代理 |
 | 4. 媒体服务器与代理 | `media_server_configs.*`（`proxy_options_json`、`custom_assets_json`、`path_mappings_json`）；`fnos_proxy_configs.*` | `GET/POST /api/setting/{emby-config,jellyfin-config,fnos-proxy}`（写接口仅浏览器会话） | Emby/Jellyfin 双端独立；Emby 302 `proxy_options` 与 `custom_assets` 经 `emby302.Service.Apply()` 热生效；飞牛反代保存即时重应用（不重启主站／Emby） |
-| 5. 传输并发与网盘速率 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_*, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | `GET/POST /api/setting/transfer-providers`（兼容 `/api/setting/threads`） | 控制下载并发与 QPS、上传并发（`1–10`）、115 QPS（`2–10`）与分页（`100–1150`）、OpenList 并发／重试、百度 QPS（`1–10`，调 `baidupan.SetAPIRateLimit`）与秒传等待 |
-| 6. STRM 默认与播放加速 | `settings.*`（STRM 默认规则、扩展名、排除项 + `local_proxy`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | `GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback`（兼容 `/api/setting/strm-config`） | 保存更新 `configruntime`、播放原子快照与全局 Cron；多端播放、预加载与 115 链接 HEAD 检查（`1–9s`，默认 `3s`）即时切换 |
+| 5. 传输并发与网盘速率 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_*, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | `GET/POST /api/setting/transfer-providers` | 控制下载并发与 QPS、上传并发（`1–10`）、115 QPS（`2–10`）与分页（`100–1150`）、OpenList 并发／重试（`openlist_retry_delay_seconds`）、百度 QPS（`1–10`，调 `baidupan.SetAPIRateLimit`）与秒传等待 |
+| 6. STRM 默认与播放加速 | `settings.*`（`min_video_size_bytes` 默认 `104857600` 即 `100 MiB` 等 STRM 默认规则、扩展名、排除项 + `local_proxy_enabled`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | `GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback` | 保存更新 `configruntime`、播放原子快照与全局 Cron；多端播放、预加载与 115 链接 HEAD 检查（`1–9s`，默认 `3s`）即时切换 |
 | 补充：刮削与 AI 多协议 | `scrape_settings.*`（`ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds` 等） | `/api/scrape/tmdb`、`/api/scrape/ai-settings`、`POST /api/scrape/ai-test` | 支持 `openai_chat`/`openai_responses`/`anthropic_messages`/`gemini` 四协议与出站代理开关，单次任务／测试按快照热生效 |
 
 ### 已有 HTTPS 监听的 TLS 证书热重载
@@ -80,20 +80,20 @@
 
 ## 上传队列并发与网盘速率
 
-「系统设置 → 并发与限流」（`GET/POST /api/setting/transfer-providers`，兼容 `/api/setting/threads`）集中管理传输并发与限流参数：
+「系统设置 → 并发与限流」（`GET/POST /api/setting/transfer-providers`）集中管理传输并发与限流参数：
 
-- `upload_threads`（`1–10`，默认 `1`，控制同时执行的完整上传任务数，不倍增 115 QPS）、`download_threads`（`settings.download_qps`，同时控制下载并发与启动 QPS）、`file_detail_threads`（`settings.v115_api_qps`，`2–10`）、`file_list_page_size`（`100–1150`）、`baidupan_api_qps`（`1–10`，默认 `3`，热调 `baidupan.SetAPIRateLimit`）、`openlist_qps`（`2–10`）、`openlist_retry`（`1–10`）、`openlist_retry_delay`（`30–3600s`）及秒传等待策略。
+- `upload_threads`（`1–10`，默认 `1`，控制同时执行的完整上传任务数，不倍增 115 QPS）、`download_threads`（`settings.download_qps`，同时控制下载并发与启动 QPS）、`file_detail_threads`（`settings.v115_api_qps`，`2–10`）、`file_list_page_size`（`100–1150`）、`baidupan_api_qps`（`1–10`，默认 `3`，热调 `baidupan.SetAPIRateLimit`）、`openlist_qps`（`2–10`）、`openlist_retry`（`1–10`）、`openlist_retry_delay_seconds`（`30–3600s`，默认 `60s`）及秒传等待策略。
 - 调大并发立即补位；调小并发待在途任务自然结束降至新上限后才放行新候选；队列暂停状态不因保存参数自动恢复。队列执行边界见 [上传队列执行](../architecture/upload-and-strm-processing.md#上传队列执行)。
 
 ## 115 运行参数
 
 - **接口监控统计**：首页统计来自 `request_stats` 表；115 请求完成后经容量 `2048` 内存有界队列由固定 worker 每 `256` 条或 `500ms` 批量落库（不返回 `RETURNING id`；PG 在单短事务内设 `SET LOCAL synchronous_commit = off` 并经 `unnest(...)` 批量写入，SQLite 执行多行 `VALUES` 插入；超负荷仅丢非关键统计并记录丢弃数，不阻塞主链路），关闭前尽量刷盘。
 - **进程内限流与秒传策略**：保存 `file_detail_threads` 即时更新进程内 115 队列 QPS/QPM/QPH 并立即唤醒限流等待者（多并发请求经 FIFO 单队首闸门串行检查三层令牌桶，避免并发回滚浪费令牌）；触发限流后暂停 `1 分钟`（重启复位）。秒传等待由 `upload_rapid_wait_{enabled,interval_seconds,timeout_seconds,min_size,force_size,skip_upload}` 控制（`timeout_seconds` 为总上限）。
-- **115 直链有效性检查**：在 `GET/POST /api/setting/playback`（兼容 `/api/setting/strm-config`）管理 `url_validity_check_enabled`（默认开启）与 `url_validity_check_timeout_seconds`（`1–9s`，默认 `3s`），仅对命中的 115 缓存 URL 发起 HEAD 检查。
+- **115 直链有效性检查**：在 `GET/POST /api/setting/playback` 管理 `url_validity_check_enabled`（默认开启）与 `url_validity_check_timeout_seconds`（`1–9s`，默认 `3s`），仅对命中的 115 缓存 URL 发起 HEAD 检查。
 
 ## STRM 预加载
 
-全局字段 `settings.strm_preload_enabled`（`0`/`1`，默认关闭）在 `GET/POST /api/setting/playback` 管理（飞牛设置页仅作跳转不另存副本；兼容接口省略或传 `null` 保留原值）。开启后 Emby 302 与飞牛反代在有效详情与播放进度观察期预先准备一条播放链接（涵盖自有 115／百度接口及第三方 HTTP(S) STRM，后者以小范围 GET 跟随跳转并按完整 UA 隔离），关闭即时取消待处理与在途预加载；完整触发与预算契约见 [STRM 播放链接预加载](../architecture/playback-and-preload.md#strm-播放链接预加载)。
+全局字段 `settings.strm_preload_enabled`（`0`/`1`，默认关闭）在 `GET/POST /api/setting/playback` 管理（飞牛设置页仅作跳转不另存副本；省略或传 `null` 保留原值）。开启后 Emby 302 与飞牛反代在有效详情与播放进度观察期预先准备一条播放链接（涵盖自有 115／百度接口及第三方 HTTP(S) STRM，后者以小范围 GET 跟随跳转并按完整 UA 隔离），关闭即时取消待处理与在途预加载；完整触发与预算契约见 [STRM 播放链接预加载](../architecture/playback-and-preload.md#strm-播放链接预加载)。
 
 ## 115 多端播放
 
@@ -115,7 +115,7 @@
 
 ## Emby 外部 STRM 路径映射
 
-QMediaSync 在条目录同步期间自动从已确认 STRM 存放根计算相对路径对比组件确定对应关系（不写回手工配置、不给未绑定来源增加整目录删除权限）。手工 `path_mappings` 通过兼容接口保存在 `media_server_configs.path_mappings_json`（每项含 `emby_root`、`local_root` 与可选 `sync_path_id`；省略或 `null` 保留，传 `[]` 清空），优先级高于自动推导；`emby_root` 不得重复／互相覆盖且校验真实绝对路径与账号主体（`sync_path_id=0` 只做本地访问映射）。详情见 [外部 STRM 来源和路径映射](../architecture/emby-library-sync.md#外部-strm-来源和路径映射)。
+QMediaSync 在条目录同步期间自动从已确认 STRM 存放根计算相对路径对比组件确定对应关系（不写回手工配置、不给未绑定来源增加整目录删除权限）。手工 `path_mappings` 通过 `GET/POST /api/setting/{emby-config,jellyfin-config}` 保存在 `media_server_configs.path_mappings_json`（每项含 `emby_root`、`local_root` 与可选 `sync_path_id`；省略或 `null` 保留，传 `[]` 清空），优先级高于自动推导；`emby_root` 不得重复／互相覆盖且校验真实绝对路径与账号主体（`sync_path_id=0` 只做本地访问映射）。详情见 [外部 STRM 来源和路径映射](../architecture/emby-library-sync.md#外部-strm-来源和路径映射)。
 
 ## Emby 302 运行参数与连接策略
 
@@ -134,7 +134,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 
 ## 出站代理与 GitHub 更新镜像
 
-系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理**（`GET/POST /api/setting/network`、`POST /api/setting/network/test` 读写与测试均仅限浏览器会话；兼容 `/api/setting/http-proxy` 写接口与 `/api/setting/test-http-proxy` 仅限浏览器会话）管理：
+系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理**（`GET/POST /api/setting/network`、`POST /api/setting/network/test` 读写与测试均仅限浏览器会话）管理：
 
 - **出站代理（`settings.outbound_proxy_url`）**：支持 `http`/`https`/`socks5`/`socks5h`（可带 `user:pass@`），不读取系统环境变量。保存按顺序写库后发布完整快照：新刮削／搜索／测试按入口捕获独立客户端，GitHub 访问管理器与通知管理器同步重载（探测／重载结束释放旧私有空闲池，失败仍保留旧缓存客户端）。
 - **GitHub 4 级更新通道优先级（唯一权威说明）**：
@@ -142,7 +142,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
   2. **系统出站代理（`settings.outbound_proxy_url`）**：已配置且无自定义镜像时走代理；不可达明确报错，不擅自直连。
   3. **直连 GitHub**：前两级均未配置时直连。
   4. **内置加速节点兜底（`https://gh.llkk.cc`）**：仅在既未配自定义镜像也未配出站代理、且直连失败时启用。生效通道由 `GET /api/update/channel` 查询。
-- **凭据脱敏与回环保护**：读取接口始终脱敏返回地址并附 `credentials_masked`（布尔 `true`/`false`，兼容接口为 `"1"`/`"0"`）；前端载入未改时提交 `preserve_proxy_credentials=true`（仅当新旧地址协议 + `host:port` 一致时保留库内原密码；改端点则忽略标志防止凭据发往新主机）。`frontend/src/api/proxySettings.ts` 回读失败不输出含明文凭据提示。
+- **凭据脱敏与回环保护**：读取接口始终脱敏返回地址并附 `credentials_masked`（布尔 `true`/`false`）；前端载入未改时提交 `preserve_proxy_credentials=true`（仅当新旧地址协议 + `host:port` 一致时保留库内原密码；改端点则忽略标志防止凭据发往新主机）。`frontend/src/api/proxySettings.ts` 回读失败不输出含明文凭据提示。
 
 ## Telegram 通知与控制
 
@@ -154,7 +154,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 
 ## 刮削服务配置
 
-TMDB 与 Fanart 字段同页原子提交并在每次刮削／搜索／测试独立捕获连接池（结束后释放）。AI 识别（`internal/providers/ai/`）持久化于 `scrape_settings`，支持 `openai_chat`（默认）、`openai_responses`、`anthropic_messages` 与 `gemini` 4 种协议、`ai_enable_proxy` 跟随系统出站代理及 `5–300s`（默认 `60s`）超时；`POST /api/scrape/ai-test` 仅使用当前草稿（非 `enforce` 模式且 `openai_chat` 三项全空时允许回退内置 SiliconFlow 默认测试；上游超时返回 `504`）且错误摘要经草稿 API Key 脱敏。
+TMDB 与 Fanart 字段同页原子提交并在每次刮削／搜索／测试独立捕获连接池（结束后释放）。AI 识别（`internal/providers/ai/`）持久化于 `scrape_settings`，支持 `openai_chat`（默认）、`openai_responses`、`anthropic_messages` 与 `gemini` 4 种协议、`ai_enable_proxy` 跟随系统出站代理及 `ai_timeout_seconds`（`5–300s`，默认 `60s`）超时；`POST /api/scrape/ai-test` 仅使用当前草稿（非 `enforce` 模式且 `openai_chat` 三项全空时允许回退内置 SiliconFlow 默认测试；上游超时返回 `504`）且错误摘要经草稿 API Key 脱敏。
 
 ## 日志行为与脱敏
 
@@ -164,8 +164,8 @@ TMDB 与 Fanart 字段同页原子提交并在每次刮削／搜索／测试独�
 | --- | --- | --- | --- |
 | 启动覆盖 | `QMS_BOOT_LOG_LEVEL`（环境变量） | 空（不覆盖） | 仅启动期内存覆盖日志等级并优先于库值，直至进程内保存 `/api/setting/log` 解除；非法值 `RequiredWarnf` 告警忽略 |
 | 运行等级 | `settings.log_level` | `info`（`debug`/`info`/`warn`/`error`） | 经 `GET/POST /api/setting/log` 热生效；`helpers.ApplyRuntimeLogSettings` 不回写 YAML |
-| 轮转容量／份数／天数 | `settings.{log_max_size_mb, log_max_backups, log_max_age_days}` | `10` MiB（`1–1024`）/ `15` 份（`1–100`）/ `7` 天（`1–365`） | 仅全局日志按 MiB（1024² 字节）于下条超限时轮转并后台维护（仅压缩/删除精确匹配的普通备份文件，不处理活动文件、符号链接、同步日志或相似前缀文件；先完成压缩再发布 `.gz`，失败保留源文件，POSIX 默认 `0600`）；同步任务日志不轮转（按 7 天清理） |
-| 引导路径 | `config.yaml` `log.*` | `logs/{app,115,openList,tmdb,baidupan}.log`、`logs/sync` | 兼容旧 `log.file` 回退 `log.app`；`log.syncLogDir` 经 `helpers.SyncLogDir()` 强制限制在 `logs/` 目录下（越界回退 `logs/sync`）。单次写入超 `log_max_size_mb` 或写入异常向 `stderr` 输出短告警并丢弃该条（不自动分片）；Windows 打开句柄均允许共享删除 |
+| 轮转容量／份数／天数 | `settings.{log_max_size_bytes, log_max_backups, log_max_age_days}`（`/api/setting/log` 使用 `max_size_bytes`、`max_backups`、`max_age_days`） | `10485760`（`10 MiB`，范围 `1–1024 MiB`）/ `15` 份（`1–100`）/ `7` 天（`1–365`） | 仅全局日志按精确字节（`1024²` 倍数，表单通过 Byte ↔ MiB 无损往返）于下条超限时轮转并后台维护（仅压缩/删除精确匹配的普通备份文件，不处理活动文件、符号链接、同步日志或相似前缀文件；先完成压缩再发布 `.gz`，失败保留源文件，POSIX 默认 `0600`）；同步任务日志不轮转（按 7 天清理） |
+| 引导路径 | `config.yaml` `log.*` | `logs/{app,115,openList,tmdb,baidupan}.log`、`logs/sync` | 兼容旧 `log.file` 回退 `log.app`；`log.syncLogDir` 经 `helpers.SyncLogDir()` 强制限制在 `logs/` 目录下（越界回退 `logs/sync`）。单次写入超 `log_max_size_bytes` 或写入异常向 `stderr` 输出短告警并丢弃该条（不自动分片）；Windows 打开句柄均允许共享删除 |
 
 ### 子系统输出、等级分工与脱敏规则
 

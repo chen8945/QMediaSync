@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
@@ -64,7 +63,7 @@ type SyncPath struct {
 	AccountId              uint                     `json:"account_id"`                             // 对应来源的账号 ID，无法编辑
 	EnableCron             bool                     `json:"enable_cron" gorm:"column:cron_enabled"` // 是否启用定时同步
 	DirectoryUploadEnabled bool                     `json:"directory_upload_enabled" gorm:"-"`      // 由 directory_upload_rules 动态计算，不再持久化于 sync_paths
-	LastSyncAt             int64                    `json:"last_sync_at"`                           // 上次同步时间
+	LastSyncAt             int64                    `json:"last_sync_at"`                           // 上次同步时间（Unix 毫秒）
 	AccountName            string                   `json:"account_name" gorm:"-"`                  // 账号名，不参与数据库操作，仅供前端使用
 	IsFullSync             bool                     `json:"is_full_sync"`                           // 是否全量同步，默认 false
 	IsRunning              int                      `json:"is_running" gorm:"-"`                    // 是否正在运行：0 未运行，1 已在队列，2 正在运行
@@ -123,7 +122,7 @@ func GetStrmSettingDefault() SettingStrm {
 		LocalProxy:          -1,
 		StrmBaseUrl:         "",
 		Cron:                "",
-		MinVideoSize:        -1,
+		MinVideoSizeBytes:   -1,
 		AddPath:             -1,
 		CheckMetaMtime:      -1,
 		UploadMeta:          -1,
@@ -193,11 +192,14 @@ func (sp *SyncPath) GetDeleteDir() int {
 	return sp.DeleteDir
 }
 
-func (sp *SyncPath) GetMinVideoSize() int64 {
-	if sp.MinVideoSize == -1 {
-		return currentStrmDefaultsForSyncPath().MinVideoSize
+func (sp *SyncPath) GetMinVideoSizeBytes() int64 {
+	if sp.MinVideoSizeBytes < 0 {
+		if v := currentStrmDefaultsForSyncPath().MinVideoSizeBytes; v > 0 {
+			return v
+		}
+		return 0
 	}
-	return sp.MinVideoSize
+	return sp.MinVideoSizeBytes
 }
 
 func (sp *SyncPath) GetVideoExt() []string {
@@ -364,9 +366,9 @@ func (sp *SyncPath) SetIsFullSyncContext(ctx context.Context, isFullSync bool) e
 // 给同步路径创建一个同步任务
 func (sp *SyncPath) CreateSyncTask() *Sync {
 	// 新建同步任务
-	now := time.Now()
+	now := helpers.NowUnixMilli()
 	sync := &Sync{
-		BaseModel:  BaseModel{CreatedAt: now.Unix()},
+		BaseModel:  BaseModel{CreatedAt: now},
 		SyncPathId: sp.ID,
 		Status:     SyncStatusPending,
 		SubStatus:  SyncSubStatusNone,
@@ -409,7 +411,7 @@ func (sp *SyncPath) ParseVideoAndMetaExt() {
 }
 
 func (sp *SyncPath) UpdateLastSync() error {
-	finishedAt := time.Now().Unix()
+	finishedAt := helpers.NowUnixMilli()
 	if err := updateSyncPathField(sp.ID, "last_sync_at", finishedAt); err != nil {
 		return err
 	}

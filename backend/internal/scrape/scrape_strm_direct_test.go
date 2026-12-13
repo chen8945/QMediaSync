@@ -26,11 +26,11 @@ func setupScrapeStrmDirectTestDB(t *testing.T) {
 	previousSettings := configsettings.SettingsGlobal
 	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{
-			StrmBaseUrl:  "http://qms.local:12333",
-			MinVideoSize: 100, // 明确开启非零最小体积，验证刮削 FileSize=0 不会被误跳过。
-			AddPath:      2,
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MetaExtArr:   []string{".nfo", ".jpg", ".srt"},
+			StrmBaseUrl:       "http://qms.local:12333",
+			MinVideoSizeBytes: 100 * 1024 * 1024, // 明确开启非零最小体积，验证刮削 FileSize=0 不会被误跳过。
+			AddPath:           2,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MetaExtArr:        []string{".nfo", ".jpg", ".srt"},
 		},
 	}
 	configsettings.SettingsGlobal.SettingStrm = *configsettings.SettingsGlobal.SettingStrm.EncodeArr()
@@ -74,11 +74,11 @@ func TestScrapeMovieStrmDirectUsesSharedCoreAndRefreshes(t *testing.T) {
 		BaseCid:      "root-movie",
 		CustomConfig: true,
 		SyncPathStrm: models.SyncPathStrm{
-			StrmBaseUrl:  "http://qms.local:12333",
-			MinVideoSize: 100,
-			AddPath:      1,
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MetaExtArr:   []string{".nfo", ".jpg"},
+			StrmBaseUrl:       "http://qms.local:12333",
+			MinVideoSizeBytes: 100 * 1024 * 1024,
+			AddPath:           1,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MetaExtArr:        []string{".nfo", ".jpg"},
 		},
 	}
 	sp.SyncPathStrm = *sp.SyncPathStrm.EncodeArr()
@@ -294,11 +294,11 @@ func TestScrapeEpisodeStrmDirectAllSourcesZeroTempSyncRecords(t *testing.T) {
 				BaseCid:      "root-tv",
 				CustomConfig: true,
 				SyncPathStrm: models.SyncPathStrm{
-					StrmBaseUrl:  tc.strmBaseURL,
-					MinVideoSize: 50,
-					AddPath:      2,
-					VideoExtArr:  []string{".mkv", ".mp4"},
-					MetaExtArr:   []string{".nfo", ".jpg"},
+					StrmBaseUrl:       tc.strmBaseURL,
+					MinVideoSizeBytes: 50 * 1024 * 1024,
+					AddPath:           2,
+					VideoExtArr:       []string{".mkv", ".mp4"},
+					MetaExtArr:        []string{".nfo", ".jpg"},
 				},
 			}
 			sp.SyncPathStrm = *sp.SyncPathStrm.EncodeArr()

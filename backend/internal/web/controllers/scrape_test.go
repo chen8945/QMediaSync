@@ -36,7 +36,7 @@ func TestAISettingsFailureKeepsDraftPrivateAndClassifiesTimeout(t *testing.T) {
 	t.Cleanup(func() { helpers.AppLogger = previousLogger })
 	saved := previousSettings
 	saved.BaseModel = models.BaseModel{}
-	saved.AiApiKey, saved.AiBaseUrl, saved.AiModelName, saved.AiTimeout = "saved-key", "http://saved.invalid", "saved-model", 60
+	saved.AiApiKey, saved.AiBaseUrl, saved.AiModelName, saved.AiTimeoutSeconds = "saved-key", "http://saved.invalid", "saved-model", 60
 	if err := conn.Create(&saved).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAISettingsFailureKeepsDraftPrivateAndClassifiesTimeout(t *testing.T) {
 				io.WriteString(w, test.body)
 			}))
 			defer server.Close()
-			body, err := json.Marshal(map[string]any{"ai_api_key": secret, "ai_base_url": server.URL, "ai_model_name": "draft-model", "ai_prompt": "draft prompt", "ai_timeout": 5})
+			body, err := json.Marshal(map[string]any{"ai_api_key": secret, "ai_base_url": server.URL, "ai_model_name": "draft-model", "ai_prompt": "draft prompt", "ai_timeout_seconds": 5})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,14 +174,14 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 	t.Cleanup(func() { helpers.AppLogger = previousLogger })
 
 	initial := models.ScrapeSettings{
-		EnableAi:      models.AiActionEnforce,
-		AIProtocol:    ai.ProtocolGemini,
-		AIEnableProxy: true,
-		AiApiKey:      "initial-secret-key",
-		AiBaseUrl:     "https://generativelanguage.googleapis.com",
-		AiModelName:   "gemini-2.0-flash",
-		AiPrompt:      "custom ai prompt",
-		AiTimeout:     90,
+		EnableAi:         models.AiActionEnforce,
+		AIProtocol:       ai.ProtocolGemini,
+		AIEnableProxy:    true,
+		AiApiKey:         "initial-secret-key",
+		AiBaseUrl:        "https://generativelanguage.googleapis.com",
+		AiModelName:      "gemini-2.0-flash",
+		AiPrompt:         "custom ai prompt",
+		AiTimeoutSeconds: 90,
 	}
 	if err := conn.Create(&initial).Error; err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 		if rec.Code != http.StatusOK || resp.Data.EnableAi != models.AiActionEnforce ||
 			resp.Data.AIProtocol != ai.ProtocolGemini || !resp.Data.AIEnableProxy ||
 			resp.Data.AiApiKey != "initial-secret-key" || resp.Data.AiBaseUrl != "https://generativelanguage.googleapis.com" ||
-			resp.Data.AiModelName != "gemini-2.0-flash" || resp.Data.AiPrompt != "custom ai prompt" || resp.Data.AiTimeout != 90 {
+			resp.Data.AiModelName != "gemini-2.0-flash" || resp.Data.AiPrompt != "custom ai prompt" || resp.Data.AiTimeoutSeconds != 90 {
 			t.Fatalf("GetAiSettings dropped fields: %s", rec.Body.String())
 		}
 	})
@@ -230,8 +230,8 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 			wantField string
 		}{
 			{"invalid-protocol", `{"ai_protocol":"unknown"}`, "ai_protocol"},
-			{"timeout-too-small", `{"ai_timeout":4}`, "ai_timeout"},
-			{"timeout-too-large", `{"ai_timeout":301}`, "ai_timeout"},
+			{"timeout-too-small", `{"ai_timeout_seconds":4}`, "ai_timeout_seconds"},
+			{"timeout-too-large", `{"ai_timeout_seconds":301}`, "ai_timeout_seconds"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, "/scrape/ai-settings", strings.NewReader(tc.payload))
@@ -257,7 +257,7 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 			"ai_base_url":"https://api.anthropic.com",
 			"ai_model_name":"claude-sonnet-4-5",
 			"ai_prompt":"saved prompt",
-			"ai_timeout":0
+			"ai_timeout_seconds":0
 		}`))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -267,7 +267,7 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 		}
 		snap := configsettings.GetScrapeSettingsSnapshot()
 		if snap.EnableAi != models.AiActionAssist || snap.AIProtocol != ai.ProtocolAnthropicMessages ||
-			!snap.AIEnableProxy || snap.AiApiKey != "sk-ant-saved-key" || snap.AiPrompt != "saved prompt" || snap.AiTimeout != ai.DefaultTimeoutSeconds {
+			!snap.AIEnableProxy || snap.AiApiKey != "sk-ant-saved-key" || snap.AiPrompt != "saved prompt" || snap.AiTimeoutSeconds != ai.DefaultTimeoutSeconds {
 			t.Fatalf("SaveAiSettings snapshot mismatch: %+v", snap)
 		}
 
@@ -280,7 +280,7 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 			"ai_base_url":"https://api.anthropic.com",
 			"ai_model_name":"claude-sonnet-4-5",
 			"ai_prompt":"",
-			"ai_timeout":60
+			"ai_timeout_seconds":60
 		}`))
 		clearReq.Header.Set("Content-Type", "application/json")
 		clearRec := httptest.NewRecorder()
@@ -343,12 +343,12 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 		defer anthropicServer.Close()
 
 		payload, _ := json.Marshal(map[string]any{
-			"enable_ai":     "enforce",
-			"ai_protocol":   ai.ProtocolAnthropicMessages,
-			"ai_api_key":    "sk-ant-test-key",
-			"ai_base_url":   anthropicServer.URL,
-			"ai_model_name": "claude-sonnet-4-5",
-			"ai_timeout":    10,
+			"enable_ai":          "enforce",
+			"ai_protocol":        ai.ProtocolAnthropicMessages,
+			"ai_api_key":         "sk-ant-test-key",
+			"ai_base_url":        anthropicServer.URL,
+			"ai_model_name":      "claude-sonnet-4-5",
+			"ai_timeout_seconds": 10,
 		})
 		reqAnt := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", bytes.NewReader(payload))
 		reqAnt.Header.Set("Content-Type", "application/json")
@@ -376,13 +376,13 @@ func TestAISettingsGetSaveAndMultiProtocolTest(t *testing.T) {
 		configruntime.Publish(nextRuntime)
 
 		geminiPayload, _ := json.Marshal(map[string]any{
-			"enable_ai":       "enforce",
-			"ai_protocol":     ai.ProtocolGemini,
-			"ai_enable_proxy": true,
-			"ai_api_key":      "AIza-proxy-key",
-			"ai_base_url":     "http://gemini-proxied.invalid",
-			"ai_model_name":   "gemini-2.0-flash",
-			"ai_timeout":      10,
+			"enable_ai":          "enforce",
+			"ai_protocol":        ai.ProtocolGemini,
+			"ai_enable_proxy":    true,
+			"ai_api_key":         "AIza-proxy-key",
+			"ai_base_url":        "http://gemini-proxied.invalid",
+			"ai_model_name":      "gemini-2.0-flash",
+			"ai_timeout_seconds": 10,
 		})
 		reqGem := httptest.NewRequest(http.MethodPost, "/scrape/ai-test", bytes.NewReader(geminiPayload))
 		reqGem.Header.Set("Content-Type", "application/json")

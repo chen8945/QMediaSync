@@ -22,20 +22,20 @@ import (
 
 // LogSettingResponse 日志设置响应。
 type LogSettingResponse struct {
-	Level      string   `json:"level"`
-	Levels     []string `json:"levels"`
-	MaxSizeMB  int      `json:"maxSizeMB"`
-	MaxBackups int      `json:"maxBackups"`
-	MaxAgeDays int      `json:"maxAgeDays"`
+	Level        string   `json:"level"`
+	Levels       []string `json:"levels"`
+	MaxSizeBytes int64    `json:"max_size_bytes"`
+	MaxBackups   int      `json:"max_backups"`
+	MaxAgeDays   int      `json:"max_age_days"`
 }
 
 func logSettingResponse(logConfig helpers.ConfigLog) LogSettingResponse {
 	return LogSettingResponse{
-		Level:      logConfig.Level,
-		Levels:     helpers.LogLevelNames(),
-		MaxSizeMB:  logConfig.MaxSizeMB,
-		MaxBackups: logConfig.MaxBackups,
-		MaxAgeDays: logConfig.MaxAgeDays,
+		Level:        logConfig.Level,
+		Levels:       helpers.LogLevelNames(),
+		MaxSizeBytes: logConfig.MaxSizeBytes,
+		MaxBackups:   logConfig.MaxBackups,
+		MaxAgeDays:   logConfig.MaxAgeDays,
 	}
 }
 
@@ -43,11 +43,11 @@ func logSettingResponse(logConfig helpers.ConfigLog) LogSettingResponse {
 func GetLogSetting(c *gin.Context) {
 	if snap := configruntime.Current(); snap.Generation > 0 {
 		httpapi.Success(c, http.StatusOK, LogSettingResponse{
-			Level:      snap.LogPolicy.Level,
-			Levels:     helpers.LogLevelNames(),
-			MaxSizeMB:  snap.LogPolicy.MaxSizeMB,
-			MaxBackups: snap.LogPolicy.MaxBackups,
-			MaxAgeDays: snap.LogPolicy.MaxAgeDays,
+			Level:        snap.LogPolicy.Level,
+			Levels:       helpers.LogLevelNames(),
+			MaxSizeBytes: snap.LogPolicy.MaxSizeBytes,
+			MaxBackups:   snap.LogPolicy.MaxBackups,
+			MaxAgeDays:   snap.LogPolicy.MaxAgeDays,
 		}, "获取日志设置成功")
 		return
 	}
@@ -66,7 +66,12 @@ func UpdateLogSetting(c *gin.Context) {
 		return
 	}
 	level, _ := helpers.ParseLogLevel(req.Level)
-	saved, err := configsettings.UpdateLogSettingPatchInDB(c.Request.Context(), helpers.LogSettingPatch{Level: level, MaxSizeMB: req.MaxSizeMB, MaxBackups: req.MaxBackups, MaxAgeDays: req.MaxAgeDays})
+	saved, err := configsettings.UpdateLogSettingPatchInDB(c.Request.Context(), helpers.LogSettingPatch{
+		Level:        level,
+		MaxSizeBytes: req.MaxSizeBytes,
+		MaxBackups:   req.MaxBackups,
+		MaxAgeDays:   req.MaxAgeDays,
+	})
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存日志设置失败", Cause: err})
 		return
@@ -90,129 +95,6 @@ func parseMediaLibrary(c *gin.Context, kind models.MediaServerType) {
 		return
 	}
 	httpapi.Success(c, http.StatusAccepted, gin.H{"status": "submitted"}, "媒体信息提取任务已开始")
-}
-
-// UpdateHttpProxy 更新出站代理设置。
-func UpdateHttpProxy(c *gin.Context) {
-	var req requests.HTTPProxyRequest
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.ValidateSave(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	warnings, err := configsettings.SaveHTTPProxy(c.Request.Context(), req.NormalizedHTTPProxy(), req.PreserveProxyCredentials)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新出站代理设置失败", Cause: err})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, nil, "出站代理设置已更新", warnings...)
-}
-
-// GetHttpProxy 获取出站代理设置。
-func GetHttpProxy(c *gin.Context) {
-	// 获取设置
-	stored := configsettings.GetHTTPProxy()
-	// 代理地址可带凭据，接口一律回传脱敏结果；前端用显式 preserve_proxy_credentials 标志还原当前凭据。
-	redacted := validation.RedactProxyURL(stored)
-	credentialsMasked := "0"
-	if redacted != stored {
-		credentialsMasked = "1"
-	}
-	httpProxy := map[string]string{
-		"http_proxy":         redacted,
-		"credentials_masked": credentialsMasked,
-	}
-	httpapi.Success(c, http.StatusOK, httpProxy, "获取出站代理设置成功")
-}
-
-// TestHttpProxy 测试出站代理连接。
-func TestHttpProxy(c *gin.Context) {
-	var req requests.HTTPProxyRequest
-	// 获取请求参数
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.ValidateTest(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	// 用户不修改地址直接点测试时，前端显式要求保留凭据，再用当前真实凭据拨号。
-	httpProxy := configsettings.ResolveHTTPProxy(req.NormalizedHTTPProxy(), configsettings.GetHTTPProxy(), req.PreserveProxyCredentials)
-	detailed := req.Detailed == 1
-
-	if detailed {
-		// 使用高级测试，返回详细结果
-		result, err := helpers.TestHttpProxyAdvancedWithContext(c.Request.Context(), httpProxy)
-		if err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "PROXY_TEST_FAILED", Message: "出站代理连接测试失败", Cause: err})
-			return
-		}
-
-		if result.Success {
-			httpapi.Success(c, http.StatusOK, result, "出站代理连接测试成功")
-		} else {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "PROXY_TEST_FAILED", Message: "出站代理连接测试失败", Cause: errors.New(result.ErrorMessage)})
-		}
-	} else {
-		// 使用简单测试
-		success, err := helpers.TestHttpProxyWithContext(c.Request.Context(), httpProxy)
-		if err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "PROXY_TEST_FAILED", Message: "出站代理连接测试失败", Cause: err})
-			return
-		}
-
-		if success {
-			httpapi.Success(c, http.StatusOK, nil, "出站代理连接测试成功")
-		} else {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "PROXY_TEST_FAILED", Message: "出站代理连接测试失败"})
-		}
-	}
-}
-
-// GetStrmConfig 获取 STRM 配置
-func GetStrmConfig(c *gin.Context) {
-	// 获取设置
-	strm, multiPlaybackEnabled, preloadEnabled := configsettings.StrmConfigSnapshot()
-	data := strm.ToMap(false, true)
-	data["multi_playback_enabled"] = multiPlaybackEnabled
-	data["strm_preload_enabled"] = preloadEnabled
-	httpapi.Success(c, http.StatusOK, data, "获取 STRM 配置成功")
-}
-
-// UpdateStrmConfig 更新 STRM 配置
-func UpdateStrmConfig(c *gin.Context) {
-	// 获取请求参数
-	var req requests.UpdateStrmConfigRequest
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.Validate(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	modelReq := req.ToModel()
-	// 更新设置
-	if !configsettings.UpdateStrm(modelReq, req.MultiPlaybackEnabled, req.StrmPreloadEnabled) {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新 STRM 配置失败"})
-		return
-	}
-	var warnings []string
-	if err := synccron.UpdateStrmCron(); err != nil {
-		helpers.AppLogger.Warnf("STRM 配置已保存，但全局定时同步更新失败：%v", err)
-		warnings = append(warnings, "STRM 配置已保存，但全局定时同步未更新，请重新保存重试")
-	}
-	if err := directoryupload.NotifyGlobalExtensionsChanged(); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("STRM 配置已保存，但刷新目录监控扩展名失败：%v", err)
-		}
-		warnings = append(warnings, "STRM 配置已保存，但目录监控扩展名刷新失败，请稍后重试")
-	}
-	httpapi.Success(c, http.StatusOK, nil, "STRM 配置已更新", warnings...)
 }
 
 // GetCronNextTime 获取 Cron 表达式的下次执行时间。
@@ -257,30 +139,6 @@ func ValidateCron(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, map[string]string{
 		"description": description,
 	}, "Cron 表达式有效")
-}
-
-// GetThreads 获取线程配置
-func GetThreads(c *gin.Context) {
-	httpapi.Success(c, http.StatusOK, configsettings.GetThreadSettingsSnapshot(), "获取线程数成功")
-}
-
-// UpdateThreads 更新线程配置
-func UpdateThreads(c *gin.Context) {
-	var req requests.UpdateThreadsRequest
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.Validate(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	warnings, err := configsettings.SaveThreadSettings(c.Request.Context(), req.ToUpdate())
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新线程数失败", Cause: err})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, nil, "更新线程数成功", warnings...)
 }
 
 // GetStrmDefaults 获取 STRM 生成默认规则（可被单个同步目录覆盖）。
@@ -350,7 +208,7 @@ type TransferProvidersResponse struct {
 	FileDetailThreads              int   `json:"file_detail_threads"`
 	OpenlistQPS                    int   `json:"openlist_qps"`
 	OpenlistRetry                  int   `json:"openlist_retry"`
-	OpenlistRetryDelay             int   `json:"openlist_retry_delay"`
+	OpenlistRetryDelaySeconds      int   `json:"openlist_retry_delay_seconds"`
 	BaiduPanApiQPS                 int   `json:"baidupan_api_qps"`
 	FileListPageSize               int   `json:"file_list_page_size"`
 	UploadRapidWaitEnabled         int   `json:"upload_rapid_wait_enabled"`
@@ -372,7 +230,7 @@ func transferProvidersResponse(snap models.SettingThreadAndRapidWait) TransferPr
 		FileDetailThreads:              snap.FileDetailThreads,
 		OpenlistQPS:                    snap.OpenlistQPS,
 		OpenlistRetry:                  snap.OpenlistRetry,
-		OpenlistRetryDelay:             snap.OpenlistRetryDelay,
+		OpenlistRetryDelaySeconds:      snap.OpenlistRetryDelaySeconds,
 		BaiduPanApiQPS:                 baiduQPS,
 		FileListPageSize:               snap.GetFileListPageSize(),
 		UploadRapidWaitEnabled:         snap.UploadRapidWaitEnabled,

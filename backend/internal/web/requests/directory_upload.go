@@ -84,7 +84,7 @@ type SaveDirectoryUploadRequest struct {
 	MetaExts                 []string                            `json:"meta_exts"`
 	ExcludeNames             []string                            `json:"exclude_names"`
 	ExcludeNameRegexes       []string                            `json:"exclude_name_regexes"`
-	MinVideoSizeMB           *int                                `json:"min_video_size_mb"`
+	MinVideoSizeBytes        *int64                              `json:"min_video_size_bytes"`
 	RefreshMediaServers      *bool                               `json:"refresh_media_servers"`
 }
 
@@ -131,8 +131,8 @@ func (r *SaveDirectoryUploadRequest) Validate() error {
 			return err
 		}
 	}
-	if r.MinVideoSizeMB != nil && *r.MinVideoSizeMB < -1 {
-		return validation.New("min_video_size_mb", "不能小于 -1")
+	if r.MinVideoSizeBytes != nil && *r.MinVideoSizeBytes < 0 {
+		r.MinVideoSizeBytes = nil
 	}
 	if len(r.VideoExts) > 0 {
 		if err := validation.ExtList("video_exts", r.VideoExts, true); err != nil {
@@ -235,7 +235,12 @@ func (r *SaveDirectoryUploadRequest) ToModel(existing *models.DirectoryUploadRul
 	rule.MetaExtsJSON = encodeOptionalJSONArray(r.MetaExtsJSON, r.MetaExts)
 	rule.ExcludeNamesJSON = encodeOptionalJSONArray(r.ExcludeNamesJSON, r.ExcludeNames)
 	rule.ExcludeNameRegexesJSON = encodeOptionalJSONArray(r.ExcludeNameRegexesJSON, r.ExcludeNameRegexes)
-	rule.MinVideoSizeMB = r.MinVideoSizeMB
+	if r.MinVideoSizeBytes != nil && *r.MinVideoSizeBytes >= 0 {
+		sizeBytes := *r.MinVideoSizeBytes
+		rule.MinVideoSizeBytes = &sizeBytes
+	} else {
+		rule.MinVideoSizeBytes = nil
+	}
 	if r.RefreshMediaServers != nil {
 		rule.RefreshMediaServers = *r.RefreshMediaServers
 	}
@@ -253,32 +258,6 @@ func (r *BindDirectoryUploadRequest) Validate() error {
 		return validation.New("sync_path_id", "sync_path_id 必须是正整数")
 	}
 	return nil
-}
-
-// DeleteSyncPathRequest 是同步目录删除请求体（兼容 POST /api/sync/path-delete 并支持 directory_upload_action）。
-type DeleteSyncPathRequest struct {
-	ID                    uint   `json:"id"`
-	DirectoryUploadAction string `json:"directory_upload_action" form:"directory_upload_action"`
-}
-
-// Validate 校验同步目录 ID 与可选目录监控处置动作。
-func (r *DeleteSyncPathRequest) Validate() error {
-	if r.ID == 0 {
-		return validation.New("id", "必须大于 0")
-	}
-	if _, err := models.ParseDirectoryUploadDeleteAction(r.DirectoryUploadAction); err != nil {
-		return validation.New("directory_upload_action", "仅支持 detach 或 delete")
-	}
-	return nil
-}
-
-// NormalizedAction 返回规范化后的目录监控处置动作（空值默认 detach）。
-func (r *DeleteSyncPathRequest) NormalizedAction() models.DirectoryUploadDeleteAction {
-	action, err := models.ParseDirectoryUploadDeleteAction(r.DirectoryUploadAction)
-	if err != nil {
-		return models.DirectoryUploadDeleteActionDetach
-	}
-	return action
 }
 
 func validateOptionalJSONStringArray(field, raw string) error {

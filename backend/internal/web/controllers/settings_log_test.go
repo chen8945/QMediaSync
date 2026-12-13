@@ -103,8 +103,8 @@ func TestGetLogSetting返回当前日志等级(t *testing.T) {
 	if strings.Join(resp.Data.Levels, ",") != "debug,info,warn,error" {
 		t.Fatalf("levels = %v", resp.Data.Levels)
 	}
-	if resp.Data.MaxSizeMB != 10 || resp.Data.MaxBackups != 15 || resp.Data.MaxAgeDays != 7 {
-		t.Fatalf("日志轮转参数 = %+v, want 10/15/7", resp.Data)
+	if resp.Data.MaxSizeBytes != 10*1024*1024 || resp.Data.MaxBackups != 15 || resp.Data.MaxAgeDays != 7 {
+		t.Fatalf("日志轮转参数 = %+v, want 10MiB/15/7", resp.Data)
 	}
 }
 
@@ -115,7 +115,7 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 		t.Fatalf("读取初始 config.yaml 失败: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/setting/log", strings.NewReader(`{"level":"debug","maxSizeMB":20,"maxBackups":5,"maxAgeDays":14}`))
+	req := httptest.NewRequest(http.MethodPost, "/setting/log", strings.NewReader(`{"level":"debug","max_size_bytes":20971520,"max_backups":5,"max_age_days":14}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -134,19 +134,19 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 	if helpers.GlobalConfig.Log.Level != "debug" {
 		t.Fatalf("GlobalConfig.Log.Level = %q, want debug", helpers.GlobalConfig.Log.Level)
 	}
-	if helpers.GlobalConfig.Log.MaxSizeMB != 20 || helpers.GlobalConfig.Log.MaxBackups != 5 || helpers.GlobalConfig.Log.MaxAgeDays != 14 {
-		t.Fatalf("GlobalConfig.Log 轮转参数 = %+v, want 20/5/14", helpers.GlobalConfig.Log)
+	if helpers.GlobalConfig.Log.MaxSizeBytes != 20*1024*1024 || helpers.GlobalConfig.Log.MaxBackups != 5 || helpers.GlobalConfig.Log.MaxAgeDays != 14 {
+		t.Fatalf("GlobalConfig.Log 轮转参数 = %+v, want 20MiB/5/14", helpers.GlobalConfig.Log)
 	}
 
 	var stored models.Settings
 	if err := db.Db.First(&stored).Error; err != nil {
 		t.Fatalf("读取数据库 settings 失败: %v", err)
 	}
-	if stored.LogLevel != "debug" || stored.LogMaxSizeMB != 20 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
-		t.Fatalf("数据库日志设置未持久化: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeMB, stored.LogMaxBackups, stored.LogMaxAgeDays)
+	if stored.LogLevel != "debug" || stored.LogMaxSizeBytes != 20*1024*1024 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
+		t.Fatalf("数据库日志设置未持久化: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeBytes, stored.LogMaxBackups, stored.LogMaxAgeDays)
 	}
 	snap := configruntime.Current()
-	if snap.LogPolicy.Level != "debug" || snap.LogPolicy.MaxSizeMB != 20 || snap.LogPolicy.MaxBackups != 5 || snap.LogPolicy.MaxAgeDays != 14 {
+	if snap.LogPolicy.Level != "debug" || snap.LogPolicy.MaxSizeBytes != 20*1024*1024 || snap.LogPolicy.MaxBackups != 5 || snap.LogPolicy.MaxAgeDays != 14 {
 		t.Fatalf("configruntime 日志快照未发布: %+v", snap.LogPolicy)
 	}
 
@@ -166,7 +166,7 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 
 func TestUpdateLogSetting兼容仅提交日志等级(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
-	if _, err := configsettings.UpdateLogSettingInDB(context.Background(), "info", 20, 5, 14); err != nil {
+	if _, err := configsettings.UpdateLogSettingInDB(context.Background(), "info", 20*1024*1024, 5, 14); err != nil {
 		t.Fatalf("初始化 DB 日志轮转参数失败: %v", err)
 	}
 
@@ -189,15 +189,15 @@ func TestUpdateLogSetting兼容仅提交日志等级(t *testing.T) {
 	if helpers.GlobalConfig.Log.Level != "debug" {
 		t.Fatalf("GlobalConfig.Log.Level = %q, want debug", helpers.GlobalConfig.Log.Level)
 	}
-	if helpers.GlobalConfig.Log.MaxSizeMB != 20 || helpers.GlobalConfig.Log.MaxBackups != 5 || helpers.GlobalConfig.Log.MaxAgeDays != 14 {
+	if helpers.GlobalConfig.Log.MaxSizeBytes != 20*1024*1024 || helpers.GlobalConfig.Log.MaxBackups != 5 || helpers.GlobalConfig.Log.MaxAgeDays != 14 {
 		t.Fatalf("缺省轮转参数应沿用当前配置: %+v", helpers.GlobalConfig.Log)
 	}
 	var stored models.Settings
 	if err := db.Db.First(&stored).Error; err != nil {
 		t.Fatalf("读取数据库 settings 失败: %v", err)
 	}
-	if stored.LogLevel != "debug" || stored.LogMaxSizeMB != 20 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
-		t.Fatalf("缺省轮转参数在 DB 中应保留: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeMB, stored.LogMaxBackups, stored.LogMaxAgeDays)
+	if stored.LogLevel != "debug" || stored.LogMaxSizeBytes != 20*1024*1024 || stored.LogMaxBackups != 5 || stored.LogMaxAgeDays != 14 {
+		t.Fatalf("缺省轮转参数在 DB 中应保留: level=%q size=%d backups=%d age=%d", stored.LogLevel, stored.LogMaxSizeBytes, stored.LogMaxBackups, stored.LogMaxAgeDays)
 	}
 }
 
@@ -245,8 +245,8 @@ func TestUpdateLogSetting拒绝非法日志等级(t *testing.T) {
 		name string
 		body string
 	}{
-		{name: "未知等级", body: `{"level":"verbose","maxSizeMB":10,"maxBackups":3,"maxAgeDays":7}`},
-		{name: "空白等级", body: `{"level":" ","maxSizeMB":10,"maxBackups":3,"maxAgeDays":7}`},
+		{name: "未知等级", body: `{"level":"verbose","max_size_bytes":10485760,"max_backups":3,"max_age_days":7}`},
+		{name: "空白等级", body: `{"level":" ","max_size_bytes":10485760,"max_backups":3,"max_age_days":7}`},
 	}
 
 	for _, tc := range cases {
@@ -281,9 +281,11 @@ func TestUpdateLogSetting拒绝非法轮转参数(t *testing.T) {
 		name string
 		body string
 	}{
-		{name: "单文件最大大小为 0", body: `{"level":"info","maxSizeMB":0,"maxBackups":3,"maxAgeDays":7}`},
-		{name: "备份数为 0", body: `{"level":"info","maxSizeMB":10,"maxBackups":0,"maxAgeDays":7}`},
-		{name: "保留天数为 0", body: `{"level":"info","maxSizeMB":10,"maxBackups":3,"maxAgeDays":0}`},
+		{name: "单文件最大大小为 0", body: `{"level":"info","max_size_bytes":0,"max_backups":3,"max_age_days":7}`},
+		{name: "单文件最大大小小于 1 MiB", body: `{"level":"info","max_size_bytes":1048575,"max_backups":3,"max_age_days":7}`},
+		{name: "单文件最大大小大于 1024 MiB", body: `{"level":"info","max_size_bytes":1073741825,"max_backups":3,"max_age_days":7}`},
+		{name: "备份数为 0", body: `{"level":"info","max_size_bytes":10485760,"max_backups":0,"max_age_days":7}`},
+		{name: "保留天数为 0", body: `{"level":"info","max_size_bytes":10485760,"max_backups":3,"max_age_days":0}`},
 	}
 
 	for _, tc := range cases {
@@ -306,7 +308,7 @@ func TestUpdateLogSetting拒绝非法轮转参数(t *testing.T) {
 			if resp.Status != http.StatusBadRequest {
 				t.Fatalf("Code = %d, want %d", resp.Status, http.StatusBadRequest)
 			}
-			if helpers.GlobalConfig.Log.MaxSizeMB != 10 || helpers.GlobalConfig.Log.MaxBackups != 15 || helpers.GlobalConfig.Log.MaxAgeDays != 7 {
+			if helpers.GlobalConfig.Log.MaxSizeBytes != 10*1024*1024 || helpers.GlobalConfig.Log.MaxBackups != 15 || helpers.GlobalConfig.Log.MaxAgeDays != 7 {
 				t.Fatalf("非法保存不应修改轮转参数: %+v", helpers.GlobalConfig.Log)
 			}
 		})

@@ -84,7 +84,7 @@ func TestDirectoryOperationsSaveAndDeleteReturnBeforeDirectoryIsReleased(t *test
 	defer release()
 	router := gin.New()
 	router.PUT("/paths/:id", UpdateSyncPathAggregate)
-	router.POST("/delete", DeleteSyncPath)
+	router.DELETE("/paths/:id", DeleteSyncPathByID)
 	router.GET("/operations/:id", GetDirectoryOperation)
 	router.GET("/operations", ListDirectoryOperations)
 	body, err := json.Marshal(map[string]any{"sync_path": map[string]any{
@@ -119,8 +119,7 @@ func TestDirectoryOperationsSaveAndDeleteReturnBeforeDirectoryIsReleased(t *test
 	if err := handle.First(&current, path.ID).Error; err != nil || current.EnableCron {
 		t.Fatal("等待目录时不应提前修改配置")
 	}
-	request = httptest.NewRequest(http.MethodPost, "/delete", strings.NewReader(fmt.Sprintf(`{"id":%d}`, path.ID)))
-	request.Header.Set("Content-Type", "application/json")
+	request = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/paths/%d", path.ID), nil)
 	request.Header.Set("Prefer", "respond-async")
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, request)
@@ -258,7 +257,7 @@ func TestDirectoryOperationsListKeepsRecentlyFinishedOlderSubmission(t *testing.
 	}
 	for i := range 20 {
 		operation := models.DirectoryOperation{Kind: "sync_save", KeyHash: fmt.Sprintf("finished-%d", i),
-			Status: "completed", BaseModel: models.BaseModel{UpdatedAt: time.Now().Add(-time.Minute).Unix()}}
+			Status: "completed", BaseModel: models.BaseModel{UpdatedAt: time.Now().Add(-time.Minute).UnixMilli()}}
 		if err := handle.Create(&operation).Error; err != nil {
 			t.Fatal(err)
 		}

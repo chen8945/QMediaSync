@@ -2,6 +2,7 @@ package baidupan
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 )
@@ -19,13 +20,32 @@ type Quota struct {
 	Total *int64
 }
 
-// UploadResult 保留百度上传返回的可选远端身份、修改时间、路径与 int64 大小。
+// UploadResult 保留百度上传返回的可选远端身份、修改时间（Unix 秒）、路径与 int64 大小。
 type UploadResult struct {
 	FsId  *int64
 	Md5   *string
-	Mtime *int32
+	Mtime *int64
 	Path  *string
 	Size  *int64
+}
+
+// SafeFileSize 将百度接口返回的 uint64 文件大小安全转换为 int64 字节数，越界时返回错误而非静默回绕为负数。
+func SafeFileSize(size uint64) (int64, error) {
+	if size > math.MaxInt64 {
+		return 0, fmt.Errorf("百度网盘文件大小超出 int64 安全范围：%d", size)
+	}
+	return int64(size), nil
+}
+
+// SafeUnixSecondsToMilli 将百度接口返回的 uint64 Unix 秒时间戳安全转换为 int64 Unix 毫秒，越界时返回错误。
+func SafeUnixSecondsToMilli(sec uint64) (int64, error) {
+	if sec == 0 {
+		return 0, nil
+	}
+	if sec > uint64(math.MaxInt64/1000) {
+		return 0, fmt.Errorf("百度网盘时间戳超出 int64 毫秒安全范围：%d", sec)
+	}
+	return int64(sec) * 1000, nil
 }
 
 // 错误码	描述	排查方向

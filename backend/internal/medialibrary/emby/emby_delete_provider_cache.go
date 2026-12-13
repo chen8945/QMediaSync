@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -276,7 +277,8 @@ func embyDeletionObservationsAgree(a, b models.EmbyRemoteFile) bool {
 			return false
 		}
 	}
-	return (a.MTime == 0 || b.MTime == 0 || a.MTime == b.MTime) && (a.FileCreatedAt == 0 || b.FileCreatedAt == 0 || a.FileCreatedAt == b.FileCreatedAt)
+	return (a.MTime == 0 || b.MTime == 0 || helpers.SameSecondUnixMilli(a.MTime, b.MTime)) &&
+		(a.FileCreatedAt == 0 || b.FileCreatedAt == 0 || helpers.SameSecondUnixMilli(a.FileCreatedAt, b.FileCreatedAt))
 }
 
 // SeedEmbyDeletionStat 共享本次补全取得的完整详情，保留上游真实读取时间和全部字段。

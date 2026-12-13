@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"qmediasync/internal/logging"
 )
 
 func useTestLogLevel(t *testing.T, level LogLevel) {
@@ -85,7 +87,7 @@ func TestGlobalLoggersApplySettingsRotateAndClose(t *testing.T) {
 		(*slot).Info("initial")
 	}
 	defer CloseLogger()
-	if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 1, MaxBackups: 15, MaxAgeDays: 7}); err != nil {
+	if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeBytes: logging.MinMaxSizeBytes, MaxBackups: 15, MaxAgeDays: 7}); err != nil {
 		t.Fatal(err)
 	}
 	record := strings.Repeat("x", 512*1024)

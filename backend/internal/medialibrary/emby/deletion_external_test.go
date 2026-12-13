@@ -95,7 +95,7 @@ func (cloud *externalDeletionHTTP) serveHTTP(w http.ResponseWriter, r *http.Requ
 		if file.IsDir {
 			category = "0"
 		}
-		write(map[string]any{"state": true, "data": map[string]any{"file_id": id, "file_name": file.FileName, "file_category": category, "size_byte": file.FileSize, "pick_code": file.PickCode, "sha1": file.SHA1, "utime": strconv.FormatInt(file.MTime, 10), "paths": ancestors}})
+		write(map[string]any{"state": true, "data": map[string]any{"file_id": id, "file_name": file.FileName, "file_category": category, "size_byte": file.FileSize, "pick_code": file.PickCode, "sha1": file.SHA1, "utime": strconv.FormatInt(file.MTime/1000, 10), "paths": ancestors}})
 	case "/open/ufile/files":
 		parentID := r.URL.Query().Get("cid")
 		cloud.lists = append(cloud.lists, parentID)
@@ -111,7 +111,7 @@ func (cloud *externalDeletionHTTP) serveHTTP(w http.ResponseWriter, r *http.Requ
 			if file.IsDir {
 				category = "0"
 			}
-			entries = append(entries, map[string]any{"fid": file.FileID, "pid": file.ParentID, "fc": category, "fn": file.FileName, "pc": file.PickCode, "sha1": file.SHA1, "fs": file.FileSize, "upt": file.MTime, "aid": "1"})
+			entries = append(entries, map[string]any{"fid": file.FileID, "pid": file.ParentID, "fc": category, "fn": file.FileName, "pc": file.PickCode, "sha1": file.SHA1, "fs": file.FileSize, "upt": file.MTime / 1000, "aid": "1"})
 		}
 		ancestors := []map[string]string{}
 		for id := parentID; id != "0"; {
@@ -221,7 +221,7 @@ func externalDeletionSnapshot(account models.Account, itemID, fileID string) Emb
 func (cloud *externalDeletionHTTP) addFile(id string) {
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	cloud.files[id] = models.EmbyRemoteFile{FileID: id, ParentID: "2", FileName: "video-" + id + ".mkv", Path: "/external/Feature", PickCode: "external-" + id, SHA1: "sha-" + id, FileSize: 100, MTime: 123}
+	cloud.files[id] = models.EmbyRemoteFile{FileID: id, ParentID: "2", FileName: "video-" + id + ".mkv", Path: "/external/Feature", PickCode: "external-" + id, SHA1: "sha-" + id, FileSize: 100, MTime: 123_000}
 }
 
 func (f *externalDeletionFixture) apply(t *testing.T, snapshots ...EmbyItemSnapshot) {

@@ -7,6 +7,7 @@ import (
 
 	"qmediasync/internal/cloud/baidupan"
 	v115open "qmediasync/internal/cloud/v115/openapi"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -30,7 +31,8 @@ func (b Batch) fileItems() []*FileItem {
 	for _, item := range b.Raw115.Data {
 		items = append(items, &FileItem{
 			Id: item.FileId, IsDirectory: item.FileCategory == v115open.TypeDir,
-			Name: item.FileName, Size: item.FileSize, ModifiedAt: item.ModifiedAt(),
+			Name: item.FileName, Size: item.FileSize,
+			ModifiedAt: helpers.UnixSecondsToMillis(max(item.ModifiedAt(), 0)),
 		})
 	}
 	return items

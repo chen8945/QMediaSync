@@ -130,7 +130,7 @@ func setNextEmbyLibraryRefreshCheckTimer(nextCheckAt int64, hasNext bool) {
 		embyRefreshTimerState.timer.Stop()
 	}
 
-	delay := max(time.Until(time.Unix(nextCheckAt, 0)), 0)
+	delay := max(time.Until(time.UnixMilli(nextCheckAt)), 0)
 	scheduledAt := nextCheckAt
 	embyRefreshTimerState.generation++
 	generation := embyRefreshTimerState.generation
@@ -156,7 +156,7 @@ func ScheduleNextRefreshCheck() {
 	if db.Db == nil {
 		return
 	}
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	kinds := schedulableMediaLibraryRefreshTypes()
 	dueUnchecked, err := models.HasDueUncheckedEmbyLibraryRefreshTask(now, kinds)
 	if err != nil {
@@ -296,7 +296,7 @@ func runEmbyLibraryRefreshScanner(ctx context.Context, stop <-chan struct{}) {
 					return
 				case <-wake:
 					if models.IsMediaLibraryRefreshEnabled(kind) {
-						checkPendingMediaLibraryRefreshTasks(ctx, kind, models.NowUnix(), stop)
+						checkPendingMediaLibraryRefreshTasks(ctx, kind, helpers.NowUnixMilli(), stop)
 					}
 					ScheduleNextRefreshCheck()
 				}
@@ -317,7 +317,7 @@ func runEmbyLibraryRefreshScanner(ctx context.Context, stop <-chan struct{}) {
 		if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
 			helpers.AppLogger.Errorf("处理下载变化失败：%v", err)
 		}
-		if err := models.ReconcilePendingEmbyRefreshTasks(models.NowUnix()); err != nil {
+		if err := models.ReconcilePendingEmbyRefreshTasks(helpers.NowUnixMilli()); err != nil {
 			helpers.AppLogger.Errorf("协调媒体库刷新任务失败：%v", err)
 			continue
 		}
@@ -355,7 +355,7 @@ func CheckPendingRefreshTasks() {
 	if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
 		helpers.AppLogger.Errorf("处理下载变化失败：%v", err)
 	}
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	if err := models.ReconcilePendingEmbyRefreshTasks(now); err != nil {
 		helpers.AppLogger.Errorf("协调媒体库刷新任务失败：%v", err)
 		return
@@ -380,7 +380,7 @@ func checkPendingMediaLibraryRefreshTasks(ctx context.Context, kind models.Media
 	var tasks []models.EmbyLibraryRefreshTask
 	if err := db.Db.Where("status = ? AND media_server_type = ?", models.EmbyLibraryRefreshStatusPending, kind).
 		Where("refresh_after_at <= ? OR deadline_at <= ?", now, now).
-		Order("updated_at ASC").
+		Order("updated_at ASC, id ASC").
 		Find(&tasks).Error; err != nil {
 		helpers.AppLogger.Errorf("查询 媒体库待刷新任务失败：%v", err)
 		return
@@ -441,7 +441,8 @@ func RefreshLibraryTaskContext(ctx context.Context, task *models.EmbyLibraryRefr
 	if err := db.Db.First(&current, task.ID).Error; err != nil {
 		return err
 	}
-	if current.Status != models.EmbyLibraryRefreshStatusPending || current.RefreshAfterAt > models.NowUnix() || (current.DeadlineAt > 0 && current.DeadlineAt <= models.NowUnix()) {
+	now := helpers.NowUnixMilli()
+	if current.Status != models.EmbyLibraryRefreshStatusPending || current.RefreshAfterAt > now || (current.DeadlineAt > 0 && current.DeadlineAt <= now) {
 		return nil
 	}
 	*task = current
@@ -459,7 +460,7 @@ func RefreshLibraryTaskContext(ctx context.Context, task *models.EmbyLibraryRefr
 		if ctx.Err() != nil {
 			return err
 		}
-		return models.UpdatePendingEmbyRefreshTaskCheckResult(task, models.NowUnix(), err)
+		return models.UpdatePendingEmbyRefreshTaskCheckResult(task, helpers.NowUnixMilli(), err)
 	}
 	if serverID != task.ServerID {
 		return models.CancelEmbyRefreshTaskForIdentity(task, "刷新目标所属服务器已变更")
@@ -473,7 +474,7 @@ func RefreshLibraryTaskContext(ctx context.Context, task *models.EmbyLibraryRefr
 			return executeErr
 		}
 		if errors.Is(executeErr, errMediaLibraryRefreshConfigChanged) {
-			return models.RequeueRefreshingEmbyRefreshTask(task.ID, models.NowUnix())
+			return models.RequeueRefreshingEmbyRefreshTask(task.ID, helpers.NowUnixMilli())
 		}
 		if markErr := models.MarkEmbyRefreshTaskFailed(task, executeErr.Error()); markErr != nil {
 			return errors.Join(executeErr, markErr)

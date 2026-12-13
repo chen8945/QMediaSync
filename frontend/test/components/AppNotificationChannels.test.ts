@@ -1454,10 +1454,10 @@ describe('通知渠道创建字段兼容', () => {
     },
   )
 
-  it('通知规则的 Unix 秒级数字时间戳与渠道一致正常渲染，不出现 Invalid Date 或 NaN', async () => {
-    const channelTs = 1735689600
-    const ruleUpdatedTs = 1735776000
-    const ruleCreatedTs = 1735603200
+  it('通知规则的 UTC Unix 毫秒级数字时间戳与渠道一致正常渲染，不出现 Invalid Date 或 NaN', async () => {
+    const channelTs = 1735689600000
+    const ruleUpdatedTs = 1735776000000
+    const ruleCreatedTs = 1735603200000
     const transport = createHTTP('telegram')
     transport.read.mockImplementation(async (url: string) => {
       if (url.endsWith('/channels')) {

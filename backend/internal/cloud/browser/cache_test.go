@@ -209,7 +209,7 @@ func TestBatchCacheAbsoluteTTL180Seconds(t *testing.T) {
 	key := CacheKey{SourceType: "115", AccountID: 1, Path: "0"}
 	now := time.Unix(1000, 0)
 	cache.Set(key, Batch{}, now)
-	if batch, ok := cache.Get(key, now.Add(179*time.Second)); !ok || batch.ExpiresAt != 1180 {
+	if batch, ok := cache.Get(key, now.Add(179*time.Second)); !ok || batch.ExpiresAt != 1180_000 {
 		t.Fatalf("180 秒内应命中且不续期：%+v %t", batch, ok)
 	}
 	if _, ok := cache.Get(key, now.Add(180*time.Second)); ok {
@@ -264,7 +264,7 @@ func TestSharedFetchCancellationDoesNotCancelOtherWaiters(t *testing.T) {
 			t.Fatalf("相同批次请求数 = %d，期望 1", calls)
 		}
 		batch, hit, err := cache.getOrFetch(t.Context(), key, false, fetch)
-		if err != nil || !hit || batch.ExpiresAt-batch.CachedAt != 180 || calls != 1 {
+		if err != nil || !hit || batch.ExpiresAt-batch.CachedAt != 180_000 || calls != 1 {
 			t.Fatalf("共享结果应写入 180 秒缓存：%+v %t %v 请求数=%d", batch, hit, err, calls)
 		}
 	})
@@ -374,7 +374,7 @@ func TestSharedFetchCannotOverwriteConcurrentRefresh(t *testing.T) {
 }
 
 func TestBatchCachePrunesMetadataWhilePreservingMonotonicGeneration(t *testing.T) {
-	// Batch.ExpiresAt 以 Unix 秒存储，TTL 需不少于 1 秒以免同秒内截断为立即过期。
+	// Batch.ExpiresAt 以 Unix 毫秒存储，TTL 需不少于 1 秒以免同秒内截断为立即过期。
 	cache := NewBatchCache(2, 5*time.Second)
 	cache.maxMetaEntries = 3
 

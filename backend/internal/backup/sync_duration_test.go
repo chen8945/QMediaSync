@@ -69,7 +69,11 @@ func testSyncDurationBackupCompatibility(t *testing.T, setup func(*testing.T) *g
 			if err := conn.First(&got, 1).Error; err != nil {
 				t.Fatal(err)
 			}
-			if got.CreatedAt != 100 || got.FinishAt != 101 || got.Status != models.SyncStatusCompleted {
+			wantCreatedAt, wantFinishAt := int64(100), int64(101)
+			if format != "logical72" {
+				wantCreatedAt, wantFinishAt = 100000, 101000
+			}
+			if got.CreatedAt != wantCreatedAt || got.FinishAt != wantFinishAt || got.Status != models.SyncStatusCompleted {
 				t.Fatalf("恢复改写任务时间或结果：%+v", got)
 			}
 			if format == "logical72" {

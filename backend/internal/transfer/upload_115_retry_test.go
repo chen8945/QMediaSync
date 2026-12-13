@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
@@ -144,7 +143,7 @@ func TestPrepare115UploadSessionRestartsChangedSignature(t *testing.T) {
 	got, err := prepare115UploadSession(task, Upload115LocalFileInfo{
 		FileName:       task.FileName,
 		FileSize:       task.FileSize,
-		LocalMtime:     time.Now().Unix(),
+		LocalMtime:     helpers.NowUnixMilli(),
 		LocalSignature: "new-sig",
 		FileSha1:       "new-sha1",
 		Preid:          "new-preid",
@@ -339,6 +338,7 @@ func TestUploadMultipartRetriesInvalidOSSCheckpointWithNewMultipart(t *testing.T
 	if result.UploadResult != models.UploadResultMultipartUploaded ||
 		result.CompletedRemoteFileId != "file-1" ||
 		result.CompletedPickCode != "pick-1" ||
+		result.CompletedMtime != 123_456_000 ||
 		result.UploadedBytes != 1024 ||
 		result.TotalParts != 4 ||
 		result.UploadedParts != 4 {

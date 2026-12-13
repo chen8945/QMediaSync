@@ -88,9 +88,9 @@ func setupDirectoryUploadServiceTestDB(t *testing.T) {
 	}
 	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MetaExtArr:   []string{".nfo"},
-			MinVideoSize: 0,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MetaExtArr:        []string{".nfo"},
+			MinVideoSizeBytes: 0,
 		},
 	}
 	configsettings.PublishSettingsSnapshot(*configsettings.SettingsGlobal)
@@ -165,29 +165,26 @@ func createDirectoryUploadRuleForTest(t *testing.T, monitorPath string) (*models
 		RemotePath:             "/remote",
 		DirectoryUploadEnabled: true,
 		SyncPathStrm: models.SyncPathStrm{
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MinVideoSize: 0,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MinVideoSizeBytes: 0,
 		},
 	}
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     1,
-		SourceType:                    models.SourceType115,
-		Enabled:                       true,
-		MonitorPath:                   monitorPath,
-		RemoteRootPath:                "/remote",
-		RemoteRootId:                  "remote-root",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModeAuto,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
-		StrmEnabled:                   true,
-		RefreshMediaServers:           true,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                1,
+		SourceType:               models.SourceType115,
+		Enabled:                  true,
+		MonitorPath:              monitorPath,
+		RemoteRootPath:           "/remote",
+		RemoteRootId:             "remote-root",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModeAuto,
+		ProcessedCacheTTLSeconds: 600,
+		StrmEnabled:              true,
+		RefreshMediaServers:      true,
 	}
 	if err := db.Db.Create(rule).Error; err != nil {
 		t.Fatalf("创建目录监控规则失败: %v", err)
@@ -221,8 +218,6 @@ func TestScanRuleAddsRecursiveVideoFilesToStabilityQueue(t *testing.T) {
 	writeFileWithMtime(t, filepath.Join(nested, ".hidden.mkv"), []byte("hidden"), time.Now())
 
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
-	rule.StabilitySeconds = 0
-	rule.StabilityRequiredCount = 1
 	service := NewService(ServiceOptions{})
 	accepted, err := service.ScanRule(context.Background(), rule)
 	if err != nil {
@@ -1199,8 +1194,8 @@ func TestHandleStableFileSkipsProcessedRetainedSourceAfterServiceRestart(t *test
 	if err != nil {
 		t.Fatalf("读取 processed 记录失败: %v", err)
 	}
-	if processed.LastSeenAt != clock.Now().Unix() {
-		t.Fatalf("last_seen_at = %d，期望服务重启后跳过时更新为 %d", processed.LastSeenAt, clock.Now().Unix())
+	if processed.LastSeenAt != clock.Now().UTC().UnixMilli() {
+		t.Fatalf("last_seen_at = %d，期望服务重启后跳过时更新为 %d", processed.LastSeenAt, clock.Now().UTC().UnixMilli())
 	}
 }
 
@@ -1312,8 +1307,8 @@ func TestHandleStableFileRetriesStrmEnqueueWithoutNewUpload(t *testing.T) {
 		LocalMtimeNs:      info.ModTime().UnixNano(),
 		Result:            models.DirectoryUploadProcessedResultStrmEnqueueFailed,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       clock.Now().Unix(),
-		LastSeenAt:        clock.Now().Unix(),
+		ProcessedAt:       clock.Now().UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 STRM 入队失败记录失败: %v", err)
 	}
@@ -1379,8 +1374,8 @@ func TestHandleStableFileReprocessesAwaitingStrmWhenUploadTaskMissing(t *testing
 		LocalMtimeNs:      info.ModTime().UnixNano(),
 		Result:            models.DirectoryUploadProcessedResultStrmEnqueueFailed,
 		UploadTaskId:      99,
-		ProcessedAt:       clock.Now().Unix(),
-		LastSeenAt:        clock.Now().Unix(),
+		ProcessedAt:       clock.Now().UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 stale STRM 入队失败记录失败: %v", err)
 	}
@@ -1466,8 +1461,8 @@ func TestHandleStableFileScopeChangeUsesRelativeMemoryCacheUntilForce(t *testing
 		FileSize:          info.Size(),
 		LocalMtimeNs:      info.ModTime().UnixNano(),
 		Result:            models.DirectoryUploadProcessedResultUploaded,
-		ProcessedAt:       clock.Now().Unix(),
-		LastSeenAt:        clock.Now().Unix(),
+		ProcessedAt:       clock.Now().UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建旧范围 processed 记录失败: %v", err)
 	}
@@ -1853,7 +1848,7 @@ func TestServiceSkipsUploadWhenRemoteFileAlreadyExists(t *testing.T) {
 				PickCode: "pick-code",
 				SHA1:     sha1,
 				Size:     int64(len("movie")),
-				Mtime:    123,
+				Mtime:    123_000,
 			},
 		},
 	})

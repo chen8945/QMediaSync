@@ -12,7 +12,7 @@ export interface DownloadTask {
   remote_path: string
   remote_full_path: string
   status: 0 | 1 | 2 | 3 | 4
-  size: number
+  file_size: number
   start_time: number
   end_time: number
   remote_file_id: string

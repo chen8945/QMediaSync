@@ -39,13 +39,13 @@ func TestScrapeSettingsRequestValidate(t *testing.T) {
 	t.Run("AI 设置通过", func(t *testing.T) {
 		for _, proto := range []string{"", ai.ProtocolOpenAIChat, ai.ProtocolOpenAIResponses, ai.ProtocolAnthropicMessages, ai.ProtocolGemini} {
 			req := AISettingsRequest{
-				EnableAI:      models.AiActionAssist,
-				AIProtocol:    proto,
-				AIEnableProxy: true,
-				AIBaseURL:     "https://api.example.com",
-				AIModelName:   "qwen",
-				AIPrompt:      "custom prompt",
-				AITimeout:     300,
+				EnableAI:         models.AiActionAssist,
+				AIProtocol:       proto,
+				AIEnableProxy:    true,
+				AIBaseURL:        "https://api.example.com",
+				AIModelName:      "qwen",
+				AIPrompt:         "custom prompt",
+				AITimeoutSeconds: 300,
 			}
 			if err := req.Validate(); err != nil {
 				t.Fatalf("Validate(%q) error = %v", proto, err)
@@ -68,15 +68,15 @@ func TestScrapeSettingsRequestValidate(t *testing.T) {
 
 	t.Run("AI 超时边界校验 5-300", func(t *testing.T) {
 		for _, timeout := range []int{-1, 4, 301, 600} {
-			req := AISettingsRequest{EnableAI: models.AiActionOff, AITimeout: timeout}
+			req := AISettingsRequest{EnableAI: models.AiActionOff, AITimeoutSeconds: timeout}
 			err := req.Validate()
 			fieldErr, ok := errors.AsType[validation.Error](err)
-			if !ok || fieldErr.Field != "ai_timeout" {
-				t.Fatalf("timeout=%d: Validate() error = %v, want ai_timeout validation.Error", timeout, err)
+			if !ok || fieldErr.Field != "ai_timeout_seconds" {
+				t.Fatalf("timeout=%d: Validate() error = %v, want ai_timeout_seconds validation.Error", timeout, err)
 			}
 		}
 		for _, timeout := range []int{0, 5, 60, 300} {
-			req := AISettingsRequest{EnableAI: models.AiActionAssist, AITimeout: timeout}
+			req := AISettingsRequest{EnableAI: models.AiActionAssist, AITimeoutSeconds: timeout}
 			if err := req.Validate(); err != nil {
 				t.Fatalf("timeout=%d: Validate() error = %v", timeout, err)
 			}
@@ -152,13 +152,13 @@ func TestTestAISettingsRequestValidate(t *testing.T) {
 	t.Run("完整自定义凭据通过", func(t *testing.T) {
 		req := TestAISettingsRequest{
 			AISettingsRequest: AISettingsRequest{
-				EnableAI:      models.AiActionEnforce,
-				AIProtocol:    ai.ProtocolGemini,
-				AIEnableProxy: true,
-				AIAPIKey:      "AIza-test-key",
-				AIBaseURL:     "https://generativelanguage.googleapis.com",
-				AIModelName:   "gemini-2.0-flash",
-				AITimeout:     30,
+				EnableAI:         models.AiActionEnforce,
+				AIProtocol:       ai.ProtocolGemini,
+				AIEnableProxy:    true,
+				AIAPIKey:         "AIza-test-key",
+				AIBaseURL:        "https://generativelanguage.googleapis.com",
+				AIModelName:      "gemini-2.0-flash",
+				AITimeoutSeconds: 30,
 			},
 		}
 		if err := req.Validate(); err != nil {

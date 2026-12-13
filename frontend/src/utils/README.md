@@ -94,9 +94,12 @@ const icon = getFileIconByName('movie.mp4')
 
 ## fileSizeUtils.ts
 
-文件大小格式化：
+文件大小格式化与无损字节表单换算：
 
-- `formatFileSize(bytes)`：支持 `Bytes`、`KB`、`MB`、`GB`、`TB`、`PB` 单位，无效或负值返回 `'N/A'`。
+- `BYTES_PER_KIB` / `BYTES_PER_MIB` / `MAX_SAFE_MIB`
+- `formatFileSize(bytes)`：按 1024 进制格式化为 `B`、`KiB`、`MiB`、`GiB`、`TiB`、`PiB`，无效或负值返回 `'N/A'`。
+- `bytesToMiBDisplay(bytes)` / `mibInputToBytes(mib)` / `isExactMiBDisplay(rawBytes)`
+- `createLosslessMiBBaseline(rawBytes, options)` / `resolveLosslessBytes(baseline, currentMiB)` / `formatExactBytesHint(baseline)`：所有 MiB 输入表单共用，加载保留精确字节基线，未编辑字段原样回传精确字节。
 
 ## logLevel.ts
 
@@ -334,7 +337,7 @@ STRM 正则输入的语法预检：
 
 ## timeUtils.ts
 
-时间格式化辅助。业务时间统一使用后端返回的 Unix 秒，并在前端按浏览器本地环境格式化；日志字符串保持原始日志格式，不强制转换。新接口如需毫秒时间或耗时，字段名必须使用 `_ms` 后缀，例如 `duration_ms`、`event_time_ms`。
+时间格式化辅助。业务与审计时间戳统一使用后端返回的 UTC Unix 毫秒（`0` 表示未设置），在前端直接 `new Date(ms)` 并按浏览器本地环境格式化；日志字符串保持原始日志格式，不强制转换。耗时统一使用毫秒（`duration_ms`、`*_duration_ms`）。
 
 完整时间字段策略见 [`docs/reference/database-schema.md`](../../../docs/reference/database-schema.md#时间字段策略)，Emby 同步状态字段说明见 [`docs/architecture/emby-library-sync.md`](../../../docs/architecture/emby-library-sync.md)。
 
@@ -344,14 +347,14 @@ STRM 正则输入的语法预检：
 - `formatUnixDateTime(timestamp)`
 - `formatMaybeUnixDateTime(value)`
 - `formatUnixDate(timestamp)`
-- `formatRelativeTime(value)`
-- `formatDateTime(timestamp)`：Unix 秒格式化为本地日期时间的规范出口。
+- `formatRelativeTime(value, nowMs)`
+- `formatDateTime(timestamp)`：UTC Unix 毫秒格式化为本地日期时间的规范出口。
 - `formatDuration(seconds)`
-- `formatDurationMs(milliseconds)`：毫秒耗时显示，满一分钟后使用整秒的时分秒；同步任务对缺失毫秒值的历史回退由 `syncTaskStatusUtils.ts` 处理。
+- `formatDurationMs(milliseconds)`：毫秒耗时显示，不足 1 秒展示毫秒，满一分钟后使用整秒的时分秒。
 
 兼容规则：
 
-- Unix 秒数字按秒处理，展示为本地日期时间。
+- UTC Unix 毫秒数字直接按毫秒处理，展示为本地日期时间。
 - RFC3339 UTC 字符串按浏览器本地时区展示。
 - 旧无时区 `date` 字符串只作为兼容回退；新接口不要继续新增这种字段。
 - 空值、`0` 和非法值返回 `-`，业务组件可按场景转换为“未同步”等文案。

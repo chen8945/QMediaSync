@@ -71,7 +71,7 @@ func TestStrmPathResolverPreserves115SpacesAndMapsAllSources(t *testing.T) {
 
 func TestFilterEvaluatorRules(t *testing.T) {
 	cfg := SyncStrmConfig{
-		MinVideoSize:       10, // 10 MiB
+		MinVideoSizeBytes:  10 * 1024 * 1024, // 10 MiB
 		EnableDownloadMeta: 1,
 		VideoExt:           []string{".mkv", ".mp4"},
 		MetaExt:            []string{".nfo", ".srt"},
@@ -150,7 +150,7 @@ func TestStrmContentBuilderAllFourSourcesAndWriterAtomic(t *testing.T) {
 		Path:       "/media/ 带空格目录 ",
 		FileName:   " 带空格视频 .mkv",
 		PickCode:   "pc115",
-		MTime:      1700000100,
+		MTime:      1700000100_000,
 		IsVideo:    true,
 	}
 	b115 := NewStrmContentBuilder(models.SourceType115, "http://qms.local:12333", 1, &models.Account{UserId: "u115", SourceType: models.SourceType115})
@@ -238,7 +238,7 @@ func TestStrmContentBuilderAllFourSourcesAndWriterAtomic(t *testing.T) {
 		t.Fatalf("read written strm = %q err=%v", string(raw), err)
 	}
 	info, err := os.Stat(target)
-	if err != nil || info.ModTime().Unix() != file115.MTime {
+	if err != nil || info.ModTime().UTC().UnixMilli() != file115.MTime {
 		t.Fatalf("mtime mismatch: got=%v want=%d err=%v", info, file115.MTime, err)
 	}
 	entries, err := os.ReadDir(outDir)
@@ -454,7 +454,7 @@ func TestStorageDriverCapabilitySplitAndLocalDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("localDriver.DetailByFileId failed: %v", err)
 	}
-	if detail.FileName != "sample.mkv" || detail.FileSize != 11 || detail.MTime != 1700000200 || !detail.IsVideo || detail.FileType != cloudtypes.TypeFile {
+	if detail.FileName != "sample.mkv" || detail.FileSize != 11 || detail.MTime != 1700000200_000 || !detail.IsVideo || detail.FileType != cloudtypes.TypeFile {
 		t.Fatalf("unexpected local detail: %+v", detail)
 	}
 }
@@ -467,7 +467,7 @@ func TestCollisionResolverEmptyFileIDAndUncleanPathNormalization(t *testing.T) {
 		Path:          "/media/a",
 		FileName:      "movie.mkv",
 		LocalFilePath: "/strm//Show/./Movie.strm",
-		MTime:         100,
+		MTime:         100_000,
 		SourceType:    models.SourceType115,
 		IsVideo:       true,
 	}
@@ -475,7 +475,7 @@ func TestCollisionResolverEmptyFileIDAndUncleanPathNormalization(t *testing.T) {
 		Path:          "/media/b",
 		FileName:      "movie.mp4",
 		LocalFilePath: "/strm/Show/sub/../movie.strm",
-		MTime:         100,
+		MTime:         100_000,
 		SourceType:    models.SourceType115,
 		IsVideo:       true,
 	}

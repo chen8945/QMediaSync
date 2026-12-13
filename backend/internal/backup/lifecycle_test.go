@@ -28,7 +28,7 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 			}
 			backupDir := BackupDirectory()
 			old := models.BackupRecord{
-				BaseModel: models.BaseModel{CreatedAt: time.Now().Add(-48 * time.Hour).Unix()},
+				BaseModel: models.BaseModel{CreatedAt: time.Now().Add(-48 * time.Hour).UnixMilli()},
 				Status:    models.BackupStatusCompleted, FilePath: filepath.Join(backupDir, "old.zip"),
 			}
 			failed := models.BackupRecord{Status: models.BackupStatusFailed, FilePath: filepath.Join(backupDir, "failed.zip")}
@@ -161,7 +161,7 @@ func TestBackupRetentionKeepsNewestRecordWhenCreatedInSameSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := models.BackupRecord{
-		BaseModel: models.BaseModel{CreatedAt: time.Now().Unix()},
+		BaseModel: models.BaseModel{CreatedAt: time.Now().UnixMilli()},
 		Status:    models.BackupStatusCompleted, FilePath: filepath.Join(helpers.ConfigDir, "backups", "old.zip"),
 	}
 	if err := conn.Create(&old).Error; err != nil {
@@ -232,7 +232,7 @@ func TestBackupAfterConfigDirectoryMove(t *testing.T) {
 					t.Fatal(err)
 				}
 				record.FilePath = oldPath
-				record.CreatedAt = time.Now().Add(-time.Duration(i+2) * 24 * time.Hour).Unix()
+				record.CreatedAt = time.Now().Add(-time.Duration(i+2) * 24 * time.Hour).UnixMilli()
 				if err := conn.Save(&record).Error; err != nil {
 					t.Fatal(err)
 				}

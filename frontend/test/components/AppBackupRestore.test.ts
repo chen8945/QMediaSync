@@ -11,6 +11,7 @@ import { httpKey } from '@/http/client'
 import { HttpResponseError } from '@/http/errors'
 import { useBackupStore } from '@/stores/backup'
 import { useAuthStore } from '@/stores/auth'
+import { formatDateTime } from '@/utils/timeUtils'
 import * as authAPI from '@/api/auth'
 
 enableAutoUnmount(afterEach)
@@ -76,16 +77,24 @@ describe('AppBackupRestore', () => {
     expect(messageError).toHaveBeenCalledExactlyOnceWith('只支持 .zip 格式的文件')
     expect(startRestoreBtn().attributes('disabled')).toBeDefined()
 
-    // 选择合法 .zip 文件应通过校验并启用“开始恢复”
+    // 选择合法 .zip 文件应通过校验并启用“开始恢复”，并直接按毫秒格式化 lastModified
+    const modifiedMs = Date.UTC(2026, 5, 28, 13, 31, 43)
     Object.defineProperty(fileInput.element, 'files', {
       configurable: true,
-      value: [new File(['PK'], 'valid-backup.zip', { type: 'application/zip' })],
+      value: [
+        new File(['PK'], 'valid-backup.zip', {
+          type: 'application/zip',
+          lastModified: modifiedMs,
+        }),
+      ],
     })
     await fileInput.trigger('change')
     await flushPromises()
 
     expect(messageSuccess).toHaveBeenCalledExactlyOnceWith('文件已选择')
     expect(startRestoreBtn().attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.file-info').text()).toContain(formatDateTime(modifiedMs))
+    expect(wrapper.get('.file-info').text()).toContain('2 B')
   })
 
   it('不渲染 .el-upload-list，触发 ElUpload on-remove 时清空已选文件并禁用开始恢复', async () => {

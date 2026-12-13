@@ -19,9 +19,9 @@ type FilterDecision struct {
 }
 
 // FilterEvaluator 是全站唯一的 STRM 文件过滤与排除规则评估器，
-// 统一求值 min_video_size、video_ext、meta_ext、exclude_name 和 exclude_name_regex。
+// 统一求值 min_video_size_bytes、video_ext、meta_ext、exclude_name 和 exclude_name_regex。
 type FilterEvaluator struct {
-	MinVideoSizeMB     int64
+	MinVideoSizeBytes  int64
 	EnableDownloadMeta bool
 	VideoExts          []string
 	MetaExts           []string
@@ -56,7 +56,7 @@ func buildFilterEvaluator(cfg *SyncStrmConfig, sourceType models.SourceType, sou
 		regexes = compiled
 	}
 	return FilterEvaluator{
-		MinVideoSizeMB:     cfg.MinVideoSize,
+		MinVideoSizeBytes:  cfg.MinVideoSizeBytes,
 		EnableDownloadMeta: cfg.EnableDownloadMeta > 0,
 		VideoExts:          cfg.VideoExt,
 		MetaExts:           cfg.MetaExt,
@@ -73,12 +73,12 @@ func newFilterEvaluatorCompiled(cfg SyncStrmConfig, sourceType models.SourceType
 	return &eval
 }
 
-// MinVideoSizeBytes 返回以字节为单位的视频最小体积门槛。
-func (f *FilterEvaluator) MinVideoSizeBytes() int64 {
-	if f == nil || f.MinVideoSizeMB <= 0 {
+// EffectiveMinVideoSizeBytes 返回以字节为单位的有效视频最小体积门槛。
+func (f *FilterEvaluator) EffectiveMinVideoSizeBytes() int64 {
+	if f == nil || f.MinVideoSizeBytes <= 0 {
 		return 0
 	}
-	return f.MinVideoSizeMB * 1024 * 1024
+	return f.MinVideoSizeBytes
 }
 
 // IsVideoExt 判断文件名扩展名是否属于配置的视频扩展名。
@@ -232,7 +232,7 @@ func (f *FilterEvaluator) EvaluateFile(file *SyncFileCache) FilterDecision {
 	if !isVideo && !isMeta {
 		return FilterDecision{Allowed: false, SkipReason: "文件不是视频或元数据"}
 	}
-	if isVideo && file.FileSize < f.MinVideoSizeBytes() {
+	if isVideo && file.FileSize < f.EffectiveMinVideoSizeBytes() {
 		return FilterDecision{Allowed: false, IsVideo: true, SkipReason: "视频文件小于最小大小要求"}
 	}
 	if isMeta && !f.EnableDownloadMeta {
@@ -246,7 +246,7 @@ func (f *FilterEvaluator) GenerationSkipReason(file *SyncFileCache, excluded boo
 	if excluded {
 		return "文件名称或父目录被排除"
 	}
-	if file != nil && file.IsVideo && file.FileSize < f.MinVideoSizeBytes() {
+	if file != nil && file.IsVideo && file.FileSize < f.EffectiveMinVideoSizeBytes() {
 		return "视频文件小于最小大小要求"
 	}
 	return ""

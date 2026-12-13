@@ -41,8 +41,8 @@ func backup(backupType, reason string) (err error) {
 			err = errors.New("备份任务异常")
 		}
 		record.Status = models.BackupStatusCompleted
-		record.CompletedAt = time.Now().Unix()
-		record.BackupDuration = int64(time.Since(startTime).Seconds())
+		record.CompletedAt = helpers.NowUnixMilli()
+		record.DurationMs = time.Since(startTime).Milliseconds()
 		if err != nil {
 			record.Status = models.BackupStatusFailed
 			record.FailureReason = taskFailureMessage("backup")
@@ -109,6 +109,6 @@ func backup(backupType, reason string) (err error) {
 	record.FilePath = filePath
 	record.FileSize = stat.Size()
 	record.TableCount = totalTable
-	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %.1f 秒，文件大小 %.2f MB", totalTable, time.Since(startTime).Seconds(), float64(stat.Size())/1024/1024)
+	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %.2f MB", totalTable, helpers.FormatDurationMs(time.Since(startTime).Milliseconds()), float64(stat.Size())/1024/1024)
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -45,11 +46,11 @@ type DirectoryUploadProcessedFile struct {
 	LocalFullPath     string                         `json:"local_full_path" gorm:"type:text;size:1024"`
 	SourceFingerprint string                         `json:"source_fingerprint" gorm:"size:128;index"`
 	FileSize          int64                          `json:"file_size"`
-	LocalMtimeNs      int64                          `json:"local_mtime_ns" gorm:"default:0"`
+	LocalMtimeNs      int64                          `json:"-" gorm:"default:0"`
 	Result            DirectoryUploadProcessedResult `json:"result" gorm:"size:32;index"`
 	UploadTaskId      uint                           `json:"upload_task_id" gorm:"index"`
-	ProcessedAt       int64                          `json:"processed_at" gorm:"index"`
-	LastSeenAt        int64                          `json:"last_seen_at" gorm:"index"`
+	ProcessedAt       int64                          `json:"processed_at" gorm:"index"` // 处理时间（Unix 毫秒）
+	LastSeenAt        int64                          `json:"last_seen_at" gorm:"index"` // 最近发现时间（Unix 毫秒）
 }
 
 // BuildDirectoryUploadSourceFingerprint 生成目录监控源文件签名。
@@ -412,7 +413,7 @@ func MarkDirectoryUploadProcessedUploadedWithDB(tx *gorm.DB, uploadTaskID uint, 
 	if uploadTaskID == 0 {
 		return errors.New("上传任务 ID 为空")
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	updates := map[string]any{
 		"result":       result,
 		"processed_at": now,
@@ -449,7 +450,7 @@ func CleanupDirectoryUploadProcessedFilesWithDB(conn *gorm.DB, now time.Time, mi
 	if conn == nil {
 		return 0, errors.New("数据库连接为空")
 	}
-	cutoff := now.Add(-missingSourceTTL).Unix()
+	cutoff := now.Add(-missingSourceTTL).UTC().UnixMilli()
 	var deleted int64
 
 	failedDeleted, err := cleanupDirectoryUploadProcessedFailed(conn, cutoff)

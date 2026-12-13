@@ -108,3 +108,10 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 	}
 	return s.Context.Err()
 }
+
+func unixSecondsToMillis(sec int64) int64 {
+	if sec <= 0 {
+		return 0
+	}
+	return helpers.UnixSecondsToMillis(sec)
+}

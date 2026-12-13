@@ -132,7 +132,7 @@ func TestBaiduPanDriverGetNetFileFilesPagination(t *testing.T) {
 			for index, file := range files {
 				if file.FileId != fmt.Sprintf("/media/%03d.mkv", index) || file.PickCode != strconv.Itoa(index+1) ||
 					file.ParentId != "parent" || file.Path != "/media" || file.FileType != cloudtypes.TypeFile ||
-					file.SourceType != models.SourceTypeBaiduPan || file.FileSize != 1024 || file.MTime != 200 || file.Sha1 != "md5" {
+					file.SourceType != models.SourceTypeBaiduPan || file.FileSize != 1024 || file.MTime != 200_000 || file.Sha1 != "md5" {
 					t.Fatalf("unexpected file at index %d: %+v", index, file)
 				}
 			}

@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -108,7 +109,7 @@ func testMediaLibraryRefreshScopes(t *testing.T, conn *gorm.DB) {
 	if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyIndexState{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.EmbyLibraryRefreshTask{}); err != nil {
 		t.Fatal(err)
 	}
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
 		if err := conn.Create(&models.EmbyLibrarySyncPath{MediaServerType: kind, SyncPathId: 10, LibraryId: "shared-library", LibraryName: string(kind)}).Error; err != nil {
 			t.Fatal(err)
@@ -195,7 +196,7 @@ func TestMediaLibraryRefreshExecutesOtherEndpointWhileOneIsSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
-		task := models.NewPendingEmbyLibraryRefreshTask(libraryID, string(kind), []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: kind, ServerID: "original-server"})
+		task := models.NewPendingEmbyLibraryRefreshTask(libraryID, string(kind), []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: kind, ServerID: "original-server"})
 		if err := db.Db.Create(task).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -214,7 +215,7 @@ func TestMediaLibraryRefreshExecutesOtherEndpointWhileOneIsSlow(t *testing.T) {
 		close(release)
 		t.Fatal("slow Emby endpoint blocked Jellyfin")
 	}
-	next := models.NewPendingEmbyLibraryRefreshTask("22222222222222222222222222222222", "new Jellyfin event", []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: models.MediaServerJellyfin, ServerID: "original-server"})
+	next := models.NewPendingEmbyLibraryRefreshTask("22222222222222222222222222222222", "new Jellyfin event", []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: models.MediaServerJellyfin, ServerID: "original-server"})
 	if err := db.Db.Create(next).Error; err != nil {
 		close(release)
 		t.Fatal(err)
@@ -235,7 +236,7 @@ func TestMediaLibraryRefreshExecutesOtherEndpointWhileOneIsSlow(t *testing.T) {
 
 func TestMediaLibraryRefreshRetainsDisabledAndRejectsChangedIdentity(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	task := models.NewPendingEmbyLibraryRefreshTask("lib", "library", []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "old-instance"})
+	task := models.NewPendingEmbyLibraryRefreshTask("lib", "library", []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "old-instance"})
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestMediaLibraryRefreshRetainsDisabledAndRejectsChangedIdentity(t *testing.
 	if task.Status != models.EmbyLibraryRefreshStatusCancelled || !strings.Contains(task.Error, "服务器已变更") {
 		t.Fatalf("changed instance accepted: %+v", task)
 	}
-	legacy := models.NewPendingEmbyLibraryRefreshTask("legacy", "legacy", []uint{10}, models.NowUnix()-20)
+	legacy := models.NewPendingEmbyLibraryRefreshTask("legacy", "legacy", []uint{10}, helpers.NowUnixMilli()-20_000)
 	if err := db.Db.Create(legacy).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +290,7 @@ func TestMediaLibraryRefreshRetriesWithCurrentConnectionForSameServer(t *testing
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	task := models.NewPendingEmbyLibraryRefreshTask("lib", "library", []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "refresh-test"})
+	task := models.NewPendingEmbyLibraryRefreshTask("lib", "library", []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "refresh-test"})
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +329,7 @@ func TestMediaLibraryRefreshDisableDuringBatchRetainsRemainingWork(t *testing.T)
 	if err := db.Db.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Update("server_url", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
-	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "refresh-test", ItemID: "101"}, 10, models.NowUnix()-20)
+	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "refresh-test", ItemID: "101"}, 10, helpers.NowUnixMilli()-20_000)
 	task.SetItemIds([]string{"101", "102"})
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
@@ -426,7 +427,7 @@ func TestMediaLibraryRefreshRejectsStaleIndexedTargets(t *testing.T) {
 			if count != 1 || db.Db.First(&task).Error != nil || task.ServerID != "server-a" {
 				t.Fatalf("lost original target: count=%d task=%+v", count, task)
 			}
-			if err := db.Db.Model(&task).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+			if err := db.Db.Model(&task).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 				t.Fatal(err)
 			}
 			CheckPendingRefreshTasks()
@@ -451,11 +452,11 @@ func TestMediaLibraryRefreshPreservesOriginalFallbackAfterIndexSwitch(t *testing
 	if err := db.Db.Create(&models.EmbyMediaItem{MediaServerType: models.MediaServerEmby, ServerId: "server-b", ItemId: "shared-item", LibraryId: "new-library"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "server-a", ItemID: "shared-item", FallbackLibraryId: "old-library", FallbackLibraryName: "old library"}, 10, models.NowUnix())
+	task := models.NewPendingEmbyItemRefreshTask(models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "server-a", ItemID: "shared-item", FallbackLibraryId: "old-library", FallbackLibraryName: "old library"}, 10, helpers.NowUnixMilli())
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := models.ReconcilePendingEmbyRefreshTasks(models.NowUnix()); err != nil {
+	if err := models.ReconcilePendingEmbyRefreshTasks(helpers.NowUnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.First(task, task.ID).Error; err != nil {

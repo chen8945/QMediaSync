@@ -26,7 +26,7 @@ type fileWriter struct {
 
 func (w *fileWriter) Write(p []byte) (n int, err error) {
 	policy := Snapshot()
-	limit := int64(policy.MaxSizeMB) * 1024 * 1024
+	limit := policy.MaxSizeBytes
 	n, err = w.write(p, limit)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ERROR] 日志写入失败 file=%q bytes=%d max_bytes=%d cause=%q\n", w.path, len(p), limit, SafeLogError(err))

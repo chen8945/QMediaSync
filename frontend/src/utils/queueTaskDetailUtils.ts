@@ -4,7 +4,7 @@ import {
   getTaskSourceTypeName,
   getUploadSourceName,
 } from '@/utils/taskSourceUtils'
-import { formatDateTime, formatDuration } from '@/utils/timeUtils'
+import { formatDateTime, formatDurationMs } from '@/utils/timeUtils'
 import {
   formatByteRate,
   getUploadedSizeLabel,
@@ -55,7 +55,7 @@ interface QueueTaskDetailBaseInput {
 }
 
 export interface DownloadQueueTaskDetailInput extends QueueTaskDetailBaseInput {
-  size?: number
+  file_size?: number
 }
 
 export type UploadQueueTaskDetailInput = QueueTaskDetailBaseInput &
@@ -191,7 +191,7 @@ const buildTimeFields = (
     fields.push({
       key: 'duration',
       label: '耗时',
-      value: formatDuration(task.end_time - task.start_time),
+      value: formatDurationMs(task.end_time - task.start_time),
     })
   }
   return fields
@@ -376,8 +376,8 @@ export const buildDownloadTaskDetailGroups = (
     },
   ]
 
-  if (hasNumber(task.size)) {
-    summaryFields.push({ key: 'size', label: '文件大小', value: formatFileSize(task.size) })
+  if (hasNumber(task.file_size)) {
+    summaryFields.push({ key: 'size', label: '文件大小', value: formatFileSize(task.file_size) })
   }
   summaryFields.push(...buildTimeFields(task, '结束时间'))
 

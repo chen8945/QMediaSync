@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 )
 
 func TestAddDownloadTaskFromSyncFileSeparatesRemoteIdentity(t *testing.T) {
@@ -473,13 +474,13 @@ func TestRetryFailedDownloadTasksSkipsTaskWithActiveTarget(t *testing.T) {
 func TestClearExpireDownloadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 	setupQueueStatusTestDB(t)
 
-	now := time.Now().Unix()
-	oldPending := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusPending}
-	oldDownloading := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusDownloading}
-	recentCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 6*24*3600}, Status: DownloadStatusCompleted}
-	oldCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusCompleted}
-	oldFailed := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusFailed}
-	oldCancelled := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600}, Status: DownloadStatusCancelled}
+	now := helpers.NowUnixMilli()
+	oldPending := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600*1000}, Status: DownloadStatusPending}
+	oldDownloading := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600*1000}, Status: DownloadStatusDownloading}
+	recentCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 6*24*3600*1000}, Status: DownloadStatusCompleted}
+	oldCompleted := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600*1000}, Status: DownloadStatusCompleted}
+	oldFailed := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600*1000}, Status: DownloadStatusFailed}
+	oldCancelled := &DbDownloadTask{BaseModel: BaseModel{CreatedAt: now - 8*24*3600*1000}, Status: DownloadStatusCancelled}
 	for _, task := range []*DbDownloadTask{
 		oldPending,
 		oldDownloading,
@@ -523,11 +524,11 @@ func TestClearExpireDownloadTasksDeletesTasksOlderThanSevenDays(t *testing.T) {
 func TestClearExpiredDownloadTasksWithDBPrefersEndedAtOverCreatedAt(t *testing.T) {
 	setupQueueStatusTestDB(t)
 
-	now := time.Unix(1_800_000_000, 0)
-	cutoff := now.AddDate(0, 0, -7).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	old8d := now.AddDate(0, 0, -8).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	now := time.Unix(1_800_000_000, 0).UTC()
+	cutoff := now.AddDate(0, 0, -7).UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UnixMilli()
+	old8d := now.AddDate(0, 0, -8).UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UnixMilli()
 
 	// 创建于 10 天前但 2 天前才完成，应按 ended_at 保留。
 	createdOldFinishedRecently := &DbDownloadTask{
@@ -572,5 +573,28 @@ func TestClearExpiredDownloadTasksWithDBPrefersEndedAtOverCreatedAt(t *testing.T
 	}
 	if len(remaining) != 2 || remaining[0].ID != createdOldFinishedRecently.ID || remaining[1].ID != oldActive.ID {
 		t.Fatalf("剩余下载任务 = %+v，期望仅保留最近结束与活跃任务", remaining)
+	}
+}
+
+func TestDbDownloadTaskJSONUsesFileSizeWithoutLegacySize(t *testing.T) {
+	task := DbDownloadTask{
+		FileName: "movie.nfo",
+		Size:     123456789,
+		MTime:    1_700_000_000_123,
+	}
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatalf("序列化 DbDownloadTask 失败: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("反序列化 DbDownloadTask JSON 失败: %v", err)
+	}
+	if _, hasLegacySize := decoded["size"]; hasLegacySize {
+		t.Fatalf("DbDownloadTask JSON 不应包含旧字段 size: %s", string(raw))
+	}
+	gotSize, ok := decoded["file_size"].(float64)
+	if !ok || int64(gotSize) != task.Size {
+		t.Fatalf("DbDownloadTask JSON file_size = %v，期望 %d (raw=%s)", decoded["file_size"], task.Size, string(raw))
 	}
 }

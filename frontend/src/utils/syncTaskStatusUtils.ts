@@ -1,7 +1,7 @@
 // 同步任务状态与子状态的展示映射。
 // 状态机器值与展示差异见 docs/reference/task-sources.md。
 import type { SyncLedgerState, SyncScanResult, SyncTaskDurations } from '@/types/syncTaskStream'
-import { formatDuration, formatDurationMs } from '@/utils/timeUtils'
+import { formatDurationMs } from '@/utils/timeUtils'
 
 type SyncTaskStatusTagType = 'info' | 'primary' | 'success' | 'danger' | 'warning'
 
@@ -33,8 +33,8 @@ export function getSyncLedgerStatusText(status: SyncLedgerState['ledger_status']
   }
 }
 
-export const formatSyncDuration = (seconds: number, milliseconds?: number | null) =>
-  milliseconds == null ? formatDuration(Math.max(0, seconds)) : formatDurationMs(milliseconds)
+export const formatSyncDuration = (fallbackMs: number, milliseconds?: number | null) =>
+  formatDurationMs(Math.max(0, milliseconds ?? fallbackMs))
 
 export const getSyncGenerationDuration = (
   start: number,

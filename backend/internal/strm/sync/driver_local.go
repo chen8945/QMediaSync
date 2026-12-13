@@ -59,7 +59,7 @@ func (d *localDriver) GetNetFileFiles(ctx context.Context, parentPath, parentPat
 				FileName:   file.Name(),
 				FileType:   cloudtypes.TypeFile,
 				FileSize:   stat.Size(),
-				MTime:      stat.ModTime().Unix(),
+				MTime:      stat.ModTime().UTC().UnixMilli(),
 				SourceType: models.SourceTypeLocal,
 			}
 			if file.IsDir() {
@@ -135,7 +135,7 @@ func (d *localDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncF
 		FileName:   fileName,
 		FileType:   cloudtypes.TypeFile,
 		FileSize:   stat.Size(),
-		MTime:      stat.ModTime().Unix(),
+		MTime:      stat.ModTime().UTC().UnixMilli(),
 		SourceType: models.SourceTypeLocal,
 	}
 	if stat.IsDir() {

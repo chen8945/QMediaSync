@@ -198,7 +198,7 @@ describe('外观与主题引擎 (appearance)', () => {
     expect(document.head.lastElementChild).toBe(styleEl)
   })
 
-  it('强制拦截超过 32 KB 的样式与 @import，且对外部 url 和高开销规则输出温和警告', () => {
+  it('强制拦截超过 32 KiB 的样式与 @import，且对外部 url 和高开销规则输出温和警告', () => {
     initAppearance()
     const { applyCustomCss } = useAppearance()
 
@@ -206,7 +206,7 @@ describe('外观与主题引擎 (appearance)', () => {
 
     const tooLargeAscii = applyCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES + 1))
     expect(tooLargeAscii.ok).toBe(false)
-    expect(tooLargeAscii.error).toContain('32 KB')
+    expect(tooLargeAscii.error).toContain('32 KiB')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
 
     // 多字节 UTF-8 按字节数校验

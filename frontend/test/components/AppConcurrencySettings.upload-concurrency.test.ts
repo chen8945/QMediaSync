@@ -14,7 +14,7 @@ const existingSettings = {
   file_detail_threads: 4,
   openlist_qps: 3,
   openlist_retry: 2,
-  openlist_retry_delay: 45,
+  openlist_retry_delay_seconds: 45,
   baidupan_api_qps: 3,
   file_list_page_size: 1000,
   upload_rapid_wait_enabled: 1,
@@ -286,5 +286,141 @@ describe('AppConcurrencySettings 并发与限流', () => {
     expect(http.post).toHaveBeenCalledTimes(2)
     expect(errorHandle.close).toHaveBeenCalledTimes(1)
     expect(ElNotification.success).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { minBytes: 1, forceBytes: 524288, expectedMinDisplay: 0, expectedForceDisplay: 0.5 },
+    { minBytes: 524288, forceBytes: 1572864, expectedMinDisplay: 0.5, expectedForceDisplay: 1.5 },
+    { minBytes: 1572864, forceBytes: 1, expectedMinDisplay: 1.5, expectedForceDisplay: 0 },
+  ])(
+    '无损往返：加载 min=$minBytes B / force=$forceBytes B 后仅改并发数保存，精确字节原样回传',
+    async ({ minBytes, forceBytes, expectedMinDisplay, expectedForceDisplay }) => {
+      const { wrapper, http, findFormItem, save } = await mountSettings({
+        upload_threads: 1,
+        upload_rapid_wait_min_size: minBytes,
+        upload_rapid_wait_force_size: forceBytes,
+      })
+
+      const minControl = findFormItem('最小等待文件大小').getComponent({ name: 'ElInputNumber' })
+      const forceControl = findFormItem('强制等待文件大小').getComponent({ name: 'ElInputNumber' })
+      expect(minControl.props('modelValue')).toBe(expectedMinDisplay)
+      expect(forceControl.props('modelValue')).toBe(expectedForceDisplay)
+      expect(wrapper.text()).toContain('MiB')
+
+      findFormItem('同时上传任务数量')
+        .getComponent({ name: 'ElInputNumber' })
+        .vm.$emit('update:modelValue', 4)
+      await flushPromises()
+      await save()
+
+      expect(http.post).toHaveBeenCalledWith(
+        `${SERVER_URL}/setting/transfer-providers`,
+        expect.objectContaining({
+          upload_threads: 4,
+          upload_rapid_wait_min_size: minBytes,
+          upload_rapid_wait_force_size: forceBytes,
+        }),
+        expect.any(Object),
+      )
+    },
+  )
+
+  it('主动编辑 0.5 / 1.5 MiB 精确换算为字节，放弃更改后仍保留原始 1 B 精度', async () => {
+    const { http, findFormItem, clickButton, save } = await mountSettings({
+      upload_threads: 1,
+      upload_rapid_wait_min_size: 1,
+      upload_rapid_wait_force_size: 1572864,
+    })
+
+    const minControl = findFormItem('最小等待文件大小').getComponent({ name: 'ElInputNumber' })
+    const forceControl = findFormItem('强制等待文件大小').getComponent({ name: 'ElInputNumber' })
+
+    // 修改后点击“放弃更改”，恢复原始 1 B 基线，再改无关字段保存仍保持 1 B
+    minControl.vm.$emit('update:modelValue', 2)
+    await flushPromises()
+    await clickButton('放弃更改')
+    findFormItem('同时上传任务数量')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 3)
+    await flushPromises()
+    await save()
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({
+      upload_threads: 3,
+      upload_rapid_wait_min_size: 1,
+      upload_rapid_wait_force_size: 1572864,
+    })
+
+    // 主动输入小数 MiB 后精确换算为字节
+    minControl.vm.$emit('update:modelValue', 0.5)
+    forceControl.vm.$emit('update:modelValue', 1.5)
+    await flushPromises()
+    await save()
+    expect(http.post.mock.calls[1]?.[1]).toMatchObject({
+      upload_rapid_wait_min_size: 524288,
+      upload_rapid_wait_force_size: 1572864,
+    })
+  })
+
+  it('无损基线与脏状态联动：改为 5 再改回 0/1 仍保持脏状态可放弃，显式重输 0 也触发脏状态', async () => {
+    const { wrapper, http, findFormItem, clickButton, save } = await mountSettings({
+      upload_threads: 1,
+      upload_rapid_wait_min_size: 1,
+      upload_rapid_wait_force_size: 1048577,
+    })
+
+    const minControl = findFormItem('最小等待文件大小').getComponent({ name: 'ElInputNumber' })
+    const forceControl = findFormItem('强制等待文件大小').getComponent({ name: 'ElInputNumber' })
+
+    expect(minControl.props('modelValue')).toBe(0)
+    expect(forceControl.props('modelValue')).toBe(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 1 B（displayMiB=0）改为 5 再改回 0：待提交字节从 1 B 变为 0 B，必须保持脏状态且允许放弃
+    minControl.vm.$emit('update:modelValue', 5)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    minControl.vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await clickButton('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(findFormItem('最小等待文件大小').text()).toContain('1 B')
+
+    // 1,048,577 B（displayMiB=1）改为 5 再改回 1：同样保持脏状态且放弃后恢复精确字节
+    forceControl.vm.$emit('update:modelValue', 5)
+    await flushPromises()
+    forceControl.vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await clickButton('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 放弃后再修改无关字段保存，原始 1 B 与 1,048,577 B 必须完整保留
+    findFormItem('同时上传任务数量')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 3)
+    await flushPromises()
+    await save()
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({
+      upload_threads: 3,
+      upload_rapid_wait_min_size: 1,
+      upload_rapid_wait_force_size: 1048577,
+    })
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 在 displayMiB=0（实际 1 B）上显式重输 0，触发脏状态并在保存时提交 0 B
+    minControl.vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await save()
+    expect(http.post.mock.calls[1]?.[1]).toMatchObject({
+      upload_rapid_wait_min_size: 0,
+      upload_rapid_wait_force_size: 1048577,
+    })
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 })

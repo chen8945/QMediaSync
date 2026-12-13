@@ -23,7 +23,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 - **启动迁移（`migration.Migrate()`）**：
   - `schema_version > 75`：拒绝启动。
   - `schema_version < 74`（低于 `MinSupportedOnlineUpgradeVersion`）：**拒绝直接在线升级**，须经最后一个 `v74` 过渡版本升级或经 `v67–v74` 逻辑备份在新 `v75` 库恢复。
-  - `schema_version == 74`：单事务原子升级 `74 → 75`（18 表重命名、双端媒体合并、退休列清理、通知时间转 `int64` Unix 秒、Class A YAML 及 `custom-js/`/`custom-css/` 入库与索引重建，提交后尽力将 `config.yaml` 收敛为 `0600` 最小引导格式）。
+  - `schema_version == 74`：单事务原子升级 `74 → 75`（18 表重命名、双端媒体合并、清理 8 个死列、全库 53 表 166 个时间戳列含 `notification_*` 转 **UTC Unix 毫秒 `int64`** 并做溢出前校验、5 个视频/日志大小阈值列转精确字节并校验溢出、`backup_records.duration_ms` 毫秒耗时、`upload_sessions.local_signature` 与 Emby 冻结证据/身份摘要同步升级、Class A YAML 及 `custom-js/`/`custom-css/` 入库与索引重建，提交后尽力将 `config.yaml` 收敛为 `0600` 最小引导格式）。
 - **启动顺序与离线恢复**：队列／数据库初始化后先恢复两端 Webhook 工作与共享管理器分支再开放 HTTP 与托盘（失败释放资源非零退出）。离线管理员恢复使用独立已有数据库连接（SQLite `mode=rw`，PG 单连接），严格校验 `schema_version == 75` 与 `users.password_hash` 后单事务提交；恢复前须停掉包含不支持 `.qmediasync.lock` 的旧版本在内的所有实例，且**严禁手动删除正在使用的 `.qmediasync.lock`**，契约见 [本地管理员恢复](../architecture/authentication-sessions.md#本地管理员恢复)。
 
 ## 旧内嵌数据库
@@ -47,7 +47,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 ### 历史数据自动留存与手动清理
 
-系统通过 `backend/internal/database/cleanup`（`DefaultCleanupService`）结合 `db.AcquireOperation` 维护门禁统一管理历史记录留存（业务删除同步／刮削目录及队列清理另同事务级联关联记录）：
+系统通过 `backend/internal/database/cleanup`（`DefaultCleanupService`）结合 `db.AcquireOperation` 维护门禁统一管理历史记录留存（全部清理水位均按 **UTC Unix 毫秒 `int64`** 计算与比对；业务删除同步／刮削目录及队列清理另同事务级联关联记录）：
 
 1. **每日 `04:00` 自动清理（`CleanupService.RunScheduled`）**：`RepairDatabase` 完成后全选 5 类开关清理过期终态记录（不自动高开销 `VACUUM`；SQLite 额外执行轻量 `PRAGMA wal_checkpoint(TRUNCATE)` 与 `PRAGMA optimize`）：
 
@@ -102,6 +102,6 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | 单条 JSON 记录 / `manifest.json` | `64 MiB` / `8 MiB` |
 | ZIP 条目数 / 目录解析读取预算 | `4,096` 项 / `8 MiB` |
 
-- **格式兼容与双向互转**：支持格式 v2（`schema 75` 及 `v67–v74` 经 `schema_v74_compat.go` 适配）与无清单 v1（`schema 66–74`），支持 SQLite ↔ PostgreSQL 双向恢复（严格按类型精确编解码，拒绝越界文本与无哈希 API Key / 缺密钥 TOTP 残缺包；旧版本兼容列与字段规则统一见 [逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)）。新格式仅允许根目录 `manifest.json` 普通文件，嵌套或大小写不符清单直接拒绝、绝不降级走旧包路径；无清单旧包对目标库根资料表等依赖检查会在维护态恢复事务内再次执行，防止预检后并发写入改变约束。上传预检通过并原子发布后即保留该 ZIP（失败可从列表重选）。
+- **格式兼容与双向互转**：支持格式 v2（`schema 75` 及 `v67–v74` 经 `adaptV74ToV75RestorePlan` 对称升级并校验秒/MiB 溢出边界）与无清单 v1（`schema 66–74`），支持 SQLite ↔ PostgreSQL 双向恢复（严格按类型精确编解码，同步将旧秒级时间戳、MiB 阈值、`backup_records.duration_ms`、8 死列剔除、`upload_sessions.local_signature` 毫秒签名与 Emby 冻结证据／身份摘要对称升级至 v75 契约；拒绝越界文本与无哈希 API Key / 缺密钥 TOTP 残缺包；旧版本兼容列与字段规则统一见 [逻辑备份的数据契约](../reference/database-schema.md#逻辑备份的数据契约)）。新格式仅允许根目录 `manifest.json` 普通文件，嵌套或大小写不符清单直接拒绝、绝不降级走旧包路径；无清单旧包对目标库根资料表等依赖检查会在维护态恢复事务内再次执行，防止预检后并发写入改变约束。上传预检通过并原子发布后即保留该 ZIP（失败可从列表重选）。
 - **30 秒维护排空序**：完整预检通过后按序执行：① 关闭新 HTTP 准入、撤销预加载与实时事件；② 停止 Telegram 控制并排空已进命令；③ 停止设置命令并等待已提交配置本地应用（此时普通 SQL 仍开放防截断应用）；④ 通过 `db.BeginMaintenance` 拒绝新普通 SQL 并等待已持语句退出、排空 HTTP handler（已升级 Emby WebSocket 在鉴权后已释放 DB 许可，不阻塞排空，停机再关闭）；⑤ 停止刷新协调器、Webhook worker、通知与传输队列等后台任务。**总预算固定 30 秒**，任一步超时均保持不可逆维护门禁并拒绝换库。
 - **单事务恢复与派生重建**：恢复为**全量逻辑恢复**（不提供增量备份、PITR 时间点恢复或外部文件回滚）。在唯一维护事务内按 `AllTables` 删旧表（含残留 `v74` 旧名）、重建结构、写入规范化行、清空 `user_sessions`、按原始状态／证据重建派生索引并重置序列（`RepairSequencesTx` 将 PG 目标表合并为单条 `DO` 块加表锁并执行可回滚 `ALTER SEQUENCE ... RESTART`）；`backup_records` 保留目标实例现有历史不覆盖。PostgreSQL 恢复通过 `*sql.DB`、`gorm.GetDBConnector` 或 `Unwrap() gorm.ConnPool` 有界穿透连接池包装（最多 16 层），无法解包时保留兼容回退；恢复事务绑定专用 `*sql.Conn`，解包原生 `*pgx.Conn` 时局部设置 `SET LOCAL synchronous_commit = off`（仅作用于当前事务、失败全滚），重建表后调用 `pgxConn.DeallocateAll` 清理旧表 OID 语句描述缓存并优先按 `4096` 行走 `pgx.CopyFrom` 导入；无法解包原生 `pgx` 的 PG 回退路径与 SQLite 均使用 `CreateInBatches`（禁钩子；PG 受 `60000` 参数约束上限 `2000` 行，SQLite 受 `999` 参数约束上限 `500` 行）。进入维护后无论事务成败均保持 `503 / DATABASE_MAINTENANCE` 直到进程重启，防止旧协程回写；若提交或回滚阶段发生数据库连接异常，须结合应用日志核验最终状态。

@@ -8,7 +8,7 @@ import type { APIResponse, SettingsSaveResult } from './types'
 
 export interface StrmDefaultsSettings {
   video_ext_arr: string[]
-  min_video_size: number
+  min_video_size_bytes: number
   meta_ext_arr: string[]
   cron: string
   strm_base_url: string
@@ -42,7 +42,7 @@ export interface TransferProviderSettings {
   file_detail_threads: number
   openlist_qps: number
   openlist_retry: number
-  openlist_retry_delay: number
+  openlist_retry_delay_seconds: number
   baidupan_api_qps: number
   file_list_page_size: number
   upload_rapid_wait_enabled: 0 | 1
@@ -91,9 +91,9 @@ export interface UpdateAccessSecurityPayload {
 
 export interface LogSettings {
   level: LogLevel
-  maxSizeMB: number
-  maxBackups: number
-  maxAgeDays: number
+  max_size_bytes: number
+  max_backups: number
+  max_age_days: number
 }
 
 export interface LogSettingsResponse extends Omit<LogSettings, 'level'> {
@@ -110,7 +110,7 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'cron：不能为空': '请输入 Cron 表达式',
   'cron：仅支持 5 位 cron 表达式或 robfig 描述符': '仅支持 5 位 Cron 表达式或 robfig 描述符',
   '仅支持 5 位 cron 表达式或 robfig 描述符': '仅支持 5 位 Cron 表达式或 robfig 描述符',
-  'min_video_size：取值超出允许范围': '最小文件大小不能小于 0',
+  'min_video_size_bytes：取值超出允许范围': '最小文件大小不能小于 0',
   'video_ext_arr：不能包含空值': '视频文件扩展名不能包含空值',
   'video_ext_arr：不能包含空白字符': '视频文件扩展名不能包含空白字符',
   'video_ext_arr：扩展名必须以 . 开头': '视频文件扩展名必须以 . 开头',
@@ -130,7 +130,7 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'file_detail_threads：取值超出允许范围': '115 接口 QPS 必须在 2 到 10 之间',
   'openlist_qps：取值超出允许范围': 'OpenList 接口并发数必须在 2 到 10 之间',
   'openlist_retry：取值超出允许范围': 'OpenList 重试次数必须在 1 到 10 之间',
-  'openlist_retry_delay：取值超出允许范围': 'OpenList 重试延迟必须在 30 到 3600 秒之间',
+  'openlist_retry_delay_seconds：取值超出允许范围': 'OpenList 重试延迟必须在 30 到 3600 秒之间',
   'baidupan_api_qps：取值超出允许范围': '百度网盘接口 QPS 必须在 1 到 10 之间',
   'file_list_page_size：取值超出允许范围': '文件列表分页大小必须在 100 到 1150 之间',
   'url_validity_check_enabled：不是允许的取值': 'URL 有效性检查设置无效',
@@ -142,9 +142,9 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'upload_rapid_wait_force_size：取值超出允许范围': '强制等待文件大小不能小于 0',
   'upload_rapid_wait_skip_upload：不是允许的取值': '秒传等待跳过上传设置无效',
   'level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
-  'maxSizeMB：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MB 之间',
-  'maxBackups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
-  'maxAgeDays：取值超出允许范围': '保留天数必须在 1 到 365 之间',
+  'max_size_bytes：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MiB 之间',
+  'max_backups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
+  'max_age_days：取值超出允许范围': '保留天数必须在 1 到 365 之间',
 }
 
 // 字段路径确定条目位置，Go regexp 的动态错误原文不进入公开反馈。

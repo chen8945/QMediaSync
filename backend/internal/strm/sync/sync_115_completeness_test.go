@@ -215,7 +215,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 				s.Config.ExcludeNames = []string{"broken.mkv"}
 				wantGenerated, wantDetails = 2, 0
 			case "small_video":
-				s.Config.MinVideoSize = 100
+				s.Config.MinVideoSizeBytes = 100 * 1024 * 1024
 				files[0].FileName = "invalid/small.mkv"
 				files[1].FileSize, files[2].FileSize = 200*1024*1024, 200*1024*1024
 				wantGenerated, wantDetails = 2, 0
@@ -309,7 +309,7 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 			}
 			if wantGenerated == 3 {
 				repaired, err := s.memSyncCache.GetByFileId("bad")
-				if err != nil || repaired.PickCode != "list-pick" || repaired.FileSize != 16 || repaired.MTime != 200 {
+				if err != nil || repaired.PickCode != "list-pick" || repaired.FileSize != 16 || repaired.MTime != 200_000 {
 					t.Fatalf("定位补全丢失原文件资料：file=%+v, err=%v", repaired, err)
 				}
 			}

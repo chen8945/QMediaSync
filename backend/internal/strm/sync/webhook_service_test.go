@@ -451,7 +451,7 @@ func TestWebhookServiceDirectoryListDetailAndCancel(t *testing.T) {
 			FileName: "live.mkv",
 			FileSize: 2048,
 			Sha1:     "sha-live",
-			Mtime:    1700000900,
+			Mtime:    1700000900_000,
 		},
 	})
 	if err != nil {
@@ -740,7 +740,7 @@ func TestWebhookServiceListUnboundSourceTypeAndPersistedCompletionStats(t *testi
 		FileName:    "stats.mkv",
 		FileSize:    4096,
 		Sha1:        "sha-stats",
-		Mtime:       1700001000,
+		Mtime:       1700001000_000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1222,7 +1222,7 @@ func TestWebhookServiceBatchItemNegativeSizeAndMtimeGranularRejection(t *testing
 		SyncPathID: sp.ID,
 		Items: []WebhookFileItem{
 			{RemotePath: "/remote/r8/neg-size.mkv", FileSize: -1},
-			{RemotePath: "/remote/r8/valid.mkv", FileSize: 1024, Mtime: 1700000000},
+			{RemotePath: "/remote/r8/valid.mkv", FileSize: 1024, Mtime: 1700000000_000},
 			{RemotePath: "/remote/r8/neg-mtime.mkv", Mtime: -5},
 		},
 	})

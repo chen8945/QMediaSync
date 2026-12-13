@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -77,7 +76,7 @@ func CleanupPureUploadSourceTask(task *models.DbUploadTask, rule *models.Directo
 		_ = persistTaskCleanupFields(task, models.UploadSourceCleanupStatusPending, err.Error(), 0)
 		return err
 	}
-	return persistTaskCleanupFields(task, models.UploadSourceCleanupStatusCompleted, "", time.Now().Unix())
+	return persistTaskCleanupFields(task, models.UploadSourceCleanupStatusCompleted, "", helpers.NowUnixMilli())
 }
 
 func isSafePureUploadCleanupTask(task *models.DbUploadTask) bool {
@@ -174,7 +173,7 @@ func cleanupSourceAfterStrmSuccess(uploadTaskID uint) (bool, error) {
 	}
 	task.SourceCleanupStatus = models.UploadSourceCleanupStatusCompleted
 	task.SourceCleanupError = ""
-	task.SourceDeletedAt = time.Now().Unix()
+	task.SourceDeletedAt = helpers.NowUnixMilli()
 	if err := db.Db.Save(&task).Error; err != nil {
 		return false, err
 	}

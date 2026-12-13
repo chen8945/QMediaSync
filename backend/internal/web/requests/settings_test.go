@@ -1,17 +1,19 @@
 package requests
 
 import (
+	"encoding/json"
 	"testing"
 
+	"qmediasync/internal/logging"
 	"qmediasync/internal/models"
 )
 
 func TestUpdateLogSettingRequestValidate(t *testing.T) {
 	valid := UpdateLogSettingRequest{
-		Level:      "info",
-		MaxSizeMB:  new(10),
-		MaxBackups: new(3),
-		MaxAgeDays: new(7),
+		Level:        "info",
+		MaxSizeBytes: new(logging.DefaultMaxSizeBytes),
+		MaxBackups:   new(3),
+		MaxAgeDays:   new(7),
 	}
 
 	tests := []struct {
@@ -20,14 +22,16 @@ func TestUpdateLogSettingRequestValidate(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "合法日志设置通过"},
+		{name: "最小 1 MiB 边界通过", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeBytes = new(logging.MinMaxSizeBytes) }},
+		{name: "最大 1024 MiB 边界通过", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeBytes = new(logging.MaxMaxSizeBytes) }},
 		{name: "兼容仅更新日志等级", mutate: func(r *UpdateLogSettingRequest) {
-			r.MaxSizeMB = nil
+			r.MaxSizeBytes = nil
 			r.MaxBackups = nil
 			r.MaxAgeDays = nil
 		}},
 		{name: "日志等级错误失败", mutate: func(r *UpdateLogSettingRequest) { r.Level = "verbose" }, wantErr: true},
-		{name: "单文件最大大小小于 1 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeMB = new(0) }, wantErr: true},
-		{name: "单文件最大大小大于 1024 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeMB = new(1025) }, wantErr: true},
+		{name: "单文件最大大小小于 1 MiB 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeBytes = new(logging.MinMaxSizeBytes - 1) }, wantErr: true},
+		{name: "单文件最大大小大于 1024 MiB 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxSizeBytes = new(logging.MaxMaxSizeBytes + 1) }, wantErr: true},
 		{name: "备份数小于 1 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxBackups = new(0) }, wantErr: true},
 		{name: "备份数大于 100 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxBackups = new(101) }, wantErr: true},
 		{name: "保留天数小于 1 失败", mutate: func(r *UpdateLogSettingRequest) { r.MaxAgeDays = new(0) }, wantErr: true},
@@ -46,6 +50,20 @@ func TestUpdateLogSettingRequestValidate(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("JSON 字段全 snake_case 绑定", func(t *testing.T) {
+		var req UpdateLogSettingRequest
+		body := `{"level":"debug","max_size_bytes":2097152,"max_backups":5,"max_age_days":14}`
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatalf("json.Unmarshal() error = %v", err)
+		}
+		if req.Level != "debug" || req.MaxSizeBytes == nil || *req.MaxSizeBytes != 2097152 || req.MaxBackups == nil || *req.MaxBackups != 5 || req.MaxAgeDays == nil || *req.MaxAgeDays != 14 {
+			t.Fatalf("snake_case JSON decoded unexpectedly: %+v", req)
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+	})
 }
 
 func TestCronRequestValidate(t *testing.T) {
@@ -91,7 +109,7 @@ func TestUpdateThreadsRequestValidate(t *testing.T) {
 		FileDetailThreads:              2,
 		OpenlistQPS:                    2,
 		OpenlistRetry:                  1,
-		OpenlistRetryDelay:             30,
+		OpenlistRetryDelaySeconds:      30,
 		FileListPageSize:               1150,
 		UploadRapidWaitEnabled:         new(1),
 		UploadRapidWaitTimeoutSeconds:  new(600),
@@ -117,7 +135,7 @@ func TestUpdateThreadsRequestValidate(t *testing.T) {
 		{name: "同时上传任务数大于 10 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadThreads = new(11) }, wantErr: true},
 		{name: "网盘详情 QPS 小于 2 失败", mutate: func(r *UpdateThreadsRequest) { r.FileDetailThreads = 1 }, wantErr: true},
 		{name: "OpenList QPS 大于 10 失败", mutate: func(r *UpdateThreadsRequest) { r.OpenlistQPS = 11 }, wantErr: true},
-		{name: "重试间隔小于 30 失败", mutate: func(r *UpdateThreadsRequest) { r.OpenlistRetryDelay = 29 }, wantErr: true},
+		{name: "重试间隔小于 30 失败", mutate: func(r *UpdateThreadsRequest) { r.OpenlistRetryDelaySeconds = 29 }, wantErr: true},
 		{name: "分页数量大于 1150 失败", mutate: func(r *UpdateThreadsRequest) { r.FileListPageSize = 1151 }, wantErr: true},
 		{name: "秒传等待开关非法失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitEnabled = new(2) }, wantErr: true},
 		{name: "秒传等待间隔小于 1 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitIntervalSeconds = new(0) }, wantErr: true},
@@ -149,7 +167,7 @@ func TestUpdateThreadsRequestToModelIncludesRapidWaitPolicy(t *testing.T) {
 		FileDetailThreads:              3,
 		OpenlistQPS:                    2,
 		OpenlistRetry:                  1,
-		OpenlistRetryDelay:             30,
+		OpenlistRetryDelaySeconds:      30,
 		FileListPageSize:               1150,
 		UploadRapidWaitEnabled:         new(1),
 		UploadRapidWaitTimeoutSeconds:  new(900),
@@ -163,6 +181,9 @@ func TestUpdateThreadsRequestToModelIncludesRapidWaitPolicy(t *testing.T) {
 
 	got := req.ToUpdate().Merge(models.SettingThreadAndRapidWait{})
 
+	if got.OpenlistRetryDelaySeconds != 30 {
+		t.Fatalf("OpenlistRetryDelaySeconds = %d，期望 30", got.OpenlistRetryDelaySeconds)
+	}
 	if got.UploadThreads != 3 {
 		t.Fatalf("UploadThreads = %d，期望 3", got.UploadThreads)
 	}
@@ -194,12 +215,12 @@ func TestUpdateThreadsRequestToModelIncludesRapidWaitPolicy(t *testing.T) {
 
 func TestUpdateThreadsRequestToModelKeepsOptionalPoliciesWhenOmitted(t *testing.T) {
 	req := UpdateThreadsRequest{
-		DownloadThreads:    1,
-		FileDetailThreads:  3,
-		OpenlistQPS:        2,
-		OpenlistRetry:      1,
-		OpenlistRetryDelay: 30,
-		FileListPageSize:   1150,
+		DownloadThreads:           1,
+		FileDetailThreads:         3,
+		OpenlistQPS:               2,
+		OpenlistRetry:             1,
+		OpenlistRetryDelaySeconds: 30,
+		FileListPageSize:          1150,
 	}
 	base := models.SettingUploadRapidWait{
 		UploadRapidWaitEnabled:         1,
@@ -251,62 +272,54 @@ func TestUpdateThreadsRequestToModelDefaultsUploadThreads(t *testing.T) {
 	}
 }
 
-func TestUpdateStrmConfigRequestValidate(t *testing.T) {
-	valid := UpdateStrmConfigRequest{
-		LocalProxy:     0,
-		StrmBaseURL:    "http://127.0.0.1:8096",
-		Cron:           "0 2 * * *",
-		MinVideoSize:   0,
-		VideoExtArr:    []string{".mp4", ".mkv"},
-		MetaExtArr:     []string{".nfo", ".jpg"},
-		ExcludeNameArr: []string{},
-		UploadMeta:     0,
-		DownloadMeta:   1,
-		DeleteDir:      1,
-		AddPath:        2,
-		CheckMetaMtime: 0,
+func TestUpdateStrmDefaultsRequestValidate(t *testing.T) {
+	valid := UpdateStrmDefaultsRequest{
+		LocalProxy:        new(0),
+		StrmBaseURL:       "http://127.0.0.1:8096",
+		Cron:              "0 2 * * *",
+		MinVideoSizeBytes: 0,
+		VideoExtArr:       []string{".mp4", ".mkv"},
+		MetaExtArr:        []string{".nfo", ".jpg"},
+		ExcludeNameArr:    []string{},
+		UploadMeta:        0,
+		DownloadMeta:      1,
+		DeleteDir:         1,
+		AddPath:           2,
+		CheckMetaMtime:    0,
 	}
 
 	tests := []struct {
 		name    string
-		mutate  func(*UpdateStrmConfigRequest)
+		mutate  func(*UpdateStrmDefaultsRequest)
 		wantErr bool
 	}{
-		{name: "合法 STRM 配置通过"},
-		{name: "允许启用多端播放", mutate: func(r *UpdateStrmConfigRequest) { r.MultiPlaybackEnabled = 1 }},
-		{name: "允许启用预加载", mutate: func(r *UpdateStrmConfigRequest) { enabled := 1; r.StrmPreloadEnabled = &enabled }},
-		{name: "允许显式关闭预加载", mutate: func(r *UpdateStrmConfigRequest) { disabled := 0; r.StrmPreloadEnabled = &disabled }},
-		{name: "预加载不允许继承值", mutate: func(r *UpdateStrmConfigRequest) { value := -1; r.StrmPreloadEnabled = &value }, wantErr: true},
-		{name: "预加载枚举错误失败", mutate: func(r *UpdateStrmConfigRequest) { value := 2; r.StrmPreloadEnabled = &value }, wantErr: true},
-		{name: "本地代理保留多端播放选择", mutate: func(r *UpdateStrmConfigRequest) {
-			r.LocalProxy, r.MultiPlaybackEnabled = 1, 1
-		}},
-		{name: "多端播放不允许继承值", mutate: func(r *UpdateStrmConfigRequest) { r.MultiPlaybackEnabled = -1 }, wantErr: true},
-		{name: "多端播放枚举错误失败", mutate: func(r *UpdateStrmConfigRequest) { r.MultiPlaybackEnabled = 2 }, wantErr: true},
-		{name: "全局 STRM 允许完整路径", mutate: func(r *UpdateStrmConfigRequest) { r.AddPath = 1 }},
-		{name: "全局 STRM 允许只添加文件名", mutate: func(r *UpdateStrmConfigRequest) { r.AddPath = 2 }},
-		{name: "全局 STRM 允许不添加路径", mutate: func(r *UpdateStrmConfigRequest) { r.AddPath = 3 }},
-		{name: "全局 STRM 路径模式枚举错误失败", mutate: func(r *UpdateStrmConfigRequest) { r.AddPath = -1 }, wantErr: true},
-		{name: "URL 缺少协议失败", mutate: func(r *UpdateStrmConfigRequest) { r.StrmBaseURL = "127.0.0.1:8096" }, wantErr: true},
-		{name: "Cron 格式错误失败", mutate: func(r *UpdateStrmConfigRequest) { r.Cron = "bad" }, wantErr: true},
-		{name: "最小视频大小为负数失败", mutate: func(r *UpdateStrmConfigRequest) { r.MinVideoSize = -1 }, wantErr: true},
-		{name: "下载元数据枚举错误失败", mutate: func(r *UpdateStrmConfigRequest) { r.DownloadMeta = 2 }, wantErr: true},
-		{name: "空视频扩展名使用配置默认值", mutate: func(r *UpdateStrmConfigRequest) { r.VideoExtArr = []string{} }},
-		{name: "空元数据扩展名使用配置默认值", mutate: func(r *UpdateStrmConfigRequest) { r.MetaExtArr = []string{} }},
-		{name: "未提供扩展名使用配置默认值", mutate: func(r *UpdateStrmConfigRequest) {
+		{name: "合法 STRM 默认配置通过"},
+		{name: "允许设置大字节阈值", mutate: func(r *UpdateStrmDefaultsRequest) { r.MinVideoSizeBytes = 104857600 }},
+		{name: "本地代理枚举错误失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.LocalProxy = new(-1) }, wantErr: true},
+		{name: "全局 STRM 允许完整路径", mutate: func(r *UpdateStrmDefaultsRequest) { r.AddPath = 1 }},
+		{name: "全局 STRM 允许只添加文件名", mutate: func(r *UpdateStrmDefaultsRequest) { r.AddPath = 2 }},
+		{name: "全局 STRM 允许不添加路径", mutate: func(r *UpdateStrmDefaultsRequest) { r.AddPath = 3 }},
+		{name: "全局 STRM 路径模式枚举错误失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.AddPath = -1 }, wantErr: true},
+		{name: "URL 缺少协议失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.StrmBaseURL = "127.0.0.1:8096" }, wantErr: true},
+		{name: "Cron 格式错误失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.Cron = "bad" }, wantErr: true},
+		{name: "最小视频大小为负数失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.MinVideoSizeBytes = -1 }, wantErr: true},
+		{name: "下载元数据枚举错误失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.DownloadMeta = 2 }, wantErr: true},
+		{name: "空视频扩展名使用配置默认值", mutate: func(r *UpdateStrmDefaultsRequest) { r.VideoExtArr = []string{} }},
+		{name: "空元数据扩展名使用配置默认值", mutate: func(r *UpdateStrmDefaultsRequest) { r.MetaExtArr = []string{} }},
+		{name: "未提供扩展名使用配置默认值", mutate: func(r *UpdateStrmDefaultsRequest) {
 			r.VideoExtArr = nil
 			r.MetaExtArr = nil
 		}},
-		{name: "视频扩展名缺少点失败", mutate: func(r *UpdateStrmConfigRequest) { r.VideoExtArr = []string{"mp4"} }, wantErr: true},
-		{name: "元数据扩展名缺少点失败", mutate: func(r *UpdateStrmConfigRequest) { r.MetaExtArr = []string{"nfo"} }, wantErr: true},
-		{name: "视频扩展名包含空项失败", mutate: func(r *UpdateStrmConfigRequest) { r.VideoExtArr = []string{".mkv", ""} }, wantErr: true},
-		{name: "元数据扩展名包含空项失败", mutate: func(r *UpdateStrmConfigRequest) { r.MetaExtArr = []string{".nfo", ""} }, wantErr: true},
-		{name: "允许 Go 正则及原文空格", mutate: func(r *UpdateStrmConfigRequest) {
+		{name: "视频扩展名缺少点失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.VideoExtArr = []string{"mp4"} }, wantErr: true},
+		{name: "元数据扩展名缺少点失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.MetaExtArr = []string{"nfo"} }, wantErr: true},
+		{name: "视频扩展名包含空项失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.VideoExtArr = []string{".mkv", ""} }, wantErr: true},
+		{name: "元数据扩展名包含空项失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.MetaExtArr = []string{".nfo", ""} }, wantErr: true},
+		{name: "允许 Go 正则及原文空格", mutate: func(r *UpdateStrmDefaultsRequest) {
 			r.ExcludeNameRegexArr = []string{"(?i)^Sample\\.[^.]+$", " A{1,3};B "}
 		}},
-		{name: "空正则失败", mutate: func(r *UpdateStrmConfigRequest) { r.ExcludeNameRegexArr = []string{""} }, wantErr: true},
-		{name: "非法正则失败", mutate: func(r *UpdateStrmConfigRequest) { r.ExcludeNameRegexArr = []string{"["} }, wantErr: true},
-		{name: "不支持前瞻失败", mutate: func(r *UpdateStrmConfigRequest) { r.ExcludeNameRegexArr = []string{"(?=sample)"} }, wantErr: true},
+		{name: "空正则失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.ExcludeNameRegexArr = []string{""} }, wantErr: true},
+		{name: "非法正则失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.ExcludeNameRegexArr = []string{"["} }, wantErr: true},
+		{name: "不支持前瞻失败", mutate: func(r *UpdateStrmDefaultsRequest) { r.ExcludeNameRegexArr = []string{"(?=sample)"} }, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -323,23 +336,26 @@ func TestUpdateStrmConfigRequestValidate(t *testing.T) {
 	}
 }
 
-func TestUpdateStrmConfigRequestPreservesRegex(t *testing.T) {
+func TestUpdateStrmDefaultsRequestPreservesRegex(t *testing.T) {
 	const pattern = " (?i)Sample\\.[A-Z]{1,3}; "
-	req := UpdateStrmConfigRequest{ExcludeNameRegexArr: []string{pattern}}
+	req := UpdateStrmDefaultsRequest{ExcludeNameRegexArr: []string{pattern}, MinVideoSizeBytes: 524288}
 	model := req.ToModel()
 	if len(model.ExcludeNameRegexArr) != 1 || model.ExcludeNameRegexArr[0] != pattern {
 		t.Fatalf("ToModel() 正则 = %q，期望原文 %q", model.ExcludeNameRegexArr, pattern)
+	}
+	if model.MinVideoSizeBytes != 524288 {
+		t.Fatalf("ToModel() MinVideoSizeBytes = %d，期望 524288", model.MinVideoSizeBytes)
 	}
 }
 
 func TestUpdateThreadsRequestBaiduPanQPSValidation(t *testing.T) {
 	base := UpdateThreadsRequest{
-		DownloadThreads:    1,
-		FileDetailThreads:  3,
-		OpenlistQPS:        3,
-		OpenlistRetry:      1,
-		OpenlistRetryDelay: 60,
-		FileListPageSize:   1150,
+		DownloadThreads:           1,
+		FileDetailThreads:         3,
+		OpenlistQPS:               3,
+		OpenlistRetry:             1,
+		OpenlistRetryDelaySeconds: 60,
+		FileListPageSize:          1150,
 	}
 	for _, tc := range []struct {
 		name    string
@@ -414,6 +430,21 @@ func TestDomainSettingsRequestsValidation(t *testing.T) {
 		if err := (TestNetworkSettingsRequest{GitHubMirrorURL: "https://mirror.example.com"}).Validate(); err != nil {
 			t.Fatalf("mirror-only test request failed: %v", err)
 		}
+		trimmedProxy := UpdateNetworkSettingsRequest{OutboundProxyURL: new("  socks5://127.0.0.1:1080  "), PreserveProxyCredentials: new(true)}
+		if err := trimmedProxy.Validate(); err != nil {
+			t.Fatalf("trimmed outbound_proxy_url should validate: %v", err)
+		}
+		proxyUpd := trimmedProxy.ToUpdate()
+		if proxyUpd.OutboundProxyURL == nil || *proxyUpd.OutboundProxyURL != "socks5://127.0.0.1:1080" || proxyUpd.PreserveCredentials == nil || !*proxyUpd.PreserveCredentials {
+			t.Fatalf("unexpected network proxy update normalization: %+v", proxyUpd)
+		}
+		testReq := TestNetworkSettingsRequest{HTTPProxy: "\t socks5://127.0.0.1:1080 \n", Detailed: 2}
+		if testReq.EffectiveOutboundProxyURL() != "socks5://127.0.0.1:1080" {
+			t.Fatalf("EffectiveOutboundProxyURL() = %q", testReq.EffectiveOutboundProxyURL())
+		}
+		if err := testReq.Validate(); err == nil {
+			t.Fatal("detailed=2 should fail")
+		}
 	})
 
 	t.Run("PlaybackSettings validates flags and URL check timeout", func(t *testing.T) {
@@ -427,9 +458,19 @@ func TestDomainSettingsRequestsValidation(t *testing.T) {
 		if err := valid.Validate(); err != nil {
 			t.Fatalf("valid playback settings failed: %v", err)
 		}
-		badTimeout := UpdatePlaybackSettingsRequest{URLValidityCheckTimeoutSeconds: new(10)}
-		if err := badTimeout.Validate(); err == nil {
-			t.Fatal("timeout > 9 should fail")
+		for _, bad := range []UpdatePlaybackSettingsRequest{
+			{LocalProxy: new(-1)},
+			{MultiPlaybackEnabled: new(-1)},
+			{MultiPlaybackEnabled: new(2)},
+			{StrmPreloadEnabled: new(-1)},
+			{StrmPreloadEnabled: new(2)},
+			{URLValidityCheckEnabled: new(2)},
+			{URLValidityCheckTimeoutSeconds: new(0)},
+			{URLValidityCheckTimeoutSeconds: new(10)},
+		} {
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("invalid playback settings %+v should fail", bad)
+			}
 		}
 	})
 }

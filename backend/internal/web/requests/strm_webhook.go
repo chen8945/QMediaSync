@@ -42,7 +42,7 @@ type StrmWebhookFileItemRequest struct {
 	ParentID            string `json:"parent_id"`
 	FileSize            int64  `json:"file_size"`
 	Sha1                string `json:"sha1"`
-	Mtime               int64  `json:"mtime"`
+	Mtime               int64  `json:"mtime"` // 文件修改时间（Unix 毫秒）
 	LocalPath           string `json:"local_path"`
 	DownloadMeta        *bool  `json:"download_meta"`
 	RefreshMediaServers *bool  `json:"refresh_media_servers"`
@@ -64,7 +64,7 @@ type StrmWebhookFileRequest struct {
 	ParentID              string            `json:"parent_id"`
 	FileSize              int64             `json:"file_size"`
 	Sha1                  string            `json:"sha1"`
-	Mtime                 int64             `json:"mtime"`
+	Mtime                 int64             `json:"mtime"` // 文件修改时间（Unix 毫秒）
 	LocalPath             string            `json:"local_path"`
 	DownloadMeta          bool              `json:"download_meta"`
 	RefreshMediaServers   bool              `json:"refresh_media_servers"`

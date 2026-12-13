@@ -566,8 +566,8 @@ func configFromSyncPathDefaults(syncPath *models.SyncPath, defaults models.Setti
 	if setting.DownloadMeta == -1 {
 		setting.DownloadMeta = defaults.DownloadMeta
 	}
-	if setting.MinVideoSize == -1 {
-		setting.MinVideoSize = defaults.MinVideoSize
+	if setting.MinVideoSizeBytes == -1 {
+		setting.MinVideoSizeBytes = defaults.MinVideoSizeBytes
 	}
 	if setting.UploadMeta == -1 {
 		setting.UploadMeta = defaults.UploadMeta
@@ -598,7 +598,7 @@ func configFromSyncPathDefaults(syncPath *models.SyncPath, defaults models.Setti
 	}
 	config := SyncStrmConfig{
 		EnableDownloadMeta:    int64(setting.DownloadMeta),
-		MinVideoSize:          setting.MinVideoSize,
+		MinVideoSizeBytes:     setting.MinVideoSizeBytes,
 		VideoExt:              slices.Clone(setting.VideoExtArr),
 		MetaExt:               slices.Clone(setting.MetaExtArr),
 		ExcludeNames:          slices.Clone(setting.ExcludeNameArr),
@@ -671,7 +671,7 @@ func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string,
 		defaults := snap.StrmDefaults
 		config = SyncStrmConfig{
 			EnableDownloadMeta:    int64(defaults.DownloadMeta),
-			MinVideoSize:          defaults.MinVideoSizeMB,
+			MinVideoSizeBytes:     defaults.MinVideoSizeBytes,
 			VideoExt:              slices.Clone(defaults.VideoExts),
 			MetaExt:               slices.Clone(defaults.MetaExts),
 			ExcludeNames:          slices.Clone(defaults.ExcludeNames),
@@ -686,7 +686,7 @@ func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string,
 		defaults, _ := configsettings.StrmSnapshot()
 		config = SyncStrmConfig{
 			EnableDownloadMeta:    int64(defaults.DownloadMeta),
-			MinVideoSize:          defaults.MinVideoSize,
+			MinVideoSizeBytes:     defaults.MinVideoSizeBytes,
 			VideoExt:              slices.Clone(defaults.VideoExtArr),
 			MetaExt:               slices.Clone(defaults.MetaExtArr),
 			ExcludeNames:          slices.Clone(defaults.ExcludeNameArr),
@@ -1312,7 +1312,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							FileName:      remoteName,
 							RemoteDirPath: remotePath,
 							FileSize:      info.Size(),
-							ModifiedAt:    info.ModTime().Unix(),
+							ModifiedAt:    info.ModTime().UTC().UnixMilli(),
 							IsMeta:        isMeta,
 							IsVideo:       isVideo,
 							LocalFilePath: path,
@@ -1329,7 +1329,8 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 					}
 					// 网盘存在且设置为上传，需要检查本地是不是比网盘新，如果是的话，需要删除网盘文件并将本地文件上传
 					if existsFile != nil && s.Config.CheckMetaMtime == 1 {
-						if s.Config.EnableDownloadMeta == 1 && info.ModTime().Unix() != existsFile.MTime {
+						localMTime := info.ModTime().UTC().UnixMilli()
+						if s.Config.EnableDownloadMeta == 1 && !helpers.SameSecondUnixMilli(localMTime, existsFile.MTime) {
 							active, err := s.hasActiveMetadataReplacement(path)
 							if err != nil {
 								return fatalSyncError(err)
@@ -1345,7 +1346,6 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						case metadataMtimeActionSkipChanged:
 							return nil
 						case metadataMtimeActionDownload:
-							localMTime := info.ModTime().Unix()
 							s.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘旧 %d < %d 所以需要重新下载", path, localMTime, existsFile.MTime)
 							baseline, err := mediautil.MetadataFingerprint(path)
 							if err != nil {
@@ -1364,7 +1364,6 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							}
 							return nil
 						case metadataMtimeActionUpload:
-							localMTime := info.ModTime().Unix()
 							// 本地比网盘新，需要删除网盘旧文件并上传新文件
 							s.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘新 %d > %d 所以需要上传", path, localMTime, existsFile.MTime)
 							// 1. 删除网盘旧文件
@@ -1407,8 +1406,8 @@ func (s *SyncStrm) decideMetadataMtimeAction(path string, info os.FileInfo, remo
 		return metadataMtimeActionNone
 	}
 
-	localMtime := info.ModTime().Unix()
-	if localMtime == remote.MTime {
+	localMtime := info.ModTime().UTC().UnixMilli()
+	if helpers.SameSecondUnixMilli(localMtime, remote.MTime) {
 		return metadataMtimeActionNone
 	}
 
@@ -1456,7 +1455,7 @@ func (s *SyncStrm) alignMetadataMtime(path string, remoteMtime int64) {
 	if remoteMtime <= 0 {
 		return
 	}
-	mtime := time.Unix(remoteMtime, 0)
+	mtime := time.UnixMilli(remoteMtime)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		s.Logger.Warnf("对齐本地元数据文件修改时间失败：%s，错误：%v", path, err)
 		return

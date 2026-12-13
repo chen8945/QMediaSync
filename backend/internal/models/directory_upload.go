@@ -81,38 +81,34 @@ func newDirectoryUploadValidationErrorf(format string, args ...any) error {
 // DirectoryUploadRule 保存目录监控上传规则。
 type DirectoryUploadRule struct {
 	BaseModel
-	SyncPathId                    *uint                        `json:"sync_path_id" gorm:"column:sync_path_id;index"`
-	AccountId                     uint                         `json:"account_id" gorm:"index"`
-	Name                          string                       `json:"name" gorm:"column:name;type:text;default:''"`
-	SourceType                    SourceType                   `json:"source_type" gorm:"column:source_type;size:32;default:''"`
-	Enabled                       bool                         `json:"enabled" gorm:"default:true;index"`
-	MonitorPath                   string                       `json:"monitor_path" gorm:"type:text;size:1024"`
-	RemoteRootPath                string                       `json:"remote_root_path" gorm:"type:text;size:1024"`
-	RemoteRootId                  string                       `json:"remote_root_id" gorm:"size:128"`
-	Recursive                     bool                         `json:"recursive" gorm:"default:true"`
-	UploadMetadata                bool                         `json:"upload_metadata" gorm:"default:false"`
-	WatchMode                     DirectoryUploadWatchMode     `json:"watch_mode" gorm:"size:32;default:auto"`
-	StabilitySeconds              int                          `json:"stability_seconds" gorm:"default:15"`
-	StabilityCheckIntervalSeconds int                          `json:"stability_check_interval_seconds" gorm:"default:2"`
-	StabilityRequiredCount        int                          `json:"stability_required_count" gorm:"default:3"`
-	RescanIntervalSeconds         int                          `json:"rescan_interval_seconds" gorm:"default:30"`
-	StartupScanEnabled            bool                         `json:"startup_scan_enabled" gorm:"default:true"`
-	ProcessedCacheTTLSeconds      int                          `json:"processed_cache_ttl_seconds" gorm:"default:600"`
-	DeleteSourceAfterSuccess      bool                         `json:"delete_source_after_success" gorm:"default:false"`
-	IgnorePatterns                []string                     `json:"ignore_patterns" gorm:"-"`
-	IgnorePatternsStr             string                       `json:"-" gorm:"column:ignore_patterns_json;type:text"`
-	OverwriteMode                 DirectoryUploadOverwriteMode `json:"overwrite_mode" gorm:"size:32;default:skip_same"`
-	StrmEnabled                   bool                         `json:"strm_enabled" gorm:"column:strm_enabled;default:true"`
-	LocalStrmPath                 string                       `json:"local_strm_path" gorm:"column:local_strm_path;type:text;default:''"`
-	CustomStrmConfig              bool                         `json:"custom_strm_config" gorm:"column:custom_strm_config;default:false"`
-	StrmBaseURL                   string                       `json:"strm_base_url" gorm:"column:strm_base_url;type:text;default:''"`
-	StrmUrlPathMode               int                          `json:"strm_url_path_mode" gorm:"column:strm_url_path_mode;default:-1"`
-	VideoExtsJSON                 string                       `json:"video_exts_json" gorm:"column:video_exts_json;type:text;default:''"`
-	MetaExtsJSON                  string                       `json:"meta_exts_json" gorm:"column:meta_exts_json;type:text;default:''"`
-	ExcludeNamesJSON              string                       `json:"exclude_names_json" gorm:"column:exclude_names_json;type:text;default:''"`
-	ExcludeNameRegexesJSON        string                       `json:"exclude_name_regexes_json" gorm:"column:exclude_name_regexes_json;type:text;default:'[]'"`
-	MinVideoSizeMB                *int                         `json:"min_video_size_mb" gorm:"column:min_video_size_mb"`
-	RefreshMediaServers           bool                         `json:"refresh_media_servers" gorm:"column:refresh_media_servers;default:true"`
+	SyncPathId               *uint                        `json:"sync_path_id" gorm:"column:sync_path_id;index"`
+	AccountId                uint                         `json:"account_id" gorm:"index"`
+	Name                     string                       `json:"name" gorm:"column:name;type:text;default:''"`
+	SourceType               SourceType                   `json:"source_type" gorm:"column:source_type;size:32;default:''"`
+	Enabled                  bool                         `json:"enabled" gorm:"default:true;index"`
+	MonitorPath              string                       `json:"monitor_path" gorm:"type:text;size:1024"`
+	RemoteRootPath           string                       `json:"remote_root_path" gorm:"type:text;size:1024"`
+	RemoteRootId             string                       `json:"remote_root_id" gorm:"size:128"`
+	Recursive                bool                         `json:"recursive" gorm:"default:true"`
+	UploadMetadata           bool                         `json:"upload_metadata" gorm:"default:false"`
+	WatchMode                DirectoryUploadWatchMode     `json:"watch_mode" gorm:"size:32;default:auto"`
+	StartupScanEnabled       bool                         `json:"startup_scan_enabled" gorm:"default:true"`
+	ProcessedCacheTTLSeconds int                          `json:"processed_cache_ttl_seconds" gorm:"default:600"`
+	DeleteSourceAfterSuccess bool                         `json:"delete_source_after_success" gorm:"default:false"`
+	IgnorePatterns           []string                     `json:"ignore_patterns" gorm:"-"`
+	IgnorePatternsStr        string                       `json:"-" gorm:"column:ignore_patterns_json;type:text"`
+	OverwriteMode            DirectoryUploadOverwriteMode `json:"overwrite_mode" gorm:"size:32;default:skip_same"`
+	StrmEnabled              bool                         `json:"strm_enabled" gorm:"column:strm_enabled;default:true"`
+	LocalStrmPath            string                       `json:"local_strm_path" gorm:"column:local_strm_path;type:text;default:''"`
+	CustomStrmConfig         bool                         `json:"custom_strm_config" gorm:"column:custom_strm_config;default:false"`
+	StrmBaseURL              string                       `json:"strm_base_url" gorm:"column:strm_base_url;type:text;default:''"`
+	StrmUrlPathMode          int                          `json:"strm_url_path_mode" gorm:"column:strm_url_path_mode;default:-1"`
+	VideoExtsJSON            string                       `json:"video_exts_json" gorm:"column:video_exts_json;type:text;default:''"`
+	MetaExtsJSON             string                       `json:"meta_exts_json" gorm:"column:meta_exts_json;type:text;default:''"`
+	ExcludeNamesJSON         string                       `json:"exclude_names_json" gorm:"column:exclude_names_json;type:text;default:''"`
+	ExcludeNameRegexesJSON   string                       `json:"exclude_name_regexes_json" gorm:"column:exclude_name_regexes_json;type:text;default:'[]'"`
+	MinVideoSizeBytes        *int64                       `json:"min_video_size_bytes" gorm:"column:min_video_size_bytes"`
+	RefreshMediaServers      bool                         `json:"refresh_media_servers" gorm:"column:refresh_media_servers;default:true"`
 }
 
 // UintPtr 返回 uint 的指针副本，便于为可空外键赋值。
@@ -391,6 +387,7 @@ func UnbindDirectoryUploadRuleSyncPathWithDB(tx *gorm.DB, ruleID uint) (*Directo
 	if err := tx.First(&rule, ruleID).Error; err != nil {
 		return nil, err
 	}
+	rule.NormalizeMinVideoSizeBytes()
 	if syncPathID := rule.SyncPathIDValue(); syncPathID > 0 {
 		var syncPath SyncPath
 		if err := tx.First(&syncPath, syncPathID).Error; err == nil {
@@ -426,6 +423,7 @@ func DetachDirectoryUploadRulesBySyncPathIDWithDB(tx *gorm.DB, syncPathID uint) 
 	hasSyncPath := tx.First(&syncPath, syncPathID).Error == nil
 	for i := range rules {
 		rule := &rules[i]
+		rule.NormalizeMinVideoSizeBytes()
 		if hasSyncPath {
 			snapshotSyncPathToDirectoryUploadRule(rule, &syncPath)
 		}
@@ -595,9 +593,10 @@ func snapshotSyncPathToDirectoryUploadRule(rule *DirectoryUploadRule, syncPath *
 		rule.ExcludeNameRegexesJSON = syncPath.ExcludeNameRegex
 		copiedCustom = true
 	}
-	if rule.MinVideoSizeMB == nil && syncPath.MinVideoSize >= 0 && syncPath.CustomConfig {
-		sizeMB := int(syncPath.MinVideoSize)
-		rule.MinVideoSizeMB = &sizeMB
+	rule.NormalizeMinVideoSizeBytes()
+	if rule.MinVideoSizeBytes == nil && syncPath.MinVideoSizeBytes >= 0 && syncPath.CustomConfig {
+		sizeBytes := syncPath.MinVideoSizeBytes
+		rule.MinVideoSizeBytes = &sizeBytes
 		copiedCustom = true
 	}
 	if copiedCustom && syncPath.CustomConfig {
@@ -723,15 +722,6 @@ func ListDirectoryUploadRules(filter *DirectoryUploadRuleFilter) ([]*DirectoryUp
 	}
 	loadDirectoryUploadRuleIgnorePatterns(rules)
 	return rules, nil
-}
-
-// GetDirectoryUploadRules 查询目录监控上传规则列表。
-func GetDirectoryUploadRules(syncPathID uint) ([]*DirectoryUploadRule, error) {
-	var filter *DirectoryUploadRuleFilter
-	if syncPathID > 0 {
-		filter = &DirectoryUploadRuleFilter{SyncPathID: UintPtr(syncPathID)}
-	}
-	return ListDirectoryUploadRules(filter)
 }
 
 // SaveDirectoryUploadRulesForSyncPath 批量保存同步目录下目录监控上传规则。
@@ -1027,6 +1017,7 @@ func (rule *DirectoryUploadRule) ValidateStandalone() error {
 	if rule == nil {
 		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
+	rule.NormalizeMinVideoSizeBytes()
 	if rule.SourceType == "" {
 		rule.SourceType = SourceType115
 	}
@@ -1071,6 +1062,7 @@ func (rule *DirectoryUploadRule) ValidateWithSyncPath(syncPath *SyncPath) error 
 	if syncPath == nil {
 		return newDirectoryUploadValidationError("同步目录为空")
 	}
+	rule.NormalizeMinVideoSizeBytes()
 	effectiveSourceType := rule.SourceType
 	if effectiveSourceType == "" {
 		effectiveSourceType = syncPath.SourceType
@@ -1177,14 +1169,23 @@ func (rule *DirectoryUploadRule) applyDefaults() {
 	}
 }
 
+// NormalizeMinVideoSizeBytes 将负数最小视频大小阈值统一归一化为 nil（唯一继承语义），并隔离调用方指针。
+func (rule *DirectoryUploadRule) NormalizeMinVideoSizeBytes() {
+	if rule == nil || rule.MinVideoSizeBytes == nil {
+		return
+	}
+	if *rule.MinVideoSizeBytes < 0 {
+		rule.MinVideoSizeBytes = nil
+		return
+	}
+	v := *rule.MinVideoSizeBytes
+	rule.MinVideoSizeBytes = &v
+}
+
 func (rule *DirectoryUploadRule) applyExplicitDefaults() {
 	if rule.WatchMode == "" {
 		rule.WatchMode = DirectoryUploadWatchModeAuto
 	}
-	rule.StabilitySeconds = DirectoryUploadDefaultStabilitySeconds
-	rule.StabilityCheckIntervalSeconds = DirectoryUploadDefaultStabilityCheckIntervalSeconds
-	rule.StabilityRequiredCount = DirectoryUploadDefaultStabilityRequiredCount
-	rule.RescanIntervalSeconds = DirectoryUploadDefaultRescanIntervalSeconds
 	if rule.ProcessedCacheTTLSeconds <= 0 {
 		rule.ProcessedCacheTTLSeconds = 600
 	}
@@ -1197,6 +1198,7 @@ func (rule *DirectoryUploadRule) applyExplicitDefaults() {
 	if strings.TrimSpace(rule.ExcludeNameRegexesJSON) == "" {
 		rule.ExcludeNameRegexesJSON = "[]"
 	}
+	rule.NormalizeMinVideoSizeBytes()
 }
 
 func cleanLocalPath(p string) string {

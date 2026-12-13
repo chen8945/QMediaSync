@@ -83,7 +83,7 @@ func UpdateNotificationRule(ctx context.Context, input notification.Notification
 				return fmt.Errorf("load notification rule: %w", err)
 			}
 			// 显式列保存 false，避免结构体创建时被 default:true 替换。
-			now := tx.NowFunc().Unix()
+			now := tx.NowFunc().UTC().UnixMilli()
 			if err := tx.Model(&notification.NotificationRule{}).Create(map[string]any{
 				"channel_id": input.ChannelID, "event_type": input.EventType, "is_enabled": input.IsEnabled,
 				"created_at": now, "updated_at": now,

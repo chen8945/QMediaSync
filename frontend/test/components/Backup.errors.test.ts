@@ -44,13 +44,13 @@ const configData = {
 }
 const record = {
   id: 7,
-  created_at: 1,
+  created_at: 1000,
   status: 'completed',
   file_path: '/backups/kept-name.zip',
   file_size: 100,
   file_status: 'available',
   backup_type: 'manual',
-  backup_duration: 1,
+  duration_ms: 350,
   created_reason: '手动备份',
 }
 const setup = async (

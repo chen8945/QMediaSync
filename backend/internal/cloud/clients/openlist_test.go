@@ -208,7 +208,7 @@ func TestOpenListTokenSaveChecksOriginalCredentialsAtWrite(t *testing.T) {
 			wantToken := "old-token"
 			if tc.changes == nil {
 				wantToken = "login-token"
-				if saved.TokenExpiriesTime <= time.Now().Unix() || client.GetAuthToken() != "login-token" {
+				if saved.TokenExpiriesTime <= time.Now().Add(47*time.Hour).UTC().UnixMilli() || client.GetAuthToken() != "login-token" {
 					t.Error("正常刷新未更新数据库有效期或共享 Token")
 				}
 			} else if token, ok := tc.changes["access_token"].(string); ok {

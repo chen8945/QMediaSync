@@ -22,7 +22,7 @@ const directory = {
   exclude_name_arr: [],
   exclude_name_regex_arr: ['^keep$'],
   remote_path: '/remote',
-  min_video_size: -1,
+  min_video_size_bytes: -1,
   upload_meta: -1,
   download_meta: -1,
   delete_dir: -1,
@@ -893,5 +893,32 @@ describe('同步目录表单错误行为', () => {
     const putRequest = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
     expect(JSON.parse(putRequest.data).sync_path.setting.download_meta).toBe(0)
     expect(JSON.parse(putRequest.data).sync_path.setting.upload_meta).toBe(0)
+  })
+
+  it('最小视频文件大小完整保留 -1 继承、1 B 无损往返与 0.5 MiB 小数换算', async () => {
+    const { wrapper, submit, adapter } = await mountForm(true, undefined, undefined, {
+      ...directory,
+      min_video_size_bytes: 1,
+    })
+
+    const sizeField = field(wrapper, '最小视频文件大小')
+    expect(sizeField.text()).toContain('MiB')
+    expect(sizeField.text()).toContain('1 B')
+    await submit()
+    const firstPut = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
+    expect(JSON.parse(firstPut.data).sync_path.setting.min_video_size_bytes).toBe(1)
+
+    const sizeControl = sizeField.getComponent({ name: 'ElInputNumber' })
+    sizeControl.vm.$emit('update:modelValue', 0.5)
+    await nextTick()
+    await submit()
+    const secondPut = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
+    expect(JSON.parse(secondPut.data).sync_path.setting.min_video_size_bytes).toBe(524288)
+
+    sizeControl.vm.$emit('update:modelValue', -1)
+    await nextTick()
+    await submit()
+    const thirdPut = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
+    expect(JSON.parse(thirdPut.data).sync_path.setting.min_video_size_bytes).toBe(-1)
   })
 })

@@ -18,7 +18,7 @@ import { createDeferred } from '../support/deferred'
 
 const strmDefaultsSettings = {
   video_ext_arr: ['.mkv'],
-  min_video_size: 0,
+  min_video_size_bytes: 0,
   meta_ext_arr: ['.nfo'],
   cron: '0 2 * * *',
   strm_base_url: 'http://qms.local',
@@ -44,7 +44,7 @@ const threadSettings = {
   file_detail_threads: 4,
   openlist_qps: 3,
   openlist_retry: 2,
-  openlist_retry_delay: 45,
+  openlist_retry_delay_seconds: 45,
   baidupan_api_qps: 3,
   file_list_page_size: 1000,
   upload_rapid_wait_enabled: 0,
@@ -57,9 +57,9 @@ const threadSettings = {
 const logSettings = {
   level: 'debug',
   levels: ['debug', 'info', 'warn', 'error'],
-  maxSizeMB: 20,
-  maxBackups: 5,
-  maxAgeDays: 10,
+  max_size_bytes: 20 * 1024 * 1024,
+  max_backups: 5,
+  max_age_days: 10,
 }
 const pages = [
   {
@@ -107,7 +107,7 @@ const pages = [
     endpoint: '/setting/log',
     settings: logSettings,
     field: '单文件最大大小',
-    initialValue: String(logSettings.maxSizeMB),
+    initialValue: String(logSettings.max_size_bytes / (1024 * 1024)),
     changed: '30',
     action: '保存设置',
     status: '.save-status',
@@ -601,7 +601,12 @@ describe('日志生效配置', () => {
     reply.mockResolvedValueOnce({
       status: 200,
       message: '',
-      data: { level: 'warn', maxSizeMB: 25, maxBackups: 8, maxAgeDays: 20 },
+      data: {
+        level: 'warn',
+        max_size_bytes: 25 * 1024 * 1024,
+        max_backups: 8,
+        max_age_days: 20,
+      },
     })
     await act('保存设置')
     expect((input.element as HTMLInputElement).value).toBe('25')
@@ -618,10 +623,125 @@ describe('日志生效配置', () => {
     )
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
+
+  it('日志单文件大小使用 snake_case max_size_bytes 并对非整 MiB 值实现无损往返', async () => {
+    const exactBytes = 1048577 // 1 MiB + 1 B
+    const { wrapper, adapter, reply, act } = await mountSettings(AppLogSettings, '/setting/log', {
+      ...logSettings,
+      max_size_bytes: exactBytes,
+    })
+
+    // 仅修改保留备份数保存，max_size_bytes 原样回传 1048577
+    await fieldInput(wrapper, '保留备份数').setValue('9')
+    reply.mockResolvedValueOnce({
+      status: 200,
+      message: '',
+      data: {
+        level: 'debug',
+        max_size_bytes: exactBytes,
+        max_backups: 9,
+        max_age_days: 10,
+      },
+    })
+    await act('保存设置')
+
+    const firstPost = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
+    expect(JSON.parse(firstPost.data)).toEqual({
+      level: 'debug',
+      max_size_bytes: exactBytes,
+      max_backups: 9,
+      max_age_days: 10,
+    })
+
+    // 主动输入 1.5 MiB -> 提交 1572864 Bytes
+    const sizeControl = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '单文件最大大小')!
+      .getComponent({ name: 'ElInputNumber' })
+    sizeControl.vm.$emit('update:modelValue', 1.5)
+    await flushPromises()
+    reply.mockResolvedValueOnce({
+      status: 200,
+      message: '',
+      data: {
+        level: 'debug',
+        max_size_bytes: 1572864,
+        max_backups: 9,
+        max_age_days: 10,
+      },
+    })
+    await act('保存设置')
+    const secondPost = adapter.mock.calls.filter(([config]) => config.method === 'post').at(-1)![0]
+    expect(JSON.parse(secondPost.data).max_size_bytes).toBe(1572864)
+  })
+
+  it('日志单文件大小无损基线与脏状态联动：1,048,577 B 改 5 再改回 1 仍可放弃，显式重输 1 触发脏状态', async () => {
+    const exactBytes = 1048577 // 1 MiB + 1 B，displayMiB = 1
+    const { wrapper, adapter, reply, act } = await mountSettings(AppLogSettings, '/setting/log', {
+      ...logSettings,
+      max_size_bytes: exactBytes,
+    })
+
+    const sizeItem = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '单文件最大大小')!
+    const sizeControl = sizeItem.getComponent({ name: 'ElInputNumber' })
+    expect(sizeControl.props('modelValue')).toBe(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 改为 5 再改回 1：待提交字节变为 1,048,576 B，必须仍为脏状态且可放弃
+    sizeControl.vm.$emit('update:modelValue', 5)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    sizeControl.vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await act('放弃更改')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 放弃后修改保留备份数并保存，max_size_bytes 原样回传 1,048,577
+    await fieldInput(wrapper, '保留备份数').setValue('8')
+    reply.mockResolvedValueOnce({
+      status: 200,
+      message: '',
+      data: {
+        level: 'debug',
+        max_size_bytes: exactBytes,
+        max_backups: 8,
+        max_age_days: 10,
+      },
+    })
+    await act('保存设置')
+    const firstPost = adapter.mock.calls.filter(([config]) => config.method === 'post').at(-1)![0]
+    expect(JSON.parse(firstPost.data).max_size_bytes).toBe(exactBytes)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 在 displayMiB=1（实际 1,048,577 B）上显式重输 1，触发脏状态并提交 1,048,576 B
+    sizeControl.vm.$emit('update:modelValue', 1)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    reply.mockResolvedValueOnce({
+      status: 200,
+      message: '',
+      data: {
+        level: 'debug',
+        max_size_bytes: 1048576,
+        max_backups: 8,
+        max_age_days: 10,
+      },
+    })
+    await act('保存设置')
+    const secondPost = adapter.mock.calls.filter(([config]) => config.method === 'post').at(-1)![0]
+    expect(JSON.parse(secondPost.data).max_size_bytes).toBe(1048576)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
 })
 
 describe('并发与限流数值校验', () => {
-  it('所有整型步进器声明 precision=0，清空任意数值字段时阻止提交 null 并保留脏状态', async () => {
+  it('整型步进器声明 precision=0、字节 MiB 输入支持小数，清空任意数值字段时阻止提交 null 并保留脏状态', async () => {
     const fullThreadSettings = {
       ...threadSettings,
       upload_rapid_wait_enabled: 1,
@@ -639,16 +759,14 @@ describe('并发与限流数值校验', () => {
 
     const numberInputs = wrapper.findAllComponents({ name: 'ElInputNumber' })
     expect(numberInputs).toHaveLength(12)
-    for (const control of numberInputs) {
-      expect(control.props('precision')).toBe(0)
-    }
+    expect(numberInputs.filter((control) => control.props('precision') === 0)).toHaveLength(10)
 
     const cases = [
       {
         label: '百度网盘接口每秒请求数量',
         expectedError: '百度网盘接口每秒请求数量必须是 1 到 10 的整数',
       },
-      { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效整数' },
+      { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效数字' },
       { label: '等待间隔', expectedError: '等待间隔必须是 1 到 3600 的整数' },
       { label: '等待超时', expectedError: '等待超时必须是 0 到 86400 的整数' },
       { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是 1 到 10 的整数' },

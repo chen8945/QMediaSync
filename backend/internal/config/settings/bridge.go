@@ -67,19 +67,19 @@ func buildStrmDefaultsSnapshot(strm models.SettingStrm) configruntime.StrmDefaul
 		metaExts = helpers.DefaultStrmMetaExts
 	}
 	return configruntime.StrmDefaultsSnapshot{
-		Cron:             cron,
-		MinVideoSizeMB:   decoded.MinVideoSize,
-		VideoExts:        slices.Clone(videoExts),
-		MetaExts:         slices.Clone(metaExts),
-		StrmBaseURL:      decoded.StrmBaseUrl,
-		LocalProxy:       decoded.LocalProxy,
-		UploadMeta:       decoded.UploadMeta,
-		DownloadMeta:     decoded.DownloadMeta,
-		DeleteDir:        decoded.DeleteDir,
-		AddPath:          decoded.AddPath,
-		CheckMetaMtime:   decoded.CheckMetaMtime,
-		ExcludeNames:     slices.Clone(decoded.ExcludeNameArr),
-		ExcludeNameRegex: slices.Clone(decoded.ExcludeNameRegexArr),
+		Cron:              cron,
+		MinVideoSizeBytes: decoded.MinVideoSizeBytes,
+		VideoExts:         slices.Clone(videoExts),
+		MetaExts:          slices.Clone(metaExts),
+		StrmBaseURL:       decoded.StrmBaseUrl,
+		LocalProxy:        decoded.LocalProxy,
+		UploadMeta:        decoded.UploadMeta,
+		DownloadMeta:      decoded.DownloadMeta,
+		DeleteDir:         decoded.DeleteDir,
+		AddPath:           decoded.AddPath,
+		CheckMetaMtime:    decoded.CheckMetaMtime,
+		ExcludeNames:      slices.Clone(decoded.ExcludeNameArr),
+		ExcludeNameRegex:  slices.Clone(decoded.ExcludeNameRegexArr),
 	}
 }
 
@@ -100,10 +100,13 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 		}
 	}
 
+	normalizedLogLevel := helpers.NormalizeLogLevel(s.LogLevel)
+	parsedLogLevel, _ := helpers.ParseLogLevel(normalizedLogLevel)
 	logPolicy := logging.Normalize(logging.Settings{
-		MaxSizeMB:  s.LogMaxSizeMB,
-		MaxBackups: s.LogMaxBackups,
-		MaxAgeDays: s.LogMaxAgeDays,
+		Level:        parsedLogLevel,
+		MaxSizeBytes: s.LogMaxSizeBytes,
+		MaxBackups:   s.LogMaxBackups,
+		MaxAgeDays:   s.LogMaxAgeDays,
 	})
 
 	uploadThreads := s.UploadThreads
@@ -125,10 +128,10 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 	return configruntime.AppSettingsSnapshot{
 		AccessSecurity: accessSecurity,
 		LogPolicy: configruntime.LogPolicySnapshot{
-			Level:      helpers.NormalizeLogLevel(s.LogLevel),
-			MaxSizeMB:  logPolicy.MaxSizeMB,
-			MaxBackups: logPolicy.MaxBackups,
-			MaxAgeDays: logPolicy.MaxAgeDays,
+			Level:        normalizedLogLevel,
+			MaxSizeBytes: logPolicy.MaxSizeBytes,
+			MaxBackups:   logPolicy.MaxBackups,
+			MaxAgeDays:   logPolicy.MaxAgeDays,
 		},
 		StrmDefaults: buildStrmDefaultsSnapshot(s.SettingStrm),
 		Playback: configruntime.PlaybackSnapshot{
@@ -145,7 +148,7 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 			FileDetailThreads:              s.FileDetailThreads,
 			OpenlistQPS:                    s.OpenlistQPS,
 			OpenlistRetry:                  s.OpenlistRetry,
-			OpenlistRetryDelaySeconds:      s.OpenlistRetryDelay,
+			OpenlistRetryDelaySeconds:      s.OpenlistRetryDelaySeconds,
 			BaiduPanAPIQPS:                 baiduPanQPS,
 			FileListPageSize:               s.GetFileListPageSize(),
 			UploadRapidWaitEnabled:         s.UploadRapidWaitEnabled == 1,
@@ -240,15 +243,17 @@ func resolveSettingsRowIDLocked() (uint, error) {
 }
 
 // UpdateLogSettingInDB 将日志等级与轮转策略持久化到 settings 表并热发布到日志引擎与 configruntime。
-func UpdateLogSettingInDB(ctx context.Context, level string, maxSizeMB, maxBackups, maxAgeDays int) (helpers.ConfigLog, error) {
+func UpdateLogSettingInDB(ctx context.Context, level string, maxSizeBytes int64, maxBackups, maxAgeDays int) (helpers.ConfigLog, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	normalizedLevel := helpers.NormalizeLogLevel(level)
+	parsedLevel, _ := helpers.ParseLogLevel(normalizedLevel)
 	policy := logging.Normalize(logging.Settings{
-		MaxSizeMB:  maxSizeMB,
-		MaxBackups: maxBackups,
-		MaxAgeDays: maxAgeDays,
+		Level:        parsedLevel,
+		MaxSizeBytes: maxSizeBytes,
+		MaxBackups:   maxBackups,
+		MaxAgeDays:   maxAgeDays,
 	})
 	var applied helpers.ConfigLog
 	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
@@ -258,10 +263,10 @@ func UpdateLogSettingInDB(ctx context.Context, level string, maxSizeMB, maxBacku
 				return err
 			}
 			result := db.Db.WithContext(admitCtx).Model(&models.Settings{}).Where("id = ?", id).Updates(map[string]any{
-				"log_level":        normalizedLevel,
-				"log_max_size_mb":  policy.MaxSizeMB,
-				"log_max_backups":  policy.MaxBackups,
-				"log_max_age_days": policy.MaxAgeDays,
+				"log_level":          normalizedLevel,
+				"log_max_size_bytes": policy.MaxSizeBytes,
+				"log_max_backups":    policy.MaxBackups,
+				"log_max_age_days":   policy.MaxAgeDays,
 			})
 			if result.Error != nil {
 				return errors.Join(result.Error, admitCtx.Err())
@@ -274,10 +279,10 @@ func UpdateLogSettingInDB(ctx context.Context, level string, maxSizeMB, maxBacku
 			}
 			SettingsGlobal.ID = id
 			SettingsGlobal.LogLevel = normalizedLevel
-			SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
+			SettingsGlobal.LogMaxSizeBytes = policy.MaxSizeBytes
 			SettingsGlobal.LogMaxBackups = policy.MaxBackups
 			SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
-			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
+			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeBytes, policy.MaxBackups, policy.MaxAgeDays)
 			publishCurrentConfigRuntimeSnapshotLocked()
 			return nil
 		})
@@ -299,8 +304,8 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 		writeErr := withSettingsWriteLock(func() error {
 			current := helpers.LogConfigSnapshot()
 			if SettingsGlobal != nil && SettingsGlobal.ID != 0 {
-				if SettingsGlobal.LogMaxSizeMB > 0 {
-					current.MaxSizeMB = SettingsGlobal.LogMaxSizeMB
+				if SettingsGlobal.LogMaxSizeBytes > 0 {
+					current.MaxSizeBytes = SettingsGlobal.LogMaxSizeBytes
 				}
 				if SettingsGlobal.LogMaxBackups > 0 {
 					current.MaxBackups = SettingsGlobal.LogMaxBackups
@@ -309,11 +314,11 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 					current.MaxAgeDays = SettingsGlobal.LogMaxAgeDays
 				}
 			}
-			maxSizeMB := current.MaxSizeMB
+			maxSizeBytes := current.MaxSizeBytes
 			maxBackups := current.MaxBackups
 			maxAgeDays := current.MaxAgeDays
-			if patch.MaxSizeMB != nil {
-				maxSizeMB = *patch.MaxSizeMB
+			if patch.MaxSizeBytes != nil {
+				maxSizeBytes = *patch.MaxSizeBytes
 			}
 			if patch.MaxBackups != nil {
 				maxBackups = *patch.MaxBackups
@@ -322,20 +327,22 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 				maxAgeDays = *patch.MaxAgeDays
 			}
 			normalizedLevel := helpers.NormalizeLogLevel(patch.Level.String())
+			parsedLevel, _ := helpers.ParseLogLevel(normalizedLevel)
 			policy := logging.Normalize(logging.Settings{
-				MaxSizeMB:  maxSizeMB,
-				MaxBackups: maxBackups,
-				MaxAgeDays: maxAgeDays,
+				Level:        parsedLevel,
+				MaxSizeBytes: maxSizeBytes,
+				MaxBackups:   maxBackups,
+				MaxAgeDays:   maxAgeDays,
 			})
 			id, err := resolveSettingsRowIDLocked()
 			if err != nil {
 				return err
 			}
 			result := db.Db.WithContext(admitCtx).Model(&models.Settings{}).Where("id = ?", id).Updates(map[string]any{
-				"log_level":        normalizedLevel,
-				"log_max_size_mb":  policy.MaxSizeMB,
-				"log_max_backups":  policy.MaxBackups,
-				"log_max_age_days": policy.MaxAgeDays,
+				"log_level":          normalizedLevel,
+				"log_max_size_bytes": policy.MaxSizeBytes,
+				"log_max_backups":    policy.MaxBackups,
+				"log_max_age_days":   policy.MaxAgeDays,
 			})
 			if result.Error != nil {
 				return errors.Join(result.Error, admitCtx.Err())
@@ -348,10 +355,10 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 			}
 			SettingsGlobal.ID = id
 			SettingsGlobal.LogLevel = normalizedLevel
-			SettingsGlobal.LogMaxSizeMB = policy.MaxSizeMB
+			SettingsGlobal.LogMaxSizeBytes = policy.MaxSizeBytes
 			SettingsGlobal.LogMaxBackups = policy.MaxBackups
 			SettingsGlobal.LogMaxAgeDays = policy.MaxAgeDays
-			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeMB, policy.MaxBackups, policy.MaxAgeDays)
+			applied = helpers.ApplyRuntimeLogSettings(normalizedLevel, policy.MaxSizeBytes, policy.MaxBackups, policy.MaxAgeDays)
 			publishCurrentConfigRuntimeSnapshotLocked()
 			return nil
 		})
@@ -382,7 +389,7 @@ func currentStrmDefaultsForModel() models.SettingStrm {
 		LocalProxy:          snap.LocalProxy,
 		StrmBaseUrl:         snap.StrmBaseURL,
 		Cron:                snap.Cron,
-		MinVideoSize:        snap.MinVideoSizeMB,
+		MinVideoSizeBytes:   snap.MinVideoSizeBytes,
 		VideoExtArr:         snap.VideoExts,
 		MetaExtArr:          snap.MetaExts,
 		ExcludeNameArr:      snap.ExcludeNames,

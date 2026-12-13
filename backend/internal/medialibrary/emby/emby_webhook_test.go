@@ -30,7 +30,7 @@ func webhookModelEnvelope(event string, file models.SyncFile) models.EmbyWebhook
 }
 func webhookModelClaim(t *testing.T) models.EmbyWebhookRecord {
 	t.Helper()
-	record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix()+10)
+	record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000)
 	if err != nil || record == nil {
 		t.Fatalf("claim: %+v %v", record, err)
 	}

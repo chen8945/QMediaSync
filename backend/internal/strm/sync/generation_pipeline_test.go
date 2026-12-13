@@ -202,18 +202,18 @@ func TestStrmGenerationPipelineBoundedConcurrency(t *testing.T) {
 	syncPaths = append(syncPaths, baseSyncPath)
 	for i := 1; i < workers; i++ {
 		sp := &models.SyncPath{
-			AccountId:    account.ID,
-			SourceType:   models.SourceType115,
-			BaseCid:      fmt.Sprintf("root-115-%d", i),
-			RemotePath:   fmt.Sprintf("/remote-%d", i),
-			LocalPath:    t.TempDir(),
-			StrmBaseUrl:  "http://qms.local",
-			AddPath:      2,
-			VideoExt:     `[".mkv",".mp4"]`,
-			MetaExt:      `[".nfo",".srt"]`,
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MetaExtArr:   []string{".nfo", ".srt"},
-			MinVideoSize: 1,
+			AccountId:         account.ID,
+			SourceType:        models.SourceType115,
+			BaseCid:           fmt.Sprintf("root-115-%d", i),
+			RemotePath:        fmt.Sprintf("/remote-%d", i),
+			LocalPath:         t.TempDir(),
+			StrmBaseUrl:       "http://qms.local",
+			AddPath:           2,
+			VideoExt:          `[".mkv",".mp4"]`,
+			MetaExt:           `[".nfo",".srt"]`,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MetaExtArr:        []string{".nfo", ".srt"},
+			MinVideoSizeBytes: 1 * 1024 * 1024,
 		}
 		if err := db.Db.Create(sp).Error; err != nil {
 			t.Fatalf("创建并发 SyncPath %d 失败: %v", i, err)
@@ -1899,7 +1899,7 @@ func TestStrmGenerationFileDeleteProtectsRemainingVideoVersions(t *testing.T) {
 		RemoteObjectId: "movie-mkv",
 		RemoteDirPath:  "/remote",
 		FileName:       "Movie.mkv",
-		ModifiedAt:     1700000200,
+		ModifiedAt:     1700000200_000,
 		LocalFilePath:  strmPath,
 		IsVideo:        true,
 	}
@@ -1912,7 +1912,7 @@ func TestStrmGenerationFileDeleteProtectsRemainingVideoVersions(t *testing.T) {
 		RemoteObjectId: "movie-mp4",
 		RemoteDirPath:  "/remote",
 		FileName:       "Movie.mp4",
-		ModifiedAt:     1700000100,
+		ModifiedAt:     1700000100_000,
 		LocalFilePath:  strmPath,
 		IsVideo:        true,
 	}
@@ -1968,7 +1968,7 @@ func TestStrmGenerationFileDeleteProtectsRemainingVideoVersions(t *testing.T) {
 		RemoteObjectId: "movie-mp4-2",
 		RemoteDirPath:  "/remote",
 		FileName:       "Movie.mp4",
-		ModifiedAt:     1700000150,
+		ModifiedAt:     1700000150_000,
 		LocalFilePath:  strmPath,
 		IsVideo:        true,
 	}
@@ -2357,7 +2357,7 @@ func TestGenerationOpenListSubpathDeleteAndMultiVersionSwitch(t *testing.T) {
 			RemoteDirPath: "/media/Movies",
 			FileName:      "Movie.mkv",
 			OpenlistSign:  "sign-mkv",
-			ModifiedAt:    1700000200,
+			ModifiedAt:    1700000200_000,
 			LocalFilePath: strmPath,
 			IsVideo:       true,
 		}
@@ -2369,7 +2369,7 @@ func TestGenerationOpenListSubpathDeleteAndMultiVersionSwitch(t *testing.T) {
 			RemoteDirPath: "/media/Movies",
 			FileName:      "Movie.mp4",
 			OpenlistSign:  "sign-mp4",
-			ModifiedAt:    1700000100,
+			ModifiedAt:    1700000100_000,
 			LocalFilePath: strmPath,
 			IsVideo:       true,
 		}

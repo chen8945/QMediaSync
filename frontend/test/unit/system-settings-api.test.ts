@@ -24,7 +24,7 @@ import { HttpResponseError, parseHttpError } from '@/http/errors'
 const sampleCron = ' 0 2 * * * '
 const strmDefaultsSample: StrmDefaultsSettings = {
   video_ext_arr: ['.mkv', '.mp4'],
-  min_video_size: 50,
+  min_video_size_bytes: 50 * 1024 * 1024,
   meta_ext_arr: ['.nfo'],
   cron: '0 2 * * *',
   strm_base_url: 'http://qms.local',
@@ -37,7 +37,12 @@ const strmDefaultsSample: StrmDefaultsSettings = {
   add_path: 2,
   check_meta_mtime: 1,
 }
-const logs: LogSettings = { level: 'debug', maxSizeMB: 100, maxBackups: 5, maxAgeDays: 30 }
+const logs: LogSettings = {
+  level: 'debug',
+  max_size_bytes: 100 * 1024 * 1024,
+  max_backups: 5,
+  max_age_days: 30,
+}
 const logResponse = { ...logs, levels: ['debug', 'info', 'warn', 'error'] }
 
 describe('系统设置 API', () => {
@@ -188,7 +193,7 @@ describe('系统设置 API', () => {
       file_detail_threads: 5,
       openlist_qps: 4,
       openlist_retry: 2,
-      openlist_retry_delay: 60,
+      openlist_retry_delay_seconds: 60,
       baidupan_api_qps: 3,
       file_list_page_size: 1000,
       upload_rapid_wait_enabled: 1,

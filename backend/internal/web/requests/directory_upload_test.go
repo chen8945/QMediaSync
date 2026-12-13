@@ -67,24 +67,45 @@ func TestSaveDirectoryUploadRequestValidateAndToModel(t *testing.T) {
 	}
 }
 
-func TestDeleteSyncPathRequestValidate(t *testing.T) {
-	defaultReq := DeleteSyncPathRequest{ID: 5}
-	if err := defaultReq.Validate(); err != nil {
-		t.Fatalf("默认删除动作校验失败：%v", err)
-	}
-	if defaultReq.NormalizedAction() != models.DirectoryUploadDeleteActionDetach {
-		t.Fatalf("空动作应默认 detach，实际 %s", defaultReq.NormalizedAction())
-	}
-
-	deleteReq := DeleteSyncPathRequest{ID: 5, DirectoryUploadAction: "delete"}
-	if err := deleteReq.Validate(); err != nil || deleteReq.NormalizedAction() != models.DirectoryUploadDeleteActionDelete {
-		t.Fatalf("delete 动作校验失败：err=%v action=%s", err, deleteReq.NormalizedAction())
+func TestSaveDirectoryUploadRequestMinVideoSizeBytesNormalization(t *testing.T) {
+	base := SaveDirectoryUploadRequest{
+		AccountID:      1,
+		SourceType:     models.SourceType115,
+		MonitorPath:    "/inbox",
+		RemoteRootPath: "/uploads",
+		RemoteRootID:   "cid-1",
 	}
 
-	badReq := DeleteSyncPathRequest{ID: 5, DirectoryUploadAction: "invalid"}
-	if err := badReq.Validate(); err == nil {
-		t.Fatal("非法 directory_upload_action 应校验失败")
-	}
+	t.Run("负数 min_video_size_bytes 归一化为 nil 表示继承", func(t *testing.T) {
+		req := base
+		neg := int64(-1)
+		req.MinVideoSizeBytes = &neg
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if req.MinVideoSizeBytes != nil {
+			t.Fatalf("Validate 后负数应归一化为 nil，实际 %d", *req.MinVideoSizeBytes)
+		}
+		model := req.ToModel(nil)
+		if model.MinVideoSizeBytes != nil {
+			t.Fatalf("ToModel 后负数应为 nil，实际 %d", *model.MinVideoSizeBytes)
+		}
+	})
+
+	t.Run("非负 min_video_size_bytes 原值保留字节精度", func(t *testing.T) {
+		for _, want := range []int64{0, 1, 524288, 104857600} {
+			req := base
+			size := want
+			req.MinVideoSizeBytes = &size
+			if err := req.Validate(); err != nil {
+				t.Fatalf("Validate(%d) error = %v", want, err)
+			}
+			model := req.ToModel(nil)
+			if model.MinVideoSizeBytes == nil || *model.MinVideoSizeBytes != want {
+				t.Fatalf("ToModel(%d) = %v, want %d", want, model.MinVideoSizeBytes, want)
+			}
+		}
+	})
 }
 
 func TestSaveDirectoryUploadRequestToModelNormalizesProcessedCacheTTL(t *testing.T) {

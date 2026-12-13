@@ -87,14 +87,14 @@ const boundRule: DirectoryUploadRule = {
   custom_strm_config: false,
   strm_base_url: '',
   strm_url_path_mode: -1,
-  min_video_size_mb: null,
+  min_video_size_bytes: null,
   refresh_media_servers: true,
   runtime_status: {
     rule_id: 101,
     configured_mode: 'auto',
     actual_mode: 'fsnotify',
     fallback_reason: '',
-    last_scan_at: 1730000000,
+    last_scan_at: 1730000000000,
     last_scan_duration_ms: 85,
     last_scan_candidates: 4,
     last_scan_skipped: 0,
@@ -126,7 +126,7 @@ const unboundRule: DirectoryUploadRule = {
   custom_strm_config: false,
   strm_base_url: '',
   strm_url_path_mode: -1,
-  min_video_size_mb: 100,
+  min_video_size_bytes: 100 * 1024 * 1024,
   refresh_media_servers: false,
   runtime_status: {
     rule_id: 102,
@@ -980,4 +980,71 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
       remote_root_id: 'cid-movies',
     })
   })
+
+  it.each([
+    {
+      label: '未编辑 1 B 时保持无损往返并提示精确字节',
+      initialBytes: 1,
+      expectedDisplay: 0,
+      expectedHint: '1 B',
+      nextInput: undefined,
+      expectedSubmitted: 1,
+    },
+    {
+      label: '加载 524288 B 回显 0.5 MiB 且主动编辑为 1.5 MiB 精确提交 1572864 B',
+      initialBytes: 524288,
+      expectedDisplay: 0.5,
+      expectedHint: undefined,
+      nextInput: 1.5,
+      expectedSubmitted: 1572864,
+    },
+    {
+      label: '加载 1572864 B 回显 1.5 MiB 且切回 -1 时提交唯一继承语义 null',
+      initialBytes: 1572864,
+      expectedDisplay: 1.5,
+      expectedHint: undefined,
+      nextInput: -1,
+      expectedSubmitted: null,
+    },
+  ])(
+    '最小视频大小：$label',
+    async ({ initialBytes, expectedDisplay, expectedHint, nextInput, expectedSubmitted }) => {
+      const { wrapper, adapter } = await mountForm('/directory-upload/edit/102', {
+        ruleResponse: async () => ({
+          status: 200,
+          body: {
+            status: 200,
+            message: '',
+            warnings: [],
+            data: { ...unboundRule, min_video_size_bytes: initialBytes },
+          },
+        }),
+      })
+
+      const sizeField = field(wrapper, '最小视频大小')
+      expect(sizeField.text()).toContain('MiB')
+      if (expectedHint) {
+        expect(sizeField.text()).toContain(expectedHint)
+      }
+
+      const control = sizeField.getComponent(ElInputNumber)
+      expect(control.props('modelValue')).toBe(expectedDisplay)
+
+      if (nextInput !== undefined) {
+        control.vm.$emit('update:modelValue', nextInput)
+        await flushPromises()
+      }
+
+      await wrapper
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '保存修改')!
+        .trigger('click')
+      await flushPromises()
+
+      const putCall = adapter.mock.calls.find(
+        ([config]) => config.method === 'put' && config.url === '/api/directory-uploads/102',
+      )!
+      expect(JSON.parse(putCall[0].data).min_video_size_bytes).toBe(expectedSubmitted)
+    },
+  )
 })

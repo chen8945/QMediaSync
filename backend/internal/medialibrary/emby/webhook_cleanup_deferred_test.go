@@ -215,7 +215,7 @@ func TestWebhookCleanupDeferredRetryCompletes(t *testing.T) {
 			if err := RecoverEmbyWebhookWork(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).Unix()); err != nil || next != nil {
+			if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).UTC().UnixMilli()); err != nil || next != nil {
 				t.Fatalf("完成记录重启后重新进入执行: next=%+v err=%v", next, err)
 			}
 		})
@@ -332,7 +332,7 @@ func TestWebhookCleanupDeferredPreservesBlockedDependency(t *testing.T) {
 				t.Fatalf("未完成的依赖 owner 收尾错误: links=%d want=%d err=%v", links, wantLinks, err)
 			}
 			if wantStatus != models.EmbyWebhookRetry {
-				if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).Unix()); err != nil || next != nil {
+				if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).UTC().UnixMilli()); err != nil || next != nil {
 					t.Fatalf("终结的保护结果重新进入执行: next=%+v err=%v", next, err)
 				}
 				return
@@ -526,7 +526,7 @@ func TestWebhookCleanupDeferredRecoversAfterVideosComplete(t *testing.T) {
 		}
 	}
 	countWebhookTest(t, &models.EmbyMediaSyncFile{}, 0)
-	if pending, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).Unix()); err != nil || pending != nil {
+	if pending, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(24*time.Hour).UTC().UnixMilli()); err != nil || pending != nil {
 		t.Fatalf("恢复完成后仍有重复待办: pending=%+v err=%v", pending, err)
 	}
 }

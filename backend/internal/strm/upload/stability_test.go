@@ -121,9 +121,7 @@ func TestStabilityQueueUsesBuiltInWindowAndCount(t *testing.T) {
 
 	queue := NewStabilityQueue(StabilityQueueOptions{Now: clock.Now})
 	rule := &models.DirectoryUploadRule{
-		ID:                     3,
-		StabilitySeconds:       3600,
-		StabilityRequiredCount: 99,
+		ID: 3,
 	}
 	queue.Track(rule.ID, path)
 

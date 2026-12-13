@@ -32,7 +32,7 @@ func createTestMovieData() *models.ScrapeMediaFile {
 			OriginalName:     "Interstellar",
 			OriginalLanguage: "en",
 			ImdbId:           "tt0816692",
-			Runtime:          169,
+			RuntimeMinutes:   169,
 			Overview:         "一群探险家利用虫洞进行星际旅行",
 			VoteAverage:      8.6,
 			Actors: []mediautil.Actor{
@@ -62,11 +62,11 @@ func createTestMovieDataWithMultipleActors() *models.ScrapeMediaFile {
 			},
 		},
 		Media: &models.Media{
-			Name:         "复仇者联盟4：终局之战",
-			OriginalName: "Avengers: Endgame",
-			ImdbId:       "tt4154796",
-			Runtime:      181,
-			VoteAverage:  8.4,
+			Name:           "复仇者联盟4：终局之战",
+			OriginalName:   "Avengers: Endgame",
+			ImdbId:         "tt4154796",
+			RuntimeMinutes: 181,
+			VoteAverage:    8.4,
 			Actors: []mediautil.Actor{
 				{Name: "小罗伯特·唐尼", Role: "Tony Stark"},
 				{Name: "克里斯·埃文斯", Role: "Steve Rogers"},
@@ -90,11 +90,11 @@ func createTestMovieDataNoActors() *models.ScrapeMediaFile {
 			Bitrate: 4000000,
 		},
 		Media: &models.Media{
-			Name:         "小众电影",
-			OriginalName: "Niche Movie",
-			Runtime:      90,
-			VoteAverage:  7.2,
-			Actors:       []mediautil.Actor{},
+			Name:           "小众电影",
+			OriginalName:   "Niche Movie",
+			RuntimeMinutes: 90,
+			VoteAverage:    7.2,
+			Actors:         []mediautil.Actor{},
 		},
 	}
 }
@@ -111,11 +111,11 @@ func createTestTVShowData() *models.ScrapeMediaFile {
 		EpisodeNumber:   8,
 		MediaType:       models.MediaTypeTvShow,
 		Media: &models.Media{
-			Name:         "猎魔人",
-			OriginalName: "The Witcher",
-			ImdbId:       "tt5180504",
-			Runtime:      60,
-			VoteAverage:  8.2,
+			Name:           "猎魔人",
+			OriginalName:   "The Witcher",
+			ImdbId:         "tt5180504",
+			RuntimeMinutes: 60,
+			VoteAverage:    8.2,
 			Actors: []mediautil.Actor{
 				{Name: "亨利·卡维尔", Role: "Geralt of Rivia"},
 				{Name: "弗蕾娅·艾伦", Role: "Ciri"},
@@ -143,11 +143,11 @@ func createTestTVShowDataNoEpisodeInfo() *models.ScrapeMediaFile {
 		EpisodeNumber:   0,
 		MediaType:       models.MediaTypeTvShow,
 		Media: &models.Media{
-			Name:         "未识别剧集",
-			OriginalName: "Unknown Show",
-			Runtime:      45,
-			VoteAverage:  7.5,
-			Actors:       []mediautil.Actor{},
+			Name:           "未识别剧集",
+			OriginalName:   "Unknown Show",
+			RuntimeMinutes: 45,
+			VoteAverage:    7.5,
+			Actors:         []mediautil.Actor{},
 		},
 	}
 }

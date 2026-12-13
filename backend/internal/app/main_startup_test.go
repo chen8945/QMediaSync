@@ -85,7 +85,7 @@ func TestAppWebhookStartup(t *testing.T) {
 	}
 	record := models.EmbyWebhookRecord{
 		Status: models.EmbyWebhookRunning, ClaimToken: "previous-process", Attempts: 2,
-		NextAttemptAt: time.Now().Add(time.Hour).Unix(),
+		NextAttemptAt: time.Now().Add(time.Hour).UnixMilli(),
 	}
 	if err := db.Db.Create(&record).Error; err != nil {
 		t.Fatal(err)

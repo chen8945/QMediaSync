@@ -60,6 +60,14 @@ mainloop:
 				}
 				atomic.AddInt64(&d.s.TotalFile, 1)
 				_ = d.s.PublishProgress(false)
+				fileSize, err := baidupan.SafeFileSize(file.Size)
+				if err != nil {
+					return nil, err
+				}
+				mtime, err := baidupan.SafeUnixSecondsToMilli(file.ServerMtime)
+				if err != nil {
+					return nil, err
+				}
 				fileItem := SyncFileCache{
 					ParentId:   parentPathId,
 					FileId:     file.Path,
@@ -67,9 +75,9 @@ mainloop:
 					Path:       filepath.ToSlash(filepath.Dir(file.Path)),
 					FileName:   filepath.Base(file.Path),
 					FileType:   cloudtypes.TypeFile,
-					FileSize:   int64(file.Size),
+					FileSize:   fileSize,
 					Sha1:       file.Md5,
-					MTime:      int64(file.ServerMtime),
+					MTime:      mtime,
 					SourceType: models.SourceTypeBaiduPan,
 				}
 				if file.IsDir == 1 {
@@ -126,6 +134,14 @@ func (d *BaiduPanDriver) DetailByFileId(ctx context.Context, pathLocator string)
 		filePath = filepath.ToSlash(pathLocator)
 	}
 	parentId := filepath.ToSlash(filepath.Dir(filePath))
+	fileSize, err := baidupan.SafeFileSize(resp.Size)
+	if err != nil {
+		return nil, err
+	}
+	mtime, err := baidupan.SafeUnixSecondsToMilli(resp.ServerMtime)
+	if err != nil {
+		return nil, err
+	}
 	// 生成 SyncFileCache
 	fileItem := &SyncFileCache{
 		FileId:     filePath,
@@ -134,8 +150,8 @@ func (d *BaiduPanDriver) DetailByFileId(ctx context.Context, pathLocator string)
 		SourceType: models.SourceTypeBaiduPan,
 		Path:       parentId,
 		ParentId:   parentId,
-		MTime:      int64(resp.ServerMtime),
-		FileSize:   int64(resp.Size),
+		MTime:      mtime,
+		FileSize:   fileSize,
 		IsVideo:    false,
 		IsMeta:     false,
 		Paths:      []cloudtypes.PathSegment{},
@@ -162,9 +178,13 @@ func (d *BaiduPanDriver) DeleteFile(ctx context.Context, parentId string, fileId
 	return nil
 }
 
-// 根据修改时间调用递归接口获取增量更新文件列表
+// 根据修改时间调用递归接口获取增量更新文件列表（mtime 为 Unix 毫秒，百度上游接口按整秒协议传参）
 func (d *BaiduPanDriver) GetFilesByPathMtime(ctx context.Context, rootPathId string, offset, limit int, mtime int64) (*baidupan.FileListAllResponse, error) {
-	resp, err := d.client.GetAllFiles(ctx, rootPathId, offset, limit, mtime)
+	mtimeSec := int64(0)
+	if mtime > 0 {
+		mtimeSec = mtime / 1000
+	}
+	resp, err := d.client.GetAllFiles(ctx, rootPathId, offset, limit, mtimeSec)
 	if err != nil {
 		return nil, err
 	}

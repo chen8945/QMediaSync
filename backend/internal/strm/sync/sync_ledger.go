@@ -164,7 +164,7 @@ func (s *SyncStrm) handleTempTableDiff() error {
 			}
 		}
 		if err := syncPathPositionTransaction(ledgerDB, s.SyncPathId, positionChanged || len(deleted) > 0, func(tx *gorm.DB) error {
-			updatedAt := tx.NowFunc().Unix()
+			updatedAt := tx.NowFunc().UTC().UnixMilli()
 			if len(unchanged) > 0 {
 				if err := tx.Model(&models.SyncFile{}).Where("sync_path_id = ? AND id IN ?", s.SyncPathId, unchanged).
 					UpdateColumn("updated_at", updatedAt).Error; err != nil {

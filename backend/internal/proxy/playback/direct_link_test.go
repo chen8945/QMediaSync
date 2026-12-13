@@ -158,7 +158,7 @@ func TestDirectLinkServiceAllSourcesAndMismatchGuard(t *testing.T) {
 
 	accounts := map[uint]*models.Account{
 		1: {BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, UserId: "u115"},
-		2: {BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeBaiduPan, UserId: "ubd", Token: "bd-secret-token-xyz", TokenExpiriesTime: now.Add(2 * time.Hour).Unix()},
+		2: {BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeBaiduPan, UserId: "ubd", Token: "bd-secret-token-xyz", TokenExpiriesTime: now.Add(2 * time.Hour).UTC().UnixMilli()},
 		3: {BaseModel: models.BaseModel{ID: 3}, SourceType: models.SourceTypeOpenList, UserId: "uol"},
 	}
 
@@ -748,7 +748,7 @@ func TestDirectLinkServiceAtomicGenerationFenceSharedCacheAndBaiduTokenRotation(
 					SourceType:        req.SourceType,
 					UserId:            "u51",
 					Token:             "tok-51",
-					TokenExpiriesTime: now.Add(2 * time.Hour).Unix(),
+					TokenExpiriesTime: now.Add(2 * time.Hour).UTC().UnixMilli(),
 				}, nil
 			},
 			Resolve115: func(_ context.Context, _ *models.Account, pickCode, _ string) (string, error) {
@@ -851,7 +851,7 @@ func TestDirectLinkServiceAtomicGenerationFenceSharedCacheAndBaiduTokenRotation(
 					SourceType:        models.SourceTypeBaiduPan,
 					UserId:            "ubd52",
 					Token:             currentToken,
-					TokenExpiriesTime: now.Add(4 * time.Hour).Unix(),
+					TokenExpiriesTime: now.Add(4 * time.Hour).UTC().UnixMilli(),
 				}, nil
 			},
 			ResolveBaiduPan: func(_ context.Context, _ *models.Account, fsID string) (string, error) {

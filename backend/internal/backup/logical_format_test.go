@@ -540,14 +540,16 @@ func TestLogicalBackupAfterV74OnlineUpgradeToV75(t *testing.T) {
 	if err := testDB.AutoMigrate(v74Models...); err != nil {
 		t.Fatal(err)
 	}
+	const v74Sec int64 = 1700000000
+	v74BM := models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}
 	for _, row := range []any{
-		&v74Migrator{BaseModel: models.BaseModel{ID: 1}, VersionCode: 74},
-		&v74Account{BaseModel: models.BaseModel{ID: 1}, Name: "acc-115", SourceType: models.SourceType115, UserId: "u-115", Token: "tok-115"},
-		&v74Settings{BaseModel: models.BaseModel{ID: 1}, MinVideoSize: 104857600},
-		&v74SyncPath{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SourceType: models.SourceType115, BaseCid: "root-1", RemotePath: "/movies"},
-		&v74SyncFile{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "fid-1", PickCode: "pc-1", Sha1: "sha1-1", Path: "/movies", FileName: "movie.mkv"},
-		&v74DbUploadTask{BaseModel: models.BaseModel{ID: 1}, Source: models.UploadSourceStrm, SourceType: models.SourceType115, SyncFileId: 1, RemoteFileId: "completed-id", RemotePickCode: "completed-pick", RemotePathId: "parent-id", FileName: "movie.mkv"},
-		&v74EmbyConfig{BaseModel: models.BaseModel{ID: 1}, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "emby-key", SyncEnabled: 1},
+		&v74Migrator{BaseModel: v74BM, VersionCode: 74},
+		&v74Account{BaseModel: v74BM, Name: "acc-115", SourceType: models.SourceType115, UserId: "u-115", Token: "tok-115"},
+		&v74Settings{BaseModel: v74BM, MinVideoSize: 104857600},
+		&v74SyncPath{BaseModel: v74BM, AccountId: 1, SourceType: models.SourceType115, BaseCid: "root-1", RemotePath: "/movies"},
+		&v74SyncFile{BaseModel: v74BM, SourceType: models.SourceType115, AccountId: 1, SyncPathId: 1, FileId: "fid-1", PickCode: "pc-1", Sha1: "sha1-1", Path: "/movies", FileName: "movie.mkv"},
+		&v74DbUploadTask{BaseModel: v74BM, Source: models.UploadSourceStrm, SourceType: models.SourceType115, SyncFileId: 1, RemoteFileId: "completed-id", RemotePickCode: "completed-pick", RemotePathId: "parent-id", FileName: "movie.mkv"},
+		&v74EmbyConfig{BaseModel: v74BM, Enabled: true, EmbyUrl: "http://emby.invalid", EmbyApiKey: "emby-key", SyncEnabled: 1},
 	} {
 		if err := testDB.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -568,16 +570,28 @@ func TestLogicalBackupAfterV74OnlineUpgradeToV75(t *testing.T) {
 		t.Fatalf("schema_version=%d, want %d", manifest.SchemaVersion, models.MaxVersionCode)
 	}
 	for _, table := range manifest.Tables {
-		if table.Name != "upload_tasks" {
-			continue
-		}
-		if err := readLogicalRows(dir, table, func(row map[string]any) error {
-			if row["remote_file_id"] != "completed-id" || row["remote_pick_code"] != "completed-pick" || row["remote_parent_id"] != "parent-id" {
-				return errors.New("migrated remote identity lost in backup")
+		switch table.Name {
+		case "upload_tasks":
+			if err := readLogicalRows(dir, table, func(row map[string]any) error {
+				if row["remote_file_id"] != "completed-id" || row["remote_pick_code"] != "completed-pick" || row["remote_parent_id"] != "parent-id" {
+					return errors.New("migrated remote identity lost in backup")
+				}
+				if gotCreated, ok := row["created_at"].(int64); !ok || gotCreated != v74Sec*1000 {
+					return errors.New("migrated upload_tasks.created_at not scaled to milliseconds")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		case "settings":
+			if err := readLogicalRows(dir, table, func(row map[string]any) error {
+				if gotMin, ok := row["min_video_size_bytes"].(int64); !ok || gotMin != 104857600 {
+					return errors.New("migrated settings.min_video_size_bytes mismatch")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

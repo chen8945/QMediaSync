@@ -19,7 +19,7 @@
 
 ## 准备与取消更换授权
 
-受保护接口 `POST /api/account/authorization/prepare`（返回 `data: { "authorization_id": "...", "expires_in": 600 }`，不含凭据）：
+受保护接口 `POST /api/account/authorization/prepare`（返回 `data: { "authorization_id": "...", "expires_in": 600 }`，OAuth/临时会话 `expires_in` 为协议秒数，不含凭据）：
 
 |字段|必填|说明|
 |---|---|---|
@@ -42,7 +42,7 @@
 
 ## 原子落库与共享客户端
 
-- **115**：先用临时客户端查得用户信息，再由 `clients.ReplaceV115Authorization` 调用 `Account.PersistV115Authorization` 执行单条原子 `UPDATE` 更新 `app_id`/`custom_app_name`/`auth_source_type`/`auth_provider`/`access_token`/`refresh_token`/`token_expires_at`/`provider_user_id`/`username`/`token_error`（对外 API JSON 仍兼容 `app_id_name`/`token_expiries_time`/`user_id`/`token_failed_reason`；不改 `id`/`name` 与任何目录/任务绑定，不先查重而由 `idx_accounts_provider_user_id` 最终裁决，SQLite 保持单写连接避免 `database is locked`）。成功后通过 `v115open.GetClient` 整体发布新凭据，并使该账号旧 STRM 预加载作业失效；普通业务用 `GetCachedClient` 复用且绝不以旧快照覆写。校验用户信息失败的诊断日志同时用旧凭据与目标新令牌脱敏（不预写库）。
+- **115**：先用临时客户端查得用户信息，再由 `clients.ReplaceV115Authorization` 调用 `Account.PersistV115Authorization` 执行单条原子 `UPDATE` 更新 `app_id`/`custom_app_name`/`auth_source_type`/`auth_provider`/`access_token`/`refresh_token`/`token_expires_at`（UTC Unix 毫秒 `int64`，外部 OAuth `expires_in` 秒换算入库）/`provider_user_id`/`username`/`token_error`（对外 API JSON 仍兼容 `app_id_name`/`token_expiries_time`（同为 UTC Unix 毫秒）/`user_id`/`token_failed_reason`；不改 `id`/`name` 与任何目录/任务绑定，不先查重而由 `idx_accounts_provider_user_id` 最终裁决，SQLite 保持单写连接避免 `database is locked`）。成功后通过 `v115open.GetClient` 整体发布新凭据，并使该账号旧 STRM 预加载作业失效；普通业务用 `GetCachedClient` 复用且绝不以旧快照覆写。校验用户信息失败的诊断日志同时用旧凭据与目标新令牌脱敏（不预写库）。
 - **百度网盘**：同样先以临时客户端查用户信息，再通过 `clients.ReplaceBaiDuPanAuthorization` 调用 `Account.PersistBaiDuPanAuthorization` 原子落库并执行 `baidupan.NewBaiDuPanClient` 发布新凭据；冲突或失败时旧凭据与用户信息完整保留。
 
 ## 访问凭证定时刷新与失效

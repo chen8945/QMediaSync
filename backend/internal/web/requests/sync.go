@@ -13,7 +13,7 @@ type SyncPathStrmRequest struct {
 	LocalProxy          int      `form:"local_proxy" json:"local_proxy"`
 	StrmBaseURL         string   `form:"strm_base_url" json:"strm_base_url"`
 	Cron                string   `form:"cron" json:"cron"`
-	MinVideoSize        int64    `form:"min_video_size" json:"min_video_size"`
+	MinVideoSizeBytes   int64    `form:"min_video_size_bytes" json:"min_video_size_bytes"`
 	VideoExtArr         []string `json:"video_ext_arr"`
 	MetaExtArr          []string `form:"meta_ext_arr" json:"meta_ext_arr"`
 	ExcludeNameArr      []string `form:"exclude_name_arr" json:"exclude_name_arr"`
@@ -33,8 +33,8 @@ func (r SyncPathStrmRequest) Validate() error {
 	if err := validation.Cron("cron", r.Cron, true); err != nil {
 		return err
 	}
-	if r.MinVideoSize < -1 {
-		return validation.New("min_video_size", "不能小于 -1")
+	if r.MinVideoSizeBytes < -1 {
+		return validation.New("min_video_size_bytes", "不能小于 -1")
 	}
 	if err := validation.ExtList("video_ext_arr", r.VideoExtArr, true); err != nil {
 		return err
@@ -69,7 +69,7 @@ func (r SyncPathStrmRequest) ToModel() models.SettingStrm {
 		LocalProxy:          r.LocalProxy,
 		StrmBaseUrl:         r.StrmBaseURL,
 		Cron:                r.Cron,
-		MinVideoSize:        r.MinVideoSize,
+		MinVideoSizeBytes:   r.MinVideoSizeBytes,
 		VideoExtArr:         r.VideoExtArr,
 		MetaExtArr:          r.MetaExtArr,
 		ExcludeNameArr:      r.ExcludeNameArr,
@@ -86,7 +86,7 @@ func (r SyncPathStrmRequest) isZero() bool {
 	return r.LocalProxy == 0 &&
 		r.StrmBaseURL == "" &&
 		r.Cron == "" &&
-		r.MinVideoSize == 0 &&
+		r.MinVideoSizeBytes == 0 &&
 		len(r.VideoExtArr) == 0 &&
 		len(r.MetaExtArr) == 0 &&
 		len(r.ExcludeNameArr) == 0 &&

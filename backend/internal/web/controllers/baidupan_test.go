@@ -432,7 +432,7 @@ func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T)
 				SourceType:        models.SourceTypeBaiduPan,
 				UserId:            tc.userID,
 				Token:             "fixture-token",
-				TokenExpiriesTime: time.Now().Add(tc.expiresOffset).Unix(),
+				TokenExpiriesTime: time.Now().Add(tc.expiresOffset).UnixMilli(),
 			}
 			if err := db.Db.Create(account).Error; err != nil {
 				t.Fatal(err)

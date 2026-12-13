@@ -3,11 +3,11 @@ package models
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 )
 
 // UploadSessionStatus 是 115 上传会话状态。
@@ -42,7 +42,7 @@ type UploadSession struct {
 	LocalFullPath  string `json:"local_full_path" gorm:"type:text;size:1024"`
 	FileName       string `json:"file_name" gorm:"size:512"`
 	FileSize       int64  `json:"file_size"`
-	LocalMtime     int64  `json:"local_mtime"`
+	LocalMtime     int64  `json:"local_mtime"` // 本地文件修改时间（Unix 毫秒）
 	LocalSignature string `json:"local_signature" gorm:"size:255"`
 	FileSha1       string `json:"file_sha1" gorm:"size:64"`
 	Preid          string `json:"preid" gorm:"size:64"`
@@ -55,8 +55,8 @@ type UploadSession struct {
 	SignRangeStart int64  `json:"sign_range_start"`
 	SignRangeEnd   int64  `json:"sign_range_end"`
 	SignValSha1    string `json:"sign_val_sha1" gorm:"size:64"`
-	LastInitAt     int64  `json:"last_init_at"`
-	LastResumeAt   int64  `json:"last_resume_at"`
+	LastInitAt     int64  `json:"last_init_at"`   // 最近初始化时间（Unix 毫秒）
+	LastResumeAt   int64  `json:"last_resume_at"` // 最近续传时间（Unix 毫秒）
 	Callback       string `json:"callback" gorm:"type:text"`
 	CallbackVar    string `json:"callback_var" gorm:"type:text"`
 
@@ -74,13 +74,13 @@ type UploadSession struct {
 
 	Status                UploadSessionStatus `json:"status" gorm:"size:32;index"`
 	ResumeState           UploadResumeState   `json:"resume_state" gorm:"size:32"`
-	RapidWaitUntil        int64               `json:"rapid_wait_until"`
+	RapidWaitUntil        int64               `json:"rapid_wait_until"` // 秒传等待截止时间（Unix 毫秒）
 	RapidWaitAttempts     int                 `json:"rapid_wait_attempts"`
 	RetryCount            int                 `json:"retry_count" gorm:"default:0"`
 	LastError             string              `json:"last_error" gorm:"type:text"`
-	LastProgressAt        int64               `json:"last_progress_at"`
-	UploadStartedAt       int64               `json:"upload_started_at"`
-	CompletedAt           int64               `json:"completed_at"`
+	LastProgressAt        int64               `json:"last_progress_at"`  // 最近进度更新时间（Unix 毫秒）
+	UploadStartedAt       int64               `json:"upload_started_at"` // 上传开始时间（Unix 毫秒）
+	CompletedAt           int64               `json:"completed_at"`      // 完成时间（Unix 毫秒）
 	CompleteCallbackState string              `json:"complete_callback_state" gorm:"size:32"`
 	CompleteCallbackError string              `json:"complete_callback_error" gorm:"type:text"`
 
@@ -89,7 +89,7 @@ type UploadSession struct {
 	CompletedParentId string `json:"completed_parent_id" gorm:"size:128"`
 	CompletedSha1     string `json:"completed_sha1" gorm:"size:64"`
 	CompletedSize     int64  `json:"completed_size"`
-	CompletedMtime    int64  `json:"completed_mtime"`
+	CompletedMtime    int64  `json:"completed_mtime"` // 完成时远端修改时间（Unix 毫秒）
 }
 
 // UploadSessionLocalSignature 是恢复上传前的本地文件签名。
@@ -144,7 +144,7 @@ func (session *UploadSession) MarkCompleted(result UploadSessionCompleteResult) 
 		return errors.New("上传会话为空")
 	}
 	session.Status = UploadSessionStatusCompleted
-	session.CompletedAt = time.Now().Unix()
+	session.CompletedAt = helpers.NowUnixMilli()
 	session.CompleteCallbackState = "completed"
 	session.CompleteCallbackError = ""
 	session.LastError = ""

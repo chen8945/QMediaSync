@@ -195,7 +195,7 @@ func (worker *webhookWorker) runService(ctx context.Context, kind models.MediaSe
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		records, err := ClaimEmbyWebhooks(ctx, kind, time.Now().Unix(), webhookSyncClaimBatchLimit)
+		records, err := ClaimEmbyWebhooks(ctx, kind, helpers.NowUnixMilli(), webhookSyncClaimBatchLimit)
 		if err == nil && len(records) > 0 {
 			worker.processBatch(ctx, kind, records)
 			continue
@@ -228,7 +228,7 @@ func (worker *webhookWorker) processDeletionBatch(ctx context.Context, kind mode
 		return
 	}
 	if config, err := models.ReadMediaLibraryConfigSnapshot(kind); err == nil && !config.Enabled {
-		finishEmbyWebhooksBatch(ctx, kind, records[0].ClaimToken, batchDisabledSpecs(records, time.Now().Unix()))
+		finishEmbyWebhooksBatch(ctx, kind, records[0].ClaimToken, batchDisabledSpecs(records, helpers.NowUnixMilli()))
 		return
 	}
 	for i, record := range records {
@@ -236,7 +236,7 @@ func (worker *webhookWorker) processDeletionBatch(ctx context.Context, kind mode
 			return
 		}
 		if disabled := worker.processDeletionRecord(ctx, record); disabled && i+1 < len(records) {
-			finishEmbyWebhooksBatch(ctx, kind, records[0].ClaimToken, batchDisabledSpecs(records[i+1:], time.Now().Unix()))
+			finishEmbyWebhooksBatch(ctx, kind, records[0].ClaimToken, batchDisabledSpecs(records[i+1:], helpers.NowUnixMilli()))
 			return
 		}
 	}
@@ -253,12 +253,12 @@ func (worker *webhookWorker) processDeletionRecord(ctx context.Context, record m
 	}
 	// 配置可能在远端读取或执行前核验期间关闭；暂停不消耗原任务的失败次数。
 	if config, readErr := models.ReadMediaLibraryConfigSnapshot(record.MediaServerType); readErr == nil && !config.Enabled {
-		if finishErr := finishEmbyWebhook(ctx, record, models.EmbyWebhookRetry, "service_disabled", time.Now().Add(time.Second).Unix(), false); finishErr != nil && helpers.AppLogger != nil {
+		if finishErr := finishEmbyWebhook(ctx, record, models.EmbyWebhookRetry, "service_disabled", helpers.NowUnixMilli()+1000, false); finishErr != nil && helpers.AppLogger != nil {
 			helpers.AppLogger.Warnf("保存媒体通知暂停进度失败，通知会在重启后自动恢复：%v", finishErr)
 		}
 		return true
 	}
-	spec := webhookErrorFinishSpec(record, err, false, time.Now().Unix())
+	spec := webhookErrorFinishSpec(record, err, false, helpers.NowUnixMilli())
 	if finishErr := finishEmbyWebhook(ctx, record, spec.status, spec.reason, spec.nextAt, spec.consumeAttempt); finishErr != nil && helpers.AppLogger != nil {
 		helpers.AppLogger.Warnf("保存媒体服务器通知处理进度失败，通知会保留并在重启后自动恢复：%v", finishErr)
 	}
@@ -316,9 +316,9 @@ func shouldMarkSyncFailureObserved(err error) bool {
 func webhookErrorFinishSpec(record models.EmbyWebhookRecord, err error, markObserved bool, now int64) embyWebhookFinishSpec {
 	refreshingRead := isEmbySyncWebhookEvent(record.Event)
 	consume := !errors.Is(err, ErrEmbySyncBusy) && !(refreshingRead && errors.Is(err, models.ErrEmbySnapshotStale))
-	status, nextAt := models.EmbyWebhookRetry, now+1
+	status, nextAt := models.EmbyWebhookRetry, now+1000
 	if consume {
-		nextAt = now + int64((1<<min(record.Attempts, 5))*5)
+		nextAt = now + int64((1<<min(record.Attempts, 5))*5000)
 		if record.Attempts+1 >= webhookMaxAttempts {
 			status, nextAt = models.EmbyWebhookUnresolved, 0
 		}
@@ -347,7 +347,7 @@ func appendBatchFinishSpecs(dst []embyWebhookFinishSpec, records []models.EmbyWe
 }
 
 func batchDisabledSpecs(records []models.EmbyWebhookRecord, now int64) []embyWebhookFinishSpec {
-	return appendBatchFinishSpecs(make([]embyWebhookFinishSpec, 0, len(records)), records, models.EmbyWebhookRetry, "service_disabled", now+1, false)
+	return appendBatchFinishSpecs(make([]embyWebhookFinishSpec, 0, len(records)), records, models.EmbyWebhookRetry, "service_disabled", now+1000, false)
 }
 
 func batchSyncFailSpecs(records []models.EmbyWebhookRecord, err error, markObserved bool, now int64) []embyWebhookFinishSpec {
@@ -441,7 +441,7 @@ func (run *embySyncBatchRun) failGroup(group *webhookSyncGroup, err error, allow
 }
 
 func (run *embySyncBatchRun) appendFailureOrDisabled(records []models.EmbyWebhookRecord, err error, markObserved bool) {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	if latestCfg, readErr := models.ReadMediaLibraryConfigSnapshot(run.kind); readErr == nil && !latestCfg.Enabled {
 		run.pendingFinishes = append(run.pendingFinishes, batchDisabledSpecs(records, now)...)
 		return
@@ -484,7 +484,7 @@ func (worker *webhookWorker) processSyncBatch(ctx context.Context, kind models.M
 }
 
 func (run *embySyncBatchRun) prepareBatch(records []models.EmbyWebhookRecord) ([]models.EmbyWebhookRecord, bool) {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	config, err := models.ReadMediaLibraryConfigSnapshot(run.kind)
 	if err != nil {
 		if run.ctx.Err() == nil {
@@ -522,7 +522,7 @@ func (run *embySyncBatchRun) prepareBatch(records []models.EmbyWebhookRecord) ([
 	run.serverID = serverID
 	matching := make([]models.EmbyWebhookRecord, 0, len(workRecords))
 	groupByItem := make(map[string]*webhookSyncGroup, len(workRecords))
-	now = time.Now().Unix()
+	now = helpers.NowUnixMilli()
 	for _, rec := range workRecords {
 		if rec.ServerID != serverID {
 			if rec.ObservationJSON == "" {
@@ -557,11 +557,11 @@ func (run *embySyncBatchRun) acquireSyncRun(matching []models.EmbyWebhookRecord)
 		run.syncBusy = true
 		return true
 	}
-	started, serr := models.StartMediaLibrarySyncRun(run.kind, models.EmbySyncModeWebhook, helpers.NowUnix())
+	started, serr := models.StartMediaLibrarySyncRun(run.kind, models.EmbySyncModeWebhook, helpers.NowUnixMilli())
 	if serr != nil {
 		mediaSyncRunning(run.kind).Store(0)
 		if run.ctx.Err() == nil {
-			run.pendingFinishes = append(run.pendingFinishes, batchSyncFailSpecs(matching, serr, false, time.Now().Unix())...)
+			run.pendingFinishes = append(run.pendingFinishes, batchSyncFailSpecs(matching, serr, false, helpers.NowUnixMilli())...)
 			run.flushSpecs(run.pendingFinishes)
 		}
 		return false
@@ -578,7 +578,7 @@ func (run *embySyncBatchRun) acquireSyncRun(matching []models.EmbyWebhookRecord)
 func (run *embySyncBatchRun) finishSyncRunIfNeeded() {
 	mediaSyncRunning(run.kind).Store(0)
 	if !run.syncRunFinished {
-		if ferr := FinishEmbyIndexSyncRun(run.syncRunToken, models.EmbySyncModeWebhook, run.totalProcessed, helpers.NowUnix(), 0, run.syncRunErr); ferr != nil && helpers.AppLogger != nil {
+		if ferr := FinishEmbyIndexSyncRun(run.syncRunToken, models.EmbySyncModeWebhook, run.totalProcessed, helpers.NowUnixMilli(), 0, run.syncRunErr); ferr != nil && helpers.AppLogger != nil {
 			helpers.AppLogger.Warnf("更新媒体服务器 Webhook 同步状态失败：%v", ferr)
 		}
 	}
@@ -596,7 +596,7 @@ func (run *embySyncBatchRun) beginReadContext(matching []models.EmbyWebhookRecor
 	}
 	run.token, run.syncRunToken = token, token
 	run.fetchGroups = make([]*webhookSyncGroup, 0, len(run.groups))
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	for _, group := range run.groups {
 		if run.syncBusy && len(group.unobserved) == 0 {
 			run.pendingFinishes = append(run.pendingFinishes, batchSyncFailSpecs(group.records, ErrEmbySyncBusy, false, now)...)
@@ -647,7 +647,7 @@ func (run *embySyncBatchRun) fetchBatchItems() (map[string]embyclientrestgo.Base
 func (run *embySyncBatchRun) filterInvalidUnobserved(group *webhookSyncGroup, item embyclientrestgo.BaseItemDtoV2) {
 	failedIDs := map[uint]bool{}
 	validUnobserved := group.unobserved[:0]
-	validateNow := time.Now().Unix()
+	validateNow := helpers.NowUnixMilli()
 	for _, rec := range group.unobserved {
 		if recErr := validateEmbyWebhookRecordAgainstItem(rec, item); recErr != nil {
 			failedIDs[rec.ID] = true
@@ -844,7 +844,7 @@ func (run *embySyncBatchRun) enrichReadyGroups() bool {
 			return false
 		}
 	}
-	seenAt := helpers.NowUnix()
+	seenAt := helpers.NowUnixMilli()
 	for _, group := range readyGroups {
 		if run.aborted() {
 			return false
@@ -884,7 +884,7 @@ func (run *embySyncBatchRun) enrichReadyGroups() bool {
 }
 
 func (run *embySyncBatchRun) classifyGroupOutcomes() (applyItems, observeItems []embyWebhookSyncCommitItem) {
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	for _, group := range run.fetchGroups {
 		if len(group.records) == 0 {
 			continue
@@ -896,7 +896,7 @@ func (run *embySyncBatchRun) classifyGroupOutcomes() (applyItems, observeItems [
 				run.pendingFinishes = append(run.pendingFinishes, batchSyncFailSpecs(group.records, group.err, group.markObserved, now)...)
 			}
 		case group.absent && run.syncBusy:
-			run.pendingFinishes = appendBatchFinishSpecs(run.pendingFinishes, group.records, models.EmbyWebhookRetry, ErrEmbySyncBusy.Error(), now+1, group.markObserved)
+			run.pendingFinishes = appendBatchFinishSpecs(run.pendingFinishes, group.records, models.EmbyWebhookRetry, ErrEmbySyncBusy.Error(), now+1000, group.markObserved)
 		case group.absent || group.nonPhysical:
 			run.pendingFinishes = appendBatchFinishSpecs(run.pendingFinishes, group.records, models.EmbyWebhookDone, "", 0, group.markObserved)
 		case !run.syncBusy && group.selected && len(group.snapshots) > 0:
@@ -904,7 +904,7 @@ func (run *embySyncBatchRun) classifyGroupOutcomes() (applyItems, observeItems [
 		case len(group.unobserved) > 0 && len(group.snapshots) > 0:
 			status, reason, nextAt := models.EmbyWebhookDone, "", int64(0)
 			if run.syncBusy {
-				status, reason, nextAt = models.EmbyWebhookRetry, ErrEmbySyncBusy.Error(), now+1
+				status, reason, nextAt = models.EmbyWebhookRetry, ErrEmbySyncBusy.Error(), now+1000
 			}
 			observeItems = append(observeItems, embyWebhookSyncCommitItem{records: group.records, unobserved: group.unobserved, snapshots: group.snapshots, status: status, reason: reason, nextAt: nextAt})
 		case run.syncBusy:
@@ -924,7 +924,7 @@ func (run *embySyncBatchRun) recordCommitFailure(items []embyWebhookSyncCommitIt
 	if errors.Is(err, ErrEmbyWebhookClaimLost) {
 		return
 	}
-	markObs, now := shouldMarkSyncFailureObserved(err), time.Now().Unix()
+	markObs, now := shouldMarkSyncFailureObserved(err), helpers.NowUnixMilli()
 	for _, item := range items {
 		run.pendingFinishes = append(run.pendingFinishes, batchSyncFailSpecs(item.records, err, markObs, now)...)
 	}
@@ -942,7 +942,7 @@ func (run *embySyncBatchRun) commitChunk(chunk []embyWebhookSyncCommitItem, appl
 	}
 	exec := func(items []embyWebhookSyncCommitItem, finishRun bool) error {
 		if apply {
-			return commitEmbyWebhookSyncBatch(run.ctx, run.kind, run.claimToken, run.token, items, finishRun, run.totalProcessed+chunkProcessed, helpers.NowUnix())
+			return commitEmbyWebhookSyncBatch(run.ctx, run.kind, run.claimToken, run.token, items, finishRun, run.totalProcessed+chunkProcessed, helpers.NowUnixMilli())
 		}
 		return saveEmbyObservedEvidenceBatch(run.ctx, run.kind, run.claimToken, run.token, items)
 	}
@@ -1013,10 +1013,10 @@ func (run *embySyncBatchRun) flushPendingFinishes() {
 	})
 	if hasFailure {
 		if latestCfg, readErr := models.ReadMediaLibraryConfigSnapshot(run.kind); readErr == nil && !latestCfg.Enabled {
-			now := time.Now().Unix()
+			now := helpers.NowUnixMilli()
 			for i := range run.pendingFinishes {
 				if run.pendingFinishes[i].status != models.EmbyWebhookDone && run.pendingFinishes[i].reason != "sync_disabled_or_connection_changed" && run.pendingFinishes[i].reason != "server_instance_changed" {
-					run.pendingFinishes[i] = embyWebhookFinishSpec{record: run.pendingFinishes[i].record, status: models.EmbyWebhookRetry, reason: "service_disabled", nextAt: now + 1}
+					run.pendingFinishes[i] = embyWebhookFinishSpec{record: run.pendingFinishes[i].record, status: models.EmbyWebhookRetry, reason: "service_disabled", nextAt: now + 1000}
 				}
 			}
 		}
@@ -1037,7 +1037,7 @@ func (worker *webhookWorker) processDeletion(ctx context.Context, record models.
 		return err
 	}
 	if !config.Enabled {
-		return finishEmbyWebhook(ctx, record, models.EmbyWebhookRetry, "service_disabled", time.Now().Add(time.Second).Unix(), false)
+		return finishEmbyWebhook(ctx, record, models.EmbyWebhookRetry, "service_disabled", helpers.NowUnixMilli()+1000, false)
 	}
 	if len(input.Owners) == 0 {
 		if record.DeletionRevision != 0 {

@@ -64,7 +64,7 @@ func HandleOpenListTokenSaveSync(eventData openlist.TokenSaveEvent) error {
 		eventData.Password,
 		eventData.PreviousToken,
 		eventData.Token,
-		time.Now().Unix()+48*60*60,
+		helpers.NowUnixMilli()+48*60*60*1000,
 	)
 	if err != nil {
 		helpers.AppLogger.Errorf("OpenList 账号 %d 访问凭证保存失败：%v", eventData.AccountID, err)

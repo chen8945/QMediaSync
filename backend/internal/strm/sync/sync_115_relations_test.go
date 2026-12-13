@@ -295,7 +295,7 @@ func Test115PreloadRootRelativePaths(t *testing.T) {
 	s := newSyncStrm(account, path.ID, "/", "0", t.TempDir(), SyncStrmConfig{}, false, 0, false, false)
 	t.Cleanup(s.Cancel)
 	s.sync115 = &Sync115{}
-	s.SyncDriver = &fakeDirectoryScanDriver{dirsByID: map[string][]pathQueueItem{"0": {{PathId: "a", Path: "Media", Mtime: 123}, {PathId: "playback", Path: "多端播放"}}}, detailsByID: map[string]*SyncFileCache{"first": {Paths: []v115open.FileDetailPath{{FileId: "0"}, {FileId: "a", Name: "Media"}}}}}
+	s.SyncDriver = &fakeDirectoryScanDriver{dirsByID: map[string][]pathQueueItem{"0": {{PathId: "a", Path: "Media", Mtime: 123_000}, {PathId: "playback", Path: "多端播放"}}}, detailsByID: map[string]*SyncFileCache{"first": {Paths: []v115open.FileDetailPath{{FileId: "0"}, {FileId: "a", Name: "Media"}}}}}
 	if err := s.Preload115Dirs("first"); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func Test115PreloadRootRelativePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	item, _ := s.memSyncCache.GetByFileId("a")
-	if item == nil || item.MTime != 123 {
+	if item == nil || item.MTime != 123_000 {
 		t.Fatalf("root child missing or mtime changed: %+v", item)
 	}
 	if item, _ := s.memSyncCache.GetByFileId("playback"); item != nil {

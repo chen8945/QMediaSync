@@ -14,6 +14,7 @@ import (
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -210,16 +211,12 @@ func captureEmbyDeletionDirectoryVideosTx(tx *gorm.DB, config *models.MediaServe
 
 // EmbyDeletionFileKey 将同账号、同物理代际去重，不依赖重复同步目录的账本行号。
 func EmbyDeletionFileKey(file models.EmbyFrozenFile) string {
-	return models.EmbyDigest([]any{file.SourceType, file.AccountID, file.AccountIdentity, file.FileID, file.PickCode, file.Path, file.FileName,
-		file.SHA1, file.OpenlistObjectID, file.OpenlistSHA1, file.OpenlistMD5, file.FileSize, file.MTime})
+	return models.EmbyDeletionFileKey(file)
 }
 
 // EmbyDeletionTargetKey 区分目录操作与原物理文件代际。
 func EmbyDeletionTargetKey(target models.EmbyDeletionTarget) string {
-	if target.Kind == "directory" && target.Directory != nil {
-		return "directory:" + EmbyDirectoryScopeKey(*target.Directory)
-	}
-	return EmbyDeletionFileKey(target.File)
+	return models.EmbyDeletionTargetKey(target)
 }
 
 func embyOwnerRef(owner models.EmbyDeletionOwner) models.EmbyDeletionOwnerRef {
@@ -634,7 +631,7 @@ func embyRemoteMatches(file models.EmbyFrozenFile, remote models.EmbyRemoteFile)
 		}
 	}
 	if file.MTime != 0 {
-		if file.MTime != remote.MTime {
+		if remote.MTime == 0 || !helpers.SameSecondUnixMilli(file.MTime, remote.MTime) {
 			return false
 		}
 		known = true

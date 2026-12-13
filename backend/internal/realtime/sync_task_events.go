@@ -368,7 +368,7 @@ func BroadcastSyncTaskEvent(eventType string, payload SyncTaskEventPayload) Sync
 		return payload
 	}
 	if payload.EventTime == 0 {
-		payload.EventTime = time.Now().Unix()
+		payload.EventTime = time.Now().UTC().UnixMilli()
 	}
 	if GlobalSyncTaskHub != nil {
 		payload = GlobalSyncTaskHub.PublishSyncTaskEvent(eventType, payload)

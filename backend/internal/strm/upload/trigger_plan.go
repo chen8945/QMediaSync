@@ -164,7 +164,7 @@ func (service *Service) applyProcessedLedgerToTriggerPlan(plan *triggerPlan, rul
 		return nil
 	}
 
-	now := service.now().Unix()
+	now := service.now().UTC().UnixMilli()
 	switch {
 	case models.IsDirectoryUploadProcessedTerminal(record.Result):
 		if err := updateDirectoryUploadProcessedLastSeen(record.SourceKey, now); err != nil {

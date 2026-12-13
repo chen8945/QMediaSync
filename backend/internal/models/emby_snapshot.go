@@ -260,6 +260,41 @@ func EmbyAccountIdentity(account Account) string {
 	return embyDigest([]any{account.SourceType, account.UserId, account.CreatedAt})
 }
 
+// EmbyAutoRootIdentity 计算自动推导 STRM 引用所使用的同步根身份摘要。
+func EmbyAutoRootIdentity(root SyncPath, accountIdentity string) string {
+	if root.ID == 0 || accountIdentity == "" {
+		return ""
+	}
+	return embyDigest([]any{
+		root.ID, root.CreatedAt, root.SourceType, root.AccountId, accountIdentity,
+		root.GetFullLocalPath(), root.RemotePath, root.BaseCid,
+	})
+}
+
+// EmbySnapshotIdentityKey 计算媒体条目的物理来源身份摘要，用于判断代际变化。
+func EmbySnapshotIdentityKey(item EmbyMediaItem, files []EmbyFrozenFile, sources []EmbySnapshotSource) string {
+	identity := []any{item.ItemId, item.Path, item.DateCreated, files}
+	unbound := []EmbySnapshotSource{}
+	for _, source := range sources {
+		if source.SyncFileID == 0 {
+			source.Path, source.PickCode = sanitizeEmbyEvidencePath(source.Path), sanitizeEmbyEvidencePath(source.PickCode)
+			unbound = append(unbound, source)
+		}
+	}
+	if len(unbound) != 0 {
+		slices.SortFunc(unbound, func(a, b EmbySnapshotSource) int {
+			return strings.Compare(embyJSON(a), embyJSON(b))
+		})
+		identity = append(identity, unbound)
+	}
+	return embyDigest(identity)
+}
+
+// EmbyEvidenceKey 计算不可变证据行的内容摘要键。
+func EmbyEvidenceKey(configKey, itemJSON, sourcesJSON, filesJSON, sidecarsJSON string) string {
+	return embyDigest([]string{configKey, itemJSON, sourcesJSON, filesJSON, sidecarsJSON})
+}
+
 func embyPathWithin(root, path string) bool {
 	if root == "" || path == "" {
 		return false

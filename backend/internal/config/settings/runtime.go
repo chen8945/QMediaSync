@@ -247,15 +247,6 @@ func loadSettings() {
 			return nil
 		}
 		loaded.SettingStrm = *strm
-		if loaded.MinVideoSize == 104857600 {
-			loaded.MinVideoSize = 100
-			if err := db.Db.Save(&loaded).Error; err != nil {
-				if helpers.AppLogger != nil {
-					helpers.AppLogger.Errorf("更新旧版 STRM 大小设置失败：%v", err)
-				}
-				return err
-			}
-		}
 		if SettingsGlobal == nil {
 			SettingsGlobal = &models.Settings{}
 		}
@@ -263,7 +254,7 @@ func loadSettings() {
 		publishLoadedSettings(loaded)
 		snapshot = publishPlaybackSettingsLocked(SettingsGlobal)
 		PublishSettingsSnapshot(loaded)
-		helpers.ApplyDBLogSettings(loaded.LogLevel, loaded.LogMaxSizeMB, loaded.LogMaxBackups, loaded.LogMaxAgeDays)
+		helpers.ApplyDBLogSettings(loaded.LogLevel, loaded.LogMaxSizeBytes, loaded.LogMaxBackups, loaded.LogMaxAgeDays)
 		return nil
 	})
 	notifyPlaybackSettingsChanged(snapshot)
@@ -746,7 +737,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 				result = settingsCommandResult{err: fmt.Errorf("%w：%s", ai.ErrUnsupportedProtocol, strings.TrimSpace(s.AIProtocol))}
 				return result.err
 			}
-			timeout := s.AiTimeout
+			timeout := s.AiTimeoutSeconds
 			if timeout == 0 {
 				timeout = ai.DefaultTimeoutSeconds
 			}
@@ -768,7 +759,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 			next.Scrape.AiBaseUrl = s.AiBaseUrl
 			next.Scrape.AiModelName = s.AiModelName
 			next.Scrape.AiPrompt = s.AiPrompt
-			next.Scrape.AiTimeout = timeout
+			next.Scrape.AiTimeoutSeconds = timeout
 			update = map[string]any{
 				"ai_protocol":        protocol,
 				"ai_enable_proxy":    s.AIEnableProxy,
@@ -855,7 +846,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		case settingsSaveThreads:
 			models.UpdateGlobalDownloadQueueConcurrency(next.Threads.DownloadThreads)
 			models.UpdateGlobalUploadQueueConcurrency(next.Threads.UploadThreads)
-			openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelay)
+			openlist.SetRateLimitConfig(next.Threads.OpenlistQPS, next.Threads.OpenlistRetry, next.Threads.OpenlistRetryDelaySeconds)
 			baidupan.SetAPIRateLimit(next.Threads.BaiduPanApiQPS)
 			if hook := threadSettingsApply.Load(); hook != nil {
 				if err := hook.apply(next.Threads); err != nil {

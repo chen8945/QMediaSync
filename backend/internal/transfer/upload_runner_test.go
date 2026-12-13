@@ -17,18 +17,18 @@ import (
 func TestApplyBaiduUploadResponseOnlyUsesAvailableRemoteFields(t *testing.T) {
 	fsID := int64(123456)
 	md5 := "remote-md5"
-	mtime := int32(1_700_000_000)
+	mtime := int64(1_700_000_000)
 	task := &models.DbUploadTask{}
 	gotMtime, hasMtime := ApplyBaiduUploadResponse(task, &baidupan.UploadResult{
 		FsId:  &fsID,
 		Md5:   &md5,
 		Mtime: &mtime,
 	})
-	if task.RemoteFileId != "123456" || task.RemoteMd5 != "remote-md5" || !hasMtime || gotMtime != int64(mtime) {
+	if task.RemoteFileId != "123456" || task.RemoteMd5 != "remote-md5" || !hasMtime || gotMtime != mtime*1000 {
 		t.Fatalf("百度上传响应写入结果 = task=%+v mtime=%d hasMtime=%t", task, gotMtime, hasMtime)
 	}
 
-	zeroMtime := int32(0)
+	zeroMtime := int64(0)
 	zeroFsID := int64(654321)
 	zeroMD5 := "zero-mtime-md5"
 	task = &models.DbUploadTask{}
@@ -39,6 +39,17 @@ func TestApplyBaiduUploadResponseOnlyUsesAvailableRemoteFields(t *testing.T) {
 	})
 	if task.RemoteFileId != "654321" || task.RemoteMd5 != "zero-mtime-md5" || hasMtime || gotMtime != 0 {
 		t.Fatalf("零值修改时间响应 = task=%+v mtime=%d hasMtime=%t", task, gotMtime, hasMtime)
+	}
+
+	postY2038Mtime := int64(4_500_000_000)
+	task = &models.DbUploadTask{}
+	gotMtime, hasMtime = ApplyBaiduUploadResponse(task, &baidupan.UploadResult{
+		FsId:  &fsID,
+		Md5:   &md5,
+		Mtime: &postY2038Mtime,
+	})
+	if !hasMtime || gotMtime != postY2038Mtime*1000 {
+		t.Fatalf("超过 Y2038 秒时间戳响应 = mtime=%d hasMtime=%t，期望 %d", gotMtime, hasMtime, postY2038Mtime*1000)
 	}
 
 	task = &models.DbUploadTask{RemoteFileId: "known-id", RemoteMd5: "known-md5"}
@@ -122,7 +133,7 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 			RemoteFullPath:        "/apps/pure/movie.mkv",
 			FileName:              "movie.mkv",
 			FileSize:              info.Size(),
-			LocalMtime:            info.ModTime().Unix(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
 			LocalMtimeNs:          info.ModTime().UnixNano(),
 			Status:                models.UploadStatusPending,
 			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
@@ -235,7 +246,7 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 			RemoteFullPath:        "/alist/pure/ep01.mkv",
 			FileName:              "ep01.mkv",
 			FileSize:              info.Size(),
-			LocalMtime:            info.ModTime().Unix(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
 			LocalMtimeNs:          info.ModTime().UnixNano(),
 			Status:                models.UploadStatusPending,
 			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,

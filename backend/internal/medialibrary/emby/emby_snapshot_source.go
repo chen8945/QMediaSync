@@ -87,10 +87,7 @@ func embyAutoSTRMReference(embyPath, localPath string, root models.SyncPath, acc
 	}
 	reference.EmbyRoot, reference.LocalRoot = mapping.EmbyRoot, mapping.LocalRoot
 	reference.LocalPath, reference.AutoSyncPathID = localPath, root.ID
-	reference.AutoRootIdentity = models.EmbyDigest([]any{
-		root.ID, root.CreatedAt, root.SourceType, root.AccountId, accountIdentity,
-		root.GetFullLocalPath(), root.RemotePath, root.BaseCid,
-	})
+	reference.AutoRootIdentity = models.EmbyAutoRootIdentity(root, accountIdentity)
 	return reference
 }
 
@@ -426,22 +423,4 @@ func freezeEmbySnapshotSources(tx *gorm.DB, snapshot EmbyItemSnapshot, files []m
 		}
 	}
 	return sources, nil
-}
-
-func embySnapshotIdentity(item models.EmbyMediaItem, files []models.EmbyFrozenFile, sources []models.EmbySnapshotSource) string {
-	identity := []any{item.ItemId, item.Path, item.DateCreated, files}
-	unbound := []models.EmbySnapshotSource{}
-	for _, source := range sources {
-		if source.SyncFileID == 0 {
-			source.Path, source.PickCode = models.SanitizeEmbyEvidencePath(source.Path), models.SanitizeEmbyEvidencePath(source.PickCode)
-			unbound = append(unbound, source)
-		}
-	}
-	if len(unbound) != 0 {
-		slices.SortFunc(unbound, func(a, b models.EmbySnapshotSource) int {
-			return strings.Compare(models.EmbyJSON(a), models.EmbyJSON(b))
-		})
-		identity = append(identity, unbound)
-	}
-	return models.EmbyDigest(identity)
 }

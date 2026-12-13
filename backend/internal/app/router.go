@@ -42,14 +42,14 @@ func defaultAPIBodyLimitMiddleware(maxBytes int64) gin.HandlerFunc {
 	}
 }
 
-// parseBuildUnixTime 把构建期发布日期换算成 Unix 秒，供 /api/version 的 build_time 使用。
+// parseBuildUnixTime 把构建期发布日期换算成 UTC Unix 毫秒，供 /api/version 的 build_time 使用。
 // 正式构建注入 RFC3339，本地构建是纯日期，因此兼容多种布局；无法识别时返回 0，由前端回退展示 date。
 func parseBuildUnixTime(value string) int64 {
 	if value == "" {
 		return 0
 	}
 
-	if timestamp, err := helpers.ParseRFC3339Unix(value); err == nil {
+	if timestamp, err := helpers.ParseRFC3339UnixMilli(value); err == nil {
 		return timestamp
 	}
 
@@ -60,7 +60,7 @@ func parseBuildUnixTime(value string) int64 {
 	for _, layout := range layouts {
 		parsed, err := time.Parse(layout, value)
 		if err == nil {
-			return parsed.Unix()
+			return parsed.UTC().UnixMilli()
 		}
 	}
 
@@ -192,13 +192,10 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/path/files", controllers.GetNetFileList)                                         // 查询网盘文件列表
 		sessionAPI.POST("/user/change", controllers.ChangePassword)                                // 修改当前用户密码
 
-		// 系统设置分域接口 + 旧版兼容别名
+		// 系统设置分域接口
 		sessionAPI.GET("/setting/network", controllers.GetNetworkSettings)                    // 获取网络代理与 GitHub 更新镜像设置
 		sessionAPI.POST("/setting/network", controllers.UpdateNetworkSettings)                // 更新网络代理与 GitHub 更新镜像设置
 		sessionAPI.POST("/setting/network/test", controllers.TestNetworkSettings)             // 测试网络代理与 GitHub 更新镜像连通性
-		api.GET("/setting/http-proxy", controllers.GetHttpProxy)                              // 获取 HTTP 代理（旧版兼容别名）
-		sessionAPI.POST("/setting/http-proxy", controllers.UpdateHttpProxy)                   // 更改 HTTP 代理（旧版兼容别名）
-		sessionAPI.POST("/setting/test-http-proxy", controllers.TestHttpProxy)                // 测试 HTTP 代理（旧版兼容别名）
 		sessionAPI.GET("/setting/access-security", controllers.GetAccessSecuritySettings)     // 获取受信任来源与反代安全设置
 		sessionAPI.POST("/setting/access-security", controllers.UpdateAccessSecuritySettings) // 更新受信任来源与反代安全设置
 		api.GET("/setting/log", controllers.GetLogSetting)                                    // 获取日志设置
@@ -231,8 +228,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/setting/strm-defaults", controllers.UpdateStrmDefaults)                                // 更新 STRM 生成默认规则
 		api.GET("/setting/playback", controllers.GetPlaybackSettings)                                     // 获取全局播放与加速设置
 		api.POST("/setting/playback", controllers.UpdatePlaybackSettings)                                 // 更新全局播放与加速设置
-		api.GET("/setting/strm-config", controllers.GetStrmConfig)                                        // 获取 STRM 配置（旧版兼容别名）
-		api.POST("/setting/strm-config", controllers.UpdateStrmConfig)                                    // 更新 STRM 配置（旧版兼容别名）
 		api.GET("/setting/cron", controllers.GetCronNextTime)                                             // 获取 Cron 表达式的下 5 次执行时间
 		api.POST("/cron/validate", controllers.ValidateCron)                                              // 验证 Cron 表达式并返回描述
 		api.POST("/setting/emby/parse", controllers.ParseEmby)                                            // 解析 Emby 媒体信息
@@ -243,8 +238,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		sessionAPI.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                         // 更新 Jellyfin 配置
 		api.GET("/setting/transfer-providers", controllers.GetTransferProviders)                          // 获取网盘与传输策略配置
 		api.POST("/setting/transfer-providers", controllers.UpdateTransferProviders)                      // 更新网盘与传输策略配置
-		api.POST("/setting/threads", controllers.UpdateThreads)                                           // 更新线程数（旧版兼容别名）
-		api.GET("/setting/threads", controllers.GetThreads)                                               // 获取线程数（旧版兼容别名）
 
 		api.POST("/emby/sync/start", controllers.StartEmbySync)             // 手动启动 Emby 同步
 		api.GET("/emby/sync/status", controllers.GetEmbySyncStatus)         // 获取 Emby 同步状态
@@ -265,7 +258,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/sync/paths", controllers.CreateSyncPathAggregate)            // 原子创建同步路径
 		api.PUT("/sync/paths/:id", controllers.UpdateSyncPathAggregate)         // 原子更新同步路径
 		api.DELETE("/sync/path/:id", controllers.DeleteSyncPathByID)            // 删除同步路径（支持 directory_upload_action=detach|delete）
-		api.POST("/sync/path-delete", controllers.DeleteSyncPath)               // 删除同步路径（旧版兼容）
 		api.POST("/sync/path/stop", controllers.StopSyncByPath)                 // 停止同步路径的同步任务
 		api.POST("/sync/path/start", controllers.StartSyncByPath)               // 启动同步路径的同步任务
 		api.POST("/sync/path/full-start", controllers.FullStart115Sync)         // 启动 115 的全量同步任务
@@ -286,10 +278,8 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/directory-uploads/:id/unbind", controllers.UnbindDirectoryUpload)
 		api.POST("/directory-uploads/:id/scan", controllers.ScanDirectoryUploadRule)
 
-		// 旧版目录监控查询与扫描兼容路由（待前端 Stage 3D 切换后清理）
-		api.GET("/directory-upload/rules", controllers.ListDirectoryUploadRules)                                  // 获取目录监控上传规则
+		// 按同步目录批量触发目录监控补偿扫描
 		api.POST("/directory-upload/sync-paths/:sync_path_id/scan", controllers.ScanDirectoryUploadSyncPathRules) // 手动触发目录监控补偿扫描
-		api.GET("/directory-upload/runtime-status", controllers.GetDirectoryUploadRuntimeStatuses)                // 获取目录监控运行状态
 
 		api.GET("/account/list", controllers.GetAccountList)                                // 获取开放平台账号列表
 		api.POST("/account/add", controllers.CreateTmpAccount)                              // 创建开放平台账号

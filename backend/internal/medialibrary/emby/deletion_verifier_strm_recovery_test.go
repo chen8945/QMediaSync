@@ -85,7 +85,7 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 			}
 			process := func() {
 				t.Helper()
-				claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerJellyfin, time.Now().Add(time.Hour).Unix())
+				claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerJellyfin, time.Now().Add(time.Hour).UTC().UnixMilli())
 				if err != nil || claimed == nil {
 					t.Fatalf("claim: %+v %v", claimed, err)
 				}

@@ -208,7 +208,7 @@ func TestReloadDirectoryUploadPreservesUnchangedRuntimeAndRetriesFailure(t *test
 	if _, err := service.ScanRule(t.Context(), rule); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Db.Model(rule).UpdateColumn("updated_at", time.Now().Unix()+1).Error; err != nil {
+	if err := db.Db.Model(rule).UpdateColumn("updated_at", time.Now().UTC().UnixMilli()+1000).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Model(&models.SyncPath{}).Where("id = ?", rule.SyncPathIDValue()).Update("meta_exts_json", `[".jpg"]`).Error; err != nil {
@@ -404,7 +404,6 @@ func TestStartRulePollingFindsNewFiles(t *testing.T) {
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.WatchMode = models.DirectoryUploadWatchModePolling
 	rule.StartupScanEnabled = false
-	rule.RescanIntervalSeconds = 60
 
 	service := NewService(ServiceOptions{PollInterval: 10 * time.Millisecond})
 	runtime, err := service.StartRule(context.Background(), rule)
@@ -1258,8 +1257,8 @@ func TestStartRunsProcessedCleanupOnStartupAndInterval(t *testing.T) {
 		LocalFullPath:     oldPath,
 		SourceFingerprint: "v1:1:1",
 		Result:            models.DirectoryUploadProcessedResultUploaded,
-		ProcessedAt:       clock.Now().Add(-48 * time.Hour).Unix(),
-		LastSeenAt:        clock.Now().Add(-48 * time.Hour).Unix(),
+		ProcessedAt:       clock.Now().Add(-48 * time.Hour).UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().Add(-48 * time.Hour).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(startupRecord).Error; err != nil {
 		t.Fatalf("创建启动清理 processed 记录失败: %v", err)
@@ -1288,8 +1287,8 @@ func TestStartRunsProcessedCleanupOnStartupAndInterval(t *testing.T) {
 		LocalFullPath:     intervalPath,
 		SourceFingerprint: "v1:2:2",
 		Result:            models.DirectoryUploadProcessedResultRemoteExists,
-		ProcessedAt:       clock.Now().Add(-48 * time.Hour).Unix(),
-		LastSeenAt:        clock.Now().Add(-48 * time.Hour).Unix(),
+		ProcessedAt:       clock.Now().Add(-48 * time.Hour).UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().Add(-48 * time.Hour).UTC().UnixMilli(),
 	}
 	if err := db.Db.Create(intervalRecord).Error; err != nil {
 		t.Fatalf("创建周期清理 processed 记录失败: %v", err)
@@ -1301,7 +1300,7 @@ func TestStartRunsProcessedCleanupOnStartupAndInterval(t *testing.T) {
 }
 
 func TestPollingIntervalUsesBuiltInDefault(t *testing.T) {
-	rule := &models.DirectoryUploadRule{RescanIntervalSeconds: 999}
+	rule := &models.DirectoryUploadRule{}
 	service := NewService(ServiceOptions{})
 
 	if got := service.pollingInterval(rule); got != 30*time.Second {
@@ -1310,7 +1309,7 @@ func TestPollingIntervalUsesBuiltInDefault(t *testing.T) {
 }
 
 func TestPollingIntervalAllowsTestOverride(t *testing.T) {
-	rule := &models.DirectoryUploadRule{RescanIntervalSeconds: 999}
+	rule := &models.DirectoryUploadRule{}
 	service := NewService(ServiceOptions{PollInterval: 10 * time.Millisecond})
 
 	if got := service.pollingInterval(rule); got != 10*time.Millisecond {
@@ -1319,7 +1318,7 @@ func TestPollingIntervalAllowsTestOverride(t *testing.T) {
 }
 
 func TestStabilityIntervalUsesBuiltInDefault(t *testing.T) {
-	rule := &models.DirectoryUploadRule{StabilityCheckIntervalSeconds: 999}
+	rule := &models.DirectoryUploadRule{}
 	service := NewService(ServiceOptions{})
 
 	if got := service.stabilityInterval(rule); got != 2*time.Second {
@@ -1328,7 +1327,7 @@ func TestStabilityIntervalUsesBuiltInDefault(t *testing.T) {
 }
 
 func TestStabilityIntervalAllowsTestOverride(t *testing.T) {
-	rule := &models.DirectoryUploadRule{StabilityCheckIntervalSeconds: 999}
+	rule := &models.DirectoryUploadRule{}
 	service := NewService(ServiceOptions{StabilityCheckInterval: 10 * time.Millisecond})
 
 	if got := service.stabilityInterval(rule); got != 10*time.Millisecond {

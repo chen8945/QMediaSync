@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 
 	"gorm.io/gorm"
@@ -166,7 +166,7 @@ func (s *SyncStrm) prepare115SyncRoot() error {
 	if !ok {
 		return nil
 	}
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	root, err := driver.prepareRoot(s.Context, s.SourcePath, s.SourcePathId, s.root115Parts)
 	if err != nil {
 		return err

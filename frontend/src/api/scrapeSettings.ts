@@ -15,10 +15,12 @@ export interface AiSettings {
   ai_api_key: string
   ai_model_name: string
   ai_prompt?: string
-  ai_timeout: number
+  ai_timeout_seconds: number
 }
 
-export type AiConnectionSettings = Omit<AiSettings, 'ai_timeout'> & { ai_timeout?: number }
+export type AiConnectionSettings = Omit<AiSettings, 'ai_timeout_seconds'> & {
+  ai_timeout_seconds?: number
+}
 
 export interface TmdbSettings {
   tmdb_url: string
@@ -43,7 +45,7 @@ export const scrapeSettingsPublicMessages: Readonly<Record<string, string>> = {
   'ai_base_url：端口必须在 1-65535 之间': 'AI 接口地址的端口必须在 1-65535 之间',
   'ai_model_name：长度超出允许范围': 'AI 模型名称长度必须在 1 到 128 个字符之间',
   'ai_model_name：不能包含控制字符': 'AI 模型名称不能包含控制字符',
-  'ai_timeout：取值超出允许范围': 'AI 请求超时时间必须在 5 到 300 秒之间',
+  'ai_timeout_seconds：取值超出允许范围': 'AI 请求超时时间必须在 5 到 300 秒之间',
   '测试 AI 识别失败，识别出的电影名称不是名侦探柯南': 'AI 识别结果不符合预期，请检查模型设置',
   'tmdb_url：必须是有效的 HTTP URL': 'TMDB 接口地址必须是有效的 HTTP URL',
   'tmdb_url：只支持 http 或 https': 'TMDB 接口地址只支持 HTTP 或 HTTPS',
@@ -74,8 +76,8 @@ export async function testAiConnection(
   payload: AiConnectionSettings,
 ): Promise<SettingsSaveResult> {
   const aiTimeoutSeconds =
-    typeof payload.ai_timeout === 'number' && Number.isFinite(payload.ai_timeout)
-      ? payload.ai_timeout
+    typeof payload.ai_timeout_seconds === 'number' && Number.isFinite(payload.ai_timeout_seconds)
+      ? payload.ai_timeout_seconds
       : AI_TIMEOUT_LIMITS.default
   const timeout = Math.max(120000, (aiTimeoutSeconds + 15) * 1000)
   return getSettingsSaveResult(

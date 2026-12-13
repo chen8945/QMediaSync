@@ -47,7 +47,7 @@ func TestWebhookCleanupPreservesLiveCrossFolderSource(t *testing.T) {
 			if err := os.WriteFile(local, []byte(playback), 0600); err != nil {
 				t.Fatal(err)
 			}
-			remote := models.EmbyRemoteFile{FileID: "live-remote", ParentID: f.file.ParentId, Path: f.file.RemoteDirPath, FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha", FileSize: 250, MTime: 123}
+			remote := models.EmbyRemoteFile{FileID: "live-remote", ParentID: f.file.ParentId, Path: f.file.RemoteDirPath, FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha", FileSize: 250, MTime: 123_000}
 			f.cloud.files[remote.FileID] = remote
 			if test.indexed {
 				file := f.file
@@ -147,10 +147,10 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 				"1":  {FileID: "1", ParentID: "0", Path: "/", FileName: "movies", IsDir: true},
 				"2":  {FileID: "2", ParentID: "1", Path: "/movies", FileName: "Feature", IsDir: true},
 				"3":  {FileID: "3", ParentID: "1", Path: "/movies", FileName: "Other", IsDir: true},
-				"30": {FileID: "30", ParentID: "2", Path: "/movies/Feature", FileName: "notes.txt", FileSize: 5, MTime: 123},
-				"31": {FileID: "31", ParentID: "2", Path: "/movies/Feature", FileName: "unknown.jpg", FileSize: 5, MTime: 123},
+				"30": {FileID: "30", ParentID: "2", Path: "/movies/Feature", FileName: "notes.txt", FileSize: 5, MTime: 123_000},
+				"31": {FileID: "31", ParentID: "2", Path: "/movies/Feature", FileName: "unknown.jpg", FileSize: 5, MTime: 123_000},
 				"40": {FileID: "40", ParentID: "2", Path: "/movies/Feature", FileName: "Extras", IsDir: true},
-				"41": {FileID: "41", ParentID: "40", Path: "/movies/Feature/Extras", FileName: "unknown.mkv", FileSize: 5, MTime: 123},
+				"41": {FileID: "41", ParentID: "40", Path: "/movies/Feature/Extras", FileName: "unknown.mkv", FileSize: 5, MTime: 123_000},
 			}
 			var files []models.SyncFile
 			if err := db.Db.Order("id").Find(&files).Error; err != nil {
@@ -190,7 +190,7 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 			if err := db.Db.Model(&evidence).Update("sidecars_json", string(encoded)).Error; err != nil {
 				t.Fatal(err)
 			}
-			live := models.EmbyRemoteFile{FileID: "20", ParentID: "2", Path: "/movies/Feature", FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha1", FileSize: 250, MTime: 123}
+			live := models.EmbyRemoteFile{FileID: "20", ParentID: "2", Path: "/movies/Feature", FileName: "live.mkv", PickCode: "p-live", SHA1: "live-sha1", FileSize: 250, MTime: 123_000}
 			if test.outside {
 				live.ParentID, live.Path = "3", "/movies/Other"
 			}
@@ -277,7 +277,7 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 					if file.IsDir {
 						category = "0"
 					}
-					writeJSON(map[string]any{"state": true, "data": map[string]any{"file_id": id, "file_name": file.FileName, "file_category": category, "size_byte": file.FileSize, "pick_code": file.PickCode, "sha1": file.SHA1, "utime": strconv.FormatInt(file.MTime, 10), "paths": ancestors}})
+					writeJSON(map[string]any{"state": true, "data": map[string]any{"file_id": id, "file_name": file.FileName, "file_category": category, "size_byte": file.FileSize, "pick_code": file.PickCode, "sha1": file.SHA1, "utime": strconv.FormatInt(file.MTime/1000, 10), "paths": ancestors}})
 				case "/open/ufile/files":
 					lists++
 					offset := r.URL.Query().Get("offset")
@@ -293,7 +293,7 @@ func TestWebhookCleanupSourceVerificationCounts115HTTP(t *testing.T) {
 						if file.IsDir {
 							category = "0"
 						}
-						entries = append(entries, map[string]any{"fid": file.FileID, "pid": file.ParentID, "fc": category, "fn": file.FileName, "pc": file.PickCode, "sha1": file.SHA1, "fs": file.FileSize, "upt": file.MTime, "aid": "1"})
+						entries = append(entries, map[string]any{"fid": file.FileID, "pid": file.ParentID, "fc": category, "fn": file.FileName, "pc": file.PickCode, "sha1": file.SHA1, "fs": file.FileSize, "upt": file.MTime / 1000, "aid": "1"})
 					}
 					writeJSON(map[string]any{"state": true, "count": len(entries), "offset": 0, "path": []map[string]string{{"cid": "0", "name": ""}, {"cid": "1", "name": "movies"}, {"cid": "2", "name": "Feature"}}, "data": entries})
 				case "/open/ufile/delete":
@@ -458,7 +458,7 @@ func TestWebhookCleanupSourceVerificationCountsBaiduHTTP(t *testing.T) {
 					f.file = *file
 				}
 				selected = append(selected, file.FileId)
-				cloud[id] = &baidupan.FileInfo{FsId: id, Path: file.FileId, ServerFilename: file.FileName, Size: uint64(file.FileSize), ServerMtime: uint64(file.ModifiedAt), Md5: file.ContentMD5}
+				cloud[id] = &baidupan.FileInfo{FsId: id, Path: file.FileId, ServerFilename: file.FileName, Size: uint64(file.FileSize), ServerMtime: uint64(file.ModifiedAt / 1000), Md5: file.ContentMD5}
 			}
 			snapshot := workerSnapshot(f.file)
 			snapshot.Item.PickCode = f.file.RemoteObjectId

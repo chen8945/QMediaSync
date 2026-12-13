@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
@@ -26,7 +25,7 @@ type Account struct {
 	AuthProvider      cloudtypes.AuthProvider   `json:"auth_provider" gorm:"type:string;size:64"`
 	Token             string                    `json:"-" gorm:"column:access_token;type:text"`
 	RefreshToken      string                    `json:"-" gorm:"column:refresh_token;type:text"`
-	TokenExpiriesTime int64                     `json:"token_expiries_time" gorm:"column:token_expires_at"`
+	TokenExpiriesTime int64                     `json:"token_expiries_time" gorm:"column:token_expires_at"`                                                            // Token 过期时间（Unix 毫秒）
 	UserId            string                    `json:"user_id" gorm:"column:provider_user_id;uniqueIndex:idx_accounts_provider_user_id,where:provider_user_id <> ''"` // 账号对应的用户 ID，非空唯一
 	Username          string                    `json:"username" gorm:"type:text"`                                                                                     // 网盘对应的用户名或者 OpenList 登录用户名
 	Password          string                    `json:"-" gorm:"type:text"`                                                                                            // OpenList 的用户密码
@@ -42,7 +41,7 @@ type V115AuthorizationUpdate struct {
 	AuthProvider   cloudtypes.AuthProvider
 	Token          string
 	RefreshToken   string
-	ExpiresIn      int64
+	ExpiresIn      int64 // OAuth 有效期（秒）
 	UserID         string
 	Username       string
 }
@@ -226,7 +225,7 @@ func (account *Account) applyTokenFields(token string, refreshToken string, expi
 }
 
 func (account *Account) updateToken(token string, refreshToken string, expiresTime int64, expected *accountTokenSnapshot) error {
-	expiresAt := time.Now().Unix() + expiresTime
+	expiresAt := helpers.NowUnixMilli() + expiresTime*1000
 	if err := persistAccountTokenFields(account, map[string]any{
 		"access_token":     token,
 		"refresh_token":    refreshToken,
@@ -298,7 +297,7 @@ func (account *Account) PersistV115Authorization(update V115AuthorizationUpdate)
 		return fmt.Errorf("115 访问凭证不能为空")
 	}
 
-	updatedAt := time.Now().Unix() + update.ExpiresIn
+	expiresAt := helpers.NowUnixMilli() + update.ExpiresIn*1000
 	updateData := map[string]any{
 		"app_id":           update.AppID,
 		"custom_app_name":  update.AppName,
@@ -306,7 +305,7 @@ func (account *Account) PersistV115Authorization(update V115AuthorizationUpdate)
 		"auth_provider":    update.AuthProvider,
 		"access_token":     update.Token,
 		"refresh_token":    update.RefreshToken,
-		"token_expires_at": updatedAt,
+		"token_expires_at": expiresAt,
 		"provider_user_id": update.UserID,
 		"username":         update.Username,
 		"token_error":      "",
@@ -323,7 +322,7 @@ func (account *Account) PersistV115Authorization(update V115AuthorizationUpdate)
 	account.AuthProvider = update.AuthProvider
 	account.Token = update.Token
 	account.RefreshToken = update.RefreshToken
-	account.TokenExpiriesTime = updatedAt
+	account.TokenExpiriesTime = expiresAt
 	account.UserId = update.UserID
 	account.Username = update.Username
 	account.TokenFailedReason = ""
@@ -343,11 +342,11 @@ func (account *Account) PersistBaiDuPanAuthorization(token string, refreshToken 
 		return fmt.Errorf("百度网盘访问凭证不能为空")
 	}
 
-	updatedAt := time.Now().Unix() + expiresTime
+	expiresAt := helpers.NowUnixMilli() + expiresTime*1000
 	updateData := map[string]any{
 		"access_token":     token,
 		"refresh_token":    refreshToken,
-		"token_expires_at": updatedAt,
+		"token_expires_at": expiresAt,
 		"provider_user_id": userId,
 		"username":         username,
 		"token_error":      "",
@@ -359,7 +358,7 @@ func (account *Account) PersistBaiDuPanAuthorization(token string, refreshToken 
 
 	account.Token = token
 	account.RefreshToken = refreshToken
-	account.TokenExpiriesTime = updatedAt
+	account.TokenExpiriesTime = expiresAt
 	account.UserId = userId
 	account.Username = username
 	account.TokenFailedReason = ""
@@ -464,7 +463,7 @@ func CreateOpenListAccountRecord(account *Account) error {
 }
 
 // PersistOpenListTokenIfCurrent 仅在 OpenList 配置与原 Token 仍匹配时更新访问凭证，返回是否实际命中更新。
-// 调用方负责在释放账号锁后通过 NotifyAccountChanged 触发变更通知。
+// expiresAt 为 Unix 毫秒绝对时间戳；调用方负责在释放账号锁后通过 NotifyAccountChanged 触发变更通知。
 func PersistOpenListTokenIfCurrent(accountID uint, baseURL, username, password, previousToken, token string, expiresAt int64) (bool, error) {
 	result := openListAccountIfCurrent(accountID, baseURL, username, password, previousToken).
 		Updates(map[string]any{
@@ -559,13 +558,13 @@ func CreateAccountFull(sourceType SourceType, AppId string, name string, token s
 		account = &Account{}
 	}
 	previousSource, previousID := account.SourceType, account.ID
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	account.SourceType = sourceType
 	account.AppId = AppId
 	account.Name = name
 	account.Token = token
 	account.RefreshToken = refreshToken
-	account.TokenExpiriesTime = now + expiresTime
+	account.TokenExpiriesTime = now + expiresTime*1000
 	account.UserId = userId
 	account.Username = username
 	if err := EnsureAccountIdentityAvailable(db.Db, account.ID, account.Name, account.UserId); err != nil {

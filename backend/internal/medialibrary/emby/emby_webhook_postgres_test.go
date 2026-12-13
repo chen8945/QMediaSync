@@ -127,7 +127,7 @@ func TestEmbyWebhookPostgresConcurrentClaimsKeepDistinctEvents(t *testing.T) {
 	for range 2 {
 		workers.Go(func() {
 			<-start
-			record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+			record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli())
 			results <- claimResult{record: record, err: err}
 		})
 	}
@@ -150,7 +150,7 @@ func TestEmbyWebhookPostgresConcurrentClaimsKeepDistinctEvents(t *testing.T) {
 		}
 	}
 	for len(claimed) < 2 {
-		record := claimEmbyWebhookPostgres(t, time.Now().Unix())
+		record := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 		if claimed[record.ID] != "" {
 			t.Fatalf("running receipt was claimed again: %d", record.ID)
 		}
@@ -160,10 +160,10 @@ func TestEmbyWebhookPostgresConcurrentClaimsKeepDistinctEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := claimEmbyWebhookPostgres(t, time.Now().Unix()); got.ID != third.ID {
+	if got := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli()); got.ID != third.ID {
 		t.Fatalf("event received during processing was lost: got=%d want=%d", got.ID, third.ID)
 	}
-	if record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix()); err != nil || record != nil {
+	if record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()); err != nil || record != nil {
 		t.Fatalf("running events must not be reclaimed without recovery: %+v, %v", record, err)
 	}
 }
@@ -173,7 +173,7 @@ func TestEmbyWebhookPostgresReopenRetainsPlanResultsAndClaimGuards(t *testing.T)
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.deleted", "9101")); err != nil {
 		t.Fatal(err)
 	}
-	oldClaim := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	oldClaim := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	plan := embyWebhookPlanPostgres(t, oldClaim)
 	if err := SaveEmbyWebhookPlan(t.Context(), oldClaim, plan); err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestEmbyWebhookPostgresReopenRetainsPlanResultsAndClaimGuards(t *testing.T)
 	if err := RecoverEmbyWebhookWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	current := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	current := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	if current.ID != saved.ID || current.ClaimToken == oldClaim.ClaimToken || current.InputJSON != saved.InputJSON || current.PlanJSON != saved.PlanJSON || current.Authorized != saved.Authorized {
 		t.Fatalf("reopen changed frozen evidence or retained an old claim: %+v", current)
 	}
@@ -305,11 +305,11 @@ func TestEmbyWebhookPostgresReceiptAuthorizationNeverIncreases(t *testing.T) {
 	if err := conn.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
 		t.Fatal(err)
 	}
-	claimed := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	claimed := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	if claimed.Authorized || loadEmbyWebhookInputPostgres(t, claimed).Authorized {
 		t.Fatal("enabling later retroactively authorized the queued event")
 	}
-	future := time.Now().Unix() + 100
+	future := time.Now().UTC().UnixMilli() + 100_000
 	if err := FinishEmbyWebhook(t.Context(), claimed, models.EmbyWebhookRetry, "busy", future, false); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func prepareEmbyPostgresObservation(t *testing.T) (*gorm.DB, string, models.Emby
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.new", "9102")); err != nil {
 		t.Fatal(err)
 	}
-	record := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	record := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	return conn, schema, record, token, snapshot
 }
 
@@ -484,7 +484,7 @@ func TestEmbyWebhookPostgresIndependentObservationsSurviveOtherDeletion(t *testi
 		for i := range observed.Sources {
 			observed.Sources[i].ItemID = id
 		}
-		if err := SaveEmbyObservedEvidence(t.Context(), claimEmbyWebhookPostgres(t, time.Now().Unix()), token, []EmbyItemSnapshot{observed}); err != nil {
+		if err := SaveEmbyObservedEvidence(t.Context(), claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli()), token, []EmbyItemSnapshot{observed}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -530,7 +530,7 @@ func TestEmbyWebhookPostgresObservedSurvivorReleasesOnlyFreshBarrier(t *testing.
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.deleted", "9101")); err != nil {
 		t.Fatal(err)
 	}
-	deleted := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	deleted := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	if err := FinishEmbyWebhook(t.Context(), deleted, models.EmbyWebhookUnresolved, "API unavailable", 0, false); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestEmbyWebhookPostgresObservedSurvivorReleasesOnlyFreshBarrier(t *testing.
 	if _, err := SaveEmbyWebhook(t.Context(), embyPostgresEnvelope("library.modified", "9101")); err != nil {
 		t.Fatal(err)
 	}
-	observed := claimEmbyWebhookPostgres(t, time.Now().Unix())
+	observed := claimEmbyWebhookPostgres(t, time.Now().UTC().UnixMilli())
 	beforeGET, err := BeginEmbyIndexRead("server-a", config)
 	if err != nil {
 		t.Fatal(err)

@@ -101,40 +101,48 @@
 
         <SettingRow
           label="最小等待文件大小"
-          prop="uploadRapidWaitMinSizeMB"
+          prop="uploadRapidWaitMinSizeMiB"
           description="小于该大小的文件不进入秒传等待。设置为 0 表示不限制。"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="formData.uploadRapidWaitMinSizeMB"
+              v-model="formData.uploadRapidWaitMinSizeMiB"
               :min="0"
+              :max="MAX_SAFE_MIB"
               :step="100"
-              :precision="0"
               :disabled="loading || !formData.uploadRapidWaitEnabled"
               controls-position="right"
               class="setting-number-input qms-tabular"
+              @update:model-value="minSizeBaseline.edited = true"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
+          <template v-if="minSizeExactHint" #extra>
+            <p>{{ minSizeExactHint }}</p>
+          </template>
         </SettingRow>
 
         <SettingRow
           label="强制等待文件大小"
-          prop="uploadRapidWaitForceSizeMB"
+          prop="uploadRapidWaitForceSizeMiB"
           description="达到该大小的文件会等待到超时。设置为 0 表示不启用强制等待。"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="formData.uploadRapidWaitForceSizeMB"
+              v-model="formData.uploadRapidWaitForceSizeMiB"
               :min="0"
+              :max="MAX_SAFE_MIB"
               :step="100"
-              :precision="0"
               :disabled="loading || !formData.uploadRapidWaitEnabled"
               controls-position="right"
               class="setting-number-input qms-tabular"
+              @update:model-value="forceSizeBaseline.edited = true"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
+          <template v-if="forceSizeExactHint" #extra>
+            <p>{{ forceSizeExactHint }}</p>
+          </template>
         </SettingRow>
 
         <SettingRow
@@ -326,9 +334,16 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, shallowRef } from 'vue'
+import { computed, onMounted, reactive, shallowRef } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { THREAD_LIMITS } from '@/constants/validation'
+import {
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  MAX_SAFE_MIB,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -364,13 +379,12 @@ interface TransferFormState {
   uploadRapidWaitEnabled: boolean
   uploadRapidWaitTimeoutSeconds: OptionalNumber
   uploadRapidWaitIntervalSeconds: OptionalNumber
-  uploadRapidWaitMinSizeMB: OptionalNumber
-  uploadRapidWaitForceSizeMB: OptionalNumber
+  uploadRapidWaitMinSizeMiB: OptionalNumber
+  uploadRapidWaitForceSizeMiB: OptionalNumber
   uploadRapidWaitSkipUpload: boolean
 }
 
 const DEFAULT_BAIDUPAN_API_QPS = 3
-const MAX_RAPID_WAIT_SIZE_MB = Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))
 const RAPID_WAIT_LIMITS = {
   intervalSeconds: { min: 1, max: 3600 },
   timeoutSeconds: { min: 0, max: 86400 },
@@ -397,26 +411,47 @@ const formData = reactive<TransferFormState>({
   uploadRapidWaitEnabled: false,
   uploadRapidWaitTimeoutSeconds: 0,
   uploadRapidWaitIntervalSeconds: 60,
-  uploadRapidWaitMinSizeMB: 0,
-  uploadRapidWaitForceSizeMB: 0,
+  uploadRapidWaitMinSizeMiB: 0,
+  uploadRapidWaitForceSizeMiB: 0,
   uploadRapidWaitSkipUpload: false,
 })
 
-const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
-
-const bytesToMB = (value: number | undefined): number => {
-  if (!value || value <= 0) {
-    return 0
-  }
-  return Math.round(value / 1024 / 1024)
+interface TransferDirtySnapshot {
+  form: TransferFormState
+  uploadRapidWaitMinSizeBytes: number | null
+  uploadRapidWaitForceSizeBytes: number | null
 }
 
-const mbToBytes = (value: number): number => {
-  if (!value || value <= 0) {
-    return 0
-  }
-  return Math.round(value * 1024 * 1024)
-}
+const minSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(0))
+const forceSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(0))
+const minSizeExactHint = computed(() => formatExactBytesHint(minSizeBaseline))
+const forceSizeExactHint = computed(() => formatExactBytesHint(forceSizeBaseline))
+
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard,
+} = useSettingsDirty<TransferDirtySnapshot>(
+  () => ({
+    form: { ...formData },
+    uploadRapidWaitMinSizeBytes: resolveLosslessBytes(
+      minSizeBaseline,
+      formData.uploadRapidWaitMinSizeMiB,
+    ),
+    uploadRapidWaitForceSizeBytes: resolveLosslessBytes(
+      forceSizeBaseline,
+      formData.uploadRapidWaitForceSizeMiB,
+    ),
+  }),
+  {
+    restore(snapshot) {
+      Object.assign(formData, snapshot.form)
+      minSizeBaseline.edited = false
+      forceSizeBaseline.edited = false
+    },
+  },
+)
 
 const applyTransferResponse = (settings: TransferProviderSettings) => {
   formData.downloadThreads = settings.download_threads
@@ -424,14 +459,16 @@ const applyTransferResponse = (settings: TransferProviderSettings) => {
   formData.fileDetailThreads = settings.file_detail_threads
   formData.openlistQPS = settings.openlist_qps
   formData.openlistRetryCount = settings.openlist_retry
-  formData.openlistRetryDelay = settings.openlist_retry_delay
+  formData.openlistRetryDelay = settings.openlist_retry_delay_seconds
   formData.baiduPanApiQPS = settings.baidupan_api_qps || DEFAULT_BAIDUPAN_API_QPS
   formData.fileListPageSize = settings.file_list_page_size || 1150
   formData.uploadRapidWaitEnabled = settings.upload_rapid_wait_enabled === 1
   formData.uploadRapidWaitTimeoutSeconds = settings.upload_rapid_wait_timeout_seconds || 0
   formData.uploadRapidWaitIntervalSeconds = settings.upload_rapid_wait_interval_seconds || 60
-  formData.uploadRapidWaitMinSizeMB = bytesToMB(settings.upload_rapid_wait_min_size)
-  formData.uploadRapidWaitForceSizeMB = bytesToMB(settings.upload_rapid_wait_force_size)
+  Object.assign(minSizeBaseline, createLosslessMiBBaseline(settings.upload_rapid_wait_min_size))
+  Object.assign(forceSizeBaseline, createLosslessMiBBaseline(settings.upload_rapid_wait_force_size))
+  formData.uploadRapidWaitMinSizeMiB = minSizeBaseline.displayMiB
+  formData.uploadRapidWaitForceSizeMiB = forceSizeBaseline.displayMiB
   formData.uploadRapidWaitSkipUpload = settings.upload_rapid_wait_skip_upload === 1
 }
 
@@ -484,14 +521,13 @@ function validateIntegerField(
   return null
 }
 
-function validateNonNegativeSizeMB(label: string, value: OptionalNumber): string | null {
-  if (
-    typeof value !== 'number' ||
-    !Number.isInteger(value) ||
-    value < 0 ||
-    value > MAX_RAPID_WAIT_SIZE_MB
-  ) {
-    return `${label}必须是大于等于 0 的有效整数`
+function validateNonNegativeSizeMiB(
+  label: string,
+  baseline: LosslessMiBBaseline,
+  value: OptionalNumber,
+): string | null {
+  if (resolveLosslessBytes(baseline, value) === null) {
+    return `${label}必须是大于等于 0 的有效数字`
   }
   return null
 }
@@ -547,8 +583,16 @@ function buildValidatedTransferPayload():
       THREAD_LIMITS.baiduPanApiQPS.min,
       THREAD_LIMITS.baiduPanApiQPS.max,
     ) ??
-    validateNonNegativeSizeMB('最小等待文件大小', formData.uploadRapidWaitMinSizeMB) ??
-    validateNonNegativeSizeMB('强制等待文件大小', formData.uploadRapidWaitForceSizeMB) ??
+    validateNonNegativeSizeMiB(
+      '最小等待文件大小',
+      minSizeBaseline,
+      formData.uploadRapidWaitMinSizeMiB,
+    ) ??
+    validateNonNegativeSizeMiB(
+      '强制等待文件大小',
+      forceSizeBaseline,
+      formData.uploadRapidWaitForceSizeMiB,
+    ) ??
     validateIntegerField(
       '等待间隔',
       formData.uploadRapidWaitIntervalSeconds,
@@ -573,14 +617,20 @@ function buildValidatedTransferPayload():
       file_detail_threads: formData.fileDetailThreads as number,
       openlist_qps: formData.openlistQPS as number,
       openlist_retry: formData.openlistRetryCount as number,
-      openlist_retry_delay: formData.openlistRetryDelay as number,
+      openlist_retry_delay_seconds: formData.openlistRetryDelay as number,
       baidupan_api_qps: formData.baiduPanApiQPS as number,
       file_list_page_size: formData.fileListPageSize as number,
       upload_rapid_wait_enabled: formData.uploadRapidWaitEnabled ? 1 : 0,
       upload_rapid_wait_timeout_seconds: formData.uploadRapidWaitTimeoutSeconds as number,
       upload_rapid_wait_interval_seconds: formData.uploadRapidWaitIntervalSeconds as number,
-      upload_rapid_wait_min_size: mbToBytes(formData.uploadRapidWaitMinSizeMB as number),
-      upload_rapid_wait_force_size: mbToBytes(formData.uploadRapidWaitForceSizeMB as number),
+      upload_rapid_wait_min_size: resolveLosslessBytes(
+        minSizeBaseline,
+        formData.uploadRapidWaitMinSizeMiB,
+      )!,
+      upload_rapid_wait_force_size: resolveLosslessBytes(
+        forceSizeBaseline,
+        formData.uploadRapidWaitForceSizeMiB,
+      )!,
       upload_rapid_wait_skip_upload: formData.uploadRapidWaitSkipUpload ? 1 : 0,
     },
   }

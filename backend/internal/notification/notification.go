@@ -9,8 +9,8 @@ type NotificationChannel struct {
 	ChannelName string `json:"channel_name"`
 	Description string `json:"description"`
 	IsEnabled   bool   `json:"is_enabled" gorm:"default:true"`
-	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // TelegramChannelConfig Telegram 渠道配置
@@ -20,8 +20,8 @@ type TelegramChannelConfig struct {
 	BotToken  string `json:"bot_token"`
 	ChatID    string `json:"chat_id"`
 	ProxyURL  string `json:"proxy_url"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // MeoWChannelConfig MeoW 渠道配置
@@ -30,8 +30,8 @@ type MeoWChannelConfig struct {
 	ChannelID uint   `json:"channel_id" gorm:"uniqueIndex:idx_meow_channel"`
 	Nickname  string `json:"nickname"`
 	Endpoint  string `json:"endpoint" gorm:"default:http://api.chuckfang.com"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // BarkChannelConfig Bark 渠道配置
@@ -42,8 +42,8 @@ type BarkChannelConfig struct {
 	ServerURL string `json:"server_url" gorm:"default:https://api.day.app"`
 	Sound     string `json:"sound" gorm:"default:alert"`
 	Icon      string `json:"icon"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // ServerChanChannelConfig Server酱渠道配置
@@ -52,8 +52,8 @@ type ServerChanChannelConfig struct {
 	ChannelID uint   `json:"channel_id" gorm:"uniqueIndex:idx_serverchan_channel"`
 	SCKEY     string `json:"sc_key" gorm:"column:sc_key"`
 	Endpoint  string `json:"endpoint" gorm:"default:https://sc.ftqq.com"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // NotificationRule 通知规则
@@ -62,8 +62,8 @@ type NotificationRule struct {
 	ChannelID uint   `json:"channel_id" gorm:"index;uniqueIndex:idx_notification_rules_channel_event"`
 	EventType string `json:"event_type" gorm:"index;uniqueIndex:idx_notification_rules_channel_event"`
 	IsEnabled bool   `json:"is_enabled" gorm:"default:true"`
-	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }
 
 // NotificationType 通知类型枚举
@@ -149,6 +149,6 @@ type CustomWebhookChannelConfig struct {
 	AuthQueryKey  string `json:"auth_query_key"`           // query 模式下的查询参数名
 	Headers       string `json:"headers" gorm:"type:text"` // 额外头部（JSON 对象字符串）
 	QueryParam    string `json:"query_param"`              // GET 模式下用于承载模板的参数名，默认 q
-	CreatedAt     int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt     int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	CreatedAt     int64  `json:"created_at" gorm:"autoCreateTime:milli"`
+	UpdatedAt     int64  `json:"updated_at" gorm:"autoUpdateTime:milli"`
 }

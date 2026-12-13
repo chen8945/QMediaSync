@@ -26,7 +26,7 @@ func embyStatCacheDetail(file models.EmbyFrozenFile) *v115open.FileDetail {
 	return &v115open.FileDetail{
 		FileId: file.FileID, FileName: file.FileName, Path: strings.TrimPrefix(file.Path, "/"),
 		Paths: []v115open.FileDetailPath{{FileId: file.ParentID}}, Sha1: file.SHA1,
-		Utime: strconv.FormatInt(file.MTime, 10), FileSizeByte: file.FileSize, FileCategory: v115open.TypeFile,
+		Utime: strconv.FormatInt(file.MTime/1000, 10), FileSizeByte: file.FileSize, FileCategory: v115open.TypeFile,
 	}
 }
 
@@ -44,7 +44,7 @@ func TestEmbyDeleteProviderStatSeedPreservesFullReadAndDeadline(t *testing.T) {
 		defer release()
 		file := embyProviderTestFile(models.SourceType115)
 		remote := embyStatCacheRemote(file)
-		remote.PickCode, remote.FileCreatedAt = "original-pickcode", 1600000000
+		remote.PickCode, remote.FileCreatedAt = "original-pickcode", 1_600_000_000_000
 		readAt := time.Now()
 		time.Sleep(10 * time.Second)
 		if err := SeedEmbyDeletionStat(ctx, file, remote, readAt); err != nil {

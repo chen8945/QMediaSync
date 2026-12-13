@@ -20,7 +20,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// RequestStatSaver 请求统计保存回调函数类型
+// RequestStatSaver 请求统计保存回调函数类型；requestTime 为 UTC Unix 毫秒，duration 为毫秒耗时。
 type RequestStatSaver func(requestTime int64, url, method string, duration int64, isThrottled bool)
 
 type rateLimitWaiter struct {
@@ -615,7 +615,7 @@ func (qe *QueueExecutor) handleRequest(req *QueuedRequest) {
 	statSaver := qe.statSaver
 	qe.RUnlock()
 	if statSaver != nil {
-		statSaver(time.Now().Unix(), req.URL, req.Method, duration, isThrottled)
+		statSaver(helpers.NowUnixMilli(), req.URL, req.Method, duration, isThrottled)
 	}
 
 	// 发送响应

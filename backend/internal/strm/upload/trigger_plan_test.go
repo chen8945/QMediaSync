@@ -23,7 +23,7 @@ func TestBuildTriggerPlanSkipsTerminalProcessedRecord(t *testing.T) {
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	info := statFileForTriggerPlanTest(t, filePath)
 	state := buildProcessedSourceState(rule, "movie.mkv", info)
-	oldSeenAt := clock.Now().Add(-time.Hour).Unix()
+	oldSeenAt := clock.Now().Add(-time.Hour).UTC().UnixMilli()
 	if err := db.Db.Create(&models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
 		SyncPathId:        rule.SyncPathIDValue(),
@@ -60,8 +60,8 @@ func TestBuildTriggerPlanSkipsTerminalProcessedRecord(t *testing.T) {
 	if err := db.Db.Where("source_key = ?", state.sourceKey).First(&processed).Error; err != nil {
 		t.Fatalf("读取 processed 记录失败: %v", err)
 	}
-	if processed.LastSeenAt != clock.Now().Unix() {
-		t.Fatalf("last_seen_at = %d，期望更新为 %d", processed.LastSeenAt, clock.Now().Unix())
+	if processed.LastSeenAt != clock.Now().UTC().UnixMilli() {
+		t.Fatalf("last_seen_at = %d，期望更新为 %d", processed.LastSeenAt, clock.Now().UTC().UnixMilli())
 	}
 
 	cachedPlan, err := service.buildTriggerPlan(context.Background(), rule, "movie.mkv", filePath, info, handleStableFileOptions{})
@@ -94,8 +94,8 @@ func TestBuildTriggerPlanForceBypassesTerminalProcessedRecord(t *testing.T) {
 		FileSize:          state.fileSize,
 		LocalMtimeNs:      state.mtimeNs,
 		Result:            models.DirectoryUploadProcessedResultUploaded,
-		ProcessedAt:       clock.Now().Unix(),
-		LastSeenAt:        clock.Now().Unix(),
+		ProcessedAt:       clock.Now().UTC().UnixMilli(),
+		LastSeenAt:        clock.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建终态 processed 记录失败: %v", err)
 	}

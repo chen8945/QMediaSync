@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
@@ -34,15 +36,17 @@ func setupQueueStatsControllerTest(t *testing.T) *gin.Engine {
 
 	r := gin.New()
 	r.GET("/115/queue/stats", GetQueueStats)
+	r.GET("/115/stats/daily", GetRequestStatsByDay)
+	r.GET("/115/stats/hourly", GetRequestStatsByHour)
 	return r
 }
 
 func TestGetQueueStats重启后从数据库返回请求统计(t *testing.T) {
 	r := setupQueueStatsControllerTest(t)
-	now := time.Now().Unix()
+	nowMs := helpers.NowUnixMilli()
 	stats := []models.RequestStat{
-		{RequestTime: now - 1, Duration: 100, IsThrottled: false},
-		{RequestTime: now - 30, Duration: 200, IsThrottled: true},
+		{RequestTime: nowMs - 500, Duration: 100, IsThrottled: false},
+		{RequestTime: nowMs - 30_000, Duration: 151, IsThrottled: true},
 	}
 	if err := db.Db.Create(&stats).Error; err != nil {
 		t.Fatalf("创建请求统计失败: %v", err)
@@ -71,6 +75,9 @@ func TestGetQueueStats重启后从数据库返回请求统计(t *testing.T) {
 	}
 	if got := int64(resp.Data["throttled_count"].(float64)); got != 1 {
 		t.Fatalf("throttled_count = %d，期望 1", got)
+	}
+	if got := resp.Data["avg_response_time_ms"].(float64); math.Abs(got-125.5) > 1e-6 {
+		t.Fatalf("avg_response_time_ms = %v，期望 125.5", got)
 	}
 }
 
@@ -212,5 +219,115 @@ func TestRequestStatsDoesNotReturnSuccessAfterCountFailure(t *testing.T) {
 				t.Fatalf("计数查询失败仍返回了成功统计: HTTP=%d response=%+v", w.Code, response)
 			}
 		})
+	}
+}
+
+func TestRequestStatsByDayAndHourMillisHalfOpenAndDST(t *testing.T) {
+	r := setupQueueStatsControllerTest(t)
+
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("加载 America/New_York 时区失败: %v", err)
+	}
+	prevLocation := requestStatsLocation
+	requestStatsLocation = func() *time.Location { return nyLoc }
+	t.Cleanup(func() {
+		requestStatsLocation = prevLocation
+	})
+
+	// 2026-03-08 为 America/New_York 春季 DST 跳表日（23 小时），2026-11-01 为秋季回退日（25 小时）。
+	springStart := time.Date(2026, 3, 8, 0, 0, 0, 0, nyLoc)
+	springLateNight := time.Date(2026, 3, 8, 23, 30, 0, 0, nyLoc) // 距离 springStart 22.5h，UTC 已是 2026-03-09
+	springNextDay := time.Date(2026, 3, 9, 0, 0, 0, 0, nyLoc)
+	springEndExclusive := time.Date(2026, 3, 10, 0, 0, 0, 0, nyLoc)
+
+	fallStart := time.Date(2026, 11, 1, 0, 0, 0, 0, nyLoc)
+	fallLateNight := time.Date(2026, 11, 1, 23, 45, 0, 0, nyLoc) // 距离 fallStart 24h45m
+	fallEndExclusive := time.Date(2026, 11, 2, 0, 0, 0, 0, nyLoc)
+
+	seed := []models.RequestStat{
+		{RequestTime: springStart.UnixMilli() - 1, Duration: 999, IsThrottled: true},
+		{RequestTime: springStart.UnixMilli(), Duration: 100, IsThrottled: false},
+		{RequestTime: springLateNight.UnixMilli(), Duration: 103, IsThrottled: true},
+		{RequestTime: springNextDay.UnixMilli(), Duration: 200, IsThrottled: false},
+		{RequestTime: springEndExclusive.UnixMilli(), Duration: 888, IsThrottled: true},
+		{RequestTime: fallStart.UnixMilli() - 1, Duration: 777, IsThrottled: false},
+		{RequestTime: fallLateNight.UnixMilli(), Duration: 150, IsThrottled: false},
+		{RequestTime: fallEndExclusive.UnixMilli(), Duration: 666, IsThrottled: false},
+	}
+	if err := db.Db.Create(&seed).Error; err != nil {
+		t.Fatalf("创建 DST 测试请求统计失败: %v", err)
+	}
+
+	// 1. 春季 23 小时 DST 跨日按天查询（毫秒半开区间 + float64 均耗时）
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/daily?start_date=2026-03-08&end_date=2026-03-09", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("daily HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var dailyResp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &dailyResp); err != nil {
+		t.Fatal(err)
+	}
+	if got := int64(dailyResp.Data["total_requests"].(float64)); got != 3 {
+		t.Fatalf("daily total_requests = %d, want 3 (body=%s)", got, w.Body.String())
+	}
+	if got := int64(dailyResp.Data["total_throttled"].(float64)); got != 1 {
+		t.Fatalf("daily total_throttled = %d, want 1", got)
+	}
+	if got := int(dailyResp.Data["query_time_range_days"].(float64)); got != 1 {
+		t.Fatalf("daily query_time_range_days = %d, want 1", got)
+	}
+	dailyRows := dailyResp.Data["daily_stats"].([]any)
+	if len(dailyRows) != 2 {
+		t.Fatalf("len(daily_stats) = %d, want 2: %s", len(dailyRows), w.Body.String())
+	}
+	day1 := dailyRows[0].(map[string]any)
+	if day1["date"] != "2026-03-08" || int64(day1["total_requests"].(float64)) != 2 || math.Abs(day1["avg_duration"].(float64)-101.5) > 1e-6 {
+		t.Fatalf("2026-03-08 row mismatch: %+v", day1)
+	}
+	day2 := dailyRows[1].(map[string]any)
+	if day2["date"] != "2026-03-09" || int64(day2["total_requests"].(float64)) != 1 || math.Abs(day2["avg_duration"].(float64)-200.0) > 1e-6 {
+		t.Fatalf("2026-03-09 row mismatch: %+v", day2)
+	}
+
+	// 2. 春季 DST 跨日按小时查询（毫秒 hour_ts 桶 + float64 avg_duration）
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/hourly?start_date=2026-03-08&end_date=2026-03-09", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("hourly HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var hourlyResp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &hourlyResp); err != nil {
+		t.Fatal(err)
+	}
+	if got := int64(hourlyResp.Data["total_requests"].(float64)); got != 3 {
+		t.Fatalf("hourly total_requests = %d, want 3", got)
+	}
+	hourlyRows := hourlyResp.Data["hourly_stats"].([]any)
+	if len(hourlyRows) != 3 {
+		t.Fatalf("len(hourly_stats) = %d, want 3: %s", len(hourlyRows), w.Body.String())
+	}
+	firstHour := hourlyRows[0].(map[string]any)
+	if got := int64(firstHour["hour_ts"].(float64)); got != springStart.UnixMilli() {
+		t.Fatalf("hour_ts = %d, want %d", got, springStart.UnixMilli())
+	}
+
+	// 3. 秋季 25 小时 DST 单日查询，确保第 25 小时内请求被纳入当天且次日 00:00:00.000 被半开区间排除。
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/daily?start_date=2026-11-01&end_date=2026-11-01", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("fall DST daily HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var fallResp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &fallResp); err != nil {
+		t.Fatal(err)
+	}
+	if got := int64(fallResp.Data["total_requests"].(float64)); got != 1 {
+		t.Fatalf("fall DST total_requests = %d, want 1 (body=%s)", got, w.Body.String())
+	}
+	fallRows := fallResp.Data["daily_stats"].([]any)
+	if len(fallRows) != 1 || fallRows[0].(map[string]any)["date"] != "2026-11-01" {
+		t.Fatalf("fall DST daily_stats mismatch: %+v", fallRows)
 	}
 }

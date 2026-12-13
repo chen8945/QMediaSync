@@ -203,7 +203,7 @@ export function validateCustomCss(css: string): CustomCssValidationResult {
     return {
       ok: false,
       bytes,
-      error: `自定义样式体积超出 32 KB 上限（当前 ${(bytes / 1024).toFixed(1)} KB），请精简后再应用。`,
+      error: `自定义样式体积超出 32 KiB 上限（当前 ${(bytes / 1024).toFixed(1)} KiB），请精简后再应用。`,
       warnings: [],
     }
   }

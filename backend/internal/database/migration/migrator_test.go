@@ -138,7 +138,7 @@ func TestInitDBDoesNotCreateDefaultAdmin(t *testing.T) {
 	if settings.UploadThreads != models.DefaultUploadThreads {
 		t.Fatalf("新库同时上传任务数 = %d，期望默认 1", settings.UploadThreads)
 	}
-	if settings.DownloadThreads != 1 || settings.FileDetailThreads != 3 || settings.OpenlistQPS != 3 || settings.OpenlistRetry != 1 || settings.OpenlistRetryDelay != 60 || settings.FileListPageSize != 1150 {
+	if settings.DownloadThreads != 1 || settings.FileDetailThreads != 3 || settings.OpenlistQPS != 3 || settings.OpenlistRetry != 1 || settings.OpenlistRetryDelaySeconds != 60 || settings.FileListPageSize != 1150 {
 		t.Fatalf("新库线程/限速默认值异常：%+v", settings.SettingThreads)
 	}
 	if settings.MultiPlaybackEnabled != 0 {

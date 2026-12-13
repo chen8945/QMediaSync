@@ -26,8 +26,8 @@ type SyncRootEvidence struct {
 	RootFileID      string                  `gorm:"type:text;not null" json:"root_file_id"`
 	RootPath        string                  `gorm:"type:text;not null" json:"root_path"`
 	AncestorsJSON   string                  `gorm:"type:text;not null" json:"-"`
-	ObservedAt      int64                   `gorm:"not null" json:"observed_at"`
-	InvalidatedAt   int64                   `gorm:"not null;default:0" json:"invalidated_at"`
+	ObservedAt      int64                   `gorm:"not null" json:"observed_at"`              // 观察时间（Unix 毫秒）
+	InvalidatedAt   int64                   `gorm:"not null;default:0" json:"invalidated_at"` // 失效时间（Unix 毫秒）
 	Ancestors       []EmbyDirectoryAncestor `gorm:"-" json:"ancestors"`
 }
 

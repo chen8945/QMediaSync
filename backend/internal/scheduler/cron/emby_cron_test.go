@@ -88,8 +88,8 @@ func TestMediaLibraryCronUpdatesOnlyRequestedEndpoint(t *testing.T) {
 func TestSelectScheduledEmbySyncMode(t *testing.T) {
 	loc := time.FixedZone("CST", 8*60*60)
 	now := time.Date(2026, 6, 30, 1, 30, 0, 0, loc)
-	todayFullSync := time.Date(2026, 6, 30, 0, 5, 0, 0, loc).Unix()
-	yesterdayFullSync := time.Date(2026, 6, 29, 23, 50, 0, 0, loc).Unix()
+	todayFullSync := time.Date(2026, 6, 30, 0, 5, 0, 0, loc).UTC().UnixMilli()
+	yesterdayFullSync := time.Date(2026, 6, 29, 23, 50, 0, 0, loc).UTC().UnixMilli()
 
 	tests := []struct {
 		name   string

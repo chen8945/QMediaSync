@@ -83,13 +83,13 @@ type DbDownloadTask struct {
 	LocalFullPath     string         `json:"local_full_path"`                                         // 本地文件路径，下载到这个位置，仅补缺或按 ReplaceBaseline 替换
 	Source            DownloadSource `json:"source" gorm:"index:idx_source"`                          // 下载来源存储值，展示文案由前端映射
 	Status            DownloadStatus `json:"status" gorm:"index:idx_status"`                          // 下载状态
-	Size              int64          `json:"size" gorm:"column:file_size"`                            // 文件大小
-	StartTime         int64          `json:"start_time" gorm:"column:started_at"`                     // 开始时间
-	EndTime           int64          `json:"end_time" gorm:"column:ended_at"`                         // 结束时间
+	Size              int64          `json:"file_size" gorm:"column:file_size"`                       // 文件大小
+	StartTime         int64          `json:"start_time" gorm:"column:started_at"`                     // 开始时间（Unix 毫秒）
+	EndTime           int64          `json:"end_time" gorm:"column:ended_at"`                         // 结束时间（Unix 毫秒）
 	Error             string         `json:"error" gorm:"column:error_message"`                       // 错误信息
-	MTime             int64          `json:"mtime"`                                                   // 文件修改时间，下载完文件后要设置为这个时间
+	MTime             int64          `json:"mtime"`                                                   // 文件修改时间（Unix 毫秒），下载完文件后要设置为这个时间
 	RetryCount        int            `json:"retry_count" gorm:"default:0"`                            // 已重试次数
-	LastRetryTime     int64          `json:"last_retry_time" gorm:"column:last_retried_at;default:0"` // 最近重试时间
+	LastRetryTime     int64          `json:"last_retry_time" gorm:"column:last_retried_at;default:0"` // 最近重试时间（Unix 毫秒）
 	Account           *Account       `json:"-" gorm:"-"`                                              // 账户信息
 }
 
@@ -171,7 +171,7 @@ func (task *DbDownloadTask) PrepareDownloadRetry(maxRetry int) {
 	task.Status = DownloadStatusPending
 	task.Error = ""
 	task.RetryCount++
-	task.LastRetryTime = time.Now().Unix()
+	task.LastRetryTime = helpers.NowUnixMilli()
 }
 
 func (task *DbDownloadTask) GetAccount() *Account {
@@ -195,7 +195,7 @@ func (task *DbDownloadTask) getAccount(ctx context.Context) *Account {
 func (task *DbDownloadTask) Complete() {
 	// 标记为已完成
 	task.Status = DownloadStatusCompleted
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	err := db.Db.Save(task).Error
 	if err != nil {
 		helpers.AppLogger.Warnf("[下载] 标记为已完成失败：%s", err.Error())
@@ -207,7 +207,7 @@ func (task *DbDownloadTask) Complete() {
 func (task *DbDownloadTask) Fail(err error) {
 	// 标记为失败
 	task.Status = DownloadStatusFailed
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	task.Error = err.Error()
 	err = db.Db.Save(task).Error
 	if err != nil {
@@ -220,7 +220,7 @@ func (task *DbDownloadTask) Fail(err error) {
 func (task *DbDownloadTask) Cancel() {
 	// 标记为已取消
 	task.Status = DownloadStatusCancelled
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	err := db.Db.Save(task).Error
 	if err != nil {
 		helpers.AppLogger.Warnf("[下载] 标记为已取消失败：%s", err.Error())
@@ -231,7 +231,7 @@ func (task *DbDownloadTask) Cancel() {
 
 func (task *DbDownloadTask) Downloading() {
 	task.Status = DownloadStatusDownloading
-	task.StartTime = time.Now().Unix()
+	task.StartTime = helpers.NowUnixMilli()
 	err := db.Db.Save(task).Error
 	if err != nil {
 		helpers.AppLogger.Warnf("[下载] 标记为下载中失败：%s", err.Error())
@@ -317,7 +317,7 @@ func ClaimPendingDownloadTask(ctx context.Context, task *DbDownloadTask) bool {
 	if task == nil {
 		return false
 	}
-	startedAt := time.Now().Unix()
+	startedAt := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("id = ? AND status = ?", task.ID, DownloadStatusPending).
 		Updates(map[string]any{"status": DownloadStatusDownloading, "started_at": startedAt})
 	if result.Error != nil {
@@ -778,7 +778,7 @@ func retryFailedDownloadTasksExcluding(ctx context.Context, maxRetry int, exclus
 			"status":          DownloadStatusPending,
 			"error_message":   "",
 			"retry_count":     gorm.Expr("retry_count + 1"),
-			"last_retried_at": time.Now().Unix(),
+			"last_retried_at": helpers.NowUnixMilli(),
 		}
 		if task.DedupScopeHash != "" && task.DedupLocatorHash != "" {
 			updateData["dedup_scope_hash"] = task.DedupScopeHash
@@ -901,7 +901,7 @@ func ClearExpiredDownloadTasksWithDB(conn *gorm.DB, cutoff int64) (int64, error)
 }
 
 func ClearExpireDownloadTasks() error {
-	_, err := ClearExpiredDownloadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).Unix())
+	_, err := ClearExpiredDownloadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).UTC().UnixMilli())
 	if err != nil {
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Errorf("清除 7 天前的终态下载任务失败：%v", err)

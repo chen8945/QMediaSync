@@ -319,10 +319,10 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalencePostgres(t *testing.T) {
 	upgradedConn, upgradedSchema := openUpgradePostgresDB(t, "upgraded")
 	db.Db = upgradedConn
 	createCompleteV74Schema(t, upgradedConn)
-	if err := upgradedConn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := upgradedConn.Create(&v74Settings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := upgradedConn.Create(&v74ScrapeSettings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+	if err := upgradedConn.Create(&v74ScrapeSettings{V74BaseModel: V74BaseModel{ID: 1}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(); err != nil {
@@ -378,7 +378,7 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalencePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if freshSettings.LogLevel != upgradedSettings.LogLevel ||
-		freshSettings.LogMaxSizeMB != upgradedSettings.LogMaxSizeMB ||
+		freshSettings.LogMaxSizeBytes != upgradedSettings.LogMaxSizeBytes ||
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
@@ -426,4 +426,30 @@ func TestMigratorRestoreSchemaCreatesAll53TablesAndV75IndexesPostgres(t *testing
 		t.Fatalf("PostgreSQL CreateRestoreSchema 表数量 = %d，期望 53；表清单：%v", len(tables), tables)
 	}
 	assertV75KeyIndexesPostgres(t, conn, schema)
+}
+
+func TestMigratorV74ToV75UnitsSizesDeadColsAndSignaturesPostgres(t *testing.T) {
+	testV74ToV75UnitsSizesDeadColsAndSignatures(t, func(t *testing.T, suffix string) *gorm.DB {
+		conn, _ := openUpgradePostgresDB(t, "units_"+suffix)
+		return conn
+	})
+}
+
+func TestMigratorV74ToV75OverflowRollbackAtomicityPostgres(t *testing.T) {
+	testV74ToV75OverflowRollbackAtomicity(t, func(t *testing.T, suffix string) *gorm.DB {
+		conn, _ := openUpgradePostgresDB(t, suffix)
+		return conn
+	})
+}
+
+func TestMigratorV74ToV75EmbyFrozenEvidenceAndIdentityClosurePostgres(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	conn, _ := openUpgradePostgresDB(t, "emby_closure")
+	testV74ToV75EmbyFrozenEvidenceAndIdentityClosure(t, conn)
+}
+
+func TestMigratorV74ToV75UploadSubsecondMtimeRecoveryPostgres(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	conn, _ := openUpgradePostgresDB(t, "upload_subsec")
+	testV74ToV75UploadSubsecondMtimeRecovery(t, conn)
 }

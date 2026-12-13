@@ -280,7 +280,7 @@ func TestLogPreviewKeepsOpenedFileDuringRotation(t *testing.T) {
 	helpers.ConfigDir = t.TempDir()
 	defer func() { helpers.ConfigDir = oldDir }()
 	old := logging.Snapshot()
-	logging.Publish(logging.Settings{MaxSizeMB: 1})
+	logging.Publish(logging.Settings{MaxSizeBytes: logging.MinMaxSizeBytes})
 	defer logging.Publish(old)
 	r := logging.NewRuntime()
 	path := filepath.Join(helpers.ConfigDir, "logs", "app.log")

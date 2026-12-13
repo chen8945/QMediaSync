@@ -110,8 +110,8 @@ func (s *SyncStrm) StartOther() {
 					return s.recordOtherDirectoryFailure(ctx, pathItem, err)
 				} else {
 					retryCount++
-					s.Logger.Warnf("获取目录 %s 下的文件列表失败，等待 %d 秒后重试第 %d 次：错误类型=%T", pathItem.Path, s.threadSettings.OpenlistRetryDelay, retryCount, err)
-					if err := waitForScanRetry(ctx, time.Duration(s.threadSettings.OpenlistRetryDelay)*time.Second); err != nil {
+					s.Logger.Warnf("获取目录 %s 下的文件列表失败，等待 %d 秒后重试第 %d 次：错误类型=%T", pathItem.Path, s.threadSettings.OpenlistRetryDelaySeconds, retryCount, err)
+					if err := waitForScanRetry(ctx, time.Duration(s.threadSettings.OpenlistRetryDelaySeconds)*time.Second); err != nil {
 						return err
 					}
 					continue apiloop

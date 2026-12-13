@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ func TestSessionAction_FromCookie(t *testing.T) {
 	session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 		UserID:    user.ID,
 		Username:  user.Username,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建 session 失败: %v", err)
@@ -118,7 +119,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 				session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 					UserID:    user.ID,
 					Username:  user.Username,
-					ExpiresAt: time.Now().Add(time.Hour).Unix(),
+					ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("创建 session 失败: %v", err)
@@ -139,7 +140,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 				session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 					UserID:    user.ID,
 					Username:  user.Username,
-					ExpiresAt: time.Now().Add(time.Hour).Unix(),
+					ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("创建 session 失败: %v", err)
@@ -149,7 +150,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 					Username:  user.Username,
 					SessionID: session.SessionID,
 					TokenID:   session.TokenID,
-					ExpiresAt: time.Now().Add(-time.Minute).Unix(),
+					ExpiresAt: time.Now().Add(-time.Minute).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("签发过期 JWT 失败: %v", err)
@@ -167,7 +168,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 				session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 					UserID:    user.ID,
 					Username:  user.Username,
-					ExpiresAt: time.Now().Add(time.Hour).Unix(),
+					ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("创建 session 失败: %v", err)
@@ -177,7 +178,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 					Username:  "other",
 					SessionID: session.SessionID,
 					TokenID:   session.TokenID,
-					ExpiresAt: time.Now().Add(time.Hour).Unix(),
+					ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("签发 JWT 失败: %v", err)
@@ -195,7 +196,7 @@ func TestSessionAction_ReportsAnonymousStateForMissingAndInvalidSessions(t *test
 				session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 					UserID:    user.ID,
 					Username:  user.Username,
-					ExpiresAt: time.Now().Add(time.Hour).Unix(),
+					ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 				})
 				if err != nil {
 					t.Fatalf("创建 session 失败: %v", err)
@@ -246,7 +247,7 @@ func TestSessionAction_ReturnsServerErrorForDatabaseFailure(t *testing.T) {
 	session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 		UserID:    user.ID,
 		Username:  user.Username,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建 session 失败: %v", err)
@@ -326,5 +327,56 @@ func TestLogoutAction_ClearsCookie(t *testing.T) {
 	cookies := w.Result().Cookies()
 	if len(cookies) == 0 || cookies[0].Name != authCookieName || cookies[0].Value != "" || cookies[0].MaxAge >= 0 {
 		t.Fatalf("退出登录未清理 auth_token Cookie: %#v", cookies)
+	}
+}
+
+func TestSignSessionJWTUsesRFC7519SecondsFromMillisExpiresAt(t *testing.T) {
+	setupSessionActionTest(t)
+	expiresAtMs := time.Now().Add(time.Hour).Truncate(time.Second).UnixMilli() + 789
+	session, _, err := models.CreateUserSession(models.CreateUserSessionInput{
+		UserID:    1,
+		Username:  "admin",
+		ExpiresAt: expiresAtMs,
+	})
+	if err != nil {
+		t.Fatalf("创建 session 失败: %v", err)
+	}
+	if session.ExpiresAt != expiresAtMs || session.ExpiresAt < 1_000_000_000_000 {
+		t.Fatalf("UserSession.ExpiresAt = %d，期望保留 13 位毫秒值 %d", session.ExpiresAt, expiresAtMs)
+	}
+	tokenString, err := SignSessionJWT(SessionClaimsInput{
+		UserID:    session.UserID,
+		Username:  session.Username,
+		SessionID: session.SessionID,
+		TokenID:   session.TokenID,
+		ExpiresAt: expiresAtMs,
+	})
+	if err != nil {
+		t.Fatalf("签发 JWT 失败: %v", err)
+	}
+	parts := strings.Split(tokenString, ".")
+	if len(parts) != 3 {
+		t.Fatalf("JWT 格式非法: %q", tokenString)
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("解码 JWT payload 失败: %v", err)
+	}
+	var rawClaims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payloadBytes, &rawClaims); err != nil {
+		t.Fatalf("解析 JWT payload 失败: %v", err)
+	}
+	wantExpSec := expiresAtMs / 1000
+	if rawClaims.Exp != wantExpSec || rawClaims.Exp >= 1_000_000_000_000 {
+		t.Fatalf("JWT exp = %d，期望 RFC 7519 秒级时间戳 %d", rawClaims.Exp, wantExpSec)
+	}
+	claims, err := ValidateJWT(tokenString)
+	if err != nil {
+		t.Fatalf("ValidateJWT 应校验通过: %v", err)
+	}
+	if claims.ExpiresAt == nil || claims.ExpiresAt.Unix() != wantExpSec {
+		t.Fatalf("ValidateJWT ExpiresAt = %v，期望 %d", claims.ExpiresAt, wantExpSec)
 	}
 }

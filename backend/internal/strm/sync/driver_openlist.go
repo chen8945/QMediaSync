@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"qmediasync/internal/cloud/openlist"
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -52,14 +52,11 @@ mainloop:
 			for _, file := range resp.Content {
 				atomic.AddInt64(&d.s.TotalFile, 1)
 				d.s.PublishProgress(false)
-				// 将 ISO 8601 格式的日期字符串转换为时间戳
-				t, err := time.Parse(time.RFC3339, file.Modified)
-				var mtime int64
+				// 将 ISO 8601 格式的日期字符串转换为 Unix 毫秒时间戳
+				mtime, err := helpers.ParseRFC3339UnixMilli(file.Modified)
 				if err != nil {
 					d.s.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, file.Modified)
 					mtime = 0 // 错误时使用默认值
-				} else {
-					mtime = t.Unix() // 转换为 Unix 时间戳（秒）
 				}
 				sha1, md5 := openlist.KnownHashes(file.HashInfoMap)
 				fileItem := SyncFileCache{
@@ -175,13 +172,10 @@ func (d *openListDriver) DetailByFileId(ctx context.Context, fileId string) (*Sy
 		return nil, fmt.Errorf("文件 ID %s 不存在：%v", fileId, err)
 	}
 	parentId := filepath.ToSlash(filepath.Dir(fileId))
-	var mtime int64
-	t, err := time.Parse(time.RFC3339, fsDetail.Modified)
+	mtime, err := helpers.ParseRFC3339UnixMilli(fsDetail.Modified)
 	if err != nil {
 		d.s.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, fsDetail.Modified)
 		mtime = 0 // 错误时使用默认值
-	} else {
-		mtime = t.Unix() // 转换为 Unix 时间戳（秒）
 	}
 	sha1, md5 := openlist.KnownHashes(fsDetail.HashInfoMap)
 	fileItem := &SyncFileCache{

@@ -91,7 +91,7 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				s.refreshScopesOnce.Do(func() {
 					s.refreshScopes = []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, ServerID: "fixture-server"}}
 				})
-				file := &SyncFileCache{FileId: "video", PickCode: "pick-video", FileName: "movie.mkv", Path: "/remote", ParentId: "/remote", SourceType: models.SourceType115, IsVideo: true, MTime: 100}
+				file := &SyncFileCache{FileId: "video", PickCode: "pick-video", FileName: "movie.mkv", Path: "/remote", ParentId: "/remote", SourceType: models.SourceType115, IsVideo: true, MTime: 100_000}
 				s.SyncDriver = &fakeDirectoryScanDriver{strmContent: NewStrmContentBuilder(models.SourceType115, sp.StrmBaseUrl, sp.AddPath, account).BuildString(file)}
 				entered, resume := make(chan struct{}), make(chan struct{})
 				var calls atomic.Int32
@@ -151,7 +151,7 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 					t.Fatalf("回退目标=%+v", targets)
 				}
 				info, err := os.Stat(file.GetLocalFilePath(s.TargetPath, s.SourcePath))
-				if err != nil || info.ModTime().Unix() != 100 {
+				if err != nil || info.ModTime().UTC().UnixMilli() != 100_000 {
 					t.Fatalf("mtime: %v %v", info, err)
 				}
 				s.SyncDriver = &fakeDirectoryScanDriver{}

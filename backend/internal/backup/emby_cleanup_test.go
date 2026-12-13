@@ -65,7 +65,7 @@ func TestBackupRestoreEmbyCleanupAuthorityAndAttempts(t *testing.T) {
 	if err := emby.RecoverEmbyWebhookWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	reclaimed, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	reclaimed, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UnixMilli())
 	if err != nil || reclaimed == nil || reclaimed.ID != fixture.record.ID || reclaimed.ClaimToken == fixture.record.ClaimToken {
 		t.Fatalf("restored work did not receive a new claim: %+v %v", reclaimed, err)
 	}
@@ -167,7 +167,7 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	if _, err := emby.SaveEmbyWebhook(t.Context(), models.EmbyWebhookEnvelope{MediaServerType: models.MediaServerEmby, Event: "library.modified", ServerID: "server-a", ItemID: "101", ItemType: "Movie", ItemPath: snapshot.Item.Path, Source: "official"}); err != nil {
 		t.Fatal(err)
 	}
-	observation, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	observation, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UnixMilli())
 	if err != nil || observation == nil {
 		t.Fatalf("claim observation: %+v %v", observation, err)
 	}
@@ -188,7 +188,7 @@ func seedEmbyCleanupBackup(t *testing.T, conn *gorm.DB) embyCleanupBackupFixture
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	record, err := emby.ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UnixMilli())
 	if err != nil || record == nil {
 		t.Fatalf("claim: %+v %v", record, err)
 	}

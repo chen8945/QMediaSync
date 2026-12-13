@@ -150,7 +150,7 @@ func TestEmbyDeleteProviderExternal115StableID(t *testing.T) {
 			}
 			source := models.EmbySnapshotSource{SourceType: file.SourceType, AccountID: file.AccountID, AccountIdentity: file.AccountIdentity, ObjectKind: "pickcode", ObjectID: file.PickCode}
 			cached, at, found, err := LookupEmbyDeletionSource(ctx, source)
-			if err != nil || !found || cached != remote || at.Before(before) || at.After(time.Now()) || cached.FileCreatedAt != 1600000000 {
+			if err != nil || !found || cached != remote || at.Before(before) || at.After(time.Now()) || cached.FileCreatedAt != 1_600_000_000_000 {
 				t.Fatalf("cached=%+v at=%v found=%v err=%v", cached, at, found, err)
 			}
 			if _, err := provider.Stat(ctx, minimal); err != nil || reads != 1 {
@@ -233,7 +233,7 @@ func TestEmbyDeleteProviderExternalBaiduSharesHTTPDetail(t *testing.T) {
 	provider := &embyDeleteProvider{source: file.SourceType, accountID: file.AccountID, accountIdentity: file.AccountIdentity, baidu: baidupan.NewBaiDuPanClientWithToken("test")}
 	for range 2 {
 		remote, err := provider.Stat(ctx, file)
-		if err != nil || remote.FileID != "10" || remote.ParentID != "/media" || remote.MTime != 1700000000 || remote.FileSize != 0 {
+		if err != nil || remote.FileID != "10" || remote.ParentID != "/media" || remote.MTime != 1_700_000_000_000 || remote.FileSize != 0 {
 			t.Fatalf("remote=%+v err=%v", remote, err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestEmbyDeleteProviderOpenListSharesVerifiedHTTPReads(t *testing.T) {
 		t.Run(strconv.FormatBool(conflict), func(t *testing.T) {
 			file := embyProviderTestFile(models.SourceTypeOpenList)
 			var lists, details, writes atomic.Int64
-			entry := map[string]any{"name": file.FileName, "size": file.FileSize, "id": file.OpenlistObjectID, "modified": time.Unix(file.MTime, 0).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": file.OpenlistSHA1}}
+			entry := map[string]any{"name": file.FileName, "size": file.FileSize, "id": file.OpenlistObjectID, "modified": time.UnixMilli(file.MTime).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": file.OpenlistSHA1}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {

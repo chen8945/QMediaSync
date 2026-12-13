@@ -319,20 +319,20 @@ func TestSaveAISettingsPersistsEnableProxyAndAllowsClearingPrompt(t *testing.T) 
 	ctx := context.Background()
 
 	initial := models.ScrapeSettings{
-		EnableAi:      models.AiActionEnforce,
-		AIProtocol:    ai.ProtocolGemini,
-		AIEnableProxy: true,
-		AiApiKey:      "k-1",
-		AiBaseUrl:     "https://generativelanguage.googleapis.com",
-		AiModelName:   "gemini-2.0-flash",
-		AiPrompt:      "custom prompt",
-		AiTimeout:     90,
+		EnableAi:         models.AiActionEnforce,
+		AIProtocol:       ai.ProtocolGemini,
+		AIEnableProxy:    true,
+		AiApiKey:         "k-1",
+		AiBaseUrl:        "https://generativelanguage.googleapis.com",
+		AiModelName:      "gemini-2.0-flash",
+		AiPrompt:         "custom prompt",
+		AiTimeoutSeconds: 90,
 	}
 	if err := SaveAISettings(ctx, initial); err != nil {
 		t.Fatalf("首次保存 AI 设置失败：%v", err)
 	}
 	snap := GetScrapeSettingsSnapshot()
-	if !snap.AIEnableProxy || snap.AIProtocol != ai.ProtocolGemini || snap.AiPrompt != "custom prompt" || snap.AiTimeout != 90 {
+	if !snap.AIEnableProxy || snap.AIProtocol != ai.ProtocolGemini || snap.AiPrompt != "custom prompt" || snap.AiTimeoutSeconds != 90 {
 		t.Fatalf("首次保存 AI 快照不符：%+v", snap)
 	}
 
@@ -348,18 +348,18 @@ func TestSaveAISettingsPersistsEnableProxyAndAllowsClearingPrompt(t *testing.T) 
 	cleared := initial
 	cleared.AIEnableProxy = false
 	cleared.AiPrompt = ""
-	cleared.AiTimeout = 0
+	cleared.AiTimeoutSeconds = 0
 	if err := SaveAISettings(ctx, cleared); err != nil {
 		t.Fatalf("清空提示词与关闭代理保存失败：%v", err)
 	}
 	snap = GetScrapeSettingsSnapshot()
-	if snap.AIEnableProxy || snap.AiPrompt != "" || snap.AiTimeout != ai.DefaultTimeoutSeconds {
+	if snap.AIEnableProxy || snap.AiPrompt != "" || snap.AiTimeoutSeconds != ai.DefaultTimeoutSeconds {
 		t.Fatalf("清空 ai_prompt 或关闭 ai_enable_proxy 未生效：%+v", snap)
 	}
 	if err := db.Db.First(&stored).Error; err != nil {
 		t.Fatal(err)
 	}
-	if stored.AIEnableProxy || stored.AiPrompt != "" || stored.AiTimeout != ai.DefaultTimeoutSeconds {
+	if stored.AIEnableProxy || stored.AiPrompt != "" || stored.AiTimeoutSeconds != ai.DefaultTimeoutSeconds {
 		t.Fatalf("数据库未清空 ai_prompt 或关闭 ai_enable_proxy：%+v", stored)
 	}
 
@@ -370,7 +370,7 @@ func TestSaveAISettingsPersistsEnableProxyAndAllowsClearingPrompt(t *testing.T) 
 		t.Fatal("非法 AI 协议应返回错误")
 	}
 	badTimeout := cleared
-	badTimeout.AiTimeout = 3
+	badTimeout.AiTimeoutSeconds = 3
 	if err := SaveAISettings(ctx, badTimeout); err == nil {
 		t.Fatal("小于 5 秒的 AI 超时应返回错误")
 	}
@@ -618,5 +618,35 @@ func TestDefaultV75SettingsMatchesConfigRuntimeTrustedProxyCIDRs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, configruntime.DefaultTrustedProxyCIDRs) {
 		t.Fatalf("DefaultV75Settings().TrustedProxiesJSON = %v，期望与 configruntime.DefaultTrustedProxyCIDRs %v 一致", got, configruntime.DefaultTrustedProxyCIDRs)
+	}
+}
+
+func TestLoadSettingsPreserves100MiBMinVideoSizeBytes(t *testing.T) {
+	t.Cleanup(configruntime.Reset)
+	row, _ := setupHttpProxyTest(t)
+
+	const wantMinVideoSizeBytes int64 = 104857600 // 100 MiB
+	if err := db.Db.Model(&models.Settings{}).Where("id = ?", row.ID).
+		Update("min_video_size_bytes", wantMinVideoSizeBytes).Error; err != nil {
+		t.Fatalf("更新 min_video_size_bytes 失败：%v", err)
+	}
+	SettingsGlobal = nil
+	loadSettings()
+
+	if SettingsGlobal == nil || SettingsGlobal.MinVideoSizeBytes != wantMinVideoSizeBytes {
+		t.Fatalf("SettingsGlobal.MinVideoSizeBytes = %v，期望原样保留 %d", SettingsGlobal, wantMinVideoSizeBytes)
+	}
+	if snap := configruntime.Current().StrmDefaults; snap.MinVideoSizeBytes != wantMinVideoSizeBytes {
+		t.Fatalf("configruntime.Current().StrmDefaults.MinVideoSizeBytes = %d，期望 %d", snap.MinVideoSizeBytes, wantMinVideoSizeBytes)
+	}
+	if snap, _ := StrmSnapshot(); snap.MinVideoSizeBytes != wantMinVideoSizeBytes {
+		t.Fatalf("StrmSnapshot().MinVideoSizeBytes = %d，期望 %d", snap.MinVideoSizeBytes, wantMinVideoSizeBytes)
+	}
+	var reloaded models.Settings
+	if err := db.Db.First(&reloaded, row.ID).Error; err != nil {
+		t.Fatalf("查询数据库设置失败：%v", err)
+	}
+	if reloaded.MinVideoSizeBytes != wantMinVideoSizeBytes {
+		t.Fatalf("数据库 min_video_size_bytes = %d，期望原样保留 %d", reloaded.MinVideoSizeBytes, wantMinVideoSizeBytes)
 	}
 }

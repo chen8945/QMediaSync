@@ -459,7 +459,7 @@ func directLinkPreloadIdentity(provider, cacheKey string) string {
 func baiduCacheTTL(tokenExpiresAt int64, now time.Time) time.Duration {
 	ttl := baiduMaxCacheTTL
 	if tokenExpiresAt > 0 {
-		remaining := time.Unix(tokenExpiresAt, 0).Sub(now) - 5*time.Minute
+		remaining := time.UnixMilli(tokenExpiresAt).Sub(now) - 5*time.Minute
 		if remaining < 30*time.Second {
 			remaining = 30 * time.Second
 		}
@@ -1055,7 +1055,7 @@ func (s *DirectLinkService) NewPreloadWithPrefixes(rawURL string, prefixes []str
 				return PreloadResult{Outcome: PreloadSkipped, Reason: "account_lookup_failed"}
 			}
 			if account.Token == "" || account.TokenFailedReason != "" || account.UserId == "" ||
-				(account.TokenExpiriesTime > 0 && account.TokenExpiriesTime <= s.now().Unix()) {
+				(account.TokenExpiriesTime > 0 && account.TokenExpiriesTime <= s.now().UnixMilli()) {
 				return PreloadResult{Outcome: PreloadSkipped, Reason: "account_unavailable"}
 			}
 			bound := PreloadAccount{Provider: string(req.SourceType), AccountID: account.ID, UserID: account.UserId}
@@ -1085,7 +1085,7 @@ func (s *DirectLinkService) warmPreload(
 		return PreloadResult{Outcome: PreloadSkipped, Reason: "cache_unavailable"}
 	}
 	now := s.now()
-	if account.TokenExpiriesTime > 0 && account.TokenExpiriesTime <= now.Unix() {
+	if account.TokenExpiriesTime > 0 && account.TokenExpiriesTime <= now.UnixMilli() {
 		return PreloadResult{Outcome: PreloadSkipped, Reason: "account_unavailable"}
 	}
 	if _, ok := s.getCached(cacheKey, now); ok {

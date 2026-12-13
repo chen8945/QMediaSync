@@ -512,7 +512,7 @@ func copyDirectoryUploadMetadata(syncer *SyncStrm, task *models.StrmGenerationTa
 	}
 	mtime := uploadTask.LocalMtime
 	if mtime == 0 {
-		mtime = info.ModTime().Unix()
+		mtime = info.ModTime().UTC().UnixMilli()
 	}
 	if err := mediautil.CopyMetadataFile(sourcePath, targetPath, baseline, info.Size(), mtime, func(string) error {
 		currentPath, err := filepath.EvalSymlinks(sourcePath)
@@ -550,7 +550,7 @@ func validateDirectoryUploadMetadataSource(task *models.DbUploadTask, info os.Fi
 		return fmt.Errorf("目录监控元数据源文件已变化，大小不匹配 task=%d current=%d", task.FileSize, info.Size())
 	}
 	if task.LocalMtime > 0 {
-		currentMtime := info.ModTime().Unix()
+		currentMtime := info.ModTime().UTC().UnixMilli()
 		if currentMtime != task.LocalMtime {
 			return fmt.Errorf("目录监控元数据源文件已变化，修改时间不匹配 task=%d current=%d", task.LocalMtime, currentMtime)
 		}

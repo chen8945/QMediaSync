@@ -25,8 +25,8 @@ type FFprobeStream struct {
 	CodecType          string            `json:"codec_type"`
 	CodecTagString     string            `json:"codec_tag_string"`
 	CodecTag           string            `json:"codec_tag"`
-	RFrameRate         string            `json:"r_frame_rate"`
-	AvgFrameRate       string            `json:"avg_frame_rate"`
+	RFrameRate         string            `json:"r_frame_rate"`   // 原始有理数帧率串，如 "30000/1001"
+	AvgFrameRate       string            `json:"avg_frame_rate"` // 平均有理数帧率串，如 "30000/1001"
 	TimeBase           string            `json:"time_base"`
 	StartTime          string            `json:"start_time"`
 	Duration           string            `json:"duration"`
@@ -34,10 +34,10 @@ type FFprobeStream struct {
 	Width              int64             `json:"width"`
 	Height             int64             `json:"height"`
 	Channels           int64             `json:"channels"`
-	SampleRate         string            `json:"sample_rate"`
+	SampleRate         string            `json:"sample_rate"` // 音频采样率字符串，单位：Hz
 	PixelFormat        string            `json:"pix_fmt"`
 	DisplayAspectRatio string            `json:"display_aspect_ratio"`
-	BitRate            string            `json:"bit_rate"`
+	BitRate            string            `json:"bit_rate"` // 流码率字符串，单位：bps
 	NB_Frames          string            `json:"nb_frames"`
 	Tags               map[string]string `json:"tags"`
 }

@@ -35,9 +35,9 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 	)
 	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{
-			VideoExtArr:  []string{".mkv", ".mp4"},
-			MetaExtArr:   []string{".nfo"},
-			MinVideoSize: 0,
+			VideoExtArr:       []string{".mkv", ".mp4"},
+			MetaExtArr:        []string{".nfo"},
+			MinVideoSizeBytes: 0,
 		},
 	}
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
@@ -51,45 +51,40 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 		LocalPath:              filepath.Join(t.TempDir(), "strm"),
 		RemotePath:             "/remote",
 		DirectoryUploadEnabled: true,
-		SyncPathStrm:           models.SyncPathStrm{VideoExtArr: []string{".mkv", ".mp4"}, MinVideoSize: 0},
+		SyncPathStrm:           models.SyncPathStrm{VideoExtArr: []string{".mkv", ".mp4"}, MinVideoSizeBytes: 0},
 	}
 	if err := db.Db.Create(syncPath).Error; err != nil {
 		t.Fatalf("创建同步目录失败: %v", err)
 	}
 
 	router := gin.New()
-	router.GET("/rules", ListDirectoryUploadRules)
+	router.GET("/api/directory-uploads", ListDirectoryUploads)
 	router.POST("/sync-paths/:sync_path_id/scan", ScanDirectoryUploadSyncPathRules)
-	router.GET("/runtime-status", GetDirectoryUploadRuntimeStatuses)
 	return router, syncPath
 }
 
 func TestListDirectoryUploadRulesReturnsIgnorePatterns(t *testing.T) {
 	router, syncPath := setupDirectoryUploadControllerTest(t)
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     syncPath.AccountId,
-		Enabled:                       true,
-		MonitorPath:                   t.TempDir(),
-		RemoteRootPath:                "/remote/uploads",
-		RemoteRootId:                  "remote-root",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModeAuto,
-		StabilitySeconds:              models.DirectoryUploadDefaultStabilitySeconds,
-		StabilityCheckIntervalSeconds: models.DirectoryUploadDefaultStabilityCheckIntervalSeconds,
-		StabilityRequiredCount:        models.DirectoryUploadDefaultStabilityRequiredCount,
-		RescanIntervalSeconds:         models.DirectoryUploadDefaultRescanIntervalSeconds,
-		StartupScanEnabled:            true,
-		ProcessedCacheTTLSeconds:      600,
-		IgnorePatternsStr:             `["**/sample/**","*.tmp"]`,
-		OverwriteMode:                 models.DirectoryUploadOverwriteSkipSame,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		Enabled:                  true,
+		MonitorPath:              t.TempDir(),
+		RemoteRootPath:           "/remote/uploads",
+		RemoteRootId:             "remote-root",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModeAuto,
+		StartupScanEnabled:       true,
+		ProcessedCacheTTLSeconds: 600,
+		IgnorePatternsStr:        `["**/sample/**","*.tmp"]`,
+		OverwriteMode:            models.DirectoryUploadOverwriteSkipSame,
 	}
 	if err := db.Db.Create(rule).Error; err != nil {
 		t.Fatalf("创建目录上传规则失败: %v", err)
 	}
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rules?sync_path_id=%d", syncPath.ID), nil)
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/directory-uploads?sync_path_id=%d", syncPath.ID), nil)
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("查询规则响应状态异常: code=%d body=%s", w.Code, w.Body.String())
@@ -98,20 +93,20 @@ func TestListDirectoryUploadRulesReturnsIgnorePatterns(t *testing.T) {
 	var response struct {
 		Status int `json:"status"`
 		Data   struct {
-			List []struct {
+			Items []struct {
 				IgnorePatterns []string `json:"ignore_patterns"`
-			} `json:"list"`
+			} `json:"items"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("解析规则列表响应失败: %v, body=%s", err, w.Body.String())
 	}
-	if response.Status != http.StatusOK || len(response.Data.List) != 1 {
+	if response.Status != http.StatusOK || len(response.Data.Items) != 1 {
 		t.Fatalf("规则列表响应 = %+v，期望返回 1 条成功数据", response)
 	}
 	want := []string{"**/sample/**", "*.tmp"}
-	if !reflect.DeepEqual(response.Data.List[0].IgnorePatterns, want) {
-		t.Fatalf("ignore_patterns=%v，期望 %v", response.Data.List[0].IgnorePatterns, want)
+	if !reflect.DeepEqual(response.Data.Items[0].IgnorePatterns, want) {
+		t.Fatalf("ignore_patterns=%v，期望 %v", response.Data.Items[0].IgnorePatterns, want)
 	}
 }
 
@@ -125,18 +120,15 @@ func TestScanDirectoryUploadSyncPathRuleReturnsAcceptedCount(t *testing.T) {
 		t.Fatalf("写入测试临时文件失败: %v", err)
 	}
 	if err := db.Db.Create(&models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     syncPath.AccountId,
-		Enabled:                       true,
-		MonitorPath:                   monitorPath,
-		RemoteRootPath:                "/remote",
-		RemoteRootId:                  "remote-root",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModePolling,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		Enabled:                  true,
+		MonitorPath:              monitorPath,
+		RemoteRootPath:           "/remote",
+		RemoteRootId:             "remote-root",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModePolling,
+		ProcessedCacheTTLSeconds: 600,
 	}).Error; err != nil {
 		t.Fatalf("创建目录上传规则失败: %v", err)
 	}
@@ -282,19 +274,16 @@ func TestDirectoryUploadRuntimeStatusReturnsItems(t *testing.T) {
 
 	monitorPath := t.TempDir()
 	rule := &models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     syncPath.AccountId,
-		Enabled:                       true,
-		MonitorPath:                   monitorPath,
-		RemoteRootPath:                "/remote",
-		RemoteRootId:                  "remote-root",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModePolling,
-		StartupScanEnabled:            false,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		Enabled:                  true,
+		MonitorPath:              monitorPath,
+		RemoteRootPath:           "/remote",
+		RemoteRootId:             "remote-root",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModePolling,
+		StartupScanEnabled:       false,
+		ProcessedCacheTTLSeconds: 600,
 	}
 	if err := db.Db.Create(rule).Error; err != nil {
 		t.Fatalf("创建目录上传规则失败: %v", err)
@@ -302,7 +291,7 @@ func TestDirectoryUploadRuntimeStatusReturnsItems(t *testing.T) {
 	directoryupload.InitDirectoryUploadService()
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/runtime-status", nil)
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/directory-uploads?sync_path_id=%d", syncPath.ID), nil)
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("运行状态响应状态异常: code=%d body=%s", w.Code, w.Body.String())
@@ -312,20 +301,22 @@ func TestDirectoryUploadRuntimeStatusReturnsItems(t *testing.T) {
 		Status int `json:"status"`
 		Data   struct {
 			Items []struct {
-				RuleID         uint   `json:"rule_id"`
-				ConfiguredMode string `json:"configured_mode"`
-				ActualMode     string `json:"actual_mode"`
-				PendingCount   int    `json:"pending_count"`
+				RuntimeStatus *struct {
+					RuleID         uint   `json:"rule_id"`
+					ConfiguredMode string `json:"configured_mode"`
+					ActualMode     string `json:"actual_mode"`
+					PendingCount   int    `json:"pending_count"`
+				} `json:"runtime_status"`
 			} `json:"items"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("解析运行状态响应失败: %v, body=%s", err, w.Body.String())
 	}
-	if response.Status != http.StatusOK || len(response.Data.Items) != 1 {
-		t.Fatalf("运行状态响应 = %+v，期望返回 1 条成功数据", response)
+	if response.Status != http.StatusOK || len(response.Data.Items) != 1 || response.Data.Items[0].RuntimeStatus == nil {
+		t.Fatalf("运行状态响应 = %+v，期望返回 1 条包含 runtime_status 的成功数据", response)
 	}
-	item := response.Data.Items[0]
+	item := response.Data.Items[0].RuntimeStatus
 	if item.RuleID != rule.ID ||
 		item.ConfiguredMode != string(models.DirectoryUploadWatchModePolling) ||
 		item.ActualMode != "polling" ||
@@ -400,18 +391,15 @@ func TestDirectoryUploadRuleScanIgnoresFutureMtime(t *testing.T) {
 		t.Fatalf("设置测试视频 mtime 失败: %v", err)
 	}
 	if err := db.Db.Create(&models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     syncPath.AccountId,
-		Enabled:                       true,
-		MonitorPath:                   monitorPath,
-		RemoteRootPath:                "/remote",
-		RemoteRootId:                  "remote-root",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModePolling,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		Enabled:                  true,
+		MonitorPath:              monitorPath,
+		RemoteRootPath:           "/remote",
+		RemoteRootId:             "remote-root",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModePolling,
+		ProcessedCacheTTLSeconds: 600,
 	}).Error; err != nil {
 		t.Fatalf("创建目录上传规则失败: %v", err)
 	}
@@ -608,7 +596,7 @@ func TestDirectoryUploadValidationAndExplicitFalseBooleans(t *testing.T) {
 	}
 
 	// 更新为 true 再显式改回 false，并验证 created_at 不被置零。
-	if err := db.Db.Model(reloaded).UpdateColumn("created_at", int64(1700005678)).Error; err != nil {
+	if err := db.Db.Model(reloaded).UpdateColumn("created_at", int64(1700005678000)).Error; err != nil {
 		t.Fatal(err)
 	}
 	updateFalseBody := fmt.Sprintf(`{
@@ -635,8 +623,8 @@ func TestDirectoryUploadValidationAndExplicitFalseBooleans(t *testing.T) {
 	if reloadedAfterUpdate.Enabled || reloadedAfterUpdate.Recursive || reloadedAfterUpdate.StrmEnabled || reloadedAfterUpdate.RefreshMediaServers {
 		t.Fatalf("更新后显式 false 布尔值被覆盖：%+v", reloadedAfterUpdate)
 	}
-	if reloadedAfterUpdate.CreatedAt != 1700005678 {
-		t.Fatalf("更新后 created_at=%d，期望保留 1700005678", reloadedAfterUpdate.CreatedAt)
+	if reloadedAfterUpdate.CreatedAt != 1700005678000 {
+		t.Fatalf("更新后 created_at=%d，期望保留 1700005678000", reloadedAfterUpdate.CreatedAt)
 	}
 
 	// 2. 缺失 sync_path_id 必须返回 404（而非 500）。

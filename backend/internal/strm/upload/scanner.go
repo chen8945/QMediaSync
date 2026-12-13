@@ -1210,9 +1210,9 @@ func (config directoryUploadRuleConfig) snapshot() directoryUploadRuleConfig {
 		v := *config.rule.SyncPathId
 		config.rule.SyncPathId = &v
 	}
-	if config.rule.MinVideoSizeMB != nil {
-		v := *config.rule.MinVideoSizeMB
-		config.rule.MinVideoSizeMB = &v
+	if config.rule.MinVideoSizeBytes != nil {
+		v := *config.rule.MinVideoSizeBytes
+		config.rule.MinVideoSizeBytes = &v
 	}
 	config.extensions = slices.Clone(config.extensions)
 	return config

@@ -6,15 +6,16 @@ import (
 	pathpkg "path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/cloud/clients"
 	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	synccron "qmediasync/internal/scheduler/cron"
@@ -119,23 +120,6 @@ func GetSyncPathList(c *gin.Context) {
 		"page":      req.Page,
 		"page_size": req.PageSize,
 	}, "获取同步路径列表成功")
-}
-
-// DeleteSyncPath 删除同步路径（兼容旧版 POST /api/sync/path-delete，支持可选 directory_upload_action，默认 detach）。
-func DeleteSyncPath(c *gin.Context) {
-	var req requests.DeleteSyncPathRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.Validate(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	submitDirectoryOperation(c, "sync_delete", req.ID, directoryops.DeleteSyncPathPayload{
-		ID:                    req.ID,
-		DirectoryUploadAction: string(req.NormalizedAction()),
-	})
 }
 
 // DeleteSyncPathByID 删除同步路径（DELETE /api/sync/path/:id?directory_upload_action=detach|delete）。
@@ -426,7 +410,11 @@ func ManualSync(c *gin.Context) {
 				manualFileReq.FileName = fileDetail.FileName
 				manualFileReq.FileSize = fileDetail.FileSizeByte
 				manualFileReq.Sha1 = fileDetail.Sha1
-				manualFileReq.Mtime = fileDetail.ModifiedAt()
+				if sec := fileDetail.ModifiedAt(); sec > 0 {
+					if mtimeMs, ok := helpers.SafeMultiplyInt64(sec, 1000); ok {
+						manualFileReq.Mtime = mtimeMs
+					}
+				}
 			}
 		case models.SourceTypeBaiduPan:
 			client := clients.GetBaiDuPanClient(account)
@@ -448,12 +436,22 @@ func ManualSync(c *gin.Context) {
 				if fileDetail.ServerFilename != "" {
 					fileName = fileDetail.ServerFilename
 				}
+				fileSize, sizeErr := baidupan.SafeFileSize(fileDetail.Size)
+				if sizeErr != nil {
+					httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "网盘返回的文件大小超出范围", Cause: sizeErr})
+					return
+				}
+				mtimeMs, mtimeErr := baidupan.SafeUnixSecondsToMilli(fileDetail.ServerMtime)
+				if mtimeErr != nil {
+					httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "网盘返回的文件修改时间超出范围", Cause: mtimeErr})
+					return
+				}
 				manualFileReq.FileID = fileDetail.Path
 				manualFileReq.ParentID = parentPath
 				manualFileReq.Path = parentPath
 				manualFileReq.FileName = fileName
-				manualFileReq.FileSize = int64(fileDetail.Size)
-				manualFileReq.Mtime = int64(fileDetail.ServerMtime)
+				manualFileReq.FileSize = fileSize
+				manualFileReq.Mtime = mtimeMs
 				if fileDetail.FsId > 0 {
 					manualFileReq.PickCode = strconv.FormatUint(fileDetail.FsId, 10)
 				}
@@ -482,8 +480,8 @@ func ManualSync(c *gin.Context) {
 				}
 				sha1, _ := openlist.KnownHashes(fileDetail.HashInfoMap)
 				var mtime int64
-				if parsed, parseErr := time.Parse(time.RFC3339, fileDetail.Modified); parseErr == nil {
-					mtime = parsed.Unix()
+				if parsedMs, parseErr := helpers.ParseRFC3339UnixMilli(fileDetail.Modified); parseErr == nil {
+					mtime = parsedMs
 				}
 				manualFileReq.FileID = remotePath
 				manualFileReq.ParentID = parentPath

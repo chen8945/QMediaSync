@@ -314,7 +314,7 @@ func cleanupPureUploadSourceFallback(task *models.DbUploadTask, rule *models.Dir
 		_ = persistCleanup(models.UploadSourceCleanupStatusPending, err.Error(), 0)
 		return err
 	}
-	return persistCleanup(models.UploadSourceCleanupStatusCompleted, "", time.Now().Unix())
+	return persistCleanup(models.UploadSourceCleanupStatusCompleted, "", helpers.NowUnixMilli())
 }
 
 func isSameCleanupRootPath(a string, b string) bool {

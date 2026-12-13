@@ -11,7 +11,7 @@ import (
 )
 
 func TestRotatingLogFilePreservesPermissions(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	previousMask := syscall.Umask(0022)
 	defer syscall.Umask(previousMask)
 	for _, mode := range []os.FileMode{0600, 0640, 0000} {

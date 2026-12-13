@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 )
@@ -26,6 +27,7 @@ const (
 const (
 	apiKeyLastUsedThrottleWindow     = 30 * time.Second
 	apiKeyLastUsedThrottleMaxEntries = 1024
+	userSessionTouchIntervalMs       = 60_000
 )
 
 type apiKeyLastUsedEntry struct {
@@ -214,7 +216,7 @@ func authenticateCookieSession(c *gin.Context) bool {
 		writeAuthenticationFailure(c, nil, ErrorCodeAuthenticationInvalid, "登录凭证无效")
 		return false
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	session, err := models.GetActiveUserSession(loginUser.SessionID, now)
 	if err != nil || session == nil || session.UserID != loginUser.ID {
 		writeAuthenticationFailure(c, err, ErrorCodeSessionInvalid, "登录会话已失效")
@@ -227,7 +229,7 @@ func authenticateCookieSession(c *gin.Context) bool {
 	}
 	SetCurrentUser(c, user, authMethodSession)
 	SetCurrentSession(c, session)
-	if now-session.LastSeenAt >= 60 {
+	if now-session.LastSeenAt >= userSessionTouchIntervalMs {
 		runAuthBackgroundTask(func() {
 			_ = models.TouchUserSession(session.SessionID, now)
 		})

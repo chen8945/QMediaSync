@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -196,7 +197,7 @@ func (runner Open115UploadRunner) findExistingRemoteFile(
 	if !sameSHA1 || !sameSize {
 		return Upload115TaskResult{}, false
 	}
-	mtime := detail.ModifiedAt()
+	mtime := helpers.UnixSecondsToMillis(max(detail.ModifiedAt(), 0))
 	return Upload115TaskResult{
 		UploadResult:          models.UploadResultRemoteExists,
 		ResumeState:           models.UploadResumeStateNone,
@@ -252,7 +253,7 @@ func (runner Open115UploadRunner) uploadByInit(
 
 	if initResult.Status == v115open.UploadInitStatusNeedUpload && policy.Enabled {
 		session.Status = models.UploadSessionStatusRapidWaiting
-		session.RapidWaitUntil = time.Now().Add(policy.Timeout).Unix()
+		session.RapidWaitUntil = time.Now().Add(policy.Timeout).UTC().UnixMilli()
 		if err := session.Save(); err != nil {
 			return Upload115TaskResult{}, fmt.Errorf("保存秒传等待状态失败：%w", err)
 		}
@@ -350,7 +351,7 @@ func Build115RapidUploadCompleteResult(
 	if size == 0 {
 		size = fallback.Size
 	}
-	mtime := detail.ModifiedAt()
+	mtime := helpers.UnixSecondsToMillis(max(detail.ModifiedAt(), 0))
 	return models.UploadSessionCompleteResult{
 		FileId:     strings.TrimSpace(detail.FileId),
 		PickCode:   pickCode,
@@ -397,6 +398,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 	}
 	publish115UploadPhase(task, session, models.UploadPhaseMultipartUploading)
 
+	speedSampler := newUpload115SpeedSampler(session.UploadedBytes)
 	ossResult, err := Upload115MultipartWithResult(ctx, client, v115open.UploadMultipartInput{
 		ParentID:    session.ParentFileId,
 		Bucket:      session.Bucket,
@@ -408,7 +410,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 		UploadId:    session.UploadId,
 		PartSize:    session.PartSize,
 		OnProgress: func(progress v115open.OSSMultipartProgress) {
-			save115UploadProgress(task, session, progress)
+			save115UploadProgress(task, session, progress, speedSampler)
 		},
 	})
 	if err != nil &&
@@ -418,6 +420,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 		helpers.V115Log.Warnf("OSS multipart checkpoint 失效，清空 upload_id 后重新开始上传任务 %d：错误类型=%T", task.ID, err)
 		mark115SessionRestarted(task, session, err)
 		publish115UploadPhase(task, session, models.UploadPhaseMultipartUploading)
+		speedSampler = newUpload115SpeedSampler(0)
 		ossResult, err = Upload115MultipartWithResult(ctx, client, v115open.UploadMultipartInput{
 			ParentID:    session.ParentFileId,
 			Bucket:      session.Bucket,
@@ -427,7 +430,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 			FilePath:    task.LocalFullPath,
 			FileSize:    info.FileSize,
 			OnProgress: func(progress v115open.OSSMultipartProgress) {
-				save115UploadProgress(task, session, progress)
+				save115UploadProgress(task, session, progress, speedSampler)
 			},
 		})
 	}
@@ -466,6 +469,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 		_ = session.MarkCompleteCallbackFailed(err)
 		return Upload115TaskResult{}, err
 	}
+	completedMtime := helpers.UnixSecondsToMillis(max(completeResult.Mtime, 0))
 	if err := session.MarkCompleted(models.UploadSessionCompleteResult{
 		FileId:     completeResult.FileId,
 		PickCode:   completeResult.PickCode,
@@ -473,7 +477,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 		Sha1:       completeResult.Sha1,
 		RemoteSha1: completeResult.Sha1,
 		Size:       completeResult.Size,
-		Mtime:      completeResult.Mtime,
+		Mtime:      completedMtime,
 	}); err != nil {
 		return Upload115TaskResult{}, fmt.Errorf("保存上传完成状态失败：%w", err)
 	}
@@ -489,7 +493,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 		CompletedSha1:         completeResult.Sha1,
 		RemoteSha1:            completeResult.Sha1,
 		CompletedSize:         completeResult.Size,
-		CompletedMtime:        completeResult.Mtime,
+		CompletedMtime:        completedMtime,
 	}, nil
 }
 
@@ -528,7 +532,7 @@ func BuildUpload115LocalFileInfo(filePath string, preferredFileName string) (Upl
 	if err != nil {
 		return Upload115LocalFileInfo{}, fmt.Errorf("计算文件前 128 KiB SHA1 失败：%w", err)
 	}
-	localMtime := fileInfo.ModTime().Unix()
+	localMtime := fileInfo.ModTime().UTC().UnixMilli()
 	localSignature := fmt.Sprintf("%d:%d:%s:%s", fileInfo.Size(), localMtime, fileSha1, preid)
 	return Upload115LocalFileInfo{
 		FileName:       fileName,
@@ -591,7 +595,7 @@ func prepare115UploadSession(task *models.DbUploadTask, info Upload115LocalFileI
 			return session, nil
 		}
 		session.ResumeState = models.UploadResumeStateResumedSession
-		session.LastResumeAt = time.Now().Unix()
+		session.LastResumeAt = helpers.NowUnixMilli()
 		if err := session.Save(); err != nil {
 			return nil, fmt.Errorf("保存续传会话状态失败：%w", err)
 		}
@@ -625,7 +629,7 @@ func prepare115UploadSession(task *models.DbUploadTask, info Upload115LocalFileI
 		Target:         fmt.Sprintf("U_1_%s", task.RemotePathId),
 		Status:         models.UploadSessionStatusInit,
 		ResumeState:    models.UploadResumeStateNewSession,
-		LastInitAt:     time.Now().Unix(),
+		LastInitAt:     helpers.NowUnixMilli(),
 	}
 	if err := session.Save(); err != nil {
 		return nil, fmt.Errorf("保存新上传会话失败：%w", err)
@@ -646,7 +650,7 @@ func restart115SessionForChangedLocalFile(task *models.DbUploadTask, session *mo
 		return errors.New("上传任务或会话为空")
 	}
 
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	session.AccountId = task.AccountId
 	session.LocalFullPath = task.LocalFullPath
 	session.FileName = info.FileName
@@ -732,7 +736,7 @@ func apply115InitResultToSession(session *models.UploadSession, result *v115open
 	session.SignKey = result.SignKey
 	session.Callback = result.Callback.Callback
 	session.CallbackVar = result.Callback.CallbackVar
-	session.LastInitAt = time.Now().Unix()
+	session.LastInitAt = helpers.NowUnixMilli()
 }
 
 func apply115ResumeResultToSession(session *models.UploadSession, result *v115open.UploadResumeResult) {
@@ -745,7 +749,7 @@ func apply115ResumeResultToSession(session *models.UploadSession, result *v115op
 	session.Object = result.Object
 	session.Callback = result.Callback.Callback
 	session.CallbackVar = result.Callback.CallbackVar
-	session.LastResumeAt = time.Now().Unix()
+	session.LastResumeAt = helpers.NowUnixMilli()
 }
 
 func mark115SessionRestarted(task *models.DbUploadTask, session *models.UploadSession, cause error) {
@@ -768,6 +772,7 @@ func mark115SessionRestarted(task *models.DbUploadTask, session *models.UploadSe
 	}
 	task.ResumeState = models.UploadResumeStateSessionExpiredRestarted
 	task.UploadedBytes = 0
+	task.UploadSpeedBytes = 0
 	if err := db.Db.Model(task).Updates(map[string]any{
 		"resume_state":   task.ResumeState,
 		"uploaded_bytes": task.UploadedBytes,
@@ -776,13 +781,95 @@ func mark115SessionRestarted(task *models.DbUploadTask, session *models.UploadSe
 	}
 }
 
-func save115UploadProgress(task *models.DbUploadTask, session *models.UploadSession, progress v115open.OSSMultipartProgress) {
+const minUploadSpeedSampleDuration = time.Millisecond
+
+// upload115SpeedSampler 在单次分片上传执行进程内使用 Go 单调时钟计算实时速率（bytes/s），
+// 消除整秒 Unix() 截断造成的同秒归零与墙钟跳变抖动。
+type upload115SpeedSampler struct {
+	initialized  bool
+	lastSampleAt time.Time
+	lastBytes    int64
+	lastSpeed    int64
+}
+
+func newUpload115SpeedSampler(initialBytes int64) *upload115SpeedSampler {
+	return newUpload115SpeedSamplerAt(time.Now(), initialBytes)
+}
+
+func newUpload115SpeedSamplerAt(now time.Time, initialBytes int64) *upload115SpeedSampler {
+	if initialBytes < 0 {
+		initialBytes = 0
+	}
+	return &upload115SpeedSampler{
+		initialized:  !now.IsZero(),
+		lastSampleAt: now,
+		lastBytes:    initialBytes,
+	}
+}
+
+func (s *upload115SpeedSampler) resetAt(now time.Time, uploadedBytes int64) {
+	if s == nil {
+		return
+	}
+	if uploadedBytes < 0 {
+		uploadedBytes = 0
+	}
+	s.initialized = !now.IsZero()
+	s.lastSampleAt = now
+	s.lastBytes = uploadedBytes
+	s.lastSpeed = 0
+}
+
+func (s *upload115SpeedSampler) Sample(uploadedBytes int64, resumed bool) int64 {
+	return s.sampleAt(time.Now(), uploadedBytes, resumed)
+}
+
+func (s *upload115SpeedSampler) sampleAt(now time.Time, uploadedBytes int64, resumed bool) int64 {
+	if s == nil {
+		return 0
+	}
+	if uploadedBytes < 0 {
+		uploadedBytes = 0
+	}
+	if resumed || !s.initialized || s.lastSampleAt.IsZero() {
+		s.resetAt(now, uploadedBytes)
+		return 0
+	}
+	deltaBytes := uploadedBytes - s.lastBytes
+	if uploadedBytes == 0 || deltaBytes < 0 {
+		// 进度归零（如初始 0 字节 checkpoint）或负增量（重启会话）时重建单调时钟基线。
+		s.resetAt(now, uploadedBytes)
+		return 0
+	}
+	if deltaBytes == 0 {
+		return 0
+	}
+	elapsed := now.Sub(s.lastSampleAt)
+	if elapsed < minUploadSpeedSampleDuration {
+		// 零除保护与极短采样间隔防毛刺：保留既有基线等待累计达到有效窗口。
+		return s.lastSpeed
+	}
+	speedFloat := float64(deltaBytes) / elapsed.Seconds()
+	s.lastSampleAt = now
+	s.lastBytes = uploadedBytes
+	if math.IsNaN(speedFloat) || math.IsInf(speedFloat, 0) || speedFloat <= 0 {
+		s.lastSpeed = 0
+		return 0
+	}
+	if speedFloat >= float64(math.MaxInt64) {
+		s.lastSpeed = math.MaxInt64
+		return math.MaxInt64
+	}
+	s.lastSpeed = int64(speedFloat)
+	return s.lastSpeed
+}
+
+func save115UploadProgress(task *models.DbUploadTask, session *models.UploadSession, progress v115open.OSSMultipartProgress, speedSampler *upload115SpeedSampler) {
 	if task == nil || session == nil {
 		return
 	}
-	now := time.Now().Unix()
-	oldBytes := session.UploadedBytes
-	oldAt := session.LastProgressAt
+	// 先推进采样基线（尤其 Resumed=true 重置基线），避免 session.Save() 瞬时失败提前返回导致下次非 resumed 回调计算虚高速度。
+	speed := speedSampler.Sample(progress.UploadedBytes, progress.Resumed)
 	session.UploadId = progress.UploadId
 	session.PartSize = progress.PartSize
 	session.TotalParts = progress.TotalParts
@@ -790,17 +877,13 @@ func save115UploadProgress(task *models.DbUploadTask, session *models.UploadSess
 	session.UploadedParts = progress.UploadedParts
 	session.LastPartNumber = progress.LastPartNumber
 	session.LastPartEtag = progress.LastPartEtag
-	session.LastProgressAt = now
+	session.LastProgressAt = helpers.NowUnixMilli()
 	session.Status = models.UploadSessionStatusMultipart
 	if err := session.Save(); err != nil {
 		helpers.AppLogger.Warnf("[上传] 保存 115 上传进度失败：%s", err.Error())
 		return
 	}
 
-	var speed int64
-	if oldAt > 0 && now > oldAt && progress.UploadedBytes > oldBytes {
-		speed = (progress.UploadedBytes - oldBytes) / (now - oldAt)
-	}
 	task.UploadedBytes = progress.UploadedBytes
 	task.ResumeState = session.ResumeState
 	task.UploadSpeedBytes = speed

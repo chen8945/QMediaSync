@@ -29,6 +29,9 @@ const top = 22
 const bottom = 176
 const chartHeight = 216
 const numberFormatter = new Intl.NumberFormat('zh-CN')
+const durationFormatter = new Intl.NumberFormat('zh-CN', {
+  maximumFractionDigits: 2,
+})
 const axisFormatter = new Intl.NumberFormat('zh-CN', {
   notation: 'compact',
   maximumFractionDigits: 1,
@@ -45,7 +48,7 @@ const points = computed(() =>
       time: formatDateTime(item.hour_ts),
       requests: nonnegative(item.total_requests),
       throttled: nonnegative(item.throttled_requests),
-      duration: Math.round(nonnegative(parseFloat(item.avg_duration))),
+      duration: nonnegative(item.avg_duration),
     })),
 )
 const hasVisibleSeries = computed(() => Object.values(visible.value).some(Boolean))
@@ -427,7 +430,12 @@ onBeforeUnmount(() => {
                 <span class="series-marker" aria-hidden="true" />{{ item.shortLabel }}
               </dt>
               <dd :class="item.key">
-                {{ numberFormatter.format(selected[item.key]) }} <span>{{ item.unit }}</span>
+                {{
+                  item.key === 'duration'
+                    ? durationFormatter.format(selected.duration)
+                    : numberFormatter.format(selected[item.key])
+                }}
+                <span>{{ item.unit }}</span>
               </dd>
             </div>
           </template>

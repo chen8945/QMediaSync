@@ -20,8 +20,10 @@ type LogSetting = logging.Settings
 
 // LogSettingPatch 中省略的轮转字段在保存串行段内合并。
 type LogSettingPatch struct {
-	Level                             LogLevel
-	MaxSizeMB, MaxBackups, MaxAgeDays *int
+	Level        LogLevel
+	MaxSizeBytes *int64
+	MaxBackups   *int
+	MaxAgeDays   *int
 }
 
 // LogConfigSnapshot 返回已提交配置，不等待编码或磁盘写入。
@@ -57,8 +59,19 @@ func normalizeLogConfig(logConfig *ConfigLog) {
 	if logConfig.SyncLogDir == "" {
 		logConfig.SyncLogDir = defaultLog.SyncLogDir
 	}
-	policy := logging.Normalize(logging.Settings{MaxSizeMB: logConfig.MaxSizeMB, MaxBackups: logConfig.MaxBackups, MaxAgeDays: logConfig.MaxAgeDays})
-	logConfig.MaxSizeMB = policy.MaxSizeMB
+	maxSizeBytes := logConfig.MaxSizeBytes
+	if maxSizeBytes <= 0 && logConfig.MaxSizeMB > 0 {
+		if converted, ok := SafeMultiplyInt64(int64(logConfig.MaxSizeMB), 1024*1024); ok {
+			maxSizeBytes = converted
+		}
+	}
+	logConfig.MaxSizeMB = 0
+	policy := logging.Normalize(logging.Settings{
+		MaxSizeBytes: maxSizeBytes,
+		MaxBackups:   logConfig.MaxBackups,
+		MaxAgeDays:   logConfig.MaxAgeDays,
+	})
+	logConfig.MaxSizeBytes = policy.MaxSizeBytes
 	logConfig.MaxBackups = policy.MaxBackups
 	logConfig.MaxAgeDays = policy.MaxAgeDays
 }
@@ -72,9 +85,10 @@ func UpdateLogSetting(patch LogSettingPatch) (ConfigLog, error) {
 	logConfigMu.RUnlock()
 	next.Log.File = ""
 	next.Log.Web = ""
+	next.Log.MaxSizeMB = 0
 	next.Log.Level = patch.Level.String()
-	if patch.MaxSizeMB != nil {
-		next.Log.MaxSizeMB = *patch.MaxSizeMB
+	if patch.MaxSizeBytes != nil {
+		next.Log.MaxSizeBytes = *patch.MaxSizeBytes
 	}
 	if patch.MaxBackups != nil {
 		next.Log.MaxBackups = *patch.MaxBackups
@@ -95,7 +109,12 @@ func UpdateLogSetting(patch LogSettingPatch) (ConfigLog, error) {
 
 // SaveLogSetting 保存完整设置。
 func SaveLogSetting(s LogSetting) error {
-	_, err := UpdateLogSetting(LogSettingPatch{Level: s.Level, MaxSizeMB: &s.MaxSizeMB, MaxBackups: &s.MaxBackups, MaxAgeDays: &s.MaxAgeDays})
+	_, err := UpdateLogSetting(LogSettingPatch{
+		Level:        s.Level,
+		MaxSizeBytes: &s.MaxSizeBytes,
+		MaxBackups:   &s.MaxBackups,
+		MaxAgeDays:   &s.MaxAgeDays,
+	})
 	return err
 }
 
@@ -124,17 +143,17 @@ func ApplyBootLogLevelOverride() bool {
 	return true
 }
 
-func applyLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int, respectBootOverride bool) ConfigLog {
+func applyLogSettings(level string, maxSizeBytes int64, maxBackups, maxAgeDays int, respectBootOverride bool) ConfigLog {
 	logConfigMu.Lock()
 	defer logConfigMu.Unlock()
 	next := GlobalConfig.Log
 	next.Level = NormalizeLogLevel(level)
 	policy := logging.Normalize(logging.Settings{
-		MaxSizeMB:  maxSizeMB,
-		MaxBackups: maxBackups,
-		MaxAgeDays: maxAgeDays,
+		MaxSizeBytes: maxSizeBytes,
+		MaxBackups:   maxBackups,
+		MaxAgeDays:   maxAgeDays,
 	})
-	next.MaxSizeMB = policy.MaxSizeMB
+	next.MaxSizeBytes = policy.MaxSizeBytes
 	next.MaxBackups = policy.MaxBackups
 	next.MaxAgeDays = policy.MaxAgeDays
 	normalizeLogConfig(&next)
@@ -152,11 +171,11 @@ func applyLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int, respe
 
 // ApplyDBLogSettings 从数据库设置热发布内存日志等级与轮转策略，不写回 config.yaml，
 // 同时保持 QMS_BOOT_LOG_LEVEL 启动环境变量的覆盖优先级。
-func ApplyDBLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int) ConfigLog {
-	return applyLogSettings(level, maxSizeMB, maxBackups, maxAgeDays, true)
+func ApplyDBLogSettings(level string, maxSizeBytes int64, maxBackups, maxAgeDays int) ConfigLog {
+	return applyLogSettings(level, maxSizeBytes, maxBackups, maxAgeDays, true)
 }
 
 // ApplyRuntimeLogSettings 将运行时显式保存的日志设置立即发布到内存日志引擎，不写回 config.yaml。
-func ApplyRuntimeLogSettings(level string, maxSizeMB, maxBackups, maxAgeDays int) ConfigLog {
-	return applyLogSettings(level, maxSizeMB, maxBackups, maxAgeDays, false)
+func ApplyRuntimeLogSettings(level string, maxSizeBytes int64, maxBackups, maxAgeDays int) ConfigLog {
+	return applyLogSettings(level, maxSizeBytes, maxBackups, maxAgeDays, false)
 }

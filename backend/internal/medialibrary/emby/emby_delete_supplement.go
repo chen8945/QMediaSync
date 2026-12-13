@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -133,6 +134,9 @@ func embySupplementFilesMatch(left, right models.EmbyFrozenFile) bool {
 	l.Path, _ = models.EmbyRemoteDirectory(l.Path)
 	r.Path, _ = models.EmbyRemoteDirectory(r.Path)
 	l.PickCode, r.PickCode = "", ""
+	if l.MTime != 0 && r.MTime != 0 && helpers.SameSecondUnixMilli(l.MTime, r.MTime) {
+		l.MTime, r.MTime = 0, 0
+	}
 	return l == r
 }
 

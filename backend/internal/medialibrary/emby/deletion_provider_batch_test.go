@@ -39,7 +39,7 @@ func embyProviderBatchFiles(source models.SourceType) []models.EmbyFrozenFile {
 func embyProviderBatchList115(files []models.EmbyFrozenFile) *v115open.FileListResp {
 	list := &v115open.FileListResp{Count: len(files), PathStr: "media", Path: []v115open.FileParentPath{{FileId: json.Number("7")}}}
 	for _, file := range files {
-		list.Data = append(list.Data, v115open.File{FileId: file.FileID, Pid: file.ParentID, FileName: file.FileName, FileCategory: v115open.TypeFile, FileSize: file.FileSize, Utime: file.MTime, Sha1: file.SHA1})
+		list.Data = append(list.Data, v115open.File{FileId: file.FileID, Pid: file.ParentID, FileName: file.FileName, FileCategory: v115open.TypeFile, FileSize: file.FileSize, Utime: file.MTime / 1000, Sha1: file.SHA1})
 	}
 	return list
 }
@@ -208,7 +208,7 @@ func TestEmbyDeleteProviderBaiduBatchHTTP(t *testing.T) {
 					reads++
 					entries := make([]*baidupan.FileInfo, 0, len(files))
 					for i, f := range files {
-						entries = append(entries, &baidupan.FileInfo{FsId: uint64(10 + i), Path: path.Join(f.Path, f.FileName), ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.MTime), Md5: f.SHA1})
+						entries = append(entries, &baidupan.FileInfo{FsId: uint64(10 + i), Path: path.Join(f.Path, f.FileName), ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.MTime / 1000), Md5: f.SHA1})
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "list": entries})
 				case "filemanager":
@@ -250,7 +250,7 @@ func TestEmbyDeleteProviderOpenListBatchHTTP(t *testing.T) {
 	reads, details, writes := 0, 0, 0
 	entries := make([]map[string]any, len(files))
 	for i, f := range files {
-		entries[i] = map[string]any{"name": f.FileName, "size": f.FileSize, "id": f.OpenlistObjectID, "modified": time.Unix(f.MTime, 0).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": f.OpenlistSHA1}}
+		entries[i] = map[string]any{"name": f.FileName, "size": f.FileSize, "id": f.OpenlistObjectID, "modified": time.UnixMilli(f.MTime).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": f.OpenlistSHA1}}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

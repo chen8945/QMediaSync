@@ -24,7 +24,7 @@ type SaveCommand struct {
 	DeleteKeyword         []string          `json:"delete_keyword" form:"delete_keyword"`
 	EnableCategory        bool              `json:"enable_category" form:"enable_category"`
 	VideoExtList          []string          `json:"video_ext_list" form:"video_ext_list"`
-	MinVideoFileSize      int64             `json:"min_video_file_size" form:"min_video_file_size"`
+	MinVideoSizeBytes     int64             `json:"min_video_size_bytes" form:"min_video_size_bytes"`
 	ExcludeNoImageActor   bool              `json:"exclude_no_image_actor" form:"exclude_no_image_actor"`
 	EnableAi              models.AiAction   `json:"enable_ai" form:"enable_ai"`
 	AiPrompt              string            `json:"ai_prompt" form:"ai_prompt"`
@@ -115,8 +115,8 @@ func (r SaveCommand) validate() error {
 	if err := validation.ExtList("video_ext_list", r.VideoExtList, true); err != nil {
 		return err
 	}
-	if r.MinVideoFileSize < 0 {
-		return validation.New("min_video_file_size", "不能小于 0")
+	if r.MinVideoSizeBytes < 0 {
+		return validation.New("min_video_size_bytes", "不能小于 0")
 	}
 	maxThreads := 5
 	if r.SourceType == models.SourceTypeLocal {
@@ -196,7 +196,7 @@ func (r SaveCommand) ToModel() models.ScrapePath {
 		DeleteKeyword:         r.DeleteKeyword,
 		EnableCategory:        r.EnableCategory,
 		VideoExtList:          r.VideoExtList,
-		MinVideoFileSize:      r.MinVideoFileSize,
+		MinVideoSizeBytes:     r.MinVideoSizeBytes,
 		ExcludeNoImageActor:   r.ExcludeNoImageActor,
 		EnableAi:              r.EnableAi,
 		AiPrompt:              r.AiPrompt,

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"time"
+	"qmediasync/internal/helpers"
 )
 
 // EmbyLibrary 表示 Emby 中的单个媒体库。
@@ -433,7 +433,7 @@ func (c *Client) FetchMediaItemsByLibraryID(
 			}
 			seen[item.Id] = struct{}{}
 			if !jellyfin && query.LastDateCreatedAt > 0 && item.DateCreated != "" {
-				if t, err := time.Parse(time.RFC3339, item.DateCreated); err == nil && t.Unix() == query.LastDateCreatedAt {
+				if tsMs, err := helpers.ParseRFC3339UnixMilli(item.DateCreated); err == nil && tsMs == query.LastDateCreatedAt {
 					return nil
 				}
 			}

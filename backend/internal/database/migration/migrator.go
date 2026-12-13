@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -250,7 +249,7 @@ func cancelDuplicateActiveDownloadTasks(dbConn *gorm.DB) error {
 				Updates(map[string]any{
 					"status":        models.DownloadStatusCancelled,
 					"error_message": fmt.Sprintf("数据库迁移时取消：同一下载目标已存在活跃下载任务 %d", retained.ID),
-					"ended_at":      time.Now().Unix(),
+					"ended_at":      helpers.NowUnixMilli(),
 				})
 			if result.Error != nil {
 				return fmt.Errorf("取消重复活跃下载任务 %d 失败：%w", task.ID, result.Error)
@@ -345,7 +344,7 @@ func cancelDuplicateActiveUploadTasks(dbConn *gorm.DB) error {
 				Updates(map[string]any{
 					"status":        models.UploadStatusCancelled,
 					"error_message": fmt.Sprintf("数据库迁移时取消：同一远端目标已存在活跃上传任务 %d", retained.ID),
-					"ended_at":      time.Now().Unix(),
+					"ended_at":      helpers.NowUnixMilli(),
 				})
 			if result.Error != nil {
 				return fmt.Errorf("取消重复活跃上传任务 %d 失败：%w", task.ID, result.Error)

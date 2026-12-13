@@ -228,7 +228,7 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	reason = helpers.RedactSensitiveLog(reason)
 	completed.Status, completed.FailReason = status, reason
 	now := time.Now()
-	completed.FinishAt = now.Unix()
+	completed.FinishAt = now.UTC().UnixMilli()
 	completed.LocalFileFinishAt = completed.FinishAt
 	if timing := firstSyncTiming(timings); timing != nil {
 		completed.GenerationDurationMs = syncElapsedMs(timing.StartedAt, now)
@@ -315,11 +315,11 @@ func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatu
 		}
 		allowed = allowed[:1]
 	case realtime.SyncLedgerCompleted, realtime.SyncLedgerFailed:
-		if finishedAt == nil || finishedAt.Unix() <= 0 {
+		if finishedAt == nil || finishedAt.UnixMilli() <= 0 {
 			return errors.New("同步文件记录更新结束时必须记录实际结束时间")
 		}
 	case realtime.SyncLedgerInterrupted:
-		if finishedAt != nil && finishedAt.Unix() <= 0 {
+		if finishedAt != nil && finishedAt.UnixMilli() <= 0 {
 			return errors.New("同步文件记录更新结束时间必须为正值或未知")
 		}
 	default:
@@ -330,8 +330,8 @@ func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatu
 	}
 	updated := Sync{LedgerStatus: &status, LedgerError: helpers.RedactSensitiveLog(reason)}
 	if finishedAt != nil {
-		unix := finishedAt.Unix()
-		updated.LedgerFinishedAt = &unix
+		unixMs := finishedAt.UTC().UnixMilli()
+		updated.LedgerFinishedAt = &unixMs
 		if timing := firstSyncTiming(timings); timing != nil {
 			updated.TotalDurationMs = syncElapsedMs(timing.StartedAt, *finishedAt)
 		}
@@ -386,7 +386,7 @@ func (status SyncStatus) IsTerminal() bool {
 }
 
 func (s *Sync) GetDuration() string {
-	return helpers.FormatDuration(s.FinishAt - s.CreatedAt)
+	return helpers.FormatDurationMs(s.FinishAt - s.CreatedAt)
 }
 
 // syncElapsedMs 只使用本轮保留的计时起点，历史记录不能从整秒时间恢复精度。
@@ -465,10 +465,11 @@ func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus, tim
 	timing := firstSyncTiming(timings)
 	s.SubStatus = subStatus
 	now := time.Now()
+	nowMs := now.UTC().UnixMilli()
 	var updateSync Sync
 	switch subStatus {
 	case SyncSubStatusProcessNetFileList:
-		s.NetFileStartAt = now.Unix()
+		s.NetFileStartAt = nowMs
 		if timing != nil {
 			timing.NetFileStartedAt = now
 		}
@@ -477,7 +478,7 @@ func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus, tim
 			NetFileStartAt: s.NetFileStartAt,
 		}
 	case SyncSubStatusProcessLocalFileList:
-		s.NetFileFinishAt = now.Unix()
+		s.NetFileFinishAt = nowMs
 		s.LocalFileStartAt = s.NetFileFinishAt
 		if timing != nil {
 			timing.LocalFileStartedAt = now
@@ -702,7 +703,7 @@ func ClearExpiredSyncRecordsWithDB(ctx context.Context, conn *gorm.DB, cutoff in
 
 // 清除过期的终态同步记录和相关文件，默认保留最近 7 天的记录
 func ClearExpiredSyncRecords(days int) {
-	cutoff := time.Now().AddDate(0, 0, -days).Unix()
+	cutoff := time.Now().AddDate(0, 0, -days).UTC().UnixMilli()
 	deleted, err := ClearExpiredSyncRecordsWithDB(context.Background(), db.Db, cutoff)
 	if err != nil {
 		if helpers.AppLogger != nil {
@@ -720,9 +721,9 @@ func ClearExpiredSyncRecords(days int) {
 
 func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *Sync {
 	// 新建同步任务
-	now := time.Now()
+	now := helpers.NowUnixMilli()
 	sync := &Sync{
-		BaseModel:  BaseModel{CreatedAt: now.Unix()},
+		BaseModel:  BaseModel{CreatedAt: now},
 		SyncPathId: syncPathId,
 		Status:     SyncStatusPending,
 		SubStatus:  SyncSubStatusNone,
@@ -761,7 +762,7 @@ func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *S
 func GetTodaySuccessfulFullSyncByPathID(ctx context.Context, syncPathID, currentSyncID uint, now time.Time) (*Sync, error) {
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var record Sync
-	err := db.Db.WithContext(ctx).Where("sync_path_id = ? AND id <> ? AND status = ? AND is_full_sync = ? AND finished_at >= ? AND finished_at < ?", syncPathID, currentSyncID, SyncStatusCompleted, true, start.Unix(), start.AddDate(0, 0, 1).Unix()).First(&record).Error
+	err := db.Db.WithContext(ctx).Where("sync_path_id = ? AND id <> ? AND status = ? AND is_full_sync = ? AND finished_at >= ? AND finished_at < ?", syncPathID, currentSyncID, SyncStatusCompleted, true, start.UnixMilli(), start.AddDate(0, 0, 1).UnixMilli()).First(&record).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

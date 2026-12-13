@@ -27,7 +27,7 @@ var uploadDirNames = []string{
 
 type SyncStrmConfig struct {
 	StrmBaseUrl           string                        `json:"strm_base_url"`             // 视频文件 URL 基础路径
-	MinVideoSize          int64                         `json:"min_video_size"`            // 视频文件最小大小，单位为 MB
+	MinVideoSizeBytes     int64                         `json:"min_video_size_bytes"`      // 视频文件最小大小，单位字节
 	EnableDownloadMeta    int64                         `json:"enable_download_meta"`      // 是否下载元数据文件，0 为不下载，1 为下载
 	NetNotFoundFileAction models.SyncTreeItemMetaAction `json:"net_not_found_file_action"` // 网盘文件不存在时的操作，0 为忽略，1 为上传，2 为删除
 	VideoExt              []string                      `json:"video_ext"`                 // 视频文件扩展名列表
@@ -46,9 +46,9 @@ type SyncStrmConfig struct {
 // 新增配置字段时需同步更新本方法。
 func (config SyncStrmConfig) String() string {
 	return fmt.Sprintf(
-		"{StrmBaseUrl:%s MinVideoSize:%d EnableDownloadMeta:%d NetNotFoundFileAction:%d VideoExt:%v MetaExt:%v ExcludeNames:%v ExcludeNameRegexes:%v StrmUrlNeedPath:%d DelEmptyLocalDir:%t CheckMetaMtime:%d}",
+		"{StrmBaseUrl:%s MinVideoSizeBytes:%d EnableDownloadMeta:%d NetNotFoundFileAction:%d VideoExt:%v MetaExt:%v ExcludeNames:%v ExcludeNameRegexes:%v StrmUrlNeedPath:%d DelEmptyLocalDir:%t CheckMetaMtime:%d}",
 		config.StrmBaseUrl,
-		config.MinVideoSize,
+		config.MinVideoSizeBytes,
 		config.EnableDownloadMeta,
 		config.NetNotFoundFileAction,
 		config.VideoExt,
@@ -121,7 +121,7 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 		}
 		return false
 	}
-	minSize := eval.MinVideoSizeBytes()
+	minSize := eval.EffectiveMinVideoSizeBytes()
 	if file.IsVideo && file.FileSize < minSize {
 		if s.Logger != nil {
 			s.Logger.Debugf("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
@@ -134,9 +134,9 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 	return true
 }
 
-func (s *SyncStrm) GetMinVideoSize() int64 {
+func (s *SyncStrm) GetMinVideoSizeBytes() int64 {
 	eval := s.filterEvaluator()
-	return eval.MinVideoSizeBytes()
+	return eval.EffectiveMinVideoSizeBytes()
 }
 
 func (s *SyncStrm) EnableDownloadMeta() bool {

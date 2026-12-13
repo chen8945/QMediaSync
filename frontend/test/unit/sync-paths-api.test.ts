@@ -31,7 +31,7 @@ const payload: SaveSyncPathPayload = {
       local_proxy: 0,
       strm_base_url: '',
       cron: '@daily',
-      min_video_size: -1,
+      min_video_size_bytes: -1,
       video_ext_arr: ['.mkv'],
       meta_ext_arr: [],
       exclude_name_arr: [],
@@ -278,9 +278,16 @@ describe('同步目录领域 API', () => {
       sync_path_id: 12,
       scrape_path_ids: [5, 6],
     })
-    const rules = createHTTP({ list: null })
+    const rules = createHTTP({ items: null, total: 0 })
     expect(await fetchDirectoryUploadRules(rules.http, 12)).toEqual([])
+    expect(rules.adapter.mock.calls[0]![0].url).toBe('/api/directory-uploads')
     expect(rules.adapter.mock.calls[0]![0].params).toEqual({ sync_path_id: 12 })
+    expect(await fetchDirectoryUploadRules(rules.http, 0)).toEqual([])
+    expect(rules.adapter.mock.calls[1]![0].params).toBeUndefined()
+    expect(await fetchDirectoryUploadRules(rules.http, -1)).toEqual([])
+    expect(rules.adapter.mock.calls[2]![0].params).toBeUndefined()
+    expect(await fetchDirectoryUploadRules(rules.http)).toEqual([])
+    expect(rules.adapter.mock.calls[3]![0].params).toBeUndefined()
     expect(await fetchSyncPathScrapeRelations(createHTTP(null).http, 12)).toEqual([])
   })
 
@@ -322,6 +329,8 @@ describe('同步目录领域 API', () => {
     ).resolves.toEqual({ warnings: ['后续服务重载失败'] })
     for (const data of [null, {}, { list: {} }]) {
       await expect(fetchSyncPaths(createHTTP(data).http)).rejects.toBeInstanceOf(HttpResponseError)
+    }
+    for (const data of [null, {}, { items: {} }]) {
       await expect(fetchDirectoryUploadRules(createHTTP(data).http)).rejects.toBeInstanceOf(
         HttpResponseError,
       )

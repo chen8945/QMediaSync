@@ -142,7 +142,7 @@ func TestArchiveRetentionAndClassification(t *testing.T) {
 func TestArchiveRetentionWithCustomExtensions(t *testing.T) {
 	for _, name := range []string{"app.gz", "app", "app.gz.qms-tmp"} {
 		t.Run(name, func(t *testing.T) {
-			testPolicy(t, Settings{MaxSizeMB: 1, MaxBackups: 100, MaxAgeDays: 7})
+			testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes, MaxBackups: 100, MaxAgeDays: 7})
 			dir := t.TempDir()
 			path := filepath.Join(dir, name)
 			r := NewRuntime()
@@ -190,7 +190,7 @@ func TestArchiveRetentionWithCustomExtensions(t *testing.T) {
 			if files := backups(); len(files) != 2 {
 				t.Fatalf("recent backups=%v, want 2", files)
 			}
-			Publish(Settings{MaxSizeMB: 1, MaxBackups: 1, MaxAgeDays: 7})
+			Publish(Settings{MaxSizeBytes: MinMaxSizeBytes, MaxBackups: 1, MaxAgeDays: 7})
 			if err := maintainArchives(t.Context(), path, active, now, make([]byte, 32768)); err != nil {
 				t.Fatal(err)
 			}

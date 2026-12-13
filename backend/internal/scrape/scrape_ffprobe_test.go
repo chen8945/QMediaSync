@@ -124,7 +124,7 @@ func TestScrapeFFprobeCloudDirectLinkNoLoopback(t *testing.T) {
 						SourceType:        tc.sourceType,
 						UserId:            "user-" + tc.name,
 						Token:             "bd-secret-token",
-						TokenExpiriesTime: now.Add(6 * time.Hour).Unix(),
+						TokenExpiriesTime: now.Add(6 * time.Hour).UTC().UnixMilli(),
 					}, nil
 				},
 				Resolve115: func(resolveCtx context.Context, _ *models.Account, pickCode, ua string) (string, error) {

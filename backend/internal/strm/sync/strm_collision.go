@@ -68,7 +68,7 @@ func (s *SyncStrm) process115CollectedFiles() error {
 				remotePath = parent.path
 			}
 			s.recordScanFailure(remotePath, fmt.Errorf("115 异常条目的旧文件与账本保留：%s", reason))
-			if !s.IsExcludeName(file.FileName) && file.FileSize >= s.GetMinVideoSize() && (file.FileName == "" || s.IsValidVideoExt(file.FileName)) {
+			if !s.IsExcludeName(file.FileName) && file.FileSize >= s.GetMinVideoSizeBytes() && (file.FileName == "" || s.IsValidVideoExt(file.FileName)) {
 				protectCandidate(file)
 			}
 		}

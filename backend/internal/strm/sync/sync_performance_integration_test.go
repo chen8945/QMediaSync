@@ -449,7 +449,7 @@ func assertSTRMPerformanceLedger(t *testing.T, account models.Account, root mode
 		if file.FileCategory == v115open.TypeFile {
 			local = strings.TrimSuffix(local, ".mkv") + ".strm"
 		}
-		if row.SourceType != models.SourceType115 || row.AccountId != account.ID || row.SyncPathId != root.ID || row.ParentId != file.Pid || row.FileName != file.FileName || row.FileType != file.FileCategory || strings.TrimPrefix(row.RemoteDirPath, "/") != filepath.ToSlash(parent) || row.LocalFilePath != models.SyncFileLocalPathForWrite(local) || row.ModifiedAt != file.ModifiedAt() || row.IsVideo != (file.FileCategory == v115open.TypeFile) || row.V115PickCode != file.PickCode || row.RemoteObjectId != file.FileId || row.ContentSHA1 != file.Sha1 || row.FileSize != file.FileSize {
+		if row.SourceType != models.SourceType115 || row.AccountId != account.ID || row.SyncPathId != root.ID || row.ParentId != file.Pid || row.FileName != file.FileName || row.FileType != file.FileCategory || strings.TrimPrefix(row.RemoteDirPath, "/") != filepath.ToSlash(parent) || row.LocalFilePath != models.SyncFileLocalPathForWrite(local) || row.ModifiedAt != file.ModifiedAt()*1000 || row.IsVideo != (file.FileCategory == v115open.TypeFile) || row.V115PickCode != file.PickCode || row.RemoteObjectId != file.FileId || row.ContentSHA1 != file.Sha1 || row.FileSize != file.FileSize {
 			t.Fatalf("ledger lost normal response identity: %+v", row)
 		}
 		info, err := os.Stat(local)
@@ -486,7 +486,7 @@ func assertSTRMPerformanceRootEvidence(t *testing.T, account models.Account, roo
 		t.Fatalf("normal STRM root evidence did not persist: count=%d err=%v", len(rows), err)
 	}
 	evidence := rows[root.ID]
-	if evidence.SourceType != root.SourceType || evidence.AccountID != account.ID || evidence.AccountIdentity != models.EmbyAccountIdentity(account) || evidence.RootFileID != "10" || evidence.RootPath != "/"+strmPerformanceRootPath || evidence.InvalidatedAt != 0 || evidence.ObservedAt < startedAt.Unix() || evidence.ObservedAt > finishedAt.Unix() {
+	if evidence.SourceType != root.SourceType || evidence.AccountID != account.ID || evidence.AccountIdentity != models.EmbyAccountIdentity(account) || evidence.RootFileID != "10" || evidence.RootPath != "/"+strmPerformanceRootPath || evidence.InvalidatedAt != 0 || evidence.ObservedAt < startedAt.UTC().UnixMilli() || evidence.ObservedAt > finishedAt.UTC().UnixMilli() {
 		t.Fatalf("root evidence does not match actual scan/account/read time: %+v", evidence)
 	}
 	want := []models.EmbyDirectoryAncestor{{FileID: "0", Path: "/"}, {FileID: "5", ParentID: "0", Path: "/Library"}, {FileID: "10", ParentID: "5", Path: "/Library/Movies"}}

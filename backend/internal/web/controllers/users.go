@@ -120,14 +120,14 @@ func LoginAction(c *gin.Context) {
 		}
 	}
 
-	// 根据 rememberMe 参数设置 token 和 Cookie 有效期
+	// 根据 rememberMe 参数设置 token 和 Cookie 有效期（HTTP Cookie MaxAge 单位为秒，内部会话过期时间为 UTC Unix 毫秒）
 	tokenExpire := time.Hour * 24
 	cookieMaxAge := 0
 	if req.RememberMe {
 		tokenExpire = time.Hour * 24 * 30
 		cookieMaxAge = int(tokenExpire.Seconds())
 	}
-	expiresAt := time.Now().Add(tokenExpire).Unix()
+	expiresAt := time.Now().Add(tokenExpire).UTC().UnixMilli()
 	session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
 		UserID:    user.ID,
 		Username:  user.Username,
@@ -193,7 +193,7 @@ func SessionAction(c *gin.Context) {
 		writeAnonymousSession(c)
 		return
 	}
-	session, err := models.GetActiveUserSession(loginUser.SessionID, time.Now().Unix())
+	session, err := models.GetActiveUserSession(loginUser.SessionID, helpers.NowUnixMilli())
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			clearSessionCookies(c)
@@ -303,7 +303,7 @@ func handleRevokedSessionIfNeeded(c *gin.Context, currentUser *models.User, inte
 	if !ok {
 		return false
 	}
-	session, err := models.GetActiveUserSession(currentSession.SessionID, time.Now().Unix())
+	session, err := models.GetActiveUserSession(currentSession.SessionID, helpers.NowUnixMilli())
 	if err == nil && session != nil && session.UserID == currentUser.ID {
 		return false
 	}
@@ -514,7 +514,7 @@ func GetTwoFactorStatus(c *gin.Context) {
 // verifyActiveSessionAndLoadUser 在持有 credentialSessionMu 时核验会话仍有效并加载最新用户。
 func verifyActiveSessionAndLoadUser(c *gin.Context, currentUser *models.User, internalMessage string) (*models.User, bool) {
 	if currentSession, ok := CurrentSession(c); ok {
-		session, err := models.GetActiveUserSession(currentSession.SessionID, time.Now().Unix())
+		session, err := models.GetActiveUserSession(currentSession.SessionID, helpers.NowUnixMilli())
 		if err != nil || session == nil || session.UserID != currentUser.ID {
 			if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
 				clearSessionCookies(c)

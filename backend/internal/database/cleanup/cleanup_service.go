@@ -300,7 +300,7 @@ func (s *CleanupService) cleanSyncAndTransfer(ctx context.Context, conn *gorm.DB
 	var total int64
 
 	// 1. 超过 7 天的终态同步记录。
-	syncCutoff := now.AddDate(0, 0, -syncRetentionDays).Unix()
+	syncCutoff := now.AddDate(0, 0, -syncRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.Sync{}) {
 			return nil
@@ -317,7 +317,7 @@ func (s *CleanupService) cleanSyncAndTransfer(ctx context.Context, conn *gorm.DB
 	}
 
 	// 2. 超过 7 天的终态下载任务（含已取消）。
-	transferCutoff := now.AddDate(0, 0, -transferTaskRetentionDays).Unix()
+	transferCutoff := now.AddDate(0, 0, -transferTaskRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.DbDownloadTask{}) {
 			return nil
@@ -351,7 +351,7 @@ func (s *CleanupService) cleanSyncAndTransfer(ctx context.Context, conn *gorm.DB
 	}
 
 	// 4. 超过 14 天且无活跃父子依赖及待处理目录监控依赖的终态 STRM 生成任务。
-	strmCutoff := now.AddDate(0, 0, -strmGenerationTaskRetentionDays).Unix()
+	strmCutoff := now.AddDate(0, 0, -strmGenerationTaskRetentionDays).UTC().UnixMilli()
 	strmDeleted, err := s.cleanExpiredStrmGenerationTasks(ctx, conn, strmCutoff)
 	if err != nil {
 		return total, err
@@ -545,7 +545,7 @@ func (s *CleanupService) cleanMediaServerHistory(ctx context.Context, conn *gorm
 	var total int64
 
 	// 1. 超过 30 天的终态 Webhook 记录（done / unresolved），级联清理关联目标和观测索引。
-	webhookCutoff := now.AddDate(0, 0, -mediaServerWebhookRetentionDays).Unix()
+	webhookCutoff := now.AddDate(0, 0, -mediaServerWebhookRetentionDays).UTC().UnixMilli()
 	webhookDeleted, err := s.cleanExpiredWebhookRecords(ctx, conn, webhookCutoff, details)
 	if err != nil {
 		return total, err
@@ -553,7 +553,7 @@ func (s *CleanupService) cleanMediaServerHistory(ctx context.Context, conn *gorm
 	total += webhookDeleted
 
 	// 2. 超过 7 天的终态 item:* 媒体条目刷新任务（保留 library:* 刷新任务及所有活跃任务）。
-	refreshCutoff := now.AddDate(0, 0, -mediaServerRefreshItemRetentionDays).Unix()
+	refreshCutoff := now.AddDate(0, 0, -mediaServerRefreshItemRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.EmbyLibraryRefreshTask{}) {
 			return nil
@@ -586,7 +586,7 @@ func (s *CleanupService) cleanMediaServerHistory(ctx context.Context, conn *gorm
 	}
 
 	// 4. 超过 30 天且未被保留 Webhook 引用的已删除条目墓碑，级联清理其成员投影。
-	tombstoneCutoff := now.AddDate(0, 0, -mediaServerTombstoneRetentionDays).Unix()
+	tombstoneCutoff := now.AddDate(0, 0, -mediaServerTombstoneRetentionDays).UTC().UnixMilli()
 	tombstoneDeleted, refs, err := s.cleanExpiredMediaItemTombstones(ctx, conn, tombstoneCutoff, refs, details)
 	if err != nil {
 		return total, err
@@ -594,7 +594,7 @@ func (s *CleanupService) cleanMediaServerHistory(ctx context.Context, conn *gorm
 	total += tombstoneDeleted
 
 	// 5. 超过 7 天且不再被任何条目状态、成员投影、当前索引、观测索引或保留 Webhook 引用的旧证据快照。
-	evidenceCutoff := now.AddDate(0, 0, -mediaServerEvidenceRetentionDays).Unix()
+	evidenceCutoff := now.AddDate(0, 0, -mediaServerEvidenceRetentionDays).UTC().UnixMilli()
 	evidenceDeleted, _, err := s.cleanUnreferencedMediaItemEvidences(ctx, conn, evidenceCutoff, refs, details)
 	if err != nil {
 		return total, err
@@ -1202,7 +1202,7 @@ func (s *CleanupService) cleanSessionsAndTemp(ctx context.Context, conn *gorm.DB
 	var total int64
 
 	// 1. 过期或已撤销超过 7 天的登录会话。
-	sessionCutoff := now.AddDate(0, 0, -userSessionRetentionDays).Unix()
+	sessionCutoff := now.AddDate(0, 0, -userSessionRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.UserSession{}) {
 			return nil
@@ -1220,7 +1220,7 @@ func (s *CleanupService) cleanSessionsAndTemp(ctx context.Context, conn *gorm.DB
 	}
 
 	// 2. 超过 7 天的同步目录创建幂等记录。
-	idemCutoff := now.AddDate(0, 0, -syncPathIdempotencyRetentionDays).Unix()
+	idemCutoff := now.AddDate(0, 0, -syncPathIdempotencyRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.SyncPathIdempotencyRecord{}) {
 			return nil
@@ -1238,7 +1238,7 @@ func (s *CleanupService) cleanSessionsAndTemp(ctx context.Context, conn *gorm.DB
 	}
 
 	// 3. 超过 7 天的终态（completed / failed）目录后台操作记录，绝不删除 pending / running。
-	dirOpCutoff := now.AddDate(0, 0, -directoryOperationRetentionDays).Unix()
+	dirOpCutoff := now.AddDate(0, 0, -directoryOperationRetentionDays).UTC().UnixMilli()
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.DirectoryOperation{}) {
 			return nil
@@ -1260,7 +1260,7 @@ func (s *CleanupService) cleanSessionsAndTemp(ctx context.Context, conn *gorm.DB
 }
 
 func (s *CleanupService) cleanScrapeRecords(ctx context.Context, conn *gorm.DB, now time.Time, details *cleanupDetails) (int64, error) {
-	cutoff := now.AddDate(0, 0, -scrapeRecordRetentionDays).Unix()
+	cutoff := now.AddDate(0, 0, -scrapeRecordRetentionDays).UTC().UnixMilli()
 	allowedStatuses := []models.ScrapeMediaStatus{
 		models.ScrapeMediaStatusRenamed,
 		models.ScrapeMediaStatusIgnore,
@@ -1432,7 +1432,7 @@ func (s *CleanupService) cleanScrapeRecords(ctx context.Context, conn *gorm.DB, 
 }
 
 func (s *CleanupService) cleanFailedBackups(ctx context.Context, conn *gorm.DB, now time.Time, details *cleanupDetails) (int64, error) {
-	cutoff := now.AddDate(0, 0, -failedBackupRecordRetentionDays).Unix()
+	cutoff := now.AddDate(0, 0, -failedBackupRecordRetentionDays).UTC().UnixMilli()
 	var total int64
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.BackupRecord{}) {

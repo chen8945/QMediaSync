@@ -142,11 +142,11 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 	}
 
 	now := time.Unix(1_800_000_000, 0)
-	old40d := now.AddDate(0, 0, -40).Unix()
-	old20d := now.AddDate(0, 0, -20).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
-	future2d := now.AddDate(0, 0, 2).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+	old20d := now.AddDate(0, 0, -20).UTC().UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
+	future2d := now.AddDate(0, 0, 2).UTC().UnixMilli()
 
 	// 1. Sync & Transfer 分类：syncs / download_tasks / upload_tasks + upload_sessions / strm_generation_tasks / directory_upload_processed_files
 	oldSyncDone := &models.Sync{BaseModel: models.BaseModel{CreatedAt: old10d, UpdatedAt: old10d}, Status: models.SyncStatusCompleted}

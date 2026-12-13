@@ -161,7 +161,7 @@ func TestBackupFilesReturnsOnlyRootZIPMetadata(t *testing.T) {
 			t.Fatalf("unexpected file: %+v", file)
 		}
 		info, err := os.Stat(filepath.Join(directory, file.FileName))
-		if err != nil || file.FileSize != info.Size() || file.ModifiedAt != info.ModTime().Unix() {
+		if err != nil || file.FileSize != info.Size() || file.ModifiedAt != info.ModTime().UnixMilli() {
 			t.Fatalf("unexpected metadata: %+v, %v", file, err)
 		}
 	}

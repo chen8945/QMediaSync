@@ -269,7 +269,7 @@ func buildTestUpload115LocalFileInfo(t *testing.T, filePath string, fileName str
 	if err != nil {
 		t.Fatal(err)
 	}
-	mtime := stat.ModTime().Unix()
+	mtime := stat.ModTime().UTC().UnixMilli()
 	return Upload115LocalFileInfo{
 		FileName:       fileName,
 		FileSize:       stat.Size(),

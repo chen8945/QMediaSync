@@ -7,9 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -24,9 +24,9 @@ type UserSession struct {
 	CSRFTokenHash string `json:"-" gorm:"size:64;not null"`                      // CSRF Token 哈希
 	UserAgent     string `json:"user_agent" gorm:"type:text"`                    // User-Agent
 	IPAddress     string `json:"ip_address" gorm:"size:64"`                      // 登录 IP
-	ExpiresAt     int64  `json:"expires_at" gorm:"index;not null"`               // 过期时间
-	LastSeenAt    int64  `json:"last_seen_at" gorm:"index"`                      // 最后活跃时间
-	RevokedAt     int64  `json:"revoked_at" gorm:"index"`                        // 撤销时间
+	ExpiresAt     int64  `json:"expires_at" gorm:"index;not null"`               // 过期时间（Unix 毫秒）
+	LastSeenAt    int64  `json:"last_seen_at" gorm:"index"`                      // 最后活跃时间（Unix 毫秒）
+	RevokedAt     int64  `json:"revoked_at" gorm:"index"`                        // 撤销时间（Unix 毫秒）
 	RevokeReason  string `json:"revoke_reason" gorm:"size:64"`                   // 撤销原因
 }
 
@@ -74,7 +74,7 @@ func CreateUserSession(input CreateUserSessionInput) (*UserSession, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	now := time.Now().Unix()
+	now := helpers.NowUnixMilli()
 	session := &UserSession{
 		SessionID:     sessionID,
 		TokenID:       tokenID,
@@ -106,11 +106,11 @@ func ListActiveUserSessions(userID uint, currentSessionID string, now int64) ([]
 	query := db.Db.Where("user_id = ? AND revoked_at = 0 AND expires_at > ?", userID, now)
 	if currentSessionID != "" {
 		query = query.Order(clause.OrderBy{Expression: clause.Expr{
-			SQL:  "CASE WHEN session_id = ? THEN 0 ELSE 1 END, last_seen_at DESC",
+			SQL:  "CASE WHEN session_id = ? THEN 0 ELSE 1 END, last_seen_at DESC, id DESC",
 			Vars: []any{currentSessionID},
 		}})
 	} else {
-		query = query.Order("last_seen_at DESC")
+		query = query.Order("last_seen_at DESC, id DESC")
 	}
 	err := query.Find(&sessions).Error
 	return sessions, err
@@ -133,13 +133,13 @@ func UpdateUserSessionCSRFHash(session *UserSession) error {
 func RevokeUserSession(userID uint, sessionID string, reason string) error {
 	return db.Db.Model(&UserSession{}).
 		Where("user_id = ? AND session_id = ? AND revoked_at = 0", userID, sessionID).
-		Updates(map[string]any{"revoked_at": time.Now().Unix(), "revoke_reason": reason}).Error
+		Updates(map[string]any{"revoked_at": helpers.NowUnixMilli(), "revoke_reason": reason}).Error
 }
 
 func RevokeOtherUserSessions(userID uint, keepSessionID string, reason string) error {
 	return db.Db.Model(&UserSession{}).
 		Where("user_id = ? AND session_id <> ? AND revoked_at = 0", userID, keepSessionID).
-		Updates(map[string]any{"revoked_at": time.Now().Unix(), "revoke_reason": reason}).Error
+		Updates(map[string]any{"revoked_at": helpers.NowUnixMilli(), "revoke_reason": reason}).Error
 }
 
 func RevokeAllUserSessions(userID uint, reason string) error {
@@ -150,7 +150,7 @@ func RevokeAllUserSessions(userID uint, reason string) error {
 func RevokeAllUserSessionsTx(tx *gorm.DB, userID uint, reason string) error {
 	return tx.Model(&UserSession{}).
 		Where("user_id = ? AND revoked_at = 0", userID).
-		Updates(map[string]any{"revoked_at": time.Now().Unix(), "revoke_reason": reason}).Error
+		Updates(map[string]any{"revoked_at": helpers.NowUnixMilli(), "revoke_reason": reason}).Error
 }
 
 func TouchUserSession(sessionID string, now int64) error {

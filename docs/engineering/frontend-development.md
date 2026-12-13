@@ -81,7 +81,7 @@
 - **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接（含明暗/反色对比度 Token `--qms-on-*`、`--qms-brand-solid` 及布局限宽 `--qms-page-max-width`），`src/assets/themes/` 与 `src/theme/registry.ts` 提供 `light`（默认）、`dark`、`starlight`、`midnight-titanium` 4 套主题与 `system` 跟随系统外观。`frontend/index.html` 内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `.dark`，防止首屏 FOUC。
 - **自定义 CSS 6 道安全护栏（`src/theme/appearance.ts`）**：
   1. 仅通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML/脚本逃逸；
-  2. UTF-8 体积硬上限 `32 KB`（`MAX_CUSTOM_CSS_BYTES = 32768`）；
+  2. UTF-8 体积硬上限 `32 KiB`（`MAX_CUSTOM_CSS_BYTES = 32768`）；
   3. 禁止 `@import`，防止阻塞与外联加载；
   4. 检测到外部 `url(...)`、`backdrop-filter` 或通配符 `* { transition... }` 时提示内网与低配机性能告警；
   5. `login`、`setup`、`init` 路由强制物理隔离并移除注入节点；
@@ -111,6 +111,7 @@
 - **超时与认证错误边界**：Axios 实例开启 `transitional.clarifyTimeoutError`，`http/errors.ts` 仅将 `ETIMEDOUT` 与 `TimeoutError` 归为超时，浏览器中止产生的 `ECONNABORTED` 不冒充超时；写入超时不自动重发；登录凭据失败固定显示「登录失败」而不透传具体原因。
 - **目录关联与设置状态隔离**：关联目录弹窗（`useDirectoryRelationDialog`）须同时读到候选目录与当前绑定后才允许保存，编辑详情回填不得触发来源/账号联动清理；通知规则切渠道或重开先清空旧列表，仅接受当前窗口代次结果且失败不残留他渠道规则；备份下载须识别以 `Blob` 接收的 JSON 错误响应而非保存为 ZIP。
 - **账号行隔离、更新核验与目录选择器**：账号状态检查结果、错误与 loading 只归属发起请求的当前账号 ID，刷新/删除后旧响应严禁按原数组下标回写；在线更新重启丢失进度时只有实测运行版本等于目标版本才提示完成；`DirectorySelector` 根目录读取失败禁止视为空目录，受限根目录不可作为树节点或「选择」提交值，`TreeNode` 叶子节点禁止设置 `aria-expanded`。
+- **时间精度与无损字节换算（`utils/timeUtils.ts`、`utils/fileSizeUtils.ts`）**：所有业务与审计时间戳按后端返回的 **UTC Unix 毫秒 `int64`** 直接以 `new Date(ms)` 本地格式化（`0` 视为未设置，严禁再做 `* 1000`）；耗时展示统一经 `formatDurationMs` / `formatSyncDuration` 优先渲染毫秒（`queueTaskDetailUtils.ts` 同用 `formatDurationMs`）。所有视频大小阈值与日志上限表单统一通过 `createLosslessMiBBaseline` / `resolveLosslessBytes` 执行 **Byte ↔ MiB 无损表单往返**（回显保留精确字节基线，未编辑字段回传原精确字节），文件与配额标签统一使用二进制单位 `B`/`KiB`/`MiB`/`GiB`/`TiB`/`PiB`。
 
 ## 验证方式
 

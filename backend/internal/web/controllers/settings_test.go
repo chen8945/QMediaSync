@@ -57,7 +57,7 @@ func TestRequiredRequestFieldsUseDomainValidation(t *testing.T) {
 		{"log", http.MethodPost, "/setting/log", UpdateLogSetting, map[string]any{"level": "info"}, []string{"level"}, false},
 		{"cron-next", http.MethodGet, "/setting/cron", GetCronNextTime, map[string]any{"cron": "0 * * * *"}, []string{"cron"}, false},
 		{"cron-validate", http.MethodPost, "/cron/validate", ValidateCron, map[string]any{"cron_expression": "0 * * * *"}, []string{"cron_expression"}, false},
-		{"strm", http.MethodPost, "/setting/strm-config", UpdateStrmConfig, map[string]any{"strm_base_url": "http://qms.test", "cron": "0 * * * *", "add_path": 3}, []string{"strm_base_url", "cron"}, false},
+		{"strm", http.MethodPost, "/setting/strm-defaults", UpdateStrmDefaults, map[string]any{"strm_base_url": "http://qms.test", "cron": "0 * * * *", "add_path": 3}, []string{"strm_base_url", "cron"}, false},
 		{"stats-clean", http.MethodPost, "/115/stats/clean", CleanOldRequestStats, map[string]any{"days": 7}, []string{"days"}, false},
 		{"api-key-create", http.MethodPost, "/api-keys", CreateAPIKey, map[string]any{"name": "new"}, []string{"name"}, false},
 		{"api-key-status", http.MethodPut, "/api-keys/:id/status", UpdateAPIKeyStatus, map[string]any{"is_active": true}, []string{"is_active"}, false},
@@ -191,6 +191,7 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 	originalSettings, originalLogger := configsettings.SettingsGlobal, helpers.AppLogger
 	t.Cleanup(func() {
 		configsettings.SettingsGlobal, helpers.AppLogger = originalSettings, originalLogger
+		configruntime.Reset()
 	})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	for _, tt := range []struct {
@@ -206,6 +207,7 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupControllerTestDB(t, &models.Settings{})
+			configruntime.Reset()
 			configsettings.SettingsGlobal = &models.Settings{
 				MultiPlaybackEnabled: tt.previous,
 				SettingStrm:          models.SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://old.local"},
@@ -220,16 +222,15 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 				}
 			}
 			router := gin.New()
-			router.POST("/setting/strm-config", UpdateStrmConfig)
-			router.GET("/setting/strm-config", GetStrmConfig)
+			router.POST("/setting/playback", UpdatePlaybackSettings)
+			router.GET("/setting/playback", GetPlaybackSettings)
 			body, err := json.Marshal(map[string]any{
-				"strm_base_url": "http://new.local", "cron": previous.Cron, "add_path": 3,
 				"local_proxy": tt.proxy, "multi_playback_enabled": tt.next,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+			request := httptest.NewRequest(http.MethodPost, "/setting/playback", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
@@ -246,7 +247,7 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 					t.Fatalf("保存失败应返回业务错误：HTTP %d，%s", response.Code, response.Body)
 				}
 				if !reflect.DeepEqual(*configsettings.SettingsGlobal, previous) || !reflect.DeepEqual(stored, previous) {
-					t.Fatal("保存失败不能修改运行时或数据库中的任意 STRM 设置")
+					t.Fatal("保存失败不能修改运行时或数据库中的任意设置")
 				}
 				return
 			}
@@ -254,13 +255,13 @@ func TestStrmConfigMultiPlaybackSave(t *testing.T) {
 				t.Fatalf("保存失败：HTTP %d，%s", response.Code, response.Body)
 			}
 			for _, settings := range []*models.Settings{configsettings.SettingsGlobal, &stored} {
-				if settings.MultiPlaybackEnabled != tt.next || settings.LocalProxy != tt.proxy || settings.StrmBaseUrl != "http://new.local" {
-					t.Fatal("多端播放、本地代理和原有 STRM 字段应一起保存")
+				if settings.MultiPlaybackEnabled != tt.next || settings.LocalProxy != tt.proxy || settings.StrmBaseUrl != "http://old.local" {
+					t.Fatal("多端播放与本地代理应一起保存，且不改动原有 STRM 默认字段")
 				}
 			}
 			response = httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-config", nil))
-			var loaded httpapi.APIResponse[models.Settings]
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/playback", nil))
+			var loaded httpapi.APIResponse[configsettings.PlaybackSettingsState]
 			if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil {
 				t.Fatal(err)
 			}
@@ -284,8 +285,8 @@ func TestStrmConfigRegexSaveRoundTripAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := gin.New()
-	router.POST("/setting/strm-config", UpdateStrmConfig)
-	router.GET("/setting/strm-config", GetStrmConfig)
+	router.POST("/setting/strm-defaults", UpdateStrmDefaults)
+	router.GET("/setting/strm-defaults", GetStrmDefaults)
 	patterns := []string{`(?i)^Sample\.[^.]+$`, `  \D{1,3};[A-Z]+,  `, " "}
 	save := func(t *testing.T, values []string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -301,7 +302,7 @@ func TestStrmConfigRegexSaveRoundTripAndValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+		request := httptest.NewRequest(http.MethodPost, "/setting/strm-defaults", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
@@ -310,7 +311,7 @@ func TestStrmConfigRegexSaveRoundTripAndValidation(t *testing.T) {
 	checkReloaded := func(t *testing.T, want []string) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-config", nil))
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-defaults", nil))
 		var result httpapi.APIResponse[models.SettingStrm]
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
@@ -389,8 +390,8 @@ func TestStrmConfigEmptyExtensionsUseConfiguredDefaults(t *testing.T) {
 				}
 			}
 			router := gin.New()
-			router.POST("/setting/strm-config", UpdateStrmConfig)
-			router.GET("/setting/strm-config", GetStrmConfig)
+			router.POST("/setting/strm-defaults", UpdateStrmDefaults)
+			router.GET("/setting/strm-defaults", GetStrmDefaults)
 			payload := map[string]any{
 				"strm_base_url":          "http://qms.local",
 				"cron":                   "0 * * * *",
@@ -408,7 +409,7 @@ func TestStrmConfigEmptyExtensionsUseConfiguredDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+			request := httptest.NewRequest(http.MethodPost, "/setting/strm-defaults", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
@@ -453,7 +454,7 @@ func TestStrmConfigEmptyExtensionsUseConfiguredDefaults(t *testing.T) {
 			}
 			checkEffective(configsettings.SettingsGlobal.SettingStrm)
 			response = httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-config", nil))
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/strm-defaults", nil))
 			var loaded httpapi.APIResponse[models.SettingStrm]
 			if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil {
 				t.Fatal(err)
@@ -496,12 +497,12 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	settings := &models.Settings{
 		SettingThreads: models.SettingThreads{
-			DownloadThreads:    1,
-			FileDetailThreads:  2,
-			OpenlistQPS:        2,
-			OpenlistRetry:      1,
-			OpenlistRetryDelay: 30,
-			FileListPageSize:   1150,
+			DownloadThreads:           1,
+			FileDetailThreads:         2,
+			OpenlistQPS:               2,
+			OpenlistRetry:             1,
+			OpenlistRetryDelaySeconds: 30,
+			FileListPageSize:          1150,
 		},
 	}
 	if err := db.Db.Create(settings).Error; err != nil {
@@ -535,13 +536,13 @@ func TestUpdateThreadsApplies115RateConfigAfterSaving(t *testing.T) {
 	})
 
 	r := gin.New()
-	r.POST("/setting/threads", UpdateThreads)
-	req := httptest.NewRequest(http.MethodPost, "/setting/threads", strings.NewReader(`{
+	r.POST("/setting/transfer-providers", UpdateTransferProviders)
+	req := httptest.NewRequest(http.MethodPost, "/setting/transfer-providers", strings.NewReader(`{
 		"download_threads": 1,
 		"file_detail_threads": 4,
 		"openlist_qps": 2,
 		"openlist_retry": 1,
-		"openlist_retry_delay": 30,
+		"openlist_retry_delay_seconds": 30,
 		"file_list_page_size": 1150
 	}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -609,7 +610,7 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 		{name: "文件详情线程空值定位字段", field: "file_detail_threads", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
 		{name: "OpenList QPS 空值定位字段", field: "openlist_qps", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
 		{name: "OpenList 重试次数空值定位字段", field: "openlist_retry", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
-		{name: "OpenList 重试间隔空值定位字段", field: "openlist_retry_delay", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
+		{name: "OpenList 重试间隔空值定位字段", field: "openlist_retry_delay_seconds", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
 		{name: "文件列表分页大小空值定位字段", field: "file_list_page_size", value: nil, wantHTTP: http.StatusBadRequest, wantUpload: 7},
 		{name: "下载线程缺失定位字段", field: "download_threads", omit: true, wantHTTP: http.StatusBadRequest, wantUpload: 7},
 		{name: "下载线程零值定位字段", field: "download_threads", value: 0, wantHTTP: http.StatusBadRequest, wantUpload: 7},
@@ -619,7 +620,7 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 			settings := &models.Settings{
 				SettingThreads: models.SettingThreads{
 					DownloadThreads: 1, UploadThreads: 7, FileDetailThreads: 3,
-					OpenlistQPS: 2, OpenlistRetry: 1, OpenlistRetryDelay: 30, FileListPageSize: 1150,
+					OpenlistQPS: 2, OpenlistRetry: 1, OpenlistRetryDelaySeconds: 30, FileListPageSize: 1150,
 				},
 			}
 			if err := db.Db.Create(settings).Error; err != nil {
@@ -649,7 +650,7 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 			configsettings.SetThreadSettingsApplyHook(func(models.SettingThreadAndRapidWait) error { rateCalls++; return nil })
 			payload := map[string]any{
 				"download_threads": 1, "file_detail_threads": 4,
-				"openlist_qps": 2, "openlist_retry": 1, "openlist_retry_delay": 30,
+				"openlist_qps": 2, "openlist_retry": 1, "openlist_retry_delay_seconds": 30,
 				"file_list_page_size": 1150,
 			}
 			field := tt.field
@@ -666,9 +667,9 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 				t.Fatal(err)
 			}
 			router := gin.New()
-			router.POST("/setting/threads", UpdateThreads)
-			router.GET("/setting/threads", GetThreads)
-			request := httptest.NewRequest(http.MethodPost, "/setting/threads", bytes.NewReader(body))
+			router.POST("/setting/transfer-providers", UpdateTransferProviders)
+			router.GET("/setting/transfer-providers", GetTransferProviders)
+			request := httptest.NewRequest(http.MethodPost, "/setting/transfer-providers", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
@@ -706,8 +707,8 @@ func TestUpdateThreadsUploadConcurrency(t *testing.T) {
 				}
 			}
 			response = httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/threads", nil))
-			var loaded httpapi.APIResponse[models.SettingThreadAndRapidWait]
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/setting/transfer-providers", nil))
+			var loaded httpapi.APIResponse[TransferProvidersResponse]
 			if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil {
 				t.Fatal(err)
 			}
@@ -807,7 +808,7 @@ func TestUpdateStrmConfigUpdatesOnlyStrmCronEntry(t *testing.T) {
 	}
 
 	router := gin.New()
-	router.POST("/setting/strm-config", UpdateStrmConfig)
+	router.POST("/setting/strm-defaults", UpdateStrmDefaults)
 
 	postStrm := func(cronExpr, baseURL string) {
 		body, err := json.Marshal(map[string]any{
@@ -818,13 +819,13 @@ func TestUpdateStrmConfigUpdatesOnlyStrmCronEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequest(http.MethodPost, "/setting/strm-config", bytes.NewReader(body))
+		request := httptest.NewRequest(http.MethodPost, "/setting/strm-defaults", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
 		var result httpapi.APIResponse[any]
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || result.Status != http.StatusOK || len(result.Warnings) != 0 {
-			t.Fatalf("unexpected UpdateStrmConfig response: HTTP %d body=%s err=%v", response.Code, response.Body, err)
+			t.Fatalf("unexpected UpdateStrmDefaults response: HTTP %d body=%s err=%v", response.Code, response.Body, err)
 		}
 	}
 
@@ -834,7 +835,7 @@ func TestUpdateStrmConfigUpdatesOnlyStrmCronEntry(t *testing.T) {
 		t.Fatalf("STRM schedule not updated cleanly: entries=%+v", synccron.GlobalCron.Entries())
 	}
 	if synccron.GlobalCron != initialScheduler || synccron.GlobalCron.Entry(unrelatedEntry).ID != unrelatedEntry {
-		t.Fatal("UpdateStrmConfig replaced GlobalCron or disturbed unrelated cron entries")
+		t.Fatal("UpdateStrmDefaults replaced GlobalCron or disturbed unrelated cron entries")
 	}
 
 	// 重复保存相同 Cron 不重建已有 STRM 定时条目。
@@ -906,9 +907,17 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 			t.Fatalf("POST /setting/playback failed: %d %s", rec.Code, rec.Body)
 		}
 		// 更新 strm-defaults 且省略 local_proxy，不得覆盖播放开关。
-		rec = doJSON(http.MethodPost, "/setting/strm-defaults", `{"strm_base_url":"http://strm.local:12333","cron":"15 * * * *","min_video_size":50,"video_ext_arr":[".mkv"],"meta_ext_arr":[".nfo"],"exclude_name_arr":[],"exclude_name_regex_arr":[],"upload_meta":0,"download_meta":1,"delete_dir":1,"add_path":2,"check_meta_mtime":1}`)
+		rec = doJSON(http.MethodPost, "/setting/strm-defaults", `{"strm_base_url":"http://strm.local:12333","cron":"15 * * * *","min_video_size_bytes":52428800,"video_ext_arr":[".mkv"],"meta_ext_arr":[".nfo"],"exclude_name_arr":[],"exclude_name_regex_arr":[],"upload_meta":0,"download_meta":1,"delete_dir":1,"add_path":2,"check_meta_mtime":1}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /setting/strm-defaults failed: %d %s", rec.Code, rec.Body)
+		}
+		strmRec := doJSON(http.MethodGet, "/setting/strm-defaults", "")
+		var strmResp httpapi.APIResponse[models.SettingStrm]
+		if err := json.Unmarshal(strmRec.Body.Bytes(), &strmResp); err != nil {
+			t.Fatal(err)
+		}
+		if strmResp.Data.MinVideoSizeBytes != 52428800 {
+			t.Fatalf("GET /setting/strm-defaults min_video_size_bytes = %d, want 52428800", strmResp.Data.MinVideoSizeBytes)
 		}
 		pbRec := doJSON(http.MethodGet, "/setting/playback", "")
 		var pbResp httpapi.APIResponse[configsettings.PlaybackSettingsState]
@@ -925,7 +934,7 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 	})
 
 	t.Run("transfer-providers updates baidupan_api_qps live", func(t *testing.T) {
-		rec := doJSON(http.MethodPost, "/setting/transfer-providers", `{"download_threads":2,"upload_threads":3,"file_detail_threads":4,"openlist_qps":5,"openlist_retry":2,"openlist_retry_delay":45,"baidupan_api_qps":7,"file_list_page_size":500}`)
+		rec := doJSON(http.MethodPost, "/setting/transfer-providers", `{"download_threads":2,"upload_threads":3,"file_detail_threads":4,"openlist_qps":5,"openlist_retry":2,"openlist_retry_delay_seconds":45,"baidupan_api_qps":7,"file_list_page_size":500}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /setting/transfer-providers failed: %d %s", rec.Code, rec.Body)
 		}
@@ -940,7 +949,7 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		if err := json.Unmarshal(getRec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
-		if resp.Data.BaiduPanApiQPS != 7 || resp.Data.UploadThreads != 3 {
+		if resp.Data.BaiduPanApiQPS != 7 || resp.Data.UploadThreads != 3 || resp.Data.OpenlistRetryDelaySeconds != 45 {
 			t.Fatalf("GET /setting/transfer-providers mismatch: %+v", resp.Data)
 		}
 	})

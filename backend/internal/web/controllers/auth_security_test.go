@@ -47,7 +47,7 @@ func setupAuthSecurityTest(t *testing.T) (*gin.Engine, *models.User, *models.Use
 		Username:  user.Username,
 		UserAgent: "test-agent",
 		IPAddress: "127.0.0.1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建 session 失败: %v", err)
@@ -307,7 +307,7 @@ func TestCookieAuthCanRunSessionTouchSynchronouslyInTests(t *testing.T) {
 	setAuthBackgroundTaskRunnerForTest(t, func(fn func()) {
 		fn()
 	})
-	oldLastSeenAt := time.Now().Add(-2 * time.Minute).Unix()
+	oldLastSeenAt := time.Now().Add(-2 * time.Minute).UnixMilli()
 	if err := db.Db.Model(session).Update("last_seen_at", oldLastSeenAt).Error; err != nil {
 		t.Fatalf("设置旧 session last_seen_at 失败: %v", err)
 	}
@@ -406,11 +406,11 @@ func TestAuthRequestErrorCodes(t *testing.T) {
 			case "invalid_auth":
 				token = "invalid"
 			case "revoked":
-				if err := db.Db.Model(session).Update("revoked_at", time.Now().Unix()).Error; err != nil {
+				if err := db.Db.Model(session).Update("revoked_at", time.Now().UnixMilli()).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "expired_session":
-				if err := db.Db.Model(session).Update("expires_at", time.Now().Add(-time.Hour).Unix()).Error; err != nil {
+				if err := db.Db.Model(session).Update("expires_at", time.Now().Add(-time.Hour).UnixMilli()).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "missing_session":

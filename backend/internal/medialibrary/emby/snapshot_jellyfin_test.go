@@ -333,20 +333,20 @@ func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 			}
 			slices.Reverse(entryIDs)
 			fixtureMu.Unlock()
-			startedAt := time.Now().Unix()
+			startedAt := time.Now().UTC().UnixMilli()
 			if count, err := run.sync(); err != nil || count != 3 {
 				t.Fatalf("sync count=%d error=%v", count, err)
 			}
 			query := <-pageQueries
 			wantMinDate := ""
 			if run.name == "incremental" {
-				wantMinDate = time.Unix(before.LastSavedCursorAt-600, 0).UTC().Format(time.RFC3339)
+				wantMinDate = time.UnixMilli(before.LastSavedCursorAt - embyIncrementalCursorOverlapMs).UTC().Format(time.RFC3339)
 			}
 			if query.Get("MinDateLastSaved") != wantMinDate || query.Get("SortBy") != "DateCreated,SortName" {
 				t.Fatalf("Jellyfin scan query = %v, want MinDateLastSaved=%q with supported sorting", query, wantMinDate)
 			}
 			var after models.MediaServerConfig
-			if err := conn.First(&after).Error; err != nil || after.LastSavedCursorAt < startedAt || after.LastSavedCursorAt > time.Now().Unix() {
+			if err := conn.First(&after).Error; err != nil || after.LastSavedCursorAt < startedAt || after.LastSavedCursorAt > time.Now().UTC().UnixMilli() {
 				t.Fatalf("success cursor outside scan-start window: %+v error=%v", after, err)
 			}
 			var links []models.EmbyMediaSyncFile

@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -28,6 +27,8 @@ const (
 
 	DefaultEmbyRefreshDebounceSeconds           = int64(10)
 	DefaultEmbyRefreshMaxWaitSeconds            = int64(6 * 60 * 60)
+	DefaultEmbyRefreshDebounceMs                = DefaultEmbyRefreshDebounceSeconds * 1000
+	DefaultEmbyRefreshMaxWaitMs                 = DefaultEmbyRefreshMaxWaitSeconds * 1000
 	DefaultEmbyRefreshScanSeconds               = int64(60)
 	DefaultEmbyRefreshDownloadEventBatchSeconds = int64(5)
 	// EmbyRefreshItemAggregationThreshold 是同一媒体库合并 item 刷新任务的阈值。
@@ -200,8 +201,8 @@ func newPendingEmbyLibraryRefreshTask(libraryId string, libraryName string, sync
 		TargetType:      EmbyLibraryRefreshTargetTypeLibrary,
 		Status:          EmbyLibraryRefreshStatusPending,
 		LastEventAt:     now,
-		RefreshAfterAt:  now + DefaultEmbyRefreshDebounceSeconds,
-		DeadlineAt:      now + DefaultEmbyRefreshMaxWaitSeconds,
+		RefreshAfterAt:  now + DefaultEmbyRefreshDebounceMs,
+		DeadlineAt:      now + DefaultEmbyRefreshMaxWaitMs,
 	}
 	task.SetSyncPathIds(syncPathIds)
 	return task
@@ -682,10 +683,10 @@ func mergePendingEmbyItemsIntoLibraryTask(libraryTask *EmbyLibraryRefreshTask, i
 		lastEventAt = now
 	}
 	if refreshAfterAt == 0 {
-		refreshAfterAt = now + DefaultEmbyRefreshDebounceSeconds
+		refreshAfterAt = now + DefaultEmbyRefreshDebounceMs
 	}
 	if deadlineAt == 0 {
-		deadlineAt = now + DefaultEmbyRefreshMaxWaitSeconds
+		deadlineAt = now + DefaultEmbyRefreshMaxWaitMs
 	}
 	libraryTask.LastEventAt = lastEventAt
 	libraryTask.RefreshAfterAt = refreshAfterAt
@@ -766,9 +767,9 @@ func upsertEmbyLibraryRefreshTaskWithDB(tx *gorm.DB, libraryId string, libraryNa
 	task.TargetType = EmbyLibraryRefreshTargetTypeLibrary
 	task.Status = EmbyLibraryRefreshStatusPending
 	task.LastEventAt = now
-	task.RefreshAfterAt = now + DefaultEmbyRefreshDebounceSeconds
+	task.RefreshAfterAt = now + DefaultEmbyRefreshDebounceMs
 	if shouldResetEmbyRefreshDeadline(oldStatus, task.DeadlineAt, now) {
-		task.DeadlineAt = now + DefaultEmbyRefreshMaxWaitSeconds
+		task.DeadlineAt = now + DefaultEmbyRefreshMaxWaitMs
 		task.SetItemIds(nil)
 	}
 	task.LastCheckedAt = 0
@@ -795,8 +796,8 @@ func newPendingEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, no
 		FallbackLibraryName: target.FallbackLibraryName,
 		Status:              EmbyLibraryRefreshStatusPending,
 		LastEventAt:         now,
-		RefreshAfterAt:      now + DefaultEmbyRefreshDebounceSeconds,
-		DeadlineAt:          now + DefaultEmbyRefreshMaxWaitSeconds,
+		RefreshAfterAt:      now + DefaultEmbyRefreshDebounceMs,
+		DeadlineAt:          now + DefaultEmbyRefreshMaxWaitMs,
 	}
 	task.SetSyncPathIds([]uint{syncPathId})
 	task.SetItemIds([]string{target.ItemID})
@@ -871,9 +872,9 @@ func upsertEmbyItemRefreshTaskWithDB(tx *gorm.DB, target EmbyRefreshTarget, sync
 	}
 	task.Status = EmbyLibraryRefreshStatusPending
 	task.LastEventAt = now
-	task.RefreshAfterAt = now + DefaultEmbyRefreshDebounceSeconds
+	task.RefreshAfterAt = now + DefaultEmbyRefreshDebounceMs
 	if shouldResetEmbyRefreshDeadline(oldStatus, task.DeadlineAt, now) {
-		task.DeadlineAt = now + DefaultEmbyRefreshMaxWaitSeconds
+		task.DeadlineAt = now + DefaultEmbyRefreshMaxWaitMs
 	}
 	task.LastCheckedAt = 0
 	task.Error = ""
@@ -925,7 +926,7 @@ func cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx *gorm.DB, syncPa
 		return nil
 	}
 
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	return tx.Model(&EmbyLibraryRefreshTask{}).
 		Where("id IN ? AND status = ?", taskIds, EmbyLibraryRefreshStatusPending).
 		Updates(map[string]any{
@@ -995,7 +996,7 @@ func NextPendingEmbyLibraryRefreshCheckAt(now int64, kinds []MediaServerType) (i
 	err := db.Db.Select("refresh_after_at").
 		Where("status = ? AND media_server_type IN ?", EmbyLibraryRefreshStatusPending, kinds).
 		Where("refresh_after_at > ?", now).
-		Order("refresh_after_at ASC").
+		Order("refresh_after_at ASC, id ASC").
 		First(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, false, nil
@@ -1352,12 +1353,12 @@ func notifyEmbyRefreshDownloadTasksChangedBySyncPathIdsWithDB(tx *gorm.DB, syncP
 		return false, nil
 	}
 
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	if err := tx.Model(&EmbyLibraryRefreshTask{}).
 		Where("id IN ? AND status = ?", taskIds, EmbyLibraryRefreshStatusPending).
 		Updates(map[string]any{
 			"last_event_at":    now,
-			"refresh_after_at": now + DefaultEmbyRefreshDebounceSeconds,
+			"refresh_after_at": now + DefaultEmbyRefreshDebounceMs,
 		}).Error; err != nil {
 		return false, err
 	}
@@ -1370,13 +1371,13 @@ func ResetRefreshingEmbyLibraryRefreshTasks() {
 }
 
 func resetRefreshingEmbyLibraryRefreshTasks() {
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	if err := db.Db.Model(&EmbyLibraryRefreshTask{}).
 		Where("status = ?", EmbyLibraryRefreshStatusRefreshing).
 		Updates(map[string]any{
 			"status":           EmbyLibraryRefreshStatusPending,
 			"last_event_at":    now,
-			"refresh_after_at": now + DefaultEmbyRefreshDebounceSeconds,
+			"refresh_after_at": now + DefaultEmbyRefreshDebounceMs,
 			"error":            "服务重启后重置刷新中任务",
 		}).Error; err != nil {
 		helpers.AppLogger.Errorf("重置 媒体库刷新中任务失败：%v", err)
@@ -1422,7 +1423,7 @@ func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConf
 	if task == nil || task.ID == 0 {
 		return false, nil
 	}
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	var claimed bool
 	err := withEmbyRefreshTaskMutationLock(db.Db, func() error {
 		return db.Db.Transaction(func(tx *gorm.DB) error {
@@ -1506,7 +1507,7 @@ func markEmbyRefreshTaskCompleted(task *EmbyLibraryRefreshTask) error {
 	if task == nil {
 		return nil
 	}
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	result := db.Db.Model(&EmbyLibraryRefreshTask{}).
 		Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).
 		Updates(map[string]any{
@@ -1562,7 +1563,7 @@ func markEmbyRefreshTaskCancelled(task *EmbyLibraryRefreshTask, reason string) e
 	if task == nil || task.ID == 0 {
 		return nil
 	}
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
 		result := db.Db.Model(&EmbyLibraryRefreshTask{}).
 			Where(
@@ -1594,20 +1595,11 @@ func uniqueUintIds(ids []uint) []uint {
 	return mergeSyncPathIds(ids, nil)
 }
 
-// NowUnix 返回当前秒级 Unix 时间戳。
-func NowUnix() int64 {
-	return nowUnix()
-}
-
-func nowUnix() int64 {
-	return time.Now().Unix()
-}
-
 // CancelEmbyRefreshTaskForIdentity 在服务器身份缺失或漂移时取消待执行刷新任务。
 func CancelEmbyRefreshTaskForIdentity(task *EmbyLibraryRefreshTask, reason string) error {
 	return cancelEmbyRefreshTaskForIdentity(task, reason)
 }
 
 func cancelEmbyRefreshTaskForIdentity(task *EmbyLibraryRefreshTask, reason string) error {
-	return db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ? AND status = ? AND server_id = ? AND last_event_at = ?", task.ID, EmbyLibraryRefreshStatusPending, task.ServerID, task.LastEventAt).Updates(map[string]any{"status": EmbyLibraryRefreshStatusCancelled, "error": reason, "last_checked_at": nowUnix()}).Error
+	return db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ? AND status = ? AND server_id = ? AND last_event_at = ?", task.ID, EmbyLibraryRefreshStatusPending, task.ServerID, task.LastEventAt).Updates(map[string]any{"status": EmbyLibraryRefreshStatusCancelled, "error": reason, "last_checked_at": helpers.NowUnixMilli()}).Error
 }

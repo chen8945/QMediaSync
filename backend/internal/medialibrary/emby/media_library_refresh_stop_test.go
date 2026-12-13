@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -66,13 +67,13 @@ func TestMediaLibraryRefreshStopRetainsRemainingBatch(t *testing.T) {
 				}
 				tasks := make([]*models.EmbyLibraryRefreshTask, 0, 2)
 				for _, id := range []string{"11111111111111111111111111111111", "22222222222222222222222222222222"} {
-					task := models.NewPendingEmbyLibraryRefreshTask(id, id, []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: kind, ServerID: "original-server"})
+					task := models.NewPendingEmbyLibraryRefreshTask(id, id, []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: kind, ServerID: "original-server"})
 					if err := db.Db.Create(task).Error; err != nil {
 						t.Fatal(err)
 					}
 					tasks = append(tasks, task)
 				}
-				if err := db.Db.Model(tasks[0]).UpdateColumn("updated_at", models.NowUnix()-2).Error; err != nil {
+				if err := db.Db.Model(tasks[0]).UpdateColumn("updated_at", helpers.NowUnixMilli()-2_000).Error; err != nil {
 					t.Fatal(err)
 				}
 				InitRefreshCoordinator()
@@ -177,7 +178,7 @@ func TestStopEmbyLibraryRefreshCoordinatorCancelsStalledHTTP(t *testing.T) {
 			if err := db.Db.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Updates(map[string]any{"enabled": true, "server_url": server.URL}).Error; err != nil {
 				t.Fatal(err)
 			}
-			task := models.NewPendingEmbyLibraryRefreshTask("lib-1", "Movies", []uint{10}, models.NowUnix()-20, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "original-server"})
+			task := models.NewPendingEmbyLibraryRefreshTask("lib-1", "Movies", []uint{10}, helpers.NowUnixMilli()-20_000, models.EmbyRefreshTarget{MediaServerType: models.MediaServerEmby, ServerID: "original-server"})
 			if err := db.Db.Create(task).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +217,7 @@ func TestStopEmbyLibraryRefreshCoordinatorCancelsStalledHTTP(t *testing.T) {
 				if stoppedTask.Status != models.EmbyLibraryRefreshStatusPending {
 					t.Fatalf("restarted coordinator did not reset refreshing task to pending: %+v", stoppedTask)
 				}
-				if err := db.Db.Model(&stoppedTask).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+				if err := db.Db.Model(&stoppedTask).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 					t.Fatal(err)
 				}
 				TriggerRefreshCheck()

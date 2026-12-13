@@ -18,32 +18,43 @@ import (
 
 func TestBuildMinDateLastSaved回退Overlap且不产生负时间(t *testing.T) {
 	tests := []struct {
-		name   string
-		cursor int64
-		want   string
+		name      string
+		cursorMs  int64
+		overlapMs int64
+		want      string
 	}{
-		{name: "正常游标回退十分钟", cursor: 1782698400, want: "2026-06-29T01:50:00Z"},
-		{name: "初始游标不产生负时间", cursor: 0, want: "1970-01-01T00:00:00Z"},
-		{name: "小于 overlap 的游标归零", cursor: 300, want: "1970-01-01T00:00:00Z"},
+		{name: "正常毫秒游标回退十分钟(600_000ms)", cursorMs: 1_782_698_400_000, overlapMs: embyIncrementalCursorOverlapMs, want: "2026-06-29T01:50:00Z"},
+		{name: "含亚秒毫秒游标扣减600_000ms后输出整秒RFC3339", cursorMs: 1_782_698_400_789, overlapMs: embyIncrementalCursorOverlapMs, want: "2026-06-29T01:50:00Z"},
+		{name: "初始游标不产生负时间", cursorMs: 0, overlapMs: embyIncrementalCursorOverlapMs, want: "1970-01-01T00:00:00Z"},
+		{name: "小于overlap毫秒的游标归零", cursorMs: 300_000, overlapMs: embyIncrementalCursorOverlapMs, want: "1970-01-01T00:00:00Z"},
+		{name: "负overlap被钳制为0不前移游标", cursorMs: 1_782_698_400_000, overlapMs: -1000, want: "2026-06-29T02:00:00Z"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := buildMinDateLastSaved(tt.cursor, 600)
+			got := buildMinDateLastSaved(tt.cursorMs, tt.overlapMs)
 			if got != tt.want {
-				t.Fatalf("buildMinDateLastSaved(%d, 600) = %q, want %q", tt.cursor, got, tt.want)
+				t.Fatalf("buildMinDateLastSaved(%d, %d) = %q, want %q", tt.cursorMs, tt.overlapMs, got, tt.want)
 			}
 		})
 	}
 }
 
 func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *testing.T) {
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
 	db.Db = testDb
+	t.Cleanup(func() {
+		SetEmbySyncRunning(false)
+		if sqlDB, err := testDb.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+	})
 	SetEmbySyncRunning(false)
 	setupSnapshotTestTables(t)
 
@@ -71,6 +82,7 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 	}))
 	defer server.Close()
 
+	const initialCursorMs = int64(1_782_698_400_000)
 	if err := db.Db.Create(&models.MediaServerConfig{
 		MediaServerType:   models.MediaServerEmby,
 		ServerURL:         server.URL,
@@ -79,7 +91,7 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 		Enabled:           true,
 		SyncCron:          "0 * * * *",
 		SyncAllLibraries:  true,
-		LastSavedCursorAt: 1782698400,
+		LastSavedCursorAt: initialCursorMs,
 	}).Error; err != nil {
 		t.Fatalf("创建 EmbyConfig 失败: %v", err)
 	}
@@ -102,8 +114,8 @@ func TestPerformEmbyIncrementalSync使用MinDateLastSaved并推进游标(t *test
 	if err != nil {
 		t.Fatalf("GetEmbyConfigFromDB() error = %v", err)
 	}
-	if fresh.LastSavedCursorAt <= 1782698400 {
-		t.Fatalf("LastSavedCursorAt = %d, want greater than 1782698400", fresh.LastSavedCursorAt)
+	if fresh.LastSavedCursorAt <= initialCursorMs {
+		t.Fatalf("LastSavedCursorAt = %d, want greater than %d", fresh.LastSavedCursorAt, initialCursorMs)
 	}
 	if fresh.LastIncrementalSyncAt == 0 || fresh.LastSyncedAt == 0 {
 		t.Fatalf("增量同步完成时间未更新: %+v", fresh)

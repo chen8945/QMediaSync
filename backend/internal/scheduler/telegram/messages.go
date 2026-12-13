@@ -170,7 +170,7 @@ func pathReplies(paths []taskcontrol.Path, total int64, page int, kind synccron.
 		}
 		updated := "暂无记录"
 		if path.UpdatedAt > 0 {
-			updated = time.Unix(path.UpdatedAt, 0).Format("2006-01-02 15:04")
+			updated = time.UnixMilli(path.UpdatedAt).Format("2006-01-02 15:04")
 		}
 		var entry messageBuilder
 		entry.add("\n", "")

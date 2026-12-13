@@ -25,7 +25,7 @@ const settings = {
   ai_api_key: 'ai-secret',
   ai_model_name: 'model',
   ai_prompt: '',
-  ai_timeout: 60,
+  ai_timeout_seconds: 60,
   tmdb_url: 'https://tmdb.example.com',
   tmdb_image_url: 'https://images.example.com',
   tmdb_enable_proxy: false,
@@ -557,7 +557,7 @@ describe('AI 识别设置', () => {
       ai_api_key: settings.ai_api_key,
       ai_model_name: settings.ai_model_name,
       ai_prompt: '仅输出影视标题',
-      ai_timeout: 9,
+      ai_timeout_seconds: 9,
     }
     expect(requests.map((config) => [config.url, JSON.parse(config.data)])).toEqual([
       ['/api/scrape/ai-test', expectedPayload],
@@ -621,7 +621,7 @@ describe('AI 识别设置', () => {
   it('代理开关提供网络代理快捷链接，超时时间严格对齐 5–300 秒且默认 60 秒', async () => {
     const { wrapper, adapter, act } = await mountSettings(AppAiSettings, {
       ...settings,
-      ai_timeout: 0,
+      ai_timeout_seconds: 0,
     })
 
     const proxyRow = formField(wrapper, '使用系统代理')
@@ -638,7 +638,7 @@ describe('AI 识别设置', () => {
     const post = adapter.mock.calls
       .map(([config]) => config)
       .find((config) => config.method === 'post')!
-    expect(JSON.parse(post.data).ai_timeout).toBe(300)
+    expect(JSON.parse(post.data).ai_timeout_seconds).toBe(300)
   })
 
   it('支持显式清空自定义 ai_prompt 为空字符串并恢复内置默认提示词', async () => {
@@ -673,7 +673,7 @@ describe('AI 识别设置', () => {
       ai_api_key: '',
       ai_model_name: '',
       ai_prompt: '',
-      ai_timeout: 60,
+      ai_timeout_seconds: 60,
     })
 
     await act('测试连通性')
@@ -691,7 +691,7 @@ describe('AI 识别设置', () => {
       ai_api_key: '',
       ai_model_name: '',
       ai_prompt: '',
-      ai_timeout: 60,
+      ai_timeout_seconds: 60,
     })
     expect(notifications.success).toHaveBeenCalledTimes(2)
   })

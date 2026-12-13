@@ -20,7 +20,7 @@
   - `panic` 仅用于不可恢复的启动错误；常规数据库和业务错误按所在模块既有的返回与日志模式处理。
   - **统一使用 Go 1.27 `errors.AsType[T](err)`**：生产与测试代码禁止新增旧式 `errors.As(err, &target)`。SQLite、OSS 等错误码能力接口应显式嵌入 `error`；迁移或包装错误时检查目标类型及自定义 `As(any)` 适配，保留错误链匹配顺序、短路判断、错误码和重试语义。
 - **数据模型**：
-  - 新增持久化表默认嵌入 `BaseModel`，时间字段使用 Unix 秒 `int64`（自 schema 75 起 `notification_*` 表已统一为 Unix 秒 `int64`）。
+  - 新增持久化表默认嵌入 `BaseModel`，业务与审计时间戳统一使用 **UTC Unix 毫秒 `int64`**（GORM `autoCreateTime:milli` / `autoUpdateTime:milli`，全局全库 53 表 166 个时间戳列与 `notification_*` 表已统一为 UTC Unix 毫秒）；耗时字段使用 `duration_ms` / `*_duration_ms`（`int64` 毫秒），字节容量／阈值列使用 `*_bytes` / `file_size`（`int64`），跨网盘整秒时间戳对齐使用 `helpers.SameSecondUnixMilli`。外部协议与特定边界保持各自原生单位（JWT `exp` 与 Cookie `MaxAge` 为秒、OAuth `expires_in` 为秒、Emby `MinDateLastSaved` 为 RFC3339、百度增量时间为秒、本地文件防篡改 `local_mtime_ns` 为 `json:"-"` 纳秒）。
   - JSON 标签使用 `snake_case`，GORM 约束通过显式标签声明；数组字段沿用 JSON 切片与 JSON 字符串双存储模式，枚举使用 `string` 类型与常量；模型与迁移契约见 [数据库 schema 与迁移](../reference/database-schema.md)。
 
 ## 并发、上下文与脱敏日志

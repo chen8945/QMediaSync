@@ -91,7 +91,7 @@ func MetadataFingerprint(path string) (string, error) {
 }
 
 // WriteMetadataFile 写完并检查临时文件后才发布；baseline 为空时只创建缺失文件。
-// beforePublish 在文件通过校验后保存恢复信息，也可复核复制源是否变化。
+// mtime 为 UTC Unix 毫秒时间戳（<= 0 时不修改文件时间）；beforePublish 在文件通过校验后保存恢复信息，也可复核复制源是否变化。
 func WriteMetadataFile(path, baseline string, size int64, sha1Value, md5Value string, mtime int64, write func(io.Writer) error, beforePublish func(string) error) error {
 	dirPath := filepath.Dir(path)
 	if err := os.MkdirAll(dirPath, 0777); err != nil {
@@ -124,7 +124,7 @@ func WriteMetadataFile(path, baseline string, size int64, sha1Value, md5Value st
 		return err
 	}
 	if mtime > 0 {
-		t := time.Unix(mtime, 0)
+		t := time.UnixMilli(mtime)
 		if err := os.Chtimes(f.Name(), t, t); err != nil {
 			return err
 		}
@@ -171,7 +171,7 @@ func publishMissingMetadata(source, target string, link, renameNoReplace func(st
 	return nil
 }
 
-// CopyMetadataFile 允许跟随源符号链接，发布前复核原路径、文件身份和内容；目标仍须是普通文件。
+// CopyMetadataFile 允许跟随源符号链接，发布前复核原路径、文件身份和内容；目标仍须是普通文件，mtime 为 UTC Unix 毫秒时间戳。
 func CopyMetadataFile(source, target, baseline string, size, mtime int64, beforePublish func(string) error) error {
 	source, err := filepath.Abs(source)
 	if err != nil {

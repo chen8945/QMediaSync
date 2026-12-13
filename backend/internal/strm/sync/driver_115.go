@@ -51,7 +51,7 @@ mainloop:
 			d.s.Logger.Infof("获取 115 网盘文件列表的上下文已取消，offset=%d，limit=%d", offset, limit)
 			return nil, ctx.Err()
 		default:
-			observedAt := time.Now().Unix()
+			observedAt := helpers.NowUnixMilli()
 			resp, err := list115FilesPage(ctx, d.client, parentPathId, true, false, true, offset, limit)
 			if err != nil {
 				if err.Error() == "访问频率过高" {
@@ -135,7 +135,7 @@ mainloop:
 					PickCode:       file.PickCode,
 					FileType:       file.FileCategory,
 					FileSize:       file.FileSize,
-					MTime:          file.ModifiedAt(),
+					MTime:          unixSecondsToMillis(file.ModifiedAt()),
 					Sha1:           file.Sha1,
 					ThumbUrl:       file.Thumbnail,
 					SourceType:     models.SourceType115,
@@ -304,7 +304,7 @@ func (d *open115Driver) GetPathIdByPath(ctx context.Context, path string) (strin
 		}
 		return root.FileId, nil
 	}
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	fsDetail, err := d.client.GetFsDetailByPath(ctx, path)
 	if err != nil {
 		return "", err
@@ -327,7 +327,7 @@ func (d *open115Driver) GetPathIdByPath(ctx context.Context, path string) (strin
 
 // DetailByPath 保留路径查询已经返回的详情，供上传父目录确认复用。
 func (d *open115Driver) DetailByPath(ctx context.Context, path string) (*SyncFileCache, error) {
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	resp, err := d.client.GetFsDetailByPath(ctx, path)
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func (d *open115Driver) MakeStrmContent(sf *SyncFileCache) string {
 }
 
 func (d *open115Driver) GetTotalFileCount(ctx context.Context) (int64, string, error) {
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	resp, err := list115FilesPage(ctx, d.client, d.s.SourcePathId, false, false, false, 0, 1)
 	if err != nil {
 		return 0, "", err
@@ -391,7 +391,7 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 	}
 	seen := make(map[string]struct{})
 	for {
-		observedAt := time.Now().Unix()
+		observedAt := helpers.NowUnixMilli()
 		resp, err := list115FilesPage(ctx, d.client, pathId, true, true, true, offset, limit)
 		if err != nil {
 			if err.Error() == "访问频率过高" {
@@ -464,7 +464,7 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 				Name:      file.FileName,
 				LocalPath: filepath.ToSlash(filepath.Join(localParent, helpers.Local115Name(file.FileName))),
 				PathId:    file.FileId,
-				Mtime:     file.ModifiedAt(),
+				Mtime:     unixSecondsToMillis(file.ModifiedAt()),
 			})
 		}
 		if offset+len(resp.Data) >= expectedTotal {
@@ -489,7 +489,7 @@ func wait115RateLimitRetry(ctx context.Context) error {
 
 // 查询目录下的所有文件
 func (d *open115Driver) GetFilesByPathId(ctx context.Context, rootPathId string, offset, limit int) ([]v115open.File, error) {
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	resp, err := list115FilesPage(ctx, d.client, rootPathId, false, false, false, offset, limit)
 	if err != nil {
 		return nil, err
@@ -508,7 +508,7 @@ func (d *open115Driver) GetFilesByPathId(ctx context.Context, rootPathId string,
 
 // 所有文件详情，含路径
 func (d *open115Driver) DetailByFileId(ctx context.Context, fileId string) (*SyncFileCache, error) {
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	resp, err := d.client.GetFsDetailByCid(ctx, fileId)
 	if err != nil {
 		return nil, err
@@ -549,7 +549,7 @@ func (d *open115Driver) fileDetailCache(resp *v115open.FileDetail) *SyncFileCach
 		SourceType: models.SourceType115,
 		Path:       resp.Path,
 		ParentId:   parentId,
-		MTime:      resp.ModifiedAt(),
+		MTime:      unixSecondsToMillis(resp.ModifiedAt()),
 		FileSize:   resp.FileSizeByte,
 		PickCode:   resp.PickCode,
 		Paths:      resp.Paths,

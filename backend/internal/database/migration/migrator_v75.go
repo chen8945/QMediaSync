@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -24,7 +25,87 @@ import (
 	"qmediasync/internal/notification"
 )
 
-const v75MigrationBatchSize = 500
+const (
+	v75MigrationBatchSize = 500
+
+	v75UnixSecToMilliFactor int64 = 1000
+	v75MiBToBytesFactor     int64 = 1024 * 1024
+
+	v75MaxSafeUnixSec int64 = math.MaxInt64 / v75UnixSecToMilliFactor // 9223372036854775
+	v75MinSafeUnixSec int64 = math.MinInt64 / v75UnixSecToMilliFactor // -9223372036854775
+	v75MaxSafeMiB     int64 = math.MaxInt64 / v75MiBToBytesFactor     // 8796093022207
+)
+
+type v75TimestampTableSpec struct {
+	table   string
+	columns []string
+}
+
+// v75UnixSecTimestampColumns 列出 v74 -> v75 迁移中需由 Unix 秒整数统一升级为 Unix 毫秒的全部 45 张表（142 列）。
+// 其余 24 个绝对时间戳列分别由专用路径转为毫秒：
+//   - 7 张 notification_* 表的 created_at / updated_at（14 列）：经 parseLegacyTimestampToUnixMilli / pgConvertTimestampColumnsToUnixMilli 转换；
+//   - scrape_paths.{last_cron_run_at, next_cron_run_at}（2 列）：经 parseLegacyTimestampToUnixMilli 转换；
+//   - media_server_configs 全部 7 个时间戳列（7 列）：在 buildMergedMediaServerConfigs 中直接转换或写入毫秒；
+//   - migrator.updated_at（1 列）：升级收尾写入 helpers.NowUnixMilli()。
+//
+// 合计覆盖全库 53 张表全部 166 个绝对时间戳列；纳秒指纹列（local_mtime_ns）、毫秒耗时列（*_duration_ms / duration_ms）与配置周期列（*_seconds / *_days / *_minutes）绝不放大。
+var v75UnixSecTimestampColumns = []v75TimestampTableSpec{
+	{table: "migrator", columns: []string{"created_at"}},
+	{table: "directory_operations", columns: []string{"created_at", "updated_at"}},
+	{table: "backup_configs", columns: []string{"created_at", "updated_at"}},
+	{table: "backup_records", columns: []string{"created_at", "updated_at", "completed_at"}},
+	{table: "api_keys", columns: []string{"created_at", "updated_at", "last_used_at"}},
+	{table: "user_sessions", columns: []string{"created_at", "updated_at", "expires_at", "last_seen_at", "revoked_at"}},
+	{table: "settings", columns: []string{"created_at", "updated_at"}},
+	{table: "fnos_proxy_configs", columns: []string{"created_at", "updated_at"}},
+	{table: "syncs", columns: []string{
+		"created_at", "updated_at", "ledger_finished_at", "finished_at",
+		"remote_scan_started_at", "remote_scan_finished_at", "local_diff_started_at", "local_diff_finished_at",
+	}},
+	{table: "users", columns: []string{"created_at", "updated_at"}},
+	{table: "accounts", columns: []string{"created_at", "updated_at", "token_expires_at"}},
+	{table: "sync_paths", columns: []string{"created_at", "updated_at", "last_sync_at"}},
+	{table: "sync_files", columns: []string{"created_at", "updated_at", "modified_at"}},
+	{table: "sync_root_evidences", columns: []string{"created_at", "updated_at", "observed_at", "invalidated_at"}},
+	{table: "sync_path_scrape_paths", columns: []string{"created_at", "updated_at"}},
+	{table: "directory_upload_rules", columns: []string{"created_at", "updated_at"}},
+	{table: "directory_upload_processed_files", columns: []string{"created_at", "updated_at", "processed_at", "last_seen_at"}},
+	{table: "sync_path_idempotency_records", columns: []string{"created_at", "updated_at"}},
+	{table: "scrape_settings", columns: []string{"created_at", "updated_at"}},
+	{table: "scrape_paths", columns: []string{"created_at", "updated_at"}},
+	{table: "movie_categories", columns: []string{"created_at", "updated_at"}},
+	{table: "tv_show_categories", columns: []string{"created_at", "updated_at"}},
+	{table: "scrape_path_categories", columns: []string{"created_at", "updated_at"}},
+	{table: "scrape_media_files", columns: []string{"created_at", "updated_at", "scanned_at", "scraped_at", "renamed_at", "re_scraped_at"}},
+	{table: "media", columns: []string{"created_at", "updated_at"}},
+	{table: "media_seasons", columns: []string{"created_at", "updated_at"}},
+	{table: "media_episodes", columns: []string{"created_at", "updated_at"}},
+	{table: "scrape_strm_paths", columns: []string{"created_at", "updated_at"}},
+	{table: "request_stats", columns: []string{"created_at", "updated_at", "requested_at"}},
+	{table: "media_server_items", columns: []string{"created_at", "updated_at", "item_created_at", "item_modified_at", "last_seen_at"}},
+	{table: "media_server_item_sync_files", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_libraries", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_library_sync_paths", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_refresh_tasks", columns: []string{
+		"created_at", "updated_at", "last_event_at", "refresh_after_at", "deadline_at", "last_checked_at", "last_refresh_at",
+	}},
+	{table: "media_server_index_states", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_item_states", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_item_evidences", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_webhook_records", columns: []string{"created_at", "updated_at", "next_attempt_at", "observed_at"}},
+	{table: "media_server_webhook_targets", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_observed_evidence_indices", columns: []string{"created_at", "updated_at"}},
+	{table: "media_server_item_memberships", columns: []string{"created_at", "updated_at"}},
+	{table: "download_tasks", columns: []string{"created_at", "updated_at", "started_at", "ended_at", "m_time", "last_retried_at"}},
+	{table: "upload_tasks", columns: []string{
+		"created_at", "updated_at", "local_mtime", "rapid_wait_until", "started_at", "ended_at", "last_retried_at", "source_deleted_at",
+	}},
+	{table: "upload_sessions", columns: []string{
+		"created_at", "updated_at", "local_mtime", "last_init_at", "last_resume_at",
+		"rapid_wait_until", "last_progress_at", "upload_started_at", "completed_at", "completed_mtime",
+	}},
+	{table: "strm_generation_tasks", columns: []string{"created_at", "updated_at", "mtime", "last_retried_at"}},
+}
 
 // v74ToV75TableRenames 列出 74 -> 75 迁移中全部 18 张 1:1 重命名表。
 var v74ToV75TableRenames = [][2]string{
@@ -67,7 +148,7 @@ type v75SettingsBackfill struct {
 	BaiduPanApiQPS     int
 	GithubMirrorURL    string
 	LogLevel           string
-	LogMaxSizeMB       int
+	LogMaxSizeBytes    int64
 	LogMaxBackups      int
 	LogMaxAgeDays      int
 	TrustedOriginsJSON string
@@ -178,7 +259,7 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		BaiduPanApiQPS:     defaults.BaiduPanApiQPS,
 		GithubMirrorURL:    "",
 		LogLevel:           defaults.LogLevel,
-		LogMaxSizeMB:       defaults.LogMaxSizeMB,
+		LogMaxSizeBytes:    defaults.LogMaxSizeBytes,
 		LogMaxBackups:      defaults.LogMaxBackups,
 		LogMaxAgeDays:      defaults.LogMaxAgeDays,
 		TrustedOriginsJSON: defaults.TrustedOriginsJSON,
@@ -189,12 +270,16 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		backfill.LogLevel = helpers.NormalizeLogLevel(legacyCfg.LogLevel)
 	}
 	logPolicy := logging.Settings{
-		MaxSizeMB:  defaults.LogMaxSizeMB,
-		MaxBackups: defaults.LogMaxBackups,
-		MaxAgeDays: defaults.LogMaxAgeDays,
+		MaxSizeBytes: defaults.LogMaxSizeBytes,
+		MaxBackups:   defaults.LogMaxBackups,
+		MaxAgeDays:   defaults.LogMaxAgeDays,
 	}
 	if legacyCfg.HasMaxSizeMB {
-		logPolicy.MaxSizeMB = legacyCfg.LogMaxSizeMB
+		if bytesVal, ok := helpers.SafeMultiplyInt64(int64(legacyCfg.LogMaxSizeMB), v75MiBToBytesFactor); ok {
+			logPolicy.MaxSizeBytes = bytesVal
+		} else {
+			logPolicy.MaxSizeBytes = logging.DefaultMaxSizeBytes
+		}
 	}
 	if legacyCfg.HasMaxBackups {
 		logPolicy.MaxBackups = legacyCfg.LogMaxBackups
@@ -203,7 +288,7 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		logPolicy.MaxAgeDays = legacyCfg.LogMaxAgeDays
 	}
 	logPolicy = logging.Normalize(logPolicy)
-	backfill.LogMaxSizeMB = logPolicy.MaxSizeMB
+	backfill.LogMaxSizeBytes = logPolicy.MaxSizeBytes
 	backfill.LogMaxBackups = logPolicy.MaxBackups
 	backfill.LogMaxAgeDays = logPolicy.MaxAgeDays
 
@@ -512,8 +597,8 @@ func deduplicateV74NotificationRules(tx *gorm.DB) error {
 	if !tx.Migrator().HasTable("notification_rules") {
 		return nil
 	}
-	var rows []map[string]any
-	if err := tx.Raw("SELECT id, channel_id, event_type, updated_at FROM notification_rules ORDER BY id ASC").Scan(&rows).Error; err != nil {
+	rows, err := scanRawRowsToMaps(tx, "SELECT id, channel_id, event_type, updated_at FROM notification_rules ORDER BY id ASC")
+	if err != nil {
 		return fmt.Errorf("读取通知规则用于去重失败：%w", err)
 	}
 	type ruleKey struct {
@@ -802,7 +887,7 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 	usedIDs := make(map[uint]bool)
 	var maxID uint
 
-	convertRow := func(kind models.MediaServerType, row map[string]any, urlCol, keyCol string) (models.MediaServerConfig, mediaServerKeyRewrite, bool, error) {
+	convertRow := func(kind models.MediaServerType, sourceTable string, row map[string]any, urlCol, keyCol string) (models.MediaServerConfig, mediaServerKeyRewrite, bool, error) {
 		oldID := toUint(row["id"])
 		oldURL := toString(row[urlCol])
 		oldKey := toString(row[keyCol])
@@ -840,16 +925,45 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 			syncMode = models.EmbySyncModeIdle
 		}
 
+		createdAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "created_at", row["created_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		updatedAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "updated_at", row["updated_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		lastSyncedAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "last_sync_time", row["last_sync_time"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		lastFullSyncAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "last_full_sync_at", row["last_full_sync_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		lastIncrementalSyncAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "last_incremental_sync_at", row["last_incremental_sync_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		lastSavedCursorAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "last_saved_cursor_at", row["last_saved_cursor_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+		startedAtMs, err := scaleLegacyRawUnixSecToMilli(sourceTable, "started_at", row["started_at"])
+		if err != nil {
+			return models.MediaServerConfig{}, mediaServerKeyRewrite{}, false, err
+		}
+
 		cfg := models.MediaServerConfig{
 			BaseModel: models.BaseModel{
 				ID:        newID,
-				CreatedAt: toInt64(row["created_at"]),
-				UpdatedAt: toInt64(row["updated_at"]),
+				CreatedAt: createdAtMs,
+				UpdatedAt: updatedAtMs,
 			},
 			MediaServerType:           kind,
 			ServerURL:                 oldURL,
 			APIKey:                    oldKey,
-			LastSyncedAt:              toInt64(row["last_sync_time"]),
+			LastSyncedAt:              lastSyncedAtMs,
 			Enabled:                   toBool(row["enabled"]),
 			SyncEnabled:               toBool(row["sync_enabled"]),
 			SyncAllLibraries:          toBool(row["sync_all_libraries"]),
@@ -862,15 +976,15 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 			PlaybackOverviewEnabled:   toBool(row["enable_playback_overview"]),
 			PlaybackProgressEnabled:   toBool(row["enable_playback_progress"]),
 			SyncCron:                  syncCron,
-			LastFullSyncAt:            toInt64(row["last_full_sync_at"]),
-			LastIncrementalSyncAt:     toInt64(row["last_incremental_sync_at"]),
-			LastSavedCursorAt:         toInt64(row["last_saved_cursor_at"]),
+			LastFullSyncAt:            lastFullSyncAtMs,
+			LastIncrementalSyncAt:     lastIncrementalSyncAtMs,
+			LastSavedCursorAt:         lastSavedCursorAtMs,
 			LastProcessedCount:        toInt64(row["last_processed_count"]),
 			LastSuccessSyncMode:       toString(row["last_success_sync_mode"]),
 			LastError:                 toString(row["last_error"]),
 			IsRunning:                 toBool(row["is_running"]),
 			SyncMode:                  syncMode,
-			StartedAt:                 toInt64(row["started_at"]),
+			StartedAt:                 startedAtMs,
 			SelectedLibraries:         oldSelectedLibs,
 			PathMappings:              mappings,
 			PathMappingsJSON:          oldPathMappingsJSON,
@@ -905,7 +1019,7 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 			logMigrationWarn("旧 emby_config 表存在 %d 条记录，迁移将仅保留首条记录", len(rows))
 		}
 		if len(rows) > 0 {
-			cfg, rw, changed, err := convertRow(models.MediaServerEmby, rows[0], "emby_url", "emby_api_key")
+			cfg, rw, changed, err := convertRow(models.MediaServerEmby, "emby_config", rows[0], "emby_url", "emby_api_key")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -921,7 +1035,7 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 		newID := maxID + 1
 		usedIDs[newID] = true
 		maxID = newID
-		now := helpers.NowUnix()
+		now := helpers.NowUnixMilli()
 		syncCron := rescue.EmbyCron
 		if syncCron == "" {
 			syncCron = "0 * * * *"
@@ -954,7 +1068,7 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 			logMigrationWarn("旧 jellyfin_config 表存在 %d 条记录，迁移将仅保留首条记录", len(rows))
 		}
 		if len(rows) > 0 {
-			cfg, rw, changed, err := convertRow(models.MediaServerJellyfin, rows[0], "jellyfin_url", "jellyfin_api_key")
+			cfg, rw, changed, err := convertRow(models.MediaServerJellyfin, "jellyfin_config", rows[0], "jellyfin_url", "jellyfin_api_key")
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1220,7 +1334,7 @@ func applyRescuedDeprecatedNotifications(tx *gorm.DB, rescue v74DeprecatedSettin
 	if channelCount > 0 {
 		return nil
 	}
-	now := helpers.NowUnix()
+	now := helpers.NowUnixMilli()
 	createRules := func(channelID uint) error {
 		rules := make([]models.NotificationRule, 0, len(notification.AllNotificationTypes))
 		for _, eventType := range notification.AllNotificationTypes {
@@ -1289,6 +1403,548 @@ func applyRescuedDeprecatedNotifications(tx *gorm.DB, rescue v74DeprecatedSettin
 		}
 		logMigrationInfo("已从旧 settings 废弃列兜底迁出 MeoW 通知配置")
 	}
+	return nil
+}
+
+// runV75SharedPostSchemaUpgrade 在 SQLite 重建与 PostgreSQL 原地 DDL 完成后执行双引擎完全等价的收尾数据升级。
+func runV75SharedPostSchemaUpgrade(tx *gorm.DB, rescue v74DeprecatedSettingsRescue, keyRewrites []mediaServerKeyRewrite) error {
+	// 1. 在表时间戳放大前同步更新 upload_sessions.local_signature 中的旧秒级 local_mtime。
+	if err := upgradeV74UploadSessionLocalSignatures(tx); err != nil {
+		return err
+	}
+	// 2. 将全部 45 张表的 142 个整数 Unix 秒时间戳列执行溢出前校验并统一升级为 Unix 毫秒。
+	if err := scaleV74UnixSecTimestampsToMilli(tx); err != nil {
+		return err
+	}
+	// 3. 从同秒的 upload_tasks.local_mtime_ns 精确恢复亚秒毫秒至 upload_tasks 及关联 upload_sessions（含 local_signature）。
+	if err := recoverV74UploadSubsecondMtimeFromNS(tx); err != nil {
+		return err
+	}
+	// 4. 执行 Gate A Lock B2 6 表配置键重写（含 webhook_records.input_json / plan_json）。
+	if err := applyMediaServerKeyRewrites(tx, keyRewrites); err != nil {
+		return err
+	}
+	// 5. 基于毫秒化后的 accounts / sync_paths 同步升级 Emby v74 冻结删除证据、身份摘要与 Webhook 载荷。
+	if err := upgradeV74EmbyEvidencesAndIdentities(tx, keyRewrites); err != nil {
+		return err
+	}
+	// 6. 写入从 settings 废弃列兜底迁出的通知配置（直接使用毫秒时间戳）。
+	if err := applyRescuedDeprecatedNotifications(tx, rescue); err != nil {
+		return err
+	}
+	// 7. 将 migrator 推进至 v75 并写入毫秒 updated_at。
+	if tx.Migrator().HasTable("migrator") {
+		if err := tx.Exec("UPDATE migrator SET schema_version = ?, updated_at = ?", models.MaxVersionCode, helpers.NowUnixMilli()).Error; err != nil {
+			return fmt.Errorf("更新 migrator.schema_version = %d 失败：%w", models.MaxVersionCode, err)
+		}
+	}
+	return nil
+}
+
+// upgradeV74UploadSessionLocalSignatures 将旧格式 "<fileSize>:<localMtimeSec>:<sha1>:<preid>" 的签名同步升级为毫秒。
+func upgradeV74UploadSessionLocalSignatures(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable("upload_sessions") {
+		return nil
+	}
+	for _, col := range []string{"file_size", "local_mtime", "local_signature", "file_sha1", "preid"} {
+		if !tx.Migrator().HasColumn("upload_sessions", col) {
+			return nil
+		}
+	}
+	var lastID uint
+	for {
+		var rows []struct {
+			ID             uint   `gorm:"column:id"`
+			FileSize       int64  `gorm:"column:file_size"`
+			LocalMtime     int64  `gorm:"column:local_mtime"`
+			LocalSignature string `gorm:"column:local_signature"`
+			FileSha1       string `gorm:"column:file_sha1"`
+			Preid          string `gorm:"column:preid"`
+		}
+		if err := tx.Table("upload_sessions").
+			Select("id, file_size, local_mtime, local_signature, file_sha1, preid").
+			Where("id > ? AND local_signature <> ''", lastID).
+			Order("id ASC").
+			Limit(v75MigrationBatchSize).
+			Find(&rows).Error; err != nil {
+			return fmt.Errorf("读取 upload_sessions 本地签名失败：%w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			lastID = row.ID
+			parts := strings.Split(row.LocalSignature, ":")
+			if len(parts) != 4 {
+				continue
+			}
+			if parts[0] != strconv.FormatInt(row.FileSize, 10) || parts[2] != row.FileSha1 || parts[3] != row.Preid {
+				continue
+			}
+			sigSec, err := strconv.ParseInt(parts[1], 10, 64)
+			if err != nil || sigSec <= 0 {
+				continue
+			}
+			if row.LocalMtime <= 0 || row.LocalMtime != sigSec {
+				continue
+			}
+			sigMs, err := scaleLegacyUnixSecToMilli("upload_sessions", "local_signature", sigSec)
+			if err != nil {
+				return err
+			}
+			nextSig := fmt.Sprintf("%d:%d:%s:%s", row.FileSize, sigMs, row.FileSha1, row.Preid)
+			if err := tx.Exec("UPDATE upload_sessions SET local_signature = ? WHERE id = ?", nextSig, row.ID).Error; err != nil {
+				return fmt.Errorf("更新 upload_sessions #%d local_signature 失败：%w", row.ID, err)
+			}
+		}
+		if len(rows) < v75MigrationBatchSize {
+			break
+		}
+	}
+	return nil
+}
+
+// scaleV74UnixSecTimestampsToMilli 对全部 45 张表的 142 个整数 Unix 秒时间戳列执行溢出前校验并原子升级为毫秒。
+func scaleV74UnixSecTimestampsToMilli(tx *gorm.DB) error {
+	for _, spec := range v75UnixSecTimestampColumns {
+		if err := scaleTableUnixSecColumnsToMilli(tx, spec.table, spec.columns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recoverV74UploadSubsecondMtimeFromNS 在时间戳放大后，从同秒的 upload_tasks.local_mtime_ns 精确恢复毫秒，
+// 并同步修正关联 upload_sessions 的同秒 local_mtime 与 local_signature，防止元数据校验与断点续传失配。
+func recoverV74UploadSubsecondMtimeFromNS(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable("upload_tasks") ||
+		!tx.Migrator().HasColumn("upload_tasks", "local_mtime") ||
+		!tx.Migrator().HasColumn("upload_tasks", "local_mtime_ns") {
+		return nil
+	}
+
+	exactMsByTaskID := make(map[uint]int64)
+	var lastID uint
+	for {
+		var rows []struct {
+			ID           uint  `gorm:"column:id"`
+			LocalMtime   int64 `gorm:"column:local_mtime"`
+			LocalMtimeNs int64 `gorm:"column:local_mtime_ns"`
+		}
+		if err := tx.Table("upload_tasks").
+			Select("id, local_mtime, local_mtime_ns").
+			Where("id > ? AND local_mtime > 0 AND local_mtime_ns > 0", lastID).
+			Order("id ASC").
+			Limit(v75MigrationBatchSize).
+			Find(&rows).Error; err != nil {
+			return fmt.Errorf("读取 upload_tasks 纳秒修改时间失败：%w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			lastID = row.ID
+			nsTime := time.Unix(0, row.LocalMtimeNs).UTC()
+			if nsTime.Unix()*v75UnixSecToMilliFactor != row.LocalMtime {
+				continue
+			}
+			exactMs := nsTime.UnixMilli()
+			if exactMs == row.LocalMtime {
+				continue
+			}
+			if err := tx.Exec("UPDATE upload_tasks SET local_mtime = ? WHERE id = ?", exactMs, row.ID).Error; err != nil {
+				return fmt.Errorf("恢复 upload_tasks #%d 亚秒 local_mtime 失败：%w", row.ID, err)
+			}
+			exactMsByTaskID[row.ID] = exactMs
+		}
+		if len(rows) < v75MigrationBatchSize {
+			break
+		}
+	}
+
+	if len(exactMsByTaskID) == 0 || !tx.Migrator().HasTable("upload_sessions") {
+		return nil
+	}
+	for _, col := range []string{"upload_task_id", "file_size", "local_mtime", "local_signature", "file_sha1", "preid"} {
+		if !tx.Migrator().HasColumn("upload_sessions", col) {
+			return nil
+		}
+	}
+
+	taskIDs := slices.Sorted(maps.Keys(exactMsByTaskID))
+	for batch := range slices.Chunk(taskIDs, v75MigrationBatchSize) {
+		var sessions []struct {
+			ID             uint   `gorm:"column:id"`
+			UploadTaskID   uint   `gorm:"column:upload_task_id"`
+			FileSize       int64  `gorm:"column:file_size"`
+			LocalMtime     int64  `gorm:"column:local_mtime"`
+			LocalSignature string `gorm:"column:local_signature"`
+			FileSha1       string `gorm:"column:file_sha1"`
+			Preid          string `gorm:"column:preid"`
+		}
+		if err := tx.Table("upload_sessions").
+			Select("id, upload_task_id, file_size, local_mtime, local_signature, file_sha1, preid").
+			Where("upload_task_id IN ? AND local_mtime > 0", batch).
+			Order("id ASC").
+			Find(&sessions).Error; err != nil {
+			return fmt.Errorf("读取关联 upload_sessions 失败：%w", err)
+		}
+		for _, sess := range sessions {
+			exactMs, ok := exactMsByTaskID[sess.UploadTaskID]
+			if !ok || sess.LocalMtime <= 0 {
+				continue
+			}
+			if sess.LocalMtime != (exactMs/v75UnixSecToMilliFactor)*v75UnixSecToMilliFactor || exactMs == sess.LocalMtime {
+				continue
+			}
+			oldMilliSig := fmt.Sprintf("%d:%d:%s:%s", sess.FileSize, sess.LocalMtime, sess.FileSha1, sess.Preid)
+			if sess.LocalSignature != "" && sess.LocalSignature == oldMilliSig {
+				nextSig := fmt.Sprintf("%d:%d:%s:%s", sess.FileSize, exactMs, sess.FileSha1, sess.Preid)
+				if err := tx.Exec(
+					"UPDATE upload_sessions SET local_mtime = ?, local_signature = ? WHERE id = ?",
+					exactMs, nextSig, sess.ID,
+				).Error; err != nil {
+					return fmt.Errorf("恢复 upload_sessions #%d 亚秒 local_mtime 与 local_signature 失败：%w", sess.ID, err)
+				}
+			} else {
+				if err := tx.Exec(
+					"UPDATE upload_sessions SET local_mtime = ? WHERE id = ?",
+					exactMs, sess.ID,
+				).Error; err != nil {
+					return fmt.Errorf("恢复 upload_sessions #%d 亚秒 local_mtime 失败：%w", sess.ID, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func scaleTableUnixSecColumnsToMilli(tx *gorm.DB, tableName string, columns []string) error {
+	if !tx.Migrator().HasTable(tableName) {
+		return nil
+	}
+	activeCols := make([]string, 0, len(columns))
+	for _, col := range columns {
+		if tx.Migrator().HasColumn(tableName, col) {
+			activeCols = append(activeCols, col)
+		}
+	}
+	if len(activeCols) == 0 {
+		return nil
+	}
+
+	whereParts := make([]string, 0, len(activeCols))
+	args := make([]any, 0, len(activeCols)*2)
+	for _, col := range activeCols {
+		whereParts = append(whereParts, fmt.Sprintf(`("%[1]s" IS NOT NULL AND ("%[1]s" > ? OR "%[1]s" < ?))`, col))
+		args = append(args, v75MaxSafeUnixSec, v75MinSafeUnixSec)
+	}
+	var overflowCount int64
+	checkSQL := fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE %s`, tableName, strings.Join(whereParts, " OR "))
+	if err := tx.Raw(checkSQL, args...).Scan(&overflowCount).Error; err != nil {
+		return fmt.Errorf("校验表 %s 时间戳溢出范围失败：%w", tableName, err)
+	}
+	if overflowCount > 0 {
+		for _, col := range activeCols {
+			var colOverflow int64
+			colSQL := fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE "%[2]s" IS NOT NULL AND ("%[2]s" > ? OR "%[2]s" < ?)`, tableName, col)
+			if err := tx.Raw(colSQL, v75MaxSafeUnixSec, v75MinSafeUnixSec).Scan(&colOverflow).Error; err != nil {
+				return fmt.Errorf("校验表 %s.%s 时间戳溢出范围失败：%w", tableName, col, err)
+			}
+			if colOverflow > 0 {
+				return fmt.Errorf("表 %s.%s 存在 %d 条超出 int64 毫秒安全范围（%d 至 %d 秒）的时间戳，已中止升级",
+					tableName, col, colOverflow, v75MinSafeUnixSec, v75MaxSafeUnixSec)
+			}
+		}
+		return fmt.Errorf("表 %s 存在 %d 条超出 int64 毫秒安全范围的时间戳，已中止升级", tableName, overflowCount)
+	}
+
+	setParts := make([]string, 0, len(activeCols))
+	nonZeroParts := make([]string, 0, len(activeCols))
+	for _, col := range activeCols {
+		setParts = append(setParts, fmt.Sprintf(`"%[1]s" = CASE WHEN "%[1]s" IS NULL OR "%[1]s" = 0 THEN "%[1]s" ELSE "%[1]s" * 1000 END`, col))
+		nonZeroParts = append(nonZeroParts, fmt.Sprintf(`("%[1]s" IS NOT NULL AND "%[1]s" <> 0)`, col))
+	}
+	updateSQL := fmt.Sprintf(`UPDATE "%s" SET %s WHERE %s`,
+		tableName, strings.Join(setParts, ", "), strings.Join(nonZeroParts, " OR "))
+	if err := tx.Exec(updateSQL).Error; err != nil {
+		return fmt.Errorf("升级表 %s 时间戳列为毫秒失败：%w", tableName, err)
+	}
+	return nil
+}
+
+func scaleTableDurationSecColumnToMilli(tx *gorm.DB, tableName, colName string) error {
+	if !tx.Migrator().HasTable(tableName) || !tx.Migrator().HasColumn(tableName, colName) {
+		return nil
+	}
+	var overflowCount int64
+	checkSQL := fmt.Sprintf(`SELECT COUNT(*) FROM "%s" WHERE "%[2]s" IS NOT NULL AND ("%[2]s" > ? OR "%[2]s" < ?)`, tableName, colName)
+	if err := tx.Raw(checkSQL, v75MaxSafeUnixSec, v75MinSafeUnixSec).Scan(&overflowCount).Error; err != nil {
+		return fmt.Errorf("校验表 %s.%s 耗时溢出范围失败：%w", tableName, colName, err)
+	}
+	if overflowCount > 0 {
+		return fmt.Errorf("表 %s.%s 存在 %d 条超出 int64 毫秒安全范围（%d 至 %d 秒）的耗时记录，已中止升级",
+			tableName, colName, overflowCount, v75MinSafeUnixSec, v75MaxSafeUnixSec)
+	}
+	updateSQL := fmt.Sprintf(`UPDATE "%s" SET "%[2]s" = "%[2]s" * 1000 WHERE "%[2]s" IS NOT NULL AND "%[2]s" <> 0`, tableName, colName)
+	if err := tx.Exec(updateSQL).Error; err != nil {
+		return fmt.Errorf("升级表 %s.%s 耗时列为毫秒失败：%w", tableName, colName, err)
+	}
+	return nil
+}
+
+// upgradeV74EmbyEvidencesAndIdentities 使用 models.EmbyV74UpgradeContext 同步升级冻结删除证据、身份摘要与 Webhook 载荷。
+func upgradeV74EmbyEvidencesAndIdentities(tx *gorm.DB, keyRewrites []mediaServerKeyRewrite) error {
+	ctx := models.NewEmbyV74UpgradeContext()
+
+	oldConfigKeyByKind := make(map[models.MediaServerType]string, len(keyRewrites))
+	for _, rw := range keyRewrites {
+		if rw.OldConfigKey != "" && rw.OldConfigKey != rw.NewConfigKey {
+			oldConfigKeyByKind[rw.Kind] = rw.OldConfigKey
+		}
+	}
+
+	// 1. 注册全部账号的旧（秒）-> 新（毫秒）account_identity 映射。
+	oldAccIdentityByID := make(map[uint]string)
+	newAccIdentityByID := make(map[uint]string)
+	if tx.Migrator().HasTable("accounts") {
+		var accounts []models.Account
+		if err := tx.Session(&gorm.Session{SkipHooks: true}).Order("id ASC").Find(&accounts).Error; err != nil {
+			return fmt.Errorf("读取 accounts 构建 Emby 身份升级上下文失败：%w", err)
+		}
+		for _, newAcc := range accounts {
+			oldAcc := newAcc
+			oldAcc.CreatedAt = newAcc.CreatedAt / v75UnixSecToMilliFactor
+			ctx.RegisterAccount(oldAcc, newAcc)
+			oldAccIdentityByID[newAcc.ID] = models.EmbyAccountIdentity(oldAcc)
+			newAccIdentityByID[newAcc.ID] = models.EmbyAccountIdentity(newAcc)
+		}
+	}
+
+	// 2. 注册全部同步目录的旧 -> 新 auto_root_identity 映射（调用 AfterFind 还原 115 RootLocalPath）。
+	if tx.Migrator().HasTable("sync_paths") {
+		var syncPaths []models.SyncPath
+		if err := tx.Session(&gorm.Session{SkipHooks: true}).Order("id ASC").Find(&syncPaths).Error; err != nil {
+			return fmt.Errorf("读取 sync_paths 构建 Emby 根目录升级上下文失败：%w", err)
+		}
+		for i := range syncPaths {
+			newRoot := syncPaths[i]
+			if err := newRoot.AfterFind(nil); err != nil {
+				logMigrationWarn("解析 sync_paths #%d 根目录组件失败，回退默认路径计算：%v", newRoot.ID, err)
+			}
+			oldRoot := newRoot
+			oldRoot.CreatedAt = newRoot.CreatedAt / v75UnixSecToMilliFactor
+			ctx.RegisterSyncPath(oldRoot, newRoot, oldAccIdentityByID[newRoot.AccountId], newAccIdentityByID[newRoot.AccountId])
+		}
+	}
+
+	// 3. 更新 sync_root_evidences.account_identity。
+	if tx.Migrator().HasTable("sync_root_evidences") {
+		var lastID uint
+		for {
+			var rows []struct {
+				ID              uint   `gorm:"column:id"`
+				AccountIdentity string `gorm:"column:account_identity"`
+			}
+			if err := tx.Table("sync_root_evidences").
+				Select("id, account_identity").
+				Where("id > ?", lastID).
+				Order("id ASC").
+				Limit(v75MigrationBatchSize).
+				Find(&rows).Error; err != nil {
+				return fmt.Errorf("读取 sync_root_evidences 升级账号身份失败：%w", err)
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				lastID = row.ID
+				next := ctx.MapAccountIdentity(row.AccountIdentity)
+				if next == row.AccountIdentity {
+					continue
+				}
+				if err := tx.Exec("UPDATE sync_root_evidences SET account_identity = ? WHERE id = ?", next, row.ID).Error; err != nil {
+					return fmt.Errorf("更新 sync_root_evidences #%d account_identity 失败：%w", row.ID, err)
+				}
+			}
+			if len(rows) < v75MigrationBatchSize {
+				break
+			}
+		}
+	}
+
+	// 4. 升级 media_server_item_evidences（先执行以收集 IdentityKeys / FileKeys / ScopeKeys / TargetKeys）。
+	if tx.Migrator().HasTable("media_server_item_evidences") {
+		var lastID uint
+		for {
+			var rows []models.EmbyItemEvidence
+			if err := tx.Session(&gorm.Session{SkipHooks: true}).
+				Where("id > ?", lastID).
+				Order("id ASC").
+				Limit(v75MigrationBatchSize).
+				Find(&rows).Error; err != nil {
+				return fmt.Errorf("读取 media_server_item_evidences 升级冻结证据失败：%w", err)
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for i := range rows {
+				ev := &rows[i]
+				lastID = ev.ID
+				changed, err := ctx.UpgradeItemEvidencePayload(ev, oldConfigKeyByKind[ev.MediaServerType])
+				if err != nil {
+					return fmt.Errorf("升级 media_server_item_evidences #%d 冻结证据失败：%w", ev.ID, err)
+				}
+				if !changed {
+					continue
+				}
+				if err := tx.Exec(
+					`UPDATE media_server_item_evidences
+					 SET identity_key = ?, evidence_key = ?, item_json = ?, sources_json = ?, files_json = ?, sidecars_json = ?
+					 WHERE id = ?`,
+					ev.IdentityKey, ev.EvidenceKey, ev.ItemJSON, ev.SourcesJSON, ev.FilesJSON, ev.SidecarsJSON, ev.ID,
+				).Error; err != nil {
+					return fmt.Errorf("写回 media_server_item_evidences #%d 冻结证据失败：%w", ev.ID, err)
+				}
+			}
+			if len(rows) < v75MigrationBatchSize {
+				break
+			}
+		}
+	}
+
+	// 5. 更新 media_server_item_states.identity_key。
+	if tx.Migrator().HasTable("media_server_item_states") {
+		var lastID uint
+		for {
+			var rows []struct {
+				ID          uint   `gorm:"column:id"`
+				IdentityKey string `gorm:"column:identity_key"`
+			}
+			if err := tx.Table("media_server_item_states").
+				Select("id, identity_key").
+				Where("id > ?", lastID).
+				Order("id ASC").
+				Limit(v75MigrationBatchSize).
+				Find(&rows).Error; err != nil {
+				return fmt.Errorf("读取 media_server_item_states 升级身份键失败：%w", err)
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				lastID = row.ID
+				next := ctx.MapIdentityKey(row.IdentityKey)
+				if next == row.IdentityKey {
+					continue
+				}
+				if err := tx.Exec("UPDATE media_server_item_states SET identity_key = ? WHERE id = ?", next, row.ID).Error; err != nil {
+					return fmt.Errorf("更新 media_server_item_states #%d identity_key 失败：%w", row.ID, err)
+				}
+			}
+			if len(rows) < v75MigrationBatchSize {
+				break
+			}
+		}
+	}
+
+	// 6. 升级 media_server_webhook_records 的 input_json / plan_json / observation_json。
+	if tx.Migrator().HasTable("media_server_webhook_records") {
+		var lastID uint
+		for {
+			var rows []struct {
+				ID              uint                   `gorm:"column:id"`
+				MediaServerType models.MediaServerType `gorm:"column:media_server_type"`
+				ObservationJSON string                 `gorm:"column:observation_json"`
+				InputJSON       string                 `gorm:"column:input_json"`
+				PlanJSON        string                 `gorm:"column:plan_json"`
+			}
+			if err := tx.Table("media_server_webhook_records").
+				Select("id, media_server_type, observation_json, input_json, plan_json").
+				Where("id > ?", lastID).
+				Order("id ASC").
+				Limit(v75MigrationBatchSize).
+				Find(&rows).Error; err != nil {
+				return fmt.Errorf("读取 media_server_webhook_records 升级冻结载荷失败：%w", err)
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				lastID = row.ID
+				oldCfgKey := oldConfigKeyByKind[row.MediaServerType]
+				updates := make(map[string]any, 3)
+
+				if nextInput, changed, err := ctx.UpgradeDeletionInputJSON(row.InputJSON, oldCfgKey); err != nil {
+					return fmt.Errorf("升级 media_server_webhook_records #%d input_json 失败：%w", row.ID, err)
+				} else if changed {
+					updates["input_json"] = nextInput
+				}
+				if nextPlan, changed, err := ctx.UpgradeDeletionPlanJSON(row.PlanJSON, oldCfgKey); err != nil {
+					return fmt.Errorf("升级 media_server_webhook_records #%d plan_json 失败：%w", row.ID, err)
+				} else if changed {
+					updates["plan_json"] = nextPlan
+				}
+				if nextObs, changed, err := ctx.UpgradeObservationJSON(row.ObservationJSON); err != nil {
+					return fmt.Errorf("升级 media_server_webhook_records #%d observation_json 失败：%w", row.ID, err)
+				} else if changed {
+					updates["observation_json"] = nextObs
+				}
+				if len(updates) == 0 {
+					continue
+				}
+				if err := tx.Table("media_server_webhook_records").Where("id = ?", row.ID).Updates(updates).Error; err != nil {
+					return fmt.Errorf("写回 media_server_webhook_records #%d 冻结载荷失败：%w", row.ID, err)
+				}
+			}
+			if len(rows) < v75MigrationBatchSize {
+				break
+			}
+		}
+	}
+
+	// 7. 升级 media_server_webhook_targets 的 target_key 与 target_json。
+	if tx.Migrator().HasTable("media_server_webhook_targets") {
+		var lastID uint
+		for {
+			var rows []struct {
+				ID         uint   `gorm:"column:id"`
+				TargetKey  string `gorm:"column:target_key"`
+				TargetJSON string `gorm:"column:target_json"`
+			}
+			if err := tx.Table("media_server_webhook_targets").
+				Select("id, target_key, target_json").
+				Where("id > ?", lastID).
+				Order("id ASC").
+				Limit(v75MigrationBatchSize).
+				Find(&rows).Error; err != nil {
+				return fmt.Errorf("读取 media_server_webhook_targets 升级目标载荷失败：%w", err)
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				lastID = row.ID
+				nextJSON, nextKey, changed, err := ctx.UpgradeWebhookTargetJSON(row.TargetJSON, row.TargetKey)
+				if err != nil {
+					return fmt.Errorf("升级 media_server_webhook_targets #%d 目标载荷失败：%w", row.ID, err)
+				}
+				if !changed {
+					continue
+				}
+				if err := tx.Exec(
+					"UPDATE media_server_webhook_targets SET target_key = ?, target_json = ? WHERE id = ?",
+					nextKey, nextJSON, row.ID,
+				).Error; err != nil {
+					return fmt.Errorf("写回 media_server_webhook_targets #%d 目标载荷失败：%w", row.ID, err)
+				}
+			}
+			if len(rows) < v75MigrationBatchSize {
+				break
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -1379,9 +2035,13 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 
 	// 3. 按表重建所有重命名与结构变更表。
 	if err := rebuildSQLiteTable(tx, "account", "accounts", &models.Account{}, func(old map[string]any, dst map[string]any) error {
+		tokenExpiresAt, err := toStrictInt64("account", "token_expiries_time", old["token_expiries_time"])
+		if err != nil {
+			return err
+		}
 		dst["custom_app_name"] = toString(old["app_id_name"])
 		dst["access_token"] = toString(old["token"])
-		dst["token_expires_at"] = toInt64(old["token_expiries_time"])
+		dst["token_expires_at"] = tokenExpiresAt
 		dst["provider_user_id"] = toString(old["user_id"])
 		dst["token_error"] = toString(old["token_failed_reason"])
 		return nil
@@ -1400,8 +2060,12 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "backup_record", "backup_records", &models.BackupRecord{}, func(old map[string]any, dst map[string]any) error {
-		dst["duration_seconds"] = toInt64(old["backup_duration"])
-		dst["compressed"] = toBool(old["is_compressed"])
+		rawDuration, _ := firstExistingValue(old, "backup_duration", "duration_seconds")
+		durationMs, err := scaleLegacyDurationSecToMilli("backup_record", "backup_duration", rawDuration)
+		if err != nil {
+			return err
+		}
+		dst["duration_ms"] = durationMs
 		return nil
 	}); err != nil {
 		return err
@@ -1419,14 +2083,20 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	if err := rebuildSQLiteTable(tx, "settings", "settings", &models.Settings{}, func(old map[string]any, dst map[string]any) error {
 		dst["download_qps"] = toInt64(old["download_threads"])
 		dst["v115_api_qps"] = toInt64(old["file_detail_threads"])
+		if rawDelay, ok := firstExistingValue(old, "openlist_retry_delay", "openlist_retry_delay_seconds"); ok {
+			dst["openlist_retry_delay_seconds"] = toInt64(rawDelay)
+		} else {
+			dst["openlist_retry_delay_seconds"] = int64(60)
+		}
 		dst["outbound_proxy_url"] = toString(old["http_proxy"])
 		dst["local_proxy_enabled"] = toInt64(old["local_proxy"])
 		dst["cron_expression"] = toString(old["cron"])
-		minVideoSize := toInt64(old["min_video_size"])
-		if minVideoSize == 104857600 {
-			minVideoSize = 100
+		rawMinVideo, _ := firstExistingValue(old, "min_video_size", "min_video_size_mb")
+		minVideoBytes, err := convertLegacySettingsMinVideoSizeToBytes(rawMinVideo)
+		if err != nil {
+			return err
 		}
-		dst["min_video_size_mb"] = minVideoSize
+		dst["min_video_size_bytes"] = minVideoBytes
 		dst["video_exts_json"] = toString(old["video_ext"])
 		dst["meta_exts_json"] = toString(old["meta_ext"])
 		dst["exclude_names_json"] = toString(old["exclude_name"])
@@ -1444,7 +2114,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["baidupan_api_qps"] = b.BaiduPanApiQPS
 		dst["github_mirror_url"] = b.GithubMirrorURL
 		dst["log_level"] = b.LogLevel
-		dst["log_max_size_mb"] = b.LogMaxSizeMB
+		dst["log_max_size_bytes"] = resolveLegacyLogMaxSizeBytes(old, inputs)
 		dst["log_max_backups"] = b.LogMaxBackups
 		dst["log_max_age_days"] = b.LogMaxAgeDays
 		dst["trusted_origins_json"] = b.TrustedOriginsJSON
@@ -1455,15 +2125,35 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "syncs", "syncs", &models.Sync{}, func(old map[string]any, dst map[string]any) error {
+		finishedAt, err := toStrictInt64("syncs", "finish_at", old["finish_at"])
+		if err != nil {
+			return err
+		}
+		remoteScanStartedAt, err := toStrictInt64("syncs", "net_file_start_at", old["net_file_start_at"])
+		if err != nil {
+			return err
+		}
+		remoteScanFinishedAt, err := toStrictInt64("syncs", "net_file_finish_at", old["net_file_finish_at"])
+		if err != nil {
+			return err
+		}
+		localDiffStartedAt, err := toStrictInt64("syncs", "local_file_start_at", old["local_file_start_at"])
+		if err != nil {
+			return err
+		}
+		localDiffFinishedAt, err := toStrictInt64("syncs", "local_file_finish_at", old["local_file_finish_at"])
+		if err != nil {
+			return err
+		}
 		dst["total_files"] = toInt64(old["total"])
-		dst["finished_at"] = toInt64(old["finish_at"])
+		dst["finished_at"] = finishedAt
 		dst["new_strm_count"] = toInt64(old["new_strm"])
 		dst["new_meta_count"] = toInt64(old["new_meta"])
 		dst["new_upload_count"] = toInt64(old["new_upload"])
-		dst["remote_scan_started_at"] = toInt64(old["net_file_start_at"])
-		dst["remote_scan_finished_at"] = toInt64(old["net_file_finish_at"])
-		dst["local_diff_started_at"] = toInt64(old["local_file_start_at"])
-		dst["local_diff_finished_at"] = toInt64(old["local_file_finish_at"])
+		dst["remote_scan_started_at"] = remoteScanStartedAt
+		dst["remote_scan_finished_at"] = remoteScanFinishedAt
+		dst["local_diff_started_at"] = localDiffStartedAt
+		dst["local_diff_finished_at"] = localDiffFinishedAt
 		dst["remote_root_id"] = toString(old["base_cid"])
 		dst["failure_reason"] = toString(old["fail_reason"])
 		return nil
@@ -1477,7 +2167,12 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["cron_enabled"] = toBool(old["enable_cron"])
 		dst["local_proxy_mode"] = toInt64(old["local_proxy"])
 		dst["cron_expression"] = toString(old["cron"])
-		dst["min_video_size_mb"] = toInt64(old["min_video_size"])
+		rawMinVideo, _ := firstExistingValue(old, "min_video_size", "min_video_size_mb")
+		minVideoBytes, err := convertLegacySyncPathMinVideoSizeToBytes(rawMinVideo)
+		if err != nil {
+			return err
+		}
+		dst["min_video_size_bytes"] = minVideoBytes
 		dst["video_exts_json"] = toString(old["video_ext"])
 		dst["meta_exts_json"] = toString(old["meta_ext"])
 		dst["exclude_names_json"] = toString(old["exclude_name"])
@@ -1503,8 +2198,12 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		oldOpenlistObjID := toString(old["openlist_object_id"])
 		oldOpenlistSHA1 := toString(old["openlist_sha1"])
 		oldOpenlistMD5 := toString(old["openlist_md5"])
+		modifiedAt, err := toStrictInt64("sync_files", "m_time", old["m_time"])
+		if err != nil {
+			return err
+		}
 
-		dst["modified_at"] = toInt64(old["m_time"])
+		dst["modified_at"] = modifiedAt
 		dst["remote_dir_path"] = toString(old["path"])
 		switch sourceType {
 		case models.SourceType115:
@@ -1553,6 +2252,14 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 				}
 			}
 		}
+		var minVideoBytes any
+		if rawMinVideo, exists := old["min_video_size_mb"]; exists && rawMinVideo != nil {
+			converted, err := convertLegacyNullableMiBToBytes("directory_upload_rules", "min_video_size_mb", rawMinVideo)
+			if err != nil {
+				return err
+			}
+			minVideoBytes = converted
+		}
 		dst["enabled"] = enabled
 		dst["name"] = deriveDirectoryUploadRuleName(ruleID, toString(old["monitor_path"]), parent)
 		dst["source_type"] = string(sourceType)
@@ -1566,7 +2273,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["meta_exts_json"] = ""
 		dst["exclude_names_json"] = ""
 		dst["exclude_name_regexes_json"] = "[]"
-		dst["min_video_size_mb"] = nil
+		dst["min_video_size_bytes"] = minVideoBytes
 		dst["refresh_media_servers"] = true
 		return nil
 	}); err != nil {
@@ -1588,15 +2295,28 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "scrape_paths", "scrape_paths", &models.ScrapePath{}, func(old map[string]any, dst map[string]any) error {
+		rawMinVideo, _ := firstExistingValue(old, "min_video_file_size", "min_video_size_mb")
+		minVideoBytes, err := convertLegacyNonNegativeMiBToBytes("scrape_paths", "min_video_file_size", rawMinVideo)
+		if err != nil {
+			return err
+		}
+		lastCronRunAt, err := parseLegacyTimestampToUnixMilli("scrape_paths", "last_cron_run", old["last_cron_run"])
+		if err != nil {
+			return err
+		}
+		nextCronRunAt, err := parseLegacyTimestampToUnixMilli("scrape_paths", "next_cron_run", old["next_cron_run"])
+		if err != nil {
+			return err
+		}
 		dst["delete_keywords_json"] = toString(old["deleted_keyword"])
 		dst["video_exts_json"] = toString(old["video_ext"])
-		dst["min_video_size_mb"] = toInt64(old["min_video_file_size"])
+		dst["min_video_size_bytes"] = minVideoBytes
 		dst["category_enabled"] = toBool(old["enable_category"])
 		dst["ai_mode"] = toString(old["enable_ai"])
 		dst["fanart_tv_enabled"] = toBool(old["enable_fanart_tv"])
 		dst["cron_enabled"] = resolveLegacyScrapePathCronEnabled(old)
-		dst["last_cron_run_at"] = parseLegacyTimestampToUnix(old["last_cron_run"])
-		dst["next_cron_run_at"] = parseLegacyTimestampToUnix(old["next_cron_run"])
+		dst["last_cron_run_at"] = lastCronRunAt
+		dst["next_cron_run_at"] = nextCronRunAt
 		return nil
 	}); err != nil {
 		return err
@@ -1626,14 +2346,30 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "scrape_media_files", "scrape_media_files", &models.ScrapeMediaFile{}, func(old map[string]any, dst map[string]any) error {
+		scannedAt, err := toStrictInt64("scrape_media_files", "scan_time", old["scan_time"])
+		if err != nil {
+			return err
+		}
+		scrapedAt, err := toStrictInt64("scrape_media_files", "scrape_time", old["scrape_time"])
+		if err != nil {
+			return err
+		}
+		renamedAt, err := toStrictInt64("scrape_media_files", "rename_time", old["rename_time"])
+		if err != nil {
+			return err
+		}
+		reScrapedAt, err := toStrictInt64("scrape_media_files", "re_scrape_time", old["re_scrape_time"])
+		if err != nil {
+			return err
+		}
 		dst["subtitle_files_json"] = toString(old["subtitle_file_json"])
 		dst["category_enabled"] = toBool(old["enable_category"])
 		dst["video_file_name"] = toString(old["video_filename"])
 		dst["failure_reason"] = toString(old["failed_reason"])
-		dst["scanned_at"] = toInt64(old["scan_time"])
-		dst["scraped_at"] = toInt64(old["scrape_time"])
-		dst["renamed_at"] = toInt64(old["rename_time"])
-		dst["re_scraped_at"] = toInt64(old["re_scrape_time"])
+		dst["scanned_at"] = scannedAt
+		dst["scraped_at"] = scrapedAt
+		dst["renamed_at"] = renamedAt
+		dst["re_scraped_at"] = reScrapedAt
 		dst["re_scrape_needed"] = toBool(old["is_re_scrape"])
 		dst["tv_renamed"] = toBool(old["tv_is_rename"])
 		dst["season_renamed"] = toBool(old["season_is_rename"])
@@ -1644,6 +2380,9 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 
 	if err := rebuildSQLiteTable(tx, "media", "media", &models.Media{}, func(old map[string]any, dst map[string]any) error {
 		dst["origin_countries_json"] = toString(old["original_country_json"])
+		if rawRuntime, ok := firstExistingValue(old, "runtime", "runtime_minutes"); ok {
+			dst["runtime_minutes"] = toInt64(rawRuntime)
+		}
 		dst["catalog_code"] = toString(old["num"])
 		dst["video_openlist_sign"] = toString(old["video_open_list_sign"])
 		dst["subtitle_files_json"] = toString(old["subtitle_file_json"])
@@ -1668,7 +2407,11 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "request_stats", "request_stats", &models.RequestStat{}, func(old map[string]any, dst map[string]any) error {
-		dst["requested_at"] = toInt64(old["request_time"])
+		requestedAt, err := toStrictInt64("request_stats", "request_time", old["request_time"])
+		if err != nil {
+			return err
+		}
+		dst["requested_at"] = requestedAt
 		dst["duration_ms"] = toInt64(old["duration"])
 		return nil
 	}); err != nil {
@@ -1679,8 +2422,16 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if dst["media_server_type"] == nil || toString(dst["media_server_type"]) == "" {
 			dst["media_server_type"] = string(models.MediaServerEmby)
 		}
-		dst["item_created_at"] = toInt64(old["date_created_time"])
-		dst["item_modified_at"] = toInt64(old["date_modified_time"])
+		itemCreatedAt, err := toStrictInt64("emby_media_items", "date_created_time", old["date_created_time"])
+		if err != nil {
+			return err
+		}
+		itemModifiedAt, err := toStrictInt64("emby_media_items", "date_modified_time", old["date_modified_time"])
+		if err != nil {
+			return err
+		}
+		dst["item_created_at"] = itemCreatedAt
+		dst["item_modified_at"] = itemModifiedAt
 		return nil
 	}); err != nil {
 		return err
@@ -1802,12 +2553,24 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "db_download_tasks", "download_tasks", &models.DbDownloadTask{}, func(old map[string]any, dst map[string]any) error {
+		startedAt, err := toStrictInt64("db_download_tasks", "start_time", old["start_time"])
+		if err != nil {
+			return err
+		}
+		endedAt, err := toStrictInt64("db_download_tasks", "end_time", old["end_time"])
+		if err != nil {
+			return err
+		}
+		lastRetriedAt, err := toStrictInt64("db_download_tasks", "last_retry_time", old["last_retry_time"])
+		if err != nil {
+			return err
+		}
 		dst["media_server_item_id"] = toString(old["emby_item_id"])
 		dst["file_size"] = toInt64(old["size"])
-		dst["started_at"] = toInt64(old["start_time"])
-		dst["ended_at"] = toInt64(old["end_time"])
+		dst["started_at"] = startedAt
+		dst["ended_at"] = endedAt
 		dst["error_message"] = toString(old["error"])
-		dst["last_retried_at"] = toInt64(old["last_retry_time"])
+		dst["last_retried_at"] = lastRetriedAt
 		return nil
 	}); err != nil {
 		return err
@@ -1815,6 +2578,18 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 
 	uploadTaskRuleByID := make(map[uint]uint)
 	if err := rebuildSQLiteTable(tx, "db_upload_tasks", "upload_tasks", &models.DbUploadTask{}, func(old map[string]any, dst map[string]any) error {
+		startedAt, err := toStrictInt64("db_upload_tasks", "start_time", old["start_time"])
+		if err != nil {
+			return err
+		}
+		endedAt, err := toStrictInt64("db_upload_tasks", "end_time", old["end_time"])
+		if err != nil {
+			return err
+		}
+		lastRetriedAt, err := toStrictInt64("db_upload_tasks", "last_retry_time", old["last_retry_time"])
+		if err != nil {
+			return err
+		}
 		taskID := toUint(old["id"])
 		ruleIDPtr := phase1.resolveUploadTaskRuleID(
 			taskID,
@@ -1831,15 +2606,19 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		dst["remote_parent_id"] = toString(old["remote_path_id"])
 		dst["error_message"] = toString(old["error"])
-		dst["started_at"] = toInt64(old["start_time"])
-		dst["ended_at"] = toInt64(old["end_time"])
-		dst["last_retried_at"] = toInt64(old["last_retry_time"])
+		dst["started_at"] = startedAt
+		dst["ended_at"] = endedAt
+		dst["last_retried_at"] = lastRetriedAt
 		return nil
 	}); err != nil {
 		return err
 	}
 
 	if err := rebuildSQLiteTable(tx, "strm_generation_tasks", "strm_generation_tasks", &models.StrmGenerationTask{}, func(old map[string]any, dst map[string]any) error {
+		lastRetriedAt, err := toStrictInt64("strm_generation_tasks", "last_retry_time", old["last_retry_time"])
+		if err != nil {
+			return err
+		}
 		dst["local_target_dir"] = ""
 		dst["refresh_media_servers"] = toBool(old["refresh_emby"])
 		dst["remote_paths_json"] = toString(old["remote_paths_str"])
@@ -1848,7 +2627,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 			refreshTargets = "[]"
 		}
 		dst["refresh_targets_json"] = refreshTargets
-		dst["last_retried_at"] = toInt64(old["last_retry_time"])
+		dst["last_retried_at"] = lastRetriedAt
 		dst["request_id"] = ""
 		uploadTaskID := toUint(old["upload_task_id"])
 		if ruleID, ok := uploadTaskRuleByID[uploadTaskID]; ok && ruleID > 0 {
@@ -1861,7 +2640,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		return err
 	}
 
-	// 4. 全部 7 张 notification_* 表（时间戳转 int64 Unix 秒，server_chan sckey -> sc_key）。
+	// 4. 全部 7 张 notification_* 表（时间戳统一转为 int64 UTC Unix 毫秒，server_chan sckey -> sc_key）。
 	notificationModels := []any{
 		&models.NotificationChannel{},
 		&models.TelegramChannelConfig{},
@@ -1878,8 +2657,16 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		isServerChan := tableName == "server_chan_channel_configs"
 		if err := rebuildSQLiteTable(tx, tableName, tableName, model, func(old map[string]any, dst map[string]any) error {
-			dst["created_at"] = parseLegacyTimestampToUnix(old["created_at"])
-			dst["updated_at"] = parseLegacyTimestampToUnix(old["updated_at"])
+			createdAtMs, err := parseLegacyTimestampToUnixMilli(tableName, "created_at", old["created_at"])
+			if err != nil {
+				return err
+			}
+			updatedAtMs, err := parseLegacyTimestampToUnixMilli(tableName, "updated_at", old["updated_at"])
+			if err != nil {
+				return err
+			}
+			dst["created_at"] = createdAtMs
+			dst["updated_at"] = updatedAtMs
 			if isServerChan {
 				if val, exists := old["sckey"]; exists {
 					dst["sc_key"] = toString(val)
@@ -1893,23 +2680,16 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 	}
 
-	// 5. 执行 Gate A Lock B2 6 表配置键重写（含 webhook_records.input_json / plan_json）。
-	if err := applyMediaServerKeyRewrites(tx, keyRewrites); err != nil {
-		return err
-	}
-
-	// 6. 写入从 settings 废弃列兜底迁出的通知配置。
-	if err := applyRescuedDeprecatedNotifications(tx, phase1.rescue); err != nil {
-		return err
-	}
-
-	// 7. 重建 migrator 表并将 schema_version 推进至 75。
-	now := helpers.NowUnix()
+	// 5. 重建 migrator 表（列 version_code -> schema_version，created_at 由公共收尾统一切毫秒）。
 	if err := rebuildSQLiteTable(tx, "migrator", "migrator", &models.Migrator{}, func(old map[string]any, dst map[string]any) error {
 		dst["schema_version"] = models.MaxVersionCode
-		dst["updated_at"] = now
 		return nil
 	}); err != nil {
+		return err
+	}
+
+	// 6. 执行双引擎共享收尾升级：upload_sessions 签名、45 表 142 列时间戳毫秒化、配置键重写、Emby 冻结证据与身份升级、兜底通知及 migrator 版本推进。
+	if err := runV75SharedPostSchemaUpgrade(tx, phase1.rescue, keyRewrites); err != nil {
 		return err
 	}
 
@@ -1974,9 +2754,9 @@ func rebuildSQLiteTable(tx *gorm.DB, oldTable, newTable string, model any, trans
 	var lastRowID int64
 	var insertedCount int64
 	for {
-		var batch []map[string]any
 		query := fmt.Sprintf(`SELECT _rowid_ AS __qms_rowid__, * FROM "%s" WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT %d`, oldTable, v75MigrationBatchSize)
-		if err := tx.Raw(query, lastRowID).Scan(&batch).Error; err != nil {
+		batch, err := scanRawRowsToMaps(tx, query, lastRowID)
+		if err != nil {
 			return fmt.Errorf("分页读取旧表 %s 失败：%w", oldTable, err)
 		}
 		if len(batch) == 0 {
@@ -2213,21 +2993,19 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if tx.Migrator().HasTable("backup_records") {
-		if err := pgRenameColumnsIfExist(tx, "backup_records", [][2]string{{"backup_duration", "duration_seconds"}}); err != nil {
+		if err := pgRenameColumnsIfExist(tx, "backup_records", [][2]string{
+			{"backup_duration", "duration_ms"},
+			{"duration_seconds", "duration_ms"},
+		}); err != nil {
 			return err
 		}
-		if tx.Migrator().HasColumn("backup_records", "is_compressed") {
-			if !tx.Migrator().HasColumn("backup_records", "compressed") {
-				if err := tx.Exec(`ALTER TABLE backup_records ADD COLUMN compressed boolean DEFAULT false`).Error; err != nil {
-					return err
-				}
-			}
-			if err := tx.Exec(`UPDATE backup_records SET compressed = (COALESCE(is_compressed::text, '0') NOT IN ('', '0', 'false', 'f'))`).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`ALTER TABLE backup_records DROP COLUMN IF EXISTS is_compressed`).Error; err != nil {
-				return err
-			}
+		if err := scaleTableDurationSecColumnToMilli(tx, "backup_records", "duration_ms"); err != nil {
+			return err
+		}
+		if err := pgDropColumnsIfExist(tx, "backup_records",
+			"task_id", "is_compressed", "compressed", "database_size", "compression_ratio",
+		); err != nil {
+			return err
 		}
 	}
 
@@ -2252,6 +3030,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 
 	// settings
 	if tx.Migrator().HasTable("settings") {
+		hasOldLogMaxSizeMB := tx.Migrator().HasColumn("settings", "log_max_size_mb")
 		if err := pgDropColumnsIfExist(tx, "settings",
 			"use_telegram", "telegram_bot_token", "telegram_chat_id", "meo_w_name", "meow_name",
 			"emby_url", "emby_api_key",
@@ -2262,10 +3041,12 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if err := pgRenameColumnsIfExist(tx, "settings", [][2]string{
 			{"download_threads", "download_qps"},
 			{"file_detail_threads", "v115_api_qps"},
+			{"openlist_retry_delay", "openlist_retry_delay_seconds"},
 			{"http_proxy", "outbound_proxy_url"},
 			{"local_proxy", "local_proxy_enabled"},
 			{"cron", "cron_expression"},
-			{"min_video_size", "min_video_size_mb"},
+			{"min_video_size", "min_video_size_bytes"},
+			{"min_video_size_mb", "min_video_size_bytes"},
 			{"video_ext", "video_exts_json"},
 			{"meta_ext", "meta_exts_json"},
 			{"exclude_name", "exclude_names_json"},
@@ -2279,7 +3060,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		for _, field := range []string{
 			"BaiduPanApiQPS", "GithubMirrorURL",
-			"LogLevel", "LogMaxSizeMB", "LogMaxBackups", "LogMaxAgeDays",
+			"LogLevel", "LogMaxSizeBytes", "LogMaxBackups", "LogMaxAgeDays",
 			"TrustedOriginsJSON", "TrustedProxiesJSON",
 		} {
 			if !tx.Migrator().HasColumn(&models.Settings{}, field) {
@@ -2288,8 +3069,26 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 				}
 			}
 		}
-		if err := tx.Exec(`UPDATE settings SET min_video_size_mb = 100 WHERE min_video_size_mb = 104857600`).Error; err != nil {
-			return err
+		if tx.Migrator().HasColumn("settings", "min_video_size_bytes") {
+			var overflowCount int64
+			if err := tx.Raw(
+				`SELECT COUNT(*) FROM settings WHERE min_video_size_bytes IS NOT NULL AND min_video_size_bytes <> 104857600 AND min_video_size_bytes > ?`,
+				v75MaxSafeMiB,
+			).Scan(&overflowCount).Error; err != nil {
+				return fmt.Errorf("校验 settings.min_video_size_bytes 溢出范围失败：%w", err)
+			}
+			if overflowCount > 0 {
+				return fmt.Errorf("表 settings.min_video_size_bytes 存在 %d 条超出 int64 字节安全范围（上限 %d MiB）的阈值，已中止升级",
+					overflowCount, v75MaxSafeMiB)
+			}
+			if err := tx.Exec(`
+				UPDATE settings SET min_video_size_bytes = CASE
+					WHEN min_video_size_bytes IS NULL OR min_video_size_bytes <= 0 THEN 0
+					WHEN min_video_size_bytes = 104857600 THEN 104857600
+					ELSE min_video_size_bytes * 1048576
+				END`).Error; err != nil {
+				return fmt.Errorf("转换 settings.min_video_size_bytes 为字节失败：%w", err)
+			}
 		}
 		if tx.Migrator().HasColumn("settings", "exclude_name_regexes_json") {
 			if err := tx.Exec(`UPDATE settings SET exclude_name_regexes_json = '[]' WHERE exclude_name_regexes_json IS NULL OR exclude_name_regexes_json = ''`).Error; err != nil {
@@ -2301,13 +3100,30 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"baidupan_api_qps":     b.BaiduPanApiQPS,
 			"github_mirror_url":    b.GithubMirrorURL,
 			"log_level":            b.LogLevel,
-			"log_max_size_mb":      b.LogMaxSizeMB,
+			"log_max_size_bytes":   b.LogMaxSizeBytes,
 			"log_max_backups":      b.LogMaxBackups,
 			"log_max_age_days":     b.LogMaxAgeDays,
 			"trusted_origins_json": b.TrustedOriginsJSON,
 			"trusted_proxies_json": b.TrustedProxiesJSON,
 		}).Error; err != nil {
 			return fmt.Errorf("回填 settings 新增配置列失败：%w", err)
+		}
+		if hasOldLogMaxSizeMB {
+			if !inputs.legacyCfg.HasMaxSizeMB {
+				var rows []map[string]any
+				if err := tx.Raw("SELECT id, log_max_size_mb FROM settings ORDER BY id ASC").Scan(&rows).Error; err != nil {
+					return fmt.Errorf("读取旧 settings.log_max_size_mb 失败：%w", err)
+				}
+				for _, row := range rows {
+					id := toUint(row["id"])
+					if err := tx.Exec("UPDATE settings SET log_max_size_bytes = ? WHERE id = ?", resolveLegacyLogMaxSizeBytes(row, inputs), id).Error; err != nil {
+						return fmt.Errorf("转换 settings #%d log_max_size_bytes 失败：%w", id, err)
+					}
+				}
+			}
+			if err := pgDropColumnsIfExist(tx, "settings", "log_max_size_mb"); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -2345,7 +3161,8 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			{"enable_cron", "cron_enabled"},
 			{"local_proxy", "local_proxy_mode"},
 			{"cron", "cron_expression"},
-			{"min_video_size", "min_video_size_mb"},
+			{"min_video_size", "min_video_size_bytes"},
+			{"min_video_size_mb", "min_video_size_bytes"},
 			{"video_ext", "video_exts_json"},
 			{"meta_ext", "meta_exts_json"},
 			{"exclude_name", "exclude_names_json"},
@@ -2356,6 +3173,30 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			{"add_path", "strm_url_path_mode"},
 		}); err != nil {
 			return err
+		}
+		if tx.Migrator().HasColumn("sync_paths", "min_video_size_bytes") {
+			var overflowCount int64
+			if err := tx.Raw(
+				`SELECT COUNT(*) FROM sync_paths WHERE min_video_size_bytes IS NOT NULL AND min_video_size_bytes > ?`,
+				v75MaxSafeMiB,
+			).Scan(&overflowCount).Error; err != nil {
+				return fmt.Errorf("校验 sync_paths.min_video_size_bytes 溢出范围失败：%w", err)
+			}
+			if overflowCount > 0 {
+				return fmt.Errorf("表 sync_paths.min_video_size_bytes 存在 %d 条超出 int64 字节安全范围（上限 %d MiB）的阈值，已中止升级",
+					overflowCount, v75MaxSafeMiB)
+			}
+			if err := tx.Exec(`
+				UPDATE sync_paths SET min_video_size_bytes = CASE
+					WHEN min_video_size_bytes IS NULL THEN 0
+					WHEN min_video_size_bytes < 0 THEN -1
+					ELSE min_video_size_bytes * 1048576
+				END`).Error; err != nil {
+				return fmt.Errorf("转换 sync_paths.min_video_size_bytes 为字节失败：%w", err)
+			}
+			if err := tx.Exec(`ALTER TABLE sync_paths ALTER COLUMN min_video_size_bytes SET DEFAULT -1`).Error; err != nil {
+				return err
+			}
 		}
 		if tx.Migrator().HasColumn("sync_paths", "exclude_name_regexes_json") {
 			if err := tx.Exec(`UPDATE sync_paths SET exclude_name_regexes_json = '[]' WHERE exclude_name_regexes_json IS NULL OR exclude_name_regexes_json = ''`).Error; err != nil {
@@ -2439,10 +3280,16 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if err := pgRenameColumnsIfExist(tx, "directory_upload_rules", [][2]string{{"ignore_patterns_str", "ignore_patterns_json"}}); err != nil {
 			return err
 		}
+		if err := pgDropColumnsIfExist(tx, "directory_upload_rules",
+			"stability_seconds", "stability_check_interval_seconds", "stability_required_count", "rescan_interval_seconds",
+		); err != nil {
+			return err
+		}
+		hasOldMinVideoSizeMB := tx.Migrator().HasColumn("directory_upload_rules", "min_video_size_mb")
 		for _, field := range []string{
 			"Name", "SourceType", "StrmEnabled", "LocalStrmPath", "CustomStrmConfig",
 			"StrmBaseURL", "StrmUrlPathMode", "VideoExtsJSON", "MetaExtsJSON",
-			"ExcludeNamesJSON", "ExcludeNameRegexesJSON", "MinVideoSizeMB", "RefreshMediaServers",
+			"ExcludeNamesJSON", "ExcludeNameRegexesJSON", "MinVideoSizeBytes", "RefreshMediaServers",
 		} {
 			if !tx.Migrator().HasColumn(&models.DirectoryUploadRule{}, field) {
 				if err := tx.Migrator().AddColumn(&models.DirectoryUploadRule{}, field); err != nil {
@@ -2450,8 +3297,12 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 				}
 			}
 		}
+		selectSQL := "SELECT id, sync_path_id, enabled, monitor_path FROM directory_upload_rules ORDER BY id ASC"
+		if hasOldMinVideoSizeMB {
+			selectSQL = "SELECT id, sync_path_id, enabled, monitor_path, min_video_size_mb FROM directory_upload_rules ORDER BY id ASC"
+		}
 		var rows []map[string]any
-		if err := tx.Raw("SELECT id, sync_path_id, enabled, monitor_path FROM directory_upload_rules ORDER BY id ASC").Scan(&rows).Error; err != nil {
+		if err := tx.Raw(selectSQL).Scan(&rows).Error; err != nil {
 			return fmt.Errorf("读取目录监控规则进行解耦更新失败：%w", err)
 		}
 		for _, row := range rows {
@@ -2475,6 +3326,14 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 					}
 				}
 			}
+			var minVideoBytes any
+			if hasOldMinVideoSizeMB {
+				converted, err := convertLegacyNullableMiBToBytes("directory_upload_rules", "min_video_size_mb", row["min_video_size_mb"])
+				if err != nil {
+					return err
+				}
+				minVideoBytes = converted
+			}
 			if err := tx.Table("directory_upload_rules").Where("id = ?", ruleID).Updates(map[string]any{
 				"sync_path_id":              syncPathVal,
 				"enabled":                   enabled,
@@ -2489,10 +3348,15 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 				"meta_exts_json":            "",
 				"exclude_names_json":        "",
 				"exclude_name_regexes_json": "[]",
-				"min_video_size_mb":         nil,
+				"min_video_size_bytes":      minVideoBytes,
 				"refresh_media_servers":     true,
 			}).Error; err != nil {
 				return fmt.Errorf("更新目录监控规则 #%d 解耦字段失败：%w", ruleID, err)
+			}
+		}
+		if hasOldMinVideoSizeMB {
+			if err := pgDropColumnsIfExist(tx, "directory_upload_rules", "min_video_size_mb"); err != nil {
+				return err
 			}
 		}
 	}
@@ -2530,12 +3394,36 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if err := pgRenameColumnsIfExist(tx, "scrape_paths", [][2]string{
 			{"deleted_keyword", "delete_keywords_json"},
 			{"video_ext", "video_exts_json"},
-			{"min_video_file_size", "min_video_size_mb"},
+			{"min_video_file_size", "min_video_size_bytes"},
+			{"min_video_size_mb", "min_video_size_bytes"},
 			{"enable_category", "category_enabled"},
 			{"enable_ai", "ai_mode"},
 			{"enable_fanart_tv", "fanart_tv_enabled"},
 		}); err != nil {
 			return err
+		}
+		if tx.Migrator().HasColumn("scrape_paths", "min_video_size_bytes") {
+			var overflowCount int64
+			if err := tx.Raw(
+				`SELECT COUNT(*) FROM scrape_paths WHERE min_video_size_bytes IS NOT NULL AND min_video_size_bytes > ?`,
+				v75MaxSafeMiB,
+			).Scan(&overflowCount).Error; err != nil {
+				return fmt.Errorf("校验 scrape_paths.min_video_size_bytes 溢出范围失败：%w", err)
+			}
+			if overflowCount > 0 {
+				return fmt.Errorf("表 scrape_paths.min_video_size_bytes 存在 %d 条超出 int64 字节安全范围（上限 %d MiB）的阈值，已中止升级",
+					overflowCount, v75MaxSafeMiB)
+			}
+			if err := tx.Exec(`
+				UPDATE scrape_paths SET min_video_size_bytes = CASE
+					WHEN min_video_size_bytes IS NULL OR min_video_size_bytes <= 0 THEN 0
+					ELSE min_video_size_bytes * 1048576
+				END`).Error; err != nil {
+				return fmt.Errorf("转换 scrape_paths.min_video_size_bytes 为字节失败：%w", err)
+			}
+			if err := tx.Exec(`ALTER TABLE scrape_paths ALTER COLUMN min_video_size_bytes SET DEFAULT 0`).Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Exec(`ALTER TABLE scrape_paths ADD COLUMN IF NOT EXISTS cron_enabled__v75 boolean DEFAULT false`).Error; err != nil {
 			return err
@@ -2559,8 +3447,14 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		for _, row := range rows {
 			id := toUint(row["id"])
 			cronEnabled := resolveLegacyScrapePathCronEnabled(row)
-			lastAt := parseLegacyTimestampToUnix(row["last_cron_run"])
-			nextAt := parseLegacyTimestampToUnix(row["next_cron_run"])
+			lastAt, err := parseLegacyTimestampToUnixMilli("scrape_paths", "last_cron_run", row["last_cron_run"])
+			if err != nil {
+				return err
+			}
+			nextAt, err := parseLegacyTimestampToUnixMilli("scrape_paths", "next_cron_run", row["next_cron_run"])
+			if err != nil {
+				return err
+			}
 			if err := tx.Table("scrape_paths").Where("id = ?", id).Updates(map[string]any{
 				"cron_enabled__v75": cronEnabled,
 				"last_cron_run_at":  lastAt,
@@ -2613,6 +3507,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 	if err := pgRenameColumnsIfExist(tx, "media", [][2]string{
 		{"original_country_json", "origin_countries_json"},
+		{"runtime", "runtime_minutes"},
 		{"num", "catalog_code"},
 		{"video_open_list_sign", "video_openlist_sign"},
 		{"subtitle_file_json", "subtitle_files_json"},
@@ -2782,7 +3677,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 	}
 
-	// notification_* 全部 7 张表：sckey -> sc_key + created_at/updated_at -> bigint Unix 秒
+	// notification_* 全部 7 张表：sckey -> sc_key + created_at/updated_at -> bigint UTC Unix 毫秒
 	if err := pgRenameColumnsIfExist(tx, "server_chan_channel_configs", [][2]string{{"sckey", "sc_key"}}); err != nil {
 		return err
 	}
@@ -2799,25 +3694,22 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if err != nil {
 			return err
 		}
-		if err := pgConvertTimestampColumnsToUnixInt64(tx, tableName); err != nil {
+		if err := pgConvertTimestampColumnsToUnixMilli(tx, tableName); err != nil {
 			return err
 		}
 	}
 
-	// Step 4: 执行 Gate A Lock B2 6 表配置键重写（含 input_json/plan_json）。
-	if err := applyMediaServerKeyRewrites(tx, keyRewrites); err != nil {
-		return err
-	}
-
-	// Step 5: 写入从 settings 废弃列兜底迁出的通知配置。
-	if err := applyRescuedDeprecatedNotifications(tx, phase1.rescue); err != nil {
-		return err
-	}
-
-	// Step 6: 清理变更表上的旧非约束索引，按 v75 模型与派生索引规则重建全部索引，修复主键序列并推进版本至 75。
+	// Step 4: 先清理变更表上的旧非约束索引，避免全表毫秒时间戳更新与目标键更新触发无谓索引维护。
 	if err := pgDropOldNonConstraintIndexes(tx); err != nil {
 		return err
 	}
+
+	// Step 5: 执行双引擎共享收尾升级：upload_sessions 签名、45 表 142 列时间戳毫秒化、配置键重写、Emby 冻结证据与身份升级、兜底通知及 migrator 版本推进。
+	if err := runV75SharedPostSchemaUpgrade(tx, phase1.rescue, keyRewrites); err != nil {
+		return err
+	}
+
+	// Step 6: 按 v75 模型与派生索引规则重建全部索引并修复主键序列。
 	if err := tx.AutoMigrate(models.AllTables...); err != nil {
 		return fmt.Errorf("补齐 PostgreSQL v75 表结构与索引失败：%w", err)
 	}
@@ -2826,12 +3718,6 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 	if err := RepairSequencesTx(tx, models.AllTables); err != nil {
 		return err
-	}
-	if err := tx.Table("migrator").Where("1 = 1").Updates(map[string]any{
-		"schema_version": models.MaxVersionCode,
-		"updated_at":     helpers.NowUnix(),
-	}).Error; err != nil {
-		return fmt.Errorf("更新 migrator.schema_version = %d 失败：%w", models.MaxVersionCode, err)
 	}
 
 	return nil
@@ -2866,14 +3752,14 @@ func pgDropColumnsIfExist(tx *gorm.DB, tableName string, cols ...string) error {
 	return nil
 }
 
-func pgConvertTimestampColumnsToUnixInt64(tx *gorm.DB, tableName string) error {
+func pgConvertTimestampColumnsToUnixMilli(tx *gorm.DB, tableName string) error {
 	if !tx.Migrator().HasTable(tableName) {
 		return nil
 	}
 	if !tx.Migrator().HasColumn(tableName, "created_at") && !tx.Migrator().HasColumn(tableName, "updated_at") {
 		return nil
 	}
-	// 检查是否已是 bigint（避免重复转换）。
+	// 若旧表已是 bigint（如旧整数秒测试夹具），直接校验范围后原地 * 1000；非 bigint（timestamp/text/int4）走临时 bigint 列精确转换。
 	var colType string
 	if err := tx.Raw(`
 		SELECT format_type(a.atttypid, a.atttypmod)
@@ -2885,8 +3771,9 @@ func pgConvertTimestampColumnsToUnixInt64(tx *gorm.DB, tableName string) error {
 	).Scan(&colType).Error; err != nil {
 		return err
 	}
-	if strings.Contains(strings.ToLower(colType), "int") {
-		return nil
+	lowerType := strings.ToLower(strings.TrimSpace(colType))
+	if lowerType == "bigint" || lowerType == "int8" {
+		return scaleTableUnixSecColumnsToMilli(tx, tableName, []string{"created_at", "updated_at"})
 	}
 
 	if err := tx.Exec(fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN created_at__v75 bigint DEFAULT 0`, tableName)).Error; err != nil {
@@ -2908,11 +3795,17 @@ func pgConvertTimestampColumnsToUnixInt64(tx *gorm.DB, tableName string) error {
 		for _, row := range rows {
 			id := toUint(row["id"])
 			lastID = id
-			createdUnix := parseLegacyTimestampToUnix(row["created_at"])
-			updatedUnix := parseLegacyTimestampToUnix(row["updated_at"])
+			createdMs, err := parseLegacyTimestampToUnixMilli(tableName, "created_at", row["created_at"])
+			if err != nil {
+				return err
+			}
+			updatedMs, err := parseLegacyTimestampToUnixMilli(tableName, "updated_at", row["updated_at"])
+			if err != nil {
+				return err
+			}
 			if err := tx.Table(tableName).Where("id = ?", id).Updates(map[string]any{
-				"created_at__v75": createdUnix,
-				"updated_at__v75": updatedUnix,
+				"created_at__v75": createdMs,
+				"updated_at__v75": updatedMs,
 			}).Error; err != nil {
 				return fmt.Errorf("转换表 %s #%d 时间戳失败：%w", tableName, id, err)
 			}
@@ -2995,6 +3888,43 @@ func modelDBColumns(tx *gorm.DB, model any) ([]string, error) {
 		}
 	}
 	return cols, nil
+}
+
+func scanRawRowsToMaps(tx *gorm.DB, query string, args ...any) ([]map[string]any, error) {
+	rows, err := tx.Raw(query, args...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	colNames, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]any, 0)
+	for rows.Next() {
+		vals := make([]any, len(colNames))
+		ptrs := make([]any, len(colNames))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		row := make(map[string]any, len(colNames))
+		for i, name := range colNames {
+			if rawBytes, ok := vals[i].([]byte); ok {
+				row[name] = slices.Clone(rawBytes)
+			} else {
+				row[name] = vals[i]
+			}
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func copyMatchingColumns(oldRow map[string]any, targetCols []string) map[string]any {
@@ -3149,6 +4079,201 @@ func toBool(v any) bool {
 	}
 }
 
+func firstExistingValue(row map[string]any, keys ...string) (any, bool) {
+	for _, key := range keys {
+		if val, exists := row[key]; exists {
+			return val, true
+		}
+	}
+	return nil, false
+}
+
+func toStrictInt64(tableName, colName string, v any) (int64, error) {
+	switch val := v.(type) {
+	case nil:
+		return 0, nil
+	case int64:
+		return val, nil
+	case int:
+		return int64(val), nil
+	case int32:
+		return int64(val), nil
+	case int16:
+		return int64(val), nil
+	case int8:
+		return int64(val), nil
+	case uint64:
+		if val > math.MaxInt64 {
+			return 0, fmt.Errorf("表 %s.%s 数值 %d 超出 int64 上限，已中止升级", tableName, colName, val)
+		}
+		return int64(val), nil
+	case uint:
+		if uint64(val) > math.MaxInt64 {
+			return 0, fmt.Errorf("表 %s.%s 数值 %d 超出 int64 上限，已中止升级", tableName, colName, val)
+		}
+		return int64(val), nil
+	case uint32:
+		return int64(val), nil
+	case uint16:
+		return int64(val), nil
+	case uint8:
+		return int64(val), nil
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) || val >= float64(math.MaxInt64) || val < float64(math.MinInt64) {
+			return 0, fmt.Errorf("表 %s.%s 浮点数值 %v 超出 int64 范围，已中止升级", tableName, colName, val)
+		}
+		return int64(val), nil
+	case float32:
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f >= float64(math.MaxInt64) || f < float64(math.MinInt64) {
+			return 0, fmt.Errorf("表 %s.%s 浮点数值 %v 超出 int64 范围，已中止升级", tableName, colName, val)
+		}
+		return int64(val), nil
+	case bool:
+		if val {
+			return 1, nil
+		}
+		return 0, nil
+	case string:
+		s := strings.TrimSpace(val)
+		if s == "" {
+			return 0, nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("表 %s.%s 无法解析整数值 %q：%w", tableName, colName, val, err)
+		}
+		return n, nil
+	case []byte:
+		s := strings.TrimSpace(string(val))
+		if s == "" {
+			return 0, nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("表 %s.%s 无法解析整数值 %q：%w", tableName, colName, s, err)
+		}
+		return n, nil
+	default:
+		return 0, fmt.Errorf("表 %s.%s 存在不受支持的整数类型 %T，已中止升级", tableName, colName, v)
+	}
+}
+
+func scaleLegacyUnixSecToMilli(tableName, colName string, sec int64) (int64, error) {
+	if sec == 0 {
+		return 0, nil
+	}
+	ms, ok := helpers.SafeMultiplyInt64(sec, v75UnixSecToMilliFactor)
+	if !ok {
+		return 0, fmt.Errorf("表 %s.%s 时间戳值 %d 秒转毫秒将溢出 int64，已中止升级", tableName, colName, sec)
+	}
+	return ms, nil
+}
+
+func scaleLegacyRawUnixSecToMilli(tableName, colName string, raw any) (int64, error) {
+	sec, err := toStrictInt64(tableName, colName, raw)
+	if err != nil {
+		return 0, err
+	}
+	return scaleLegacyUnixSecToMilli(tableName, colName, sec)
+}
+
+func scaleLegacyDurationSecToMilli(tableName, colName string, raw any) (int64, error) {
+	sec, err := toStrictInt64(tableName, colName, raw)
+	if err != nil {
+		return 0, err
+	}
+	if sec == 0 {
+		return 0, nil
+	}
+	ms, ok := helpers.SafeMultiplyInt64(sec, v75UnixSecToMilliFactor)
+	if !ok {
+		return 0, fmt.Errorf("表 %s.%s 耗时值 %d 秒转毫秒将溢出 int64，已中止升级", tableName, colName, sec)
+	}
+	return ms, nil
+}
+
+func convertLegacySettingsMinVideoSizeToBytes(raw any) (int64, error) {
+	val, err := toStrictInt64("settings", "min_video_size", raw)
+	if err != nil {
+		return 0, err
+	}
+	if val == 104857600 {
+		return 104857600, nil
+	}
+	if val <= 0 {
+		return 0, nil
+	}
+	bytesVal, ok := helpers.SafeMultiplyInt64(val, v75MiBToBytesFactor)
+	if !ok {
+		return 0, fmt.Errorf("表 settings.min_video_size 阈值 %d MiB 转字节将溢出 int64，已中止升级", val)
+	}
+	return bytesVal, nil
+}
+
+func convertLegacySyncPathMinVideoSizeToBytes(raw any) (int64, error) {
+	val, err := toStrictInt64("sync_paths", "min_video_size", raw)
+	if err != nil {
+		return 0, err
+	}
+	if val < 0 {
+		return -1, nil
+	}
+	bytesVal, ok := helpers.SafeMultiplyInt64(val, v75MiBToBytesFactor)
+	if !ok {
+		return 0, fmt.Errorf("表 sync_paths.min_video_size 阈值 %d MiB 转字节将溢出 int64，已中止升级", val)
+	}
+	return bytesVal, nil
+}
+
+func convertLegacyNonNegativeMiBToBytes(tableName, colName string, raw any) (int64, error) {
+	val, err := toStrictInt64(tableName, colName, raw)
+	if err != nil {
+		return 0, err
+	}
+	if val <= 0 {
+		return 0, nil
+	}
+	bytesVal, ok := helpers.SafeMultiplyInt64(val, v75MiBToBytesFactor)
+	if !ok {
+		return 0, fmt.Errorf("表 %s.%s 阈值 %d MiB 转字节将溢出 int64，已中止升级", tableName, colName, val)
+	}
+	return bytesVal, nil
+}
+
+func convertLegacyNullableMiBToBytes(tableName, colName string, raw any) (any, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	val, err := toStrictInt64(tableName, colName, raw)
+	if err != nil {
+		return nil, err
+	}
+	if val < 0 {
+		return nil, nil
+	}
+	bytesVal, ok := helpers.SafeMultiplyInt64(val, v75MiBToBytesFactor)
+	if !ok {
+		return nil, fmt.Errorf("表 %s.%s 阈值 %d MiB 转字节将溢出 int64，已中止升级", tableName, colName, val)
+	}
+	return bytesVal, nil
+}
+
+func resolveLegacyLogMaxSizeBytes(old map[string]any, inputs v75PreTxInputs) int64 {
+	if inputs.legacyCfg.HasMaxSizeMB {
+		return inputs.settingsDefaults.LogMaxSizeBytes
+	}
+	if raw, exists := old["log_max_size_mb"]; exists && raw != nil {
+		if mb, err := toStrictInt64("settings", "log_max_size_mb", raw); err == nil {
+			if bytesVal, ok := helpers.SafeMultiplyInt64(mb, v75MiBToBytesFactor); ok {
+				return logging.Normalize(logging.Settings{MaxSizeBytes: bytesVal}).MaxSizeBytes
+			}
+		}
+		return logging.DefaultMaxSizeBytes
+	}
+	return inputs.settingsDefaults.LogMaxSizeBytes
+}
+
 func resolveLegacyScrapePathCronEnabled(row map[string]any) bool {
 	if raw, ok := row["enable_cron"]; ok && raw != nil {
 		return toBool(raw)
@@ -3156,31 +4281,49 @@ func resolveLegacyScrapePathCronEnabled(row map[string]any) bool {
 	return toBool(row["cron_enabled"]) || toInt64(row["cron_enabled"]) != 0
 }
 
-func parseLegacyTimestampToUnix(v any) int64 {
+func parseLegacyTimestampToUnixMilli(tableName, colName string, v any) (int64, error) {
 	switch val := v.(type) {
 	case nil:
-		return 0
+		return 0, nil
 	case int64:
-		return val
+		return scaleLegacyUnixSecToMilli(tableName, colName, val)
 	case int:
-		return int64(val)
+		return scaleLegacyUnixSecToMilli(tableName, colName, int64(val))
+	case int32:
+		return scaleLegacyUnixSecToMilli(tableName, colName, int64(val))
+	case int16:
+		return scaleLegacyUnixSecToMilli(tableName, colName, int64(val))
+	case int8:
+		return scaleLegacyUnixSecToMilli(tableName, colName, int64(val))
 	case uint64:
-		return int64(val)
+		if val > uint64(v75MaxSafeUnixSec) {
+			return 0, fmt.Errorf("表 %s.%s 时间戳值 %d 秒转毫秒将溢出 int64，已中止升级", tableName, colName, val)
+		}
+		return int64(val) * v75UnixSecToMilliFactor, nil
 	case uint:
-		return int64(val)
+		if uint64(val) > uint64(v75MaxSafeUnixSec) {
+			return 0, fmt.Errorf("表 %s.%s 时间戳值 %d 秒转毫秒将溢出 int64，已中止升级", tableName, colName, val)
+		}
+		return int64(val) * v75UnixSecToMilliFactor, nil
 	case float64:
-		return int64(val)
+		if math.IsNaN(val) || math.IsInf(val, 0) || val > float64(v75MaxSafeUnixSec) || val < float64(v75MinSafeUnixSec) {
+			return 0, fmt.Errorf("表 %s.%s 时间戳值 %v 秒转毫秒将溢出 int64，已中止升级", tableName, colName, val)
+		}
+		return scaleLegacyUnixSecToMilli(tableName, colName, int64(val))
 	case time.Time:
 		if val.IsZero() || val.Year() <= 1 || val.Unix() < 0 {
-			return 0
+			return 0, nil
 		}
-		return val.Unix()
+		if val.Unix() > v75MaxSafeUnixSec {
+			return 0, fmt.Errorf("表 %s.%s 时间戳值 %v 转毫秒将溢出 int64，已中止升级", tableName, colName, val)
+		}
+		return val.UTC().UnixMilli(), nil
 	case []byte:
-		return parseLegacyTimestampStringToUnix(string(val))
+		return parseLegacyTimestampStringToUnixMilli(tableName, colName, string(val))
 	case string:
-		return parseLegacyTimestampStringToUnix(val)
+		return parseLegacyTimestampStringToUnixMilli(tableName, colName, val)
 	default:
-		return 0
+		return 0, nil
 	}
 }
 
@@ -3239,18 +4382,23 @@ func parseLegacyTimestampStringToUnixNano(raw string) int64 {
 	return 0
 }
 
-func parseLegacyTimestampStringToUnix(raw string) int64 {
+func parseLegacyTimestampStringToUnixMilli(tableName, colName, raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return 0
+		return 0, nil
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n
+		return scaleLegacyUnixSecToMilli(tableName, colName, n)
+	} else if errors.Is(err, strconv.ErrRange) {
+		return 0, fmt.Errorf("表 %s.%s 时间戳字符串 %q 超出 int64 范围，已中止升级", tableName, colName, s)
 	}
 	if t, ok := parseLegacyTimeLayout(s); ok {
-		return t.Unix()
+		if t.Unix() > v75MaxSafeUnixSec {
+			return 0, fmt.Errorf("表 %s.%s 时间戳值 %q 转毫秒将溢出 int64，已中止升级", tableName, colName, s)
+		}
+		return t.UTC().UnixMilli(), nil
 	}
-	return 0
+	return 0, nil
 }
 
 func parseLegacyTimeLayout(s string) (time.Time, bool) {

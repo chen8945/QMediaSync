@@ -6,13 +6,20 @@ import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedba
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { onMounted, reactive, shallowRef } from 'vue'
+import { computed, onMounted, reactive, shallowRef } from 'vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import {
+  BYTES_PER_MIB,
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -37,23 +44,53 @@ const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
 const LOG_ROTATION_LIMITS = {
-  maxSizeMB: { min: 1, max: 1024 },
+  maxSizeBytes: { min: 1 * BYTES_PER_MIB, max: 1024 * BYTES_PER_MIB },
+  maxSizeMiB: { min: 1, max: 1024 },
   maxBackups: { min: 1, max: 100 },
   maxAgeDays: { min: 1, max: 365 },
 } as const
 
-const formData = reactive<{
+const DEFAULT_LOG_MAX_SIZE_BYTES = 10 * BYTES_PER_MIB
+
+interface LogFormState {
   level: LogLevel
-  maxSizeMB: number
+  maxSizeMiB: number
   maxBackups: number
   maxAgeDays: number
-}>({
+}
+
+interface LogDirtySnapshot {
+  form: LogFormState
+  maxSizeBytes: number | null
+}
+
+const formData = reactive<LogFormState>({
   level: 'info',
-  maxSizeMB: 10,
+  maxSizeMiB: 10,
   maxBackups: 15,
   maxAgeDays: 7,
 })
-const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
+const maxSizeBaseline = reactive<LosslessMiBBaseline>(
+  createLosslessMiBBaseline(DEFAULT_LOG_MAX_SIZE_BYTES),
+)
+const maxSizeExactHint = computed(() => formatExactBytesHint(maxSizeBaseline))
+const {
+  isDirty,
+  markSaved,
+  reset: resetDirty,
+  discard,
+} = useSettingsDirty<LogDirtySnapshot>(
+  () => ({
+    form: { ...formData },
+    maxSizeBytes: resolveLosslessBytes(maxSizeBaseline, formData.maxSizeMiB),
+  }),
+  {
+    restore(snapshot) {
+      Object.assign(formData, snapshot.form)
+      maxSizeBaseline.edited = false
+    },
+  },
+)
 
 function normalizeLevel(value: unknown): LogLevel {
   return isLogLevel(value) ? value : 'info'
@@ -74,14 +111,13 @@ function validateRange(label: string, value: number, min: number, max: number): 
 }
 
 function validateLogSettingForm(): string | null {
-  const sizeError = validateRange(
-    '单文件最大大小',
-    formData.maxSizeMB,
-    LOG_ROTATION_LIMITS.maxSizeMB.min,
-    LOG_ROTATION_LIMITS.maxSizeMB.max,
-  )
-  if (sizeError) {
-    return sizeError
+  const maxSizeBytes = resolveLosslessBytes(maxSizeBaseline, formData.maxSizeMiB)
+  if (
+    maxSizeBytes === null ||
+    maxSizeBytes < LOG_ROTATION_LIMITS.maxSizeBytes.min ||
+    maxSizeBytes > LOG_ROTATION_LIMITS.maxSizeBytes.max
+  ) {
+    return `单文件最大大小必须在 ${LOG_ROTATION_LIMITS.maxSizeMiB.min}-${LOG_ROTATION_LIMITS.maxSizeMiB.max} MiB 之间`
   }
 
   const backupsError = validateRange(
@@ -110,9 +146,15 @@ async function fetchLogSetting() {
     const settings = await fetchLogSettings(http)
     if (!isActive()) return
     formData.level = normalizeLevel(settings.level)
-    formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, 10)
-    formData.maxBackups = normalizeNumber(settings.maxBackups, 15)
-    formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, 7)
+    Object.assign(
+      maxSizeBaseline,
+      createLosslessMiBBaseline(
+        normalizeNumber(settings.max_size_bytes, DEFAULT_LOG_MAX_SIZE_BYTES),
+      ),
+    )
+    formData.maxSizeMiB = maxSizeBaseline.displayMiB
+    formData.maxBackups = normalizeNumber(settings.max_backups, 15)
+    formData.maxAgeDays = normalizeNumber(settings.max_age_days, 7)
     configLoaded.value = true
     markSaved()
   } catch (error) {
@@ -147,19 +189,26 @@ async function saveLogSetting() {
     return
   }
 
+  const maxSizeBytes = resolveLosslessBytes(maxSizeBaseline, formData.maxSizeMiB)
+  if (maxSizeBytes === null) return
+
   try {
     loading.value = true
     const settings = await saveLogSettings(http, {
       level: formData.level,
-      maxSizeMB: formData.maxSizeMB,
-      maxBackups: formData.maxBackups,
-      maxAgeDays: formData.maxAgeDays,
+      max_size_bytes: maxSizeBytes,
+      max_backups: formData.maxBackups,
+      max_age_days: formData.maxAgeDays,
     })
     if (!isActive()) return
     formData.level = normalizeLevel(settings.level)
-    formData.maxSizeMB = normalizeNumber(settings.maxSizeMB, formData.maxSizeMB)
-    formData.maxBackups = normalizeNumber(settings.maxBackups, formData.maxBackups)
-    formData.maxAgeDays = normalizeNumber(settings.maxAgeDays, formData.maxAgeDays)
+    Object.assign(
+      maxSizeBaseline,
+      createLosslessMiBBaseline(normalizeNumber(settings.max_size_bytes, maxSizeBytes)),
+    )
+    formData.maxSizeMiB = maxSizeBaseline.displayMiB
+    formData.maxBackups = normalizeNumber(settings.max_backups, formData.maxBackups)
+    formData.maxAgeDays = normalizeNumber(settings.max_age_days, formData.maxAgeDays)
     markSaved()
     notify(
       buildSettingsSaveFeedback(settings, {
@@ -219,21 +268,25 @@ onMounted(() => {
       >
         <SettingRow
           label="单文件最大大小"
-          prop="maxSizeMB"
-          description="单个日志文件达到上限后自动切分归档，范围 1 到 1024 MB。"
+          prop="maxSizeMiB"
+          description="单个日志文件达到上限后自动切分归档，范围 1 到 1024 MiB。"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="formData.maxSizeMB"
+              v-model="formData.maxSizeMiB"
               :disabled="loading"
-              :min="LOG_ROTATION_LIMITS.maxSizeMB.min"
-              :max="LOG_ROTATION_LIMITS.maxSizeMB.max"
+              :min="LOG_ROTATION_LIMITS.maxSizeMiB.min"
+              :max="LOG_ROTATION_LIMITS.maxSizeMiB.max"
               :step="1"
               controls-position="right"
               class="setting-number-input qms-tabular"
+              @update:model-value="maxSizeBaseline.edited = true"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
+          <template v-if="maxSizeExactHint" #extra>
+            <p>{{ maxSizeExactHint }}</p>
+          </template>
         </SettingRow>
 
         <SettingRow

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"qmediasync/internal/cloud/clients"
 	cloudtypes "qmediasync/internal/cloudkit/types"
@@ -228,7 +229,7 @@ func FinishPublishedMetadata(task *models.DbDownloadTask) bool {
 	if task.Size >= 0 && parts[0] != fmt.Sprint(task.Size) {
 		return false
 	}
-	if task.MTime > 0 && parts[1] != fmt.Sprint(task.MTime*1000000000) {
+	if task.MTime > 0 && parts[1] != fmt.Sprint(time.UnixMilli(task.MTime).UnixNano()) {
 		return false
 	}
 	task.Complete()

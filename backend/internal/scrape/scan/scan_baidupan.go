@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -173,8 +174,13 @@ pageloop:
 				s.addPathToTasks(fullFilePathName)
 				continue fileloop
 			}
+			if file.Size > math.MaxInt64 {
+				helpers.AppLogger.Warnf("百度网盘文件 %s 大小超出 int64 上限（%d），跳过", fullFilePathName, file.Size)
+				continue fileloop
+			}
+			fileSize := int64(file.Size)
 			// 检查文件是否允许处理
-			if !s.scrapePath.CheckFileIsAllowed(file.ServerFilename, int64(file.Size)) {
+			if !s.scrapePath.CheckFileIsAllowed(file.ServerFilename, fileSize) {
 				continue fileloop
 			}
 
@@ -190,7 +196,7 @@ pageloop:
 					Id:       fullFilePathName,
 					PickCode: helpers.Int64ToString(int64(file.FsId)),
 					Name:     file.ServerFilename,
-					Size:     int64(file.Size),
+					Size:     fileSize,
 					Path:     fullFilePathName,
 				})
 				continue fileloop
@@ -200,7 +206,7 @@ pageloop:
 					Id:       fullFilePathName,
 					PickCode: helpers.Int64ToString(int64(file.FsId)),
 					Name:     file.ServerFilename,
-					Size:     int64(file.Size),
+					Size:     fileSize,
 					Path:     fullFilePathName,
 				})
 				continue fileloop
@@ -210,7 +216,7 @@ pageloop:
 					Id:       fullFilePathName,
 					PickCode: helpers.Int64ToString(int64(file.FsId)),
 					Name:     file.ServerFilename,
-					Size:     int64(file.Size),
+					Size:     fileSize,
 					Path:     fullFilePathName,
 				})
 				continue fileloop
@@ -220,7 +226,7 @@ pageloop:
 					Id:       fullFilePathName,
 					PickCode: helpers.Int64ToString(int64(file.FsId)),
 					Name:     file.ServerFilename,
-					Size:     int64(file.Size),
+					Size:     fileSize,
 					Path:     fullFilePathName,
 				})
 				continue fileloop

@@ -138,13 +138,13 @@ func TestBuildScrapeAIClientRules(t *testing.T) {
 		configruntime.Publish(next)
 
 		client, err := buildScrapeAIClient(models.ScrapeSettings{
-			EnableAi:      models.AiActionEnforce,
-			AIProtocol:    ai.ProtocolOpenAIChat,
-			AIEnableProxy: true,
-			AiBaseUrl:     "http://ai-proxy-target.invalid",
-			AiApiKey:      "sk-proxy-custom-key-123456",
-			AiModelName:   "gpt-4o-mini",
-			AiTimeout:     10,
+			EnableAi:         models.AiActionEnforce,
+			AIProtocol:       ai.ProtocolOpenAIChat,
+			AIEnableProxy:    true,
+			AiBaseUrl:        "http://ai-proxy-target.invalid",
+			AiApiKey:         "sk-proxy-custom-key-123456",
+			AiModelName:      "gpt-4o-mini",
+			AiTimeoutSeconds: 10,
 		}, models.AiActionEnforce)
 		if err != nil || client == nil {
 			t.Fatalf("buildScrapeAIClient with proxy failed: %v", err)

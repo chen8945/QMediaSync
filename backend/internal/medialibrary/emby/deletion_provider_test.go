@@ -65,7 +65,7 @@ func (s *embyDelete115Stub) DelOnceGuarded(_ context.Context, ids []string, pare
 }
 
 func embyProviderTestFile(source models.SourceType) models.EmbyFrozenFile {
-	file := models.EmbyFrozenFile{SourceType: source, AccountID: 1, AccountIdentity: "owner", FileID: "10", ParentID: "7", Path: "/media", FileName: "Movie,\nPart1.mkv", FileSize: 100, MTime: 1700000000, SHA1: "hash"}
+	file := models.EmbyFrozenFile{SourceType: source, AccountID: 1, AccountIdentity: "owner", FileID: "10", ParentID: "7", Path: "/media", FileName: "Movie,\nPart1.mkv", FileSize: 100, MTime: 1_700_000_000_000, SHA1: "hash"}
 	if source == models.SourceTypeOpenList {
 		file.FileID, file.ParentID = file.Path+"/"+file.FileName, file.Path
 		file.SHA1, file.OpenlistObjectID, file.OpenlistSHA1 = "", "object-A", "hash"
@@ -118,7 +118,7 @@ func setupEmbyProviderDBTest(t *testing.T) (*models.MediaServerConfig, EmbyIndex
 	if err := conn.Create(&root).Error; err != nil {
 		t.Fatal(err)
 	}
-	file := models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "f1", V115PickCode: "p1", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, ContentSHA1: "sha1", ModifiedAt: 123, IsVideo: true}
+	file := models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: root.ID, FileId: "f1", V115PickCode: "p1", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(root.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, ContentSHA1: "sha1", ModifiedAt: 123_000, IsVideo: true}
 	if err := conn.Create(&file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestEmbyDeleteProviderOpenListHTTP(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				f := map[string]any{"name": file.FileName, "size": 100, "id": "object-A", "modified": time.Unix(file.MTime, 0).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": "hash"}}
+				f := map[string]any{"name": file.FileName, "size": 100, "id": "object-A", "modified": time.UnixMilli(file.MTime).UTC().Format(time.RFC3339), "hash_info": map[string]string{"sha1": "hash"}}
 				if tc.change == "case" {
 					f["id"] = "object-a"
 				}
@@ -547,7 +547,7 @@ func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []models.SyncFile{video, sidecar} {
-		entries[file.FileName] = openlist.FileListItemInfo{Name: file.FileName, ID: file.RemoteObjectId, Size: file.FileSize, Modified: time.Unix(file.ModifiedAt, 0).UTC().Format(time.RFC3339), HashInfoMap: map[string]string{"sha1": file.ContentSHA1}}
+		entries[file.FileName] = openlist.FileListItemInfo{Name: file.FileName, ID: file.RemoteObjectId, Size: file.FileSize, Modified: time.UnixMilli(file.ModifiedAt).UTC().Format(time.RFC3339), HashInfoMap: map[string]string{"sha1": file.ContentSHA1}}
 	}
 	entries["notes.txt"] = openlist.FileListItemInfo{Name: "notes.txt", ID: "unknown-object"}
 	if err := db.Db.Model(config).Update("delete_netdisk_enabled", true).Error; err != nil {
@@ -586,5 +586,100 @@ func TestEmbyOpenListPlanDeletesVideoAndSidecarWithDownloadURLs(t *testing.T) {
 		if result.Outcome != models.EmbyDeletionDeleted {
 			t.Fatalf("unfinished target: %+v", result)
 		}
+	}
+}
+
+func TestEmbyRemoteMatchesCrossCloudSameSecondAlignment(t *testing.T) {
+	base := func(source models.SourceType, frozenMTime, remoteMTime int64) (models.EmbyFrozenFile, models.EmbyRemoteFile) {
+		frozen := models.EmbyFrozenFile{
+			SourceType: source,
+			FileID:     "file-1",
+			ParentID:   "dir-1",
+			Path:       "/media",
+			FileName:   "movie.mkv",
+			FileSize:   4096,
+			MTime:      frozenMTime,
+		}
+		remote := models.EmbyRemoteFile{
+			FileID:   "file-1",
+			ParentID: "dir-1",
+			Path:     "/media",
+			FileName: "movie.mkv",
+			FileSize: 4096,
+			MTime:    remoteMTime,
+		}
+		switch source {
+		case models.SourceType115:
+			frozen.PickCode = "pick-1"
+			remote.PickCode = "pick-1"
+		case models.SourceTypeBaiduPan:
+			frozen.FileID = "/media/movie.mkv"
+			frozen.PickCode = "101"
+			frozen.ParentID = "/media"
+			remote.FileID = "101"
+			remote.ParentID = "/media"
+		}
+		return frozen, remote
+	}
+
+	tests := []struct {
+		name        string
+		source      models.SourceType
+		frozenMTime int64
+		remoteMTime int64
+		want        bool
+	}{
+		{
+			name:        "115_本地亚秒.456ms与远端整秒.000ms经SameSecondUnixMilli匹配",
+			source:      models.SourceType115,
+			frozenMTime: 1_700_000_000_456,
+			remoteMTime: 1_700_000_000_000,
+			want:        true,
+		},
+		{
+			name:        "百度网盘_本地亚秒.999ms与远端整秒.000ms经SameSecondUnixMilli匹配",
+			source:      models.SourceTypeBaiduPan,
+			frozenMTime: 1_700_000_000_999,
+			remoteMTime: 1_700_000_000_000,
+			want:        true,
+		},
+		{
+			name:        "OpenList_同秒不同亚秒毫秒匹配",
+			source:      models.SourceTypeOpenList,
+			frozenMTime: 1_700_000_000_456,
+			remoteMTime: 1_700_000_000_123,
+			want:        true,
+		},
+		{
+			name:        "115_跨秒1ms边界(.999ms vs 下一秒.000ms)拒绝",
+			source:      models.SourceType115,
+			frozenMTime: 1_700_000_000_999,
+			remoteMTime: 1_700_000_001_000,
+			want:        false,
+		},
+		{
+			name:        "百度网盘_不同秒拒绝",
+			source:      models.SourceTypeBaiduPan,
+			frozenMTime: 1_700_000_000_456,
+			remoteMTime: 1_700_000_001_000,
+			want:        false,
+		},
+		{
+			name:        "115_远端mtime缺失为0时拒绝",
+			source:      models.SourceType115,
+			frozenMTime: 1_700_000_000_456,
+			remoteMTime: 0,
+			want:        false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frozen, remote := base(tt.source, tt.frozenMTime, tt.remoteMTime)
+			if got := embyRemoteMatches(frozen, remote); got != tt.want {
+				t.Fatalf("embyRemoteMatches(%s, frozen=%d, remote=%d) = %v，期望 %v",
+					tt.source, tt.frozenMTime, tt.remoteMTime, got, tt.want)
+			}
+		})
 	}
 }

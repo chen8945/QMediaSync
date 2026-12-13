@@ -170,7 +170,7 @@ func TestFetchMediaItemsByLibraryIDLastDateCreatedAt正常停止(t *testing.T) {
 	ids := []string{}
 	err := client.FetchMediaItemsByLibraryID(
 		context.Background(),
-		EmbyItemsQuery{LibraryID: "lib-1", Limit: 2, LastDateCreatedAt: 1782691200},
+		EmbyItemsQuery{LibraryID: "lib-1", Limit: 2, LastDateCreatedAt: 1_782_691_200_000},
 		func(item BaseItemDtoV2) error {
 			ids = append(ids, item.Id)
 			return nil

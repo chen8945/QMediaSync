@@ -137,7 +137,7 @@ func TestScanRetryNewInstanceConvergesWithoutRewritingSuccessfulFiles(t *testing
 		s.SyncDriver = &failureScanDriver{list: func(context.Context, string, string) ([]*SyncFileCache, error) {
 			var files []*SyncFileCache
 			for _, name := range []string{"bad", "good"} {
-				files = append(files, &SyncFileCache{SourceType: models.SourceTypeBaiduPan, FileType: v115open.TypeFile, FileId: "/media/" + name + ".mkv", PickCode: name, Path: "/media", ParentId: "/media", FileName: name + ".mkv", MTime: 100})
+				files = append(files, &SyncFileCache{SourceType: models.SourceTypeBaiduPan, FileType: v115open.TypeFile, FileId: "/media/" + name + ".mkv", PickCode: name, Path: "/media", ParentId: "/media", FileName: name + ".mkv", MTime: 100_000})
 			}
 			return files, nil
 		}, content: func(file *SyncFileCache) string {
@@ -211,7 +211,7 @@ func TestBaiduPositiveMoveDoesNotReturnFromOldLedgerNextIncrement(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			if err := s.StartBaiduPanSyncByMtime(100); err != nil {
+			if err := s.StartBaiduPanSyncByMtime(100_000); err != nil {
 				t.Fatal(err)
 			}
 			cause := errors.New("new ledger insert failed")
@@ -240,12 +240,12 @@ func TestBaiduPositiveMoveDoesNotReturnFromOldLedgerNextIncrement(t *testing.T) 
 				t.Fatal(err)
 			}
 			first = false
-			next := newSyncStrm(s.Account, s.SyncPathId, s.SourcePath, s.SourcePathId, s.TargetPath, s.Config, false, 100, false, false)
+			next := newSyncStrm(s.Account, s.SyncPathId, s.SourcePath, s.SourcePathId, s.TargetPath, s.Config, false, 100_000, false, false)
 			t.Cleanup(next.Cancel)
 			driver := NewBaiduPanDriver(s.SyncDriver.(*BaiduPanDriver).client)
 			driver.SetSyncStrm(next)
 			next.SyncDriver = driver
-			if err := next.StartBaiduPanSyncByMtime(100); err != nil {
+			if err := next.StartBaiduPanSyncByMtime(100_000); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := next.memSyncCache.GetByFileId(old.FileId); err == nil {

@@ -106,17 +106,17 @@ func TestGenerationBatchConfigBoundary(t *testing.T) {
 }
 
 func TestGenerationConfigInheritanceAndIsolation(t *testing.T) {
-	defaults := models.SettingStrm{StrmBaseUrl: "global", DownloadMeta: 1, UploadMeta: 2, DeleteDir: 1, CheckMetaMtime: 1, AddPath: 3, MinVideoSize: 42, VideoExtArr: []string{".mkv"}, MetaExtArr: []string{".nfo"}, ExcludeNameArr: []string{"skip"}, ExcludeNameRegexArr: []string{"^skip"}}
+	defaults := models.SettingStrm{StrmBaseUrl: "global", DownloadMeta: 1, UploadMeta: 2, DeleteDir: 1, CheckMetaMtime: 1, AddPath: 3, MinVideoSizeBytes: 42 * 1024 * 1024, VideoExtArr: []string{".mkv"}, MetaExtArr: []string{".nfo"}, ExcludeNameArr: []string{"skip"}, ExcludeNameRegexArr: []string{"^skip"}}
 	path := &models.SyncPath{SyncPathStrm: models.SyncPathStrm(models.GetStrmSettingDefault()), SourceType: models.SourceTypeOpenList}
 	config := configFromSyncPathDefaults(path, defaults)
-	if config.StrmBaseUrl != "" || config.MinVideoSize != 42 || config.EnableDownloadMeta != 1 || !config.DelEmptyLocalDir || config.StrmUrlNeedPath != 3 || config.CheckMetaMtime != 1 || config.NetNotFoundFileAction != 2 {
+	if config.StrmBaseUrl != "" || config.MinVideoSizeBytes != 42*1024*1024 || config.EnableDownloadMeta != 1 || !config.DelEmptyLocalDir || config.StrmUrlNeedPath != 3 || config.CheckMetaMtime != 1 || config.NetNotFoundFileAction != 2 {
 		t.Fatalf("继承错误：%+v", config)
 	}
 	path.StrmBaseUrl = "custom"
-	path.MinVideoSize = 0
+	path.MinVideoSizeBytes = 0
 	path.VideoExtArr = []string{".mp4"}
 	custom := configFromSyncPathDefaults(path, defaults)
-	if custom.StrmBaseUrl != "custom" || custom.MinVideoSize != 0 || custom.VideoExt[0] != ".mp4" {
+	if custom.StrmBaseUrl != "custom" || custom.MinVideoSizeBytes != 0 || custom.VideoExt[0] != ".mp4" {
 		t.Fatalf("自定义错误：%+v", custom)
 	}
 	custom.VideoExt[0] = "changed"
@@ -161,7 +161,7 @@ func TestGenerationConfigFinalizingAndCancellation(t *testing.T) {
 func TestConfigFromDirectoryUploadRuleNonCustomHonorsSizeAndPathMode(t *testing.T) {
 	defaults := models.SettingStrm{
 		StrmBaseUrl:         "http://global.local:12333",
-		MinVideoSize:        100,
+		MinVideoSizeBytes:   100 * 1024 * 1024,
 		AddPath:             1,
 		VideoExtArr:         []string{".mkv", ".mp4"},
 		MetaExtArr:          []string{".nfo"},
@@ -169,16 +169,16 @@ func TestConfigFromDirectoryUploadRuleNonCustomHonorsSizeAndPathMode(t *testing.
 		ExcludeNameRegexArr: []string{"^tmp"},
 	}
 
-	zeroMB := 0
+	var zeroBytes int64
 	rule := &models.DirectoryUploadRule{
-		SourceType:       models.SourceType115,
-		CustomStrmConfig: false,
-		MinVideoSizeMB:   &zeroMB,
-		StrmUrlPathMode:  2,
+		SourceType:        models.SourceType115,
+		CustomStrmConfig:  false,
+		MinVideoSizeBytes: &zeroBytes,
+		StrmUrlPathMode:   2,
 	}
 	cfg := configFromDirectoryUploadRule(rule, defaults)
-	if cfg.MinVideoSize != 0 {
-		t.Fatalf("非自定义独立规则 min_video_size_mb=0 未生效：got=%d want=0", cfg.MinVideoSize)
+	if cfg.MinVideoSizeBytes != 0 {
+		t.Fatalf("非自定义独立规则 min_video_size_bytes=0 未生效：got=%d want=0", cfg.MinVideoSizeBytes)
 	}
 	if cfg.StrmUrlNeedPath != 2 {
 		t.Fatalf("非自定义独立规则 strm_url_path_mode=2 未生效：got=%d want=2", cfg.StrmUrlNeedPath)
@@ -188,23 +188,23 @@ func TestConfigFromDirectoryUploadRuleNonCustomHonorsSizeAndPathMode(t *testing.
 	}
 
 	// 未显式指定（nil / -1）时继承全局默认。
-	inheritSize := -1
+	var inheritBytes int64 = -1
 	inheritRule := &models.DirectoryUploadRule{
-		SourceType:       models.SourceType115,
-		CustomStrmConfig: false,
-		MinVideoSizeMB:   &inheritSize,
-		StrmUrlPathMode:  -1,
+		SourceType:        models.SourceType115,
+		CustomStrmConfig:  false,
+		MinVideoSizeBytes: &inheritBytes,
+		StrmUrlPathMode:   -1,
 	}
 	inherited := configFromDirectoryUploadRule(inheritRule, defaults)
-	if inherited.MinVideoSize != 100 || inherited.StrmUrlNeedPath != 1 {
-		t.Fatalf("继承全局默认失败：minSize=%d addPath=%d", inherited.MinVideoSize, inherited.StrmUrlNeedPath)
+	if inherited.MinVideoSizeBytes != 100*1024*1024 || inherited.StrmUrlNeedPath != 1 {
+		t.Fatalf("继承全局默认失败：minSize=%d addPath=%d", inherited.MinVideoSizeBytes, inherited.StrmUrlNeedPath)
 	}
 }
 
 func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.T) {
 	defaults := models.SettingStrm{
 		StrmBaseUrl:         "http://global.local:12333",
-		MinVideoSize:        5,
+		MinVideoSizeBytes:   5 * 1024 * 1024,
 		AddPath:             1,
 		VideoExtArr:         []string{".mkv"},
 		MetaExtArr:          []string{".nfo"},
@@ -216,7 +216,7 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 		CustomConfig: true,
 		SyncPathStrm: models.SyncPathStrm{
 			StrmBaseUrl:         "http://syncpath.local:12333",
-			MinVideoSize:        10,
+			MinVideoSizeBytes:   10 * 1024 * 1024,
 			AddPath:             1,
 			DownloadMeta:        1,
 			UploadMeta:          1,
@@ -229,11 +229,11 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 		},
 	}
 
-	size50 := 50
-	// 1. CustomStrmConfig=false 时仍应用显式 MinVideoSizeMB，其余字段继承 SyncPath。
+	var size50MiB int64 = 50 * 1024 * 1024
+	// 1. CustomStrmConfig=false 时仍应用显式 MinVideoSizeBytes，其余字段继承 SyncPath。
 	sizeOnlyRule := &models.DirectoryUploadRule{
 		CustomStrmConfig:       false,
-		MinVideoSizeMB:         &size50,
+		MinVideoSizeBytes:      &size50MiB,
 		StrmBaseURL:            "http://should-ignore.local",
 		StrmUrlPathMode:        3,
 		VideoExtsJSON:          `[".ts"]`,
@@ -242,8 +242,8 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 		ExcludeNameRegexesJSON: `["^preview"]`,
 	}
 	sizeOnlyCfg := configFromBoundDirectoryUploadRule(syncPath, sizeOnlyRule, defaults)
-	if sizeOnlyCfg.MinVideoSize != 50 {
-		t.Fatalf("绑定规则 min_video_size_mb=50 未覆盖 SyncPath：got=%d", sizeOnlyCfg.MinVideoSize)
+	if sizeOnlyCfg.MinVideoSizeBytes != size50MiB {
+		t.Fatalf("绑定规则 min_video_size_bytes=50MiB 未覆盖 SyncPath：got=%d", sizeOnlyCfg.MinVideoSizeBytes)
 	}
 	if sizeOnlyCfg.StrmBaseUrl != "http://syncpath.local:12333" || sizeOnlyCfg.StrmUrlNeedPath != 1 ||
 		!slices.Equal(sizeOnlyCfg.VideoExt, []string{".mkv", ".mp4"}) ||
@@ -256,7 +256,7 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 	// 2. CustomStrmConfig=true 时应用规则级全部显式 STRM 覆盖字段且不修改 SyncPath 原数组。
 	customRule := &models.DirectoryUploadRule{
 		CustomStrmConfig:       true,
-		MinVideoSizeMB:         &size50,
+		MinVideoSizeBytes:      &size50MiB,
 		StrmBaseURL:            "http://rule-custom.local:9999",
 		StrmUrlPathMode:        3,
 		VideoExtsJSON:          `[".ts",".m2ts"]`,
@@ -265,7 +265,7 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 		ExcludeNameRegexesJSON: `["^preview"]`,
 	}
 	customCfg := configFromBoundDirectoryUploadRule(syncPath, customRule, defaults)
-	if customCfg.MinVideoSize != 50 ||
+	if customCfg.MinVideoSizeBytes != size50MiB ||
 		customCfg.StrmBaseUrl != "http://rule-custom.local:9999" ||
 		customCfg.StrmUrlNeedPath != 3 ||
 		!slices.Equal(customCfg.VideoExt, []string{".ts", ".m2ts"}) ||
@@ -284,7 +284,7 @@ func TestConfigFromBoundDirectoryUploadRuleOverridesSyncPathDefaults(t *testing.
 		StrmUrlPathMode:  -1,
 	}
 	fallbackCfg := configFromBoundDirectoryUploadRule(syncPath, emptyCustom, defaults)
-	if fallbackCfg.MinVideoSize != 10 || fallbackCfg.StrmBaseUrl != "http://syncpath.local:12333" || fallbackCfg.StrmUrlNeedPath != 1 {
+	if fallbackCfg.MinVideoSizeBytes != 10*1024*1024 || fallbackCfg.StrmBaseUrl != "http://syncpath.local:12333" || fallbackCfg.StrmUrlNeedPath != 1 {
 		t.Fatalf("空自定义绑定规则未回退 SyncPath 默认值：%+v", fallbackCfg)
 	}
 }
@@ -294,23 +294,23 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 	t.Cleanup(configruntime.Reset)
 	account, syncPath := setupPipelineConcurrentTestDB(t)
 	if err := db.Db.Model(configsettings.SettingsGlobal).Updates(map[string]any{
-		"min_video_size_mb":  100,
-		"strm_url_path_mode": 1,
-		"strm_base_url":      "http://global.local:12333",
+		"min_video_size_bytes": 100 * 1024 * 1024,
+		"strm_url_path_mode":   1,
+		"strm_base_url":        "http://global.local:12333",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Db.Model(syncPath).Updates(map[string]any{
-		"min_video_size_mb":  0,
-		"strm_url_path_mode": 1,
-		"strm_base_url":      "http://syncpath.local:12333",
+		"min_video_size_bytes": 0,
+		"strm_url_path_mode":   1,
+		"strm_base_url":        "http://syncpath.local:12333",
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. 独立（未绑定）规则：custom_strm_config=false, min_video_size_mb=0, strm_url_path_mode=2。
-	zeroMB := 0
+	// 1. 独立（未绑定）规则：custom_strm_config=false, min_video_size_bytes=0, strm_url_path_mode=2。
 	unboundOut := t.TempDir()
+	var zeroBytes int64
 	unboundRule := &models.DirectoryUploadRule{
 		AccountId:           account.ID,
 		SourceType:          models.SourceType115,
@@ -321,7 +321,7 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 		StrmEnabled:         true,
 		LocalStrmPath:       unboundOut,
 		CustomStrmConfig:    false,
-		MinVideoSizeMB:      &zeroMB,
+		MinVideoSizeBytes:   &zeroBytes,
 		StrmUrlPathMode:     2,
 		RefreshMediaServers: false,
 	}
@@ -354,13 +354,13 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 			PickCode:              "pick-unbound-1",
 			Path:                  "/remote/unbound/sub",
 			FileName:              "small.mkv",
-			FileSize:              1024, // 远小于全局 100 MB，但规则 min_video_size_mb=0 应放行
+			FileSize:              1024, // 远小于全局 100 MiB，但规则 min_video_size_bytes=0 应放行
 			Sha1:                  "sha-unbound-1",
-			Mtime:                 1700005000,
+			Mtime:                 1700005000_000,
 		},
 	})
 	if err != nil || unboundRes.SkipReason != "" || !unboundRes.Changed {
-		t.Fatalf("未绑定规则 min_video_size_mb=0 未放行小视频：res=%+v err=%v", unboundRes, err)
+		t.Fatalf("未绑定规则 min_video_size_bytes=0 未放行小视频：res=%+v err=%v", unboundRes, err)
 	}
 	unboundStrmBytes, err := os.ReadFile(filepath.Join(unboundOut, "remote", "unbound", "sub", "small.strm"))
 	if err != nil {
@@ -371,8 +371,8 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 		t.Fatalf("未绑定规则 strm_url_path_mode=2 未生效：content=%q", unboundContent)
 	}
 
-	// 2. 绑定规则：min_video_size_mb=50 过滤 10 MiB 视频；custom_strm_config=true 覆盖 StrmBaseURL 与 StrmUrlPathMode=3。
-	size50 := 50
+	// 2. 绑定规则：min_video_size_bytes=50MiB 过滤 10 MiB 视频；custom_strm_config=true 覆盖 StrmBaseURL 与 StrmUrlPathMode=3。
+	var size50MiB int64 = 50 * 1024 * 1024
 	boundRule := &models.DirectoryUploadRule{
 		SyncPathId:          models.UintPtr(syncPath.ID),
 		AccountId:           account.ID,
@@ -386,7 +386,7 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 		CustomStrmConfig:    true,
 		StrmBaseURL:         "http://rule-override.local:9999",
 		StrmUrlPathMode:     3,
-		MinVideoSizeMB:      &size50,
+		MinVideoSizeBytes:   &size50MiB,
 		RefreshMediaServers: false,
 	}
 	if err := db.Db.Select("*").Create(boundRule).Error; err != nil {
@@ -396,7 +396,7 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2a. 10 MiB 视频被绑定规则 min_video_size_mb=50 跳过（即使 SyncPath 的 min_video_size_mb=0）。
+	// 2a. 10 MiB 视频被绑定规则 min_video_size_bytes=50MiB 跳过（即使 SyncPath 的 min_video_size_bytes=0）。
 	skippedRes, err := service.Generate(context.Background(), StrmGenerationInput{
 		Task: &models.StrmGenerationTask{
 			Source:                models.StrmGenerationSourceUploadCompleted,
@@ -411,11 +411,11 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 			FileName:              "too_small.mkv",
 			FileSize:              10 * 1024 * 1024,
 			Sha1:                  "sha-bound-small",
-			Mtime:                 1700005001,
+			Mtime:                 1700005001_000,
 		},
 	})
 	if err != nil || skippedRes.SkipReason == "" {
-		t.Fatalf("绑定规则 min_video_size_mb=50 应跳过 10MiB 视频：res=%+v err=%v", skippedRes, err)
+		t.Fatalf("绑定规则 min_video_size_bytes=50MiB 应跳过 10MiB 视频：res=%+v err=%v", skippedRes, err)
 	}
 
 	// 2b. 60 MiB 视频通过门槛，生成的 STRM 使用绑定规则自定义 StrmBaseURL 与 StrmUrlPathMode=3。
@@ -433,7 +433,7 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 			FileName:              "big_movie.mkv",
 			FileSize:              60 * 1024 * 1024,
 			Sha1:                  "sha-bound-big",
-			Mtime:                 1700005002,
+			Mtime:                 1700005002_000,
 		},
 	})
 	if err != nil || okRes.SkipReason != "" || !okRes.Changed || okRes.SyncFile == nil {
@@ -460,7 +460,7 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 			FileName: "direct_big.mkv",
 			FileSize: 60 * 1024 * 1024,
 			Sha1:     "sha-direct-bound",
-			MTime:    1700005003,
+			MTime:    1700005003_000,
 		},
 	})
 	if err != nil || directRes.Skipped || !strings.HasPrefix(directRes.StrmContent, "http://rule-override.local:9999/") || strings.Contains(directRes.StrmContent, "direct_big.mkv") {

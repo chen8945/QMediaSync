@@ -230,7 +230,7 @@ func UpdateChannelStatus(c *gin.Context) {
 // GetTelegramChannel 查询单个 Telegram 渠道配置。
 func GetTelegramChannel(c *gin.Context) {
 	getNotificationChannel(c, "telegram", func(cfg models.TelegramChannelConfig) any {
-		// ProxyURL 由迁移从 settings.HttpProxy 复制而来，可能带凭据，与 GetHttpProxy 用同一个脱敏函数。
+		// ProxyURL 由迁移从 settings.HttpProxy 复制而来，可能带凭据，与 GetNetworkSettings 用同一个脱敏函数。
 		cfg.ProxyURL = validation.RedactProxyURL(cfg.ProxyURL)
 		return cfg
 	})

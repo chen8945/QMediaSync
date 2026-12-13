@@ -212,12 +212,11 @@ const makeIdleQueueRows = (count = 30) =>
     remote_file_id: `rf-${index + 1}`,
     remote_full_path: `/movies/task-${index + 1}.mkv`,
     local_full_path: `/local/task-${index + 1}.mkv`,
-    size: 1024,
     file_size: 1024,
     uploaded_bytes: 1024,
     progress_percent: 100,
-    start_time: 1000 + index,
-    end_time: 1010 + index,
+    start_time: 1_700_000_000_000 + index * 1000,
+    end_time: 1_700_000_010_000 + index * 1000,
     retry_count: 0,
   }))
 

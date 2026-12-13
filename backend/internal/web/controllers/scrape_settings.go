@@ -44,14 +44,14 @@ type TmdbSettings struct {
 }
 
 type AiSettings struct {
-	EnableAi      models.AiAction `json:"enable_ai" form:"enable_ai"`
-	AIProtocol    string          `json:"ai_protocol" form:"ai_protocol"`
-	AIEnableProxy bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
-	AiApiKey      string          `json:"ai_api_key" form:"ai_api_key"`
-	AiBaseUrl     string          `json:"ai_base_url" form:"ai_base_url"`
-	AiModelName   string          `json:"ai_model_name" form:"ai_model_name"`
-	AiPrompt      string          `json:"ai_prompt" form:"ai_prompt"`
-	AiTimeout     int             `json:"ai_timeout" form:"ai_timeout"`
+	EnableAi         models.AiAction `json:"enable_ai" form:"enable_ai"`
+	AIProtocol       string          `json:"ai_protocol" form:"ai_protocol"`
+	AIEnableProxy    bool            `json:"ai_enable_proxy" form:"ai_enable_proxy"`
+	AiApiKey         string          `json:"ai_api_key" form:"ai_api_key"`
+	AiBaseUrl        string          `json:"ai_base_url" form:"ai_base_url"`
+	AiModelName      string          `json:"ai_model_name" form:"ai_model_name"`
+	AiPrompt         string          `json:"ai_prompt" form:"ai_prompt"`
+	AiTimeoutSeconds int             `json:"ai_timeout_seconds" form:"ai_timeout_seconds"`
 }
 
 // GetTmdbSettings 获取 TMDB 设置。
@@ -209,19 +209,19 @@ func TestAiSettings(c *gin.Context) {
 func GetAiSettings(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, private")
 	snapshot := configsettings.GetScrapeSettingsSnapshot()
-	timeout := snapshot.AiTimeout
+	timeout := snapshot.AiTimeoutSeconds
 	if timeout <= 0 {
 		timeout = ai.DefaultTimeoutSeconds
 	}
 	aiSettings := AiSettings{
-		EnableAi:      snapshot.EnableAi,
-		AIProtocol:    ai.NormalizeProtocol(snapshot.AIProtocol),
-		AIEnableProxy: snapshot.AIEnableProxy,
-		AiApiKey:      snapshot.AiApiKey,
-		AiBaseUrl:     snapshot.AiBaseUrl,
-		AiModelName:   snapshot.AiModelName,
-		AiPrompt:      snapshot.AiPrompt,
-		AiTimeout:     timeout,
+		EnableAi:         snapshot.EnableAi,
+		AIProtocol:       ai.NormalizeProtocol(snapshot.AIProtocol),
+		AIEnableProxy:    snapshot.AIEnableProxy,
+		AiApiKey:         snapshot.AiApiKey,
+		AiBaseUrl:        snapshot.AiBaseUrl,
+		AiModelName:      snapshot.AiModelName,
+		AiPrompt:         snapshot.AiPrompt,
+		AiTimeoutSeconds: timeout,
 	}
 	httpapi.Success(c, http.StatusOK, aiSettings, "")
 }

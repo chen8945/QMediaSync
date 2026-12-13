@@ -171,19 +171,16 @@ func TestCleanupSourceAfterStrmSuccessUsesQueuedRuleWhenDisabledChildOverlaps(t 
 		t.Fatalf("保存父级目录上传规则失败: %v", err)
 	}
 	childRule := &models.DirectoryUploadRule{
-		SyncPathId:                    models.UintPtr(syncPath.ID),
-		AccountId:                     parentRule.AccountId,
-		Enabled:                       false,
-		MonitorPath:                   child,
-		RemoteRootPath:                "/remote/child",
-		RemoteRootId:                  "remote-child",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModeAuto,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
-		DeleteSourceAfterSuccess:      false,
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                parentRule.AccountId,
+		Enabled:                  false,
+		MonitorPath:              child,
+		RemoteRootPath:           "/remote/child",
+		RemoteRootId:             "remote-child",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModeAuto,
+		ProcessedCacheTTLSeconds: 600,
+		DeleteSourceAfterSuccess: false,
 	}
 	if err := db.Db.Create(childRule).Error; err != nil {
 		t.Fatalf("创建停用子规则失败: %v", err)
@@ -206,8 +203,8 @@ func TestCleanupSourceAfterStrmSuccessUsesQueuedRuleWhenDisabledChildOverlaps(t 
 		LocalMtimeNs:      task.LocalMtimeNs,
 		Result:            models.DirectoryUploadProcessedResultUploadedPendingStrm,
 		UploadTaskId:      task.ID,
-		ProcessedAt:       time.Now().Unix(),
-		LastSeenAt:        time.Now().Unix(),
+		ProcessedAt:       time.Now().UTC().UnixMilli(),
+		LastSeenAt:        time.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建目录监控处理记录失败: %v", err)
 	}
@@ -251,8 +248,8 @@ func TestCleanupCompletedStrmDependenciesCompensatesMissedImmediateEvent(t *test
 		SourceFingerprint: uploadTask.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultUploaded,
 		UploadTaskId:      uploadTask.ID,
-		ProcessedAt:       time.Now().Unix(),
-		LastSeenAt:        time.Now().Unix(),
+		ProcessedAt:       time.Now().UTC().UnixMilli(),
+		LastSeenAt:        time.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 processed 依赖失败: %v", err)
 	}
@@ -293,8 +290,8 @@ func TestCleanupCompletedStrmDependenciesDoesNotCountSkippedCleanup(t *testing.T
 		SourceFingerprint: uploadTask.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultUploaded,
 		UploadTaskId:      uploadTask.ID,
-		ProcessedAt:       time.Now().Unix(),
-		LastSeenAt:        time.Now().Unix(),
+		ProcessedAt:       time.Now().UTC().UnixMilli(),
+		LastSeenAt:        time.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 processed 依赖失败: %v", err)
 	}
@@ -330,8 +327,8 @@ func TestFindCompletedStrmDependencyUploadTasksExcludesUnrelatedPendingCleanup(t
 		SourceFingerprint: completedUpload.SourceFingerprint,
 		Result:            models.DirectoryUploadProcessedResultUploaded,
 		UploadTaskId:      completedUpload.ID,
-		ProcessedAt:       time.Now().Unix(),
-		LastSeenAt:        time.Now().Unix(),
+		ProcessedAt:       time.Now().UTC().UnixMilli(),
+		LastSeenAt:        time.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 completed STRM 依赖失败: %v", err)
 	}
@@ -614,7 +611,7 @@ func createCleanupUploadTask(t *testing.T, rule *models.DirectoryUploadRule, fil
 		FileName:            filepath.Base(filePath),
 		Status:              models.UploadStatusCompleted,
 		FileSize:            info.Size(),
-		LocalMtime:          info.ModTime().Unix(),
+		LocalMtime:          info.ModTime().UTC().UnixMilli(),
 		LocalMtimeNs:        info.ModTime().UnixNano(),
 		SourceFingerprint:   models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano()),
 		UploadResult:        result,
@@ -638,7 +635,7 @@ func createCleanupUploadSession(t *testing.T, uploadTaskID uint, filePath string
 		UploadTaskId:  uploadTaskID,
 		LocalFullPath: filePath,
 		FileSize:      info.Size(),
-		LocalMtime:    info.ModTime().Unix(),
+		LocalMtime:    info.ModTime().UTC().UnixMilli(),
 		Status:        models.UploadSessionStatusCompleted,
 	}).Error; err != nil {
 		t.Fatalf("创建上传会话失败: %v", err)

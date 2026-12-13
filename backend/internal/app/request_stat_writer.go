@@ -112,7 +112,7 @@ func newRequestStatWriter(queueSize, batchSize int, flushInterval time.Duration,
 	return writer
 }
 
-// Enqueue 非阻塞地提交一条请求统计，方法签名与 v115open.RequestStatSaver 兼容。
+// Enqueue 非阻塞地提交一条请求统计（requestTime 为 UTC Unix 毫秒，duration 为毫秒），方法签名与 v115open.RequestStatSaver 兼容。
 func (w *RequestStatWriter) Enqueue(requestTime int64, url, method string, duration int64, isThrottled bool) {
 	if w == nil {
 		return
@@ -219,20 +219,20 @@ func saveRequestStatBatch(stats []*models.RequestStat) error {
 	if db.Db == nil {
 		return fmt.Errorf("数据库尚未初始化")
 	}
-	return saveRequestStatBatchWithDB(db.Db, stats, time.Now().Unix())
+	return saveRequestStatBatchWithDB(db.Db, stats, helpers.NowUnixMilli())
 }
 
-func saveRequestStatBatchWithDB(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+func saveRequestStatBatchWithDB(conn *gorm.DB, stats []*models.RequestStat, nowMs int64) error {
 	if len(stats) == 0 {
 		return nil
 	}
 	if conn.Dialector != nil && conn.Dialector.Name() == "postgres" {
-		return saveRequestStatBatchPostgres(conn, stats, now)
+		return saveRequestStatBatchPostgres(conn, stats, nowMs)
 	}
-	return saveRequestStatBatchSQLite(conn, stats, now)
+	return saveRequestStatBatchSQLite(conn, stats, nowMs)
 }
 
-func saveRequestStatBatchPostgres(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+func saveRequestStatBatchPostgres(conn *gorm.DB, stats []*models.RequestStat, nowMs int64) error {
 	return conn.Transaction(func(tx *gorm.DB) error {
 		// 请求统计属于有界可丢弃监控数据，局部关闭同步提交等待仅作用于当前短事务。
 		if err := tx.Exec("SET LOCAL synchronous_commit = off").Error; err != nil {
@@ -252,15 +252,19 @@ func saveRequestStatBatchPostgres(conn *gorm.DB, stats []*models.RequestStat, no
 			for i, stat := range batch {
 				createdAt := stat.CreatedAt
 				if createdAt == 0 {
-					createdAt = now
+					createdAt = nowMs
 				}
 				updatedAt := stat.UpdatedAt
 				if updatedAt == 0 {
-					updatedAt = now
+					updatedAt = nowMs
+				}
+				requestedAt := stat.RequestTime
+				if requestedAt == 0 {
+					requestedAt = nowMs
 				}
 				createdAts[i] = createdAt
 				updatedAts[i] = updatedAt
-				requestedAts[i] = stat.RequestTime
+				requestedAts[i] = requestedAt
 				urls[i] = stat.URL
 				methods[i] = stat.Method
 				durations[i] = stat.Duration
@@ -285,10 +289,10 @@ func saveRequestStatBatchPostgres(conn *gorm.DB, stats []*models.RequestStat, no
 	})
 }
 
-func saveRequestStatBatchSQLite(conn *gorm.DB, stats []*models.RequestStat, now int64) error {
+func saveRequestStatBatchSQLite(conn *gorm.DB, stats []*models.RequestStat, nowMs int64) error {
 	for start := 0; start < len(stats); start += requestStatBatchSize {
 		batch := stats[start:min(start+requestStatBatchSize, len(stats))]
-		query, args := buildRequestStatInsertSQL(batch, now)
+		query, args := buildRequestStatInsertSQL(batch, nowMs)
 		if err := conn.Exec(query, args...).Error; err != nil {
 			return err
 		}
@@ -296,7 +300,7 @@ func saveRequestStatBatchSQLite(conn *gorm.DB, stats []*models.RequestStat, now 
 	return nil
 }
 
-func buildRequestStatInsertSQL(batch []*models.RequestStat, now int64) (string, []any) {
+func buildRequestStatInsertSQL(batch []*models.RequestStat, nowMs int64) (string, []any) {
 	const prefix = "INSERT INTO request_stats (created_at, updated_at, requested_at, url, method, duration_ms, is_throttled, account_id) VALUES "
 	const tuple = "(?, ?, ?, ?, ?, ?, ?, ?)"
 	var b strings.Builder
@@ -310,16 +314,20 @@ func buildRequestStatInsertSQL(batch []*models.RequestStat, now int64) (string, 
 		b.WriteString(tuple)
 		createdAt := stat.CreatedAt
 		if createdAt == 0 {
-			createdAt = now
+			createdAt = nowMs
 		}
 		updatedAt := stat.UpdatedAt
 		if updatedAt == 0 {
-			updatedAt = now
+			updatedAt = nowMs
+		}
+		requestedAt := stat.RequestTime
+		if requestedAt == 0 {
+			requestedAt = nowMs
 		}
 		args = append(args,
 			createdAt,
 			updatedAt,
-			stat.RequestTime,
+			requestedAt,
 			stat.URL,
 			stat.Method,
 			stat.Duration,

@@ -140,7 +140,7 @@ const (
 // ReleaseVersion 是面向接口与前端展示的精简版本条目。
 type ReleaseVersion struct {
 	Version     string `json:"version"`
-	PublishedAt int64  `json:"published_at"`
+	PublishedAt int64  `json:"published_at"` // 发布时间戳（Unix 毫秒）
 	Date        string `json:"date"`
 	Note        string `json:"note"`
 	URL         string `json:"url"`
@@ -447,7 +447,7 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 	for i, release := range releases {
 		versionList = append(versionList, ReleaseVersion{
 			Version:     release.Version,
-			PublishedAt: release.PublishedAt.Unix(),
+			PublishedAt: release.PublishedAt.UTC().UnixMilli(),
 			Date:        release.PublishedAt.Format("2006-01-02 15:04:05"),
 			Note:        release.ReleaseNotes,
 			URL:         release.PageURL,
@@ -472,7 +472,7 @@ func fillCachedPublishedAt(versionList []ReleaseVersion) {
 		if err != nil {
 			continue
 		}
-		versionList[i].PublishedAt = publishedAt.Unix()
+		versionList[i].PublishedAt = publishedAt.UTC().UnixMilli()
 	}
 }
 

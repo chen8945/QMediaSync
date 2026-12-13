@@ -124,7 +124,7 @@ func loadStrmDefaultsSnapshot() models.SettingStrm {
 		defaults := snap.StrmDefaults
 		return models.SettingStrm{
 			StrmBaseUrl:         defaults.StrmBaseURL,
-			MinVideoSize:        defaults.MinVideoSizeMB,
+			MinVideoSizeBytes:   defaults.MinVideoSizeBytes,
 			DownloadMeta:        defaults.DownloadMeta,
 			UploadMeta:          defaults.UploadMeta,
 			AddPath:             defaults.AddPath,
@@ -144,7 +144,7 @@ func loadStrmDefaultsSnapshot() models.SettingStrm {
 func configFromGlobalDefaults(defaults models.SettingStrm) SyncStrmConfig {
 	return SyncStrmConfig{
 		EnableDownloadMeta:    int64(defaults.DownloadMeta),
-		MinVideoSize:          defaults.MinVideoSize,
+		MinVideoSizeBytes:     defaults.MinVideoSizeBytes,
 		VideoExt:              slices.Clone(defaults.VideoExtArr),
 		MetaExt:               slices.Clone(defaults.MetaExtArr),
 		ExcludeNames:          slices.Clone(defaults.ExcludeNameArr),
@@ -182,8 +182,8 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 		if rule.StrmUrlPathMode > 0 {
 			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
 		}
-		if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
-			cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
+		if rule.MinVideoSizeBytes != nil && *rule.MinVideoSizeBytes >= 0 {
+			cfg.MinVideoSizeBytes = *rule.MinVideoSizeBytes
 		}
 		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
 			cfg.VideoExt = exts
@@ -205,8 +205,8 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 		if rule.StrmUrlPathMode > 0 {
 			cfg.StrmUrlNeedPath = rule.StrmUrlPathMode
 		}
-		if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
-			cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
+		if rule.MinVideoSizeBytes != nil && *rule.MinVideoSizeBytes >= 0 {
+			cfg.MinVideoSizeBytes = *rule.MinVideoSizeBytes
 		}
 		if exts := parseJSONStringSlice(rule.VideoExtsJSON); len(exts) > 0 {
 			cfg.VideoExt = exts
@@ -234,8 +234,8 @@ func applyDirectoryUploadRuleOverrides(base SyncStrmConfig, rule *models.Directo
 	if rule == nil {
 		return cfg
 	}
-	if rule.MinVideoSizeMB != nil && *rule.MinVideoSizeMB >= 0 {
-		cfg.MinVideoSize = int64(*rule.MinVideoSizeMB)
+	if rule.MinVideoSizeBytes != nil && *rule.MinVideoSizeBytes >= 0 {
+		cfg.MinVideoSizeBytes = *rule.MinVideoSizeBytes
 	}
 	if rule.CustomStrmConfig {
 		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {

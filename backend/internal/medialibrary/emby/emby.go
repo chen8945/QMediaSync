@@ -31,8 +31,8 @@ func mediaSyncRunning(kind models.MediaServerType) *atomic.Int32 {
 var ErrEmbySyncBusy = errors.New("媒体库条目同步任务已在运行")
 
 const (
-	embyIncrementalCursorOverlapSeconds int64 = 600
-	embyIncrementalFields                     = embyclientrestgo.EmbySnapshotFields
+	embyIncrementalCursorOverlapMs int64 = 600_000
+	embyIncrementalFields                = embyclientrestgo.EmbySnapshotFields
 )
 
 // IsEmbySyncRunning 检查是否有 Emby 条目同步任务正在运行。
@@ -258,7 +258,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
 		return 0, fmt.Errorf("%s 条目同步任务已在运行", kind.DisplayName())
 	}
-	scanStartedAt := helpers.NowUnix()
+	scanStartedAt := helpers.NowUnixMilli()
 	started, serr := models.StartMediaLibrarySyncRun(kind, models.EmbySyncModeFull, scanStartedAt)
 	if serr != nil {
 		mediaSyncRunning(kind).Store(0)
@@ -279,7 +279,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 		if completed && selectedLibrariesComplete {
 			cursorAt = scanStartedAt
 		}
-		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeFull, processed, helpers.NowUnix(), cursorAt, err); ferr != nil {
+		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeFull, processed, helpers.NowUnixMilli(), cursorAt, err); ferr != nil {
 			helpers.AppLogger.Warnf("更新媒体服务器同步状态失败：%v", ferr)
 			if err == nil {
 				err = ferr
@@ -353,7 +353,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	}
 
 	syncRunID := fmt.Sprintf("full-%d", time.Now().UnixNano())
-	lastSeenAt := helpers.NowUnix()
+	lastSeenAt := helpers.NowUnixMilli()
 	handled := make(map[string]bool)
 	var runErrors []error
 	for _, lib := range libs {
@@ -389,16 +389,16 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	return int(processed), nil
 }
 
-func buildMinDateLastSaved(cursor int64, overlapSeconds int64) string {
-	if overlapSeconds < 0 {
-		overlapSeconds = 0
+func buildMinDateLastSaved(cursorMs int64, overlapMs int64) string {
+	if overlapMs < 0 {
+		overlapMs = 0
 	}
-	if cursor > overlapSeconds {
-		cursor -= overlapSeconds
+	if cursorMs > overlapMs {
+		cursorMs -= overlapMs
 	} else {
-		cursor = 0
+		cursorMs = 0
 	}
-	return time.Unix(cursor, 0).UTC().Format(time.RFC3339)
+	return time.UnixMilli(cursorMs).UTC().Format(time.RFC3339)
 }
 
 // PerformEmbyIncrementalSync 增量同步 Emby 条目到本地数据库。
@@ -440,7 +440,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
 		return 0, fmt.Errorf("%s 条目同步任务已在运行", kind.DisplayName())
 	}
-	scanStartedAt := helpers.NowUnix()
+	scanStartedAt := helpers.NowUnixMilli()
 	started, serr := models.StartMediaLibrarySyncRun(kind, models.EmbySyncModeIncremental, scanStartedAt)
 	if serr != nil {
 		mediaSyncRunning(kind).Store(0)
@@ -456,7 +456,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	completed := false
 	defer func() {
 		defer mediaSyncRunning(kind).Store(0)
-		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeIncremental, processed, helpers.NowUnix(), scanStartedAt, err); ferr != nil {
+		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeIncremental, processed, helpers.NowUnixMilli(), scanStartedAt, err); ferr != nil {
 			helpers.AppLogger.Warnf("更新媒体服务器增量同步状态失败：%v", ferr)
 			if err == nil {
 				err = ferr
@@ -502,10 +502,10 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	if err != nil {
 		return 0, err
 	}
-	minDateLastSaved := buildMinDateLastSaved(config.LastSavedCursorAt, embyIncrementalCursorOverlapSeconds)
+	minDateLastSaved := buildMinDateLastSaved(config.LastSavedCursorAt, embyIncrementalCursorOverlapMs)
 	if recoveredSurvivors {
 		// 失败删除后的存活项可能没有新的 DateLastSaved；本轮从头读取，但仍不清旧。
-		minDateLastSaved = buildMinDateLastSaved(0, embyIncrementalCursorOverlapSeconds)
+		minDateLastSaved = buildMinDateLastSaved(0, embyIncrementalCursorOverlapMs)
 	}
 	handledItemIDs := make(map[string]bool)
 	for _, lib := range libs {
@@ -586,7 +586,7 @@ func syncMediaItemByIDWithConfig(ctx context.Context, config *models.MediaServer
 	if !mediaSyncRunning(kind).CompareAndSwap(0, 1) {
 		return false, ErrEmbySyncBusy
 	}
-	started, serr := models.StartMediaLibrarySyncRun(kind, models.EmbySyncModeWebhook, helpers.NowUnix())
+	started, serr := models.StartMediaLibrarySyncRun(kind, models.EmbySyncModeWebhook, helpers.NowUnixMilli())
 	if serr != nil {
 		mediaSyncRunning(kind).Store(0)
 		return false, serr
@@ -600,7 +600,7 @@ func syncMediaItemByIDWithConfig(ctx context.Context, config *models.MediaServer
 	token := EmbyIndexToken{MediaServerType: kind}
 	defer func() {
 		mediaSyncRunning(kind).Store(0)
-		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeWebhook, processed, helpers.NowUnix(), 0, err); ferr != nil {
+		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeWebhook, processed, helpers.NowUnixMilli(), 0, err); ferr != nil {
 			helpers.AppLogger.Warnf("更新媒体服务器 Webhook 同步状态失败：%v", ferr)
 			if err == nil {
 				err = ferr
@@ -637,7 +637,7 @@ func syncMediaItemByIDWithConfig(ctx context.Context, config *models.MediaServer
 		return false, nil
 	}
 
-	seenAt := helpers.NowUnix()
+	seenAt := helpers.NowUnixMilli()
 	for i := range snapshots {
 		snapshots[i].Item.MediaServerType = kind
 		snapshots[i].Item.LibraryId = libraryID

@@ -9,12 +9,12 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -291,7 +291,7 @@ func MarkEmbyWebhookObserved(ctx context.Context, record models.EmbyWebhookRecor
 		if err != nil {
 			return err
 		}
-		return tx.Model(current).Update("observed_at", time.Now().Unix()).Error
+		return tx.Model(current).Update("observed_at", helpers.NowUnixMilli()).Error
 	})
 }
 
@@ -509,7 +509,7 @@ func FinishEmbyWebhooks(ctx context.Context, kind models.MediaServerType, claimT
 		}
 		groups[key] = append(groups[key], s.record.ID)
 	}
-	observedAt := time.Now().Unix()
+	observedAt := helpers.NowUnixMilli()
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, _, err := lockEmbyWebhookClaimsWithState(tx, kind, claimToken, ids); err != nil {
 			return err

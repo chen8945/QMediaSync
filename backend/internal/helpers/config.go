@@ -36,18 +36,19 @@ const (
 )
 
 type ConfigLog struct {
-	File       string `yaml:"file,omitempty"` // 兼容旧 log.file，保存新配置时不再推荐使用
-	Level      string `yaml:"level"`
-	MaxSizeMB  int    `yaml:"maxSizeMB"`
-	MaxBackups int    `yaml:"maxBackups"`
-	MaxAgeDays int    `yaml:"maxAgeDays"`
-	App        string `yaml:"app"`
-	V115       string `yaml:"v115"`
-	OpenList   string `yaml:"openList"`
-	TMDB       string `yaml:"tmdb"`
-	BaiduPan   string `yaml:"baiduPan"`
-	Web        string `yaml:"web,omitempty"` // 仅兼容旧 YAML 解析，保存时剥离
-	SyncLogDir string `yaml:"syncLogDir"`    // 同步任务的日志目录，每个同步任务会生成一个日志文件，文件名为任务 ID
+	File         string `yaml:"file,omitempty"` // 兼容旧 log.file，保存新配置时不再推荐使用
+	Level        string `yaml:"level"`
+	MaxSizeBytes int64  `yaml:"maxSizeBytes,omitempty"`
+	MaxSizeMB    int    `yaml:"maxSizeMB,omitempty"` // 仅兼容旧 config.yaml 读入
+	MaxBackups   int    `yaml:"maxBackups"`
+	MaxAgeDays   int    `yaml:"maxAgeDays"`
+	App          string `yaml:"app"`
+	V115         string `yaml:"v115"`
+	OpenList     string `yaml:"openList"`
+	TMDB         string `yaml:"tmdb"`
+	BaiduPan     string `yaml:"baiduPan"`
+	Web          string `yaml:"web,omitempty"` // 仅兼容旧 YAML 解析，保存时剥离
+	SyncLogDir   string `yaml:"syncLogDir"`    // 同步任务的日志目录，每个同步任务会生成一个日志文件，文件名为任务 ID
 }
 
 type PostgresConfig struct {
@@ -361,18 +362,17 @@ func CurrentBaiduPanAppID() string {
 }
 
 const (
-	ConfigFileName            = "config.yaml"
-	legacyConfigFileName      = "config.yml"
-	DefaultJWTSecret          = "QMediaSync-JWT-TOKEN-250706"
-	legacyDefaultJWTSecret    = "Q115-STRM-JWT-TOKEN-250706"
-	DefaultAuthServer         = "https://api.mqfamily.top"
-	DefaultNewAuthServer      = "https://oauth.qmediasync.cn"
-	DefaultBaiduPanAppID      = "QMediaSync"
-	DefaultStrmCron           = "30 * * * *"
-	DefaultStrmMinVideoSizeMB = 100
-	defaultLogMaxSizeMB       = logging.DefaultMaxSizeMB
-	defaultLogMaxBackups      = logging.DefaultMaxBackups
-	defaultLogMaxAgeDays      = logging.DefaultMaxAgeDays
+	ConfigFileName                     = "config.yaml"
+	legacyConfigFileName               = "config.yml"
+	DefaultJWTSecret                   = "QMediaSync-JWT-TOKEN-250706"
+	legacyDefaultJWTSecret             = "Q115-STRM-JWT-TOKEN-250706"
+	DefaultAuthServer                  = "https://api.mqfamily.top"
+	DefaultNewAuthServer               = "https://oauth.qmediasync.cn"
+	DefaultBaiduPanAppID               = "QMediaSync"
+	DefaultStrmCron                    = "30 * * * *"
+	DefaultStrmMinVideoSizeBytes int64 = 100 * 1024 * 1024
+	defaultLogMaxBackups               = logging.DefaultMaxBackups
+	defaultLogMaxAgeDays               = logging.DefaultMaxAgeDays
 )
 
 var (
@@ -499,7 +499,7 @@ func LoadExistingConfig() error {
 	GlobalConfig.Strm = ConfigStrm{
 		VideoExt:     slices.Clone(DefaultStrmVideoExts),
 		MetaExt:      slices.Clone(DefaultStrmMetaExts),
-		MinVideoSize: DefaultStrmMinVideoSizeMB,
+		MinVideoSize: DefaultStrmMinVideoSizeBytes,
 		Cron:         DefaultStrmCron,
 	}
 	normalizeLogConfig(&GlobalConfig.Log)
@@ -721,16 +721,16 @@ func writeFileAtomic0600(targetPath string, data []byte) error {
 func MakeDefaultConfig() *Config {
 	return &Config{
 		Log: ConfigLog{
-			Level:      LogLevelInfo.String(),
-			MaxSizeMB:  defaultLogMaxSizeMB,
-			MaxBackups: defaultLogMaxBackups,
-			MaxAgeDays: defaultLogMaxAgeDays,
-			App:        "logs/app.log",
-			V115:       "logs/115.log",
-			OpenList:   "logs/openList.log",
-			TMDB:       "logs/tmdb.log",
-			BaiduPan:   "logs/baidupan.log",
-			SyncLogDir: "logs/sync",
+			Level:        LogLevelInfo.String(),
+			MaxSizeBytes: logging.DefaultMaxSizeBytes,
+			MaxBackups:   defaultLogMaxBackups,
+			MaxAgeDays:   defaultLogMaxAgeDays,
+			App:          "logs/app.log",
+			V115:         "logs/115.log",
+			OpenList:     "logs/openList.log",
+			TMDB:         "logs/tmdb.log",
+			BaiduPan:     "logs/baidupan.log",
+			SyncLogDir:   "logs/sync",
 		},
 		Db: ConfigDb{
 			Engine:     DbEnginePostgres,
@@ -752,7 +752,7 @@ func MakeDefaultConfig() *Config {
 		Strm: ConfigStrm{
 			VideoExt:     slices.Clone(DefaultStrmVideoExts),
 			MetaExt:      slices.Clone(DefaultStrmMetaExts),
-			MinVideoSize: DefaultStrmMinVideoSizeMB,
+			MinVideoSize: DefaultStrmMinVideoSizeBytes,
 			Cron:         DefaultStrmCron,
 		},
 		Emby302: ConfigEmby302{

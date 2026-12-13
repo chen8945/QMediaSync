@@ -330,7 +330,7 @@ videoloop:
 			}
 		}
 		mediaFile.Status = models.ScrapeMediaStatusScanned
-		mediaFile.ScanTime = time.Now().Unix()
+		mediaFile.ScanTime = helpers.NowUnixMilli()
 		waitSaveFiles = append(waitSaveFiles, mediaFile)
 		if len(waitSaveFiles) > 100 {
 			// 批量入库

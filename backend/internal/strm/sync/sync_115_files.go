@@ -154,7 +154,7 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 			FileType:   file.FileCategory,
 			PickCode:   file.PickCode,
 			Sha1:       file.Sha1,
-			MTime:      file.ModifiedAt(),
+			MTime:      unixSecondsToMillis(file.ModifiedAt()),
 			ThumbUrl:   file.Thumbnail,
 		}
 		// 验证文件本身，然后入临时表
@@ -165,7 +165,7 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 		}
 		// 已知父目录的坏名称直接隔离；只有定位缺失或已有详情可用时才补全。
 		if !validName || syncFile.ParentId == "" {
-			possibleVideo := syncFile.FileSize >= s.GetMinVideoSize() && (syncFile.FileName == "" || s.IsValidVideoExt(syncFile.FileName))
+			possibleVideo := syncFile.FileSize >= s.GetMinVideoSizeBytes() && (syncFile.FileName == "" || s.IsValidVideoExt(syncFile.FileName))
 			possibleMeta := s.EnableDownloadMeta() && (syncFile.FileName == "" || s.IsValidMetaExt(syncFile.FileName))
 			needed := !s.IsExcludeName(syncFile.FileName) && (possibleVideo || possibleMeta)
 			cached := s.sync115.firstFile != nil && s.sync115.firstFile.FileId == syncFile.FileId

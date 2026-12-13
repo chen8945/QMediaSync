@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qmediasync/internal/cloud/baidupan"
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -25,7 +26,7 @@ func (s *SyncStrm) StartBaiduPanSync() {
 			s.FullSync = true
 		}
 	}
-	s.Logger.Infof("最后同步时间：%s", helpers.FormatUnixLogTime(s.LastSyncAt))
+	s.Logger.Infof("最后同步时间：%s", helpers.FormatUnixMilliLogTime(s.LastSyncAt))
 	if s.FullSync || s.LastSyncAt == 0 {
 		s.FullSync = true
 		s.Logger.Infof("执行百度网盘全量同步")
@@ -40,7 +41,7 @@ func (s *SyncStrm) StartBaiduPanSync() {
 		return
 	}
 	_ = incScanner
-	s.Logger.Infof("从修改时间 %s 开始增量同步", helpers.FormatUnixLogTime(s.LastSyncAt))
+	s.Logger.Infof("从修改时间 %s 开始增量同步", helpers.FormatUnixMilliLogTime(s.LastSyncAt))
 	if err := s.StartBaiduPanSyncByMtime(s.LastSyncAt); err != nil {
 		// 只有入口发送一次最终错误；普通扫描缺页按根范围记录，不取消已完成的独立文件。
 		if isFatalSyncError(err) {
@@ -77,7 +78,7 @@ func (s *SyncStrm) StartBaiduPanSyncByMtime(lastSyncAt int64) error {
 		response, err := incScanner.GetFilesByPathMtime(s.Context, s.SourcePath, offset, 1000, lastSyncAt)
 		reqCount++
 		if err != nil {
-			return fmt.Errorf("同步修改时间 %s 之后的文件失败，offset=%d：%w", helpers.FormatUnixLogTime(lastSyncAt), offset, err)
+			return fmt.Errorf("同步修改时间 %s 之后的文件失败，offset=%d：%w", helpers.FormatUnixMilliLogTime(lastSyncAt), offset, err)
 		}
 		if response == nil || response.HasMore > 1 {
 			return fmt.Errorf("百度网盘增量列表响应无效，offset=%d", offset)
@@ -108,10 +109,18 @@ func (s *SyncStrm) StartBaiduPanSyncByMtime(lastSyncAt int64) error {
 			atomic.AddInt64(&s.TotalFile, 1)
 			_ = s.PublishProgress(false)
 			parentPath := filepath.ToSlash(filepath.Dir(file.Path))
+			fileSize, err := baidupan.SafeFileSize(file.Size)
+			if err != nil {
+				return err
+			}
+			mtime, err := baidupan.SafeUnixSecondsToMilli(file.ServerMtime)
+			if err != nil {
+				return err
+			}
 			syncFile := &SyncFileCache{
 				ParentId: parentPath, FileId: file.Path, PickCode: pickCode,
 				Path: parentPath, FileName: filepath.Base(file.Path), FileType: cloudtypes.TypeFile,
-				FileSize: int64(file.Size), MTime: int64(file.ServerMtime), Sha1: file.Md5,
+				FileSize: fileSize, MTime: mtime, Sha1: file.Md5,
 				SourceType: models.SourceTypeBaiduPan,
 			}
 			if file.IsDir == 1 {

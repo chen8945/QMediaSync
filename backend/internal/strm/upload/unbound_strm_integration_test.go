@@ -172,7 +172,7 @@ func TestUnboundDirectoryUploadEndToEndGeneratesStrmWithZeroSyncFilesAndCleansSo
 	uploadTask.RemoteFileId = "ub-file-e2e-1"
 	uploadTask.RemotePickCode = "ub-pick-e2e-1"
 	uploadTask.RemoteSha1 = "sha1-e2e-1"
-	uploadTask.EndTime = time.Now().Unix()
+	uploadTask.EndTime = time.Now().UTC().UnixMilli()
 	if err := db.Db.Save(&uploadTask).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestUnboundDirectoryUploadEndToEndGeneratesStrmWithZeroSyncFilesAndCleansSo
 		CompletedParentId: uploadTask.RemotePathId,
 		CompletedSha1:     uploadTask.RemoteSha1,
 		CompletedSize:     uploadTask.FileSize,
-		CompletedMtime:    1700003000,
+		CompletedMtime:    1700003000_000,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -919,7 +919,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 		FileName:              fileName,
 		Status:                models.UploadStatusPending,
 		FileSize:              sourceState.fileSize,
-		LocalMtime:            info.ModTime().Unix(),
+		LocalMtime:            info.ModTime().UTC().UnixMilli(),
 		LocalMtimeNs:          sourceState.mtimeNs,
 		UploadResult:          models.UploadResultUnknown,
 		SourceCleanupStatus:   cleanupInitialStatus(rule),
@@ -941,7 +941,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			task.RemotePickCode = remoteFile.PickCode
 			task.RemoteSha1 = remoteFile.SHA1
 			task.RemoteMd5 = remoteFile.MD5
-			task.EndTime = service.now().Unix()
+			task.EndTime = service.now().UTC().UnixMilli()
 			created, err := service.createDirectoryUploadTaskWithProcessedClaim(task, rule, rel, filePath, sourceState, options)
 			if err != nil {
 				return err
@@ -1242,7 +1242,7 @@ func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldU
 	if oldUploadTaskID == 0 || oldUploadTaskID == newUploadTaskID {
 		return nil
 	}
-	now := service.now().Unix()
+	now := service.now().UTC().UnixMilli()
 	result := tx.Model(&models.DbUploadTask{}).
 		Where("id = ? AND source = ? AND status = ?", oldUploadTaskID, models.UploadSourceDirectoryMonitor, models.UploadStatusFailed).
 		Updates(map[string]any{
@@ -1301,7 +1301,7 @@ func (service *Service) upsertDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *
 }
 
 func (service *Service) newDirectoryUploadProcessedRecord(rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState, result models.DirectoryUploadProcessedResult, uploadTaskID uint) *models.DirectoryUploadProcessedFile {
-	now := service.now().Unix()
+	now := service.now().UTC().UnixMilli()
 	return &models.DirectoryUploadProcessedFile{
 		RuleId:            rule.ID,
 		SyncPathId:        rule.SyncPathIDValue(),
@@ -1954,7 +1954,7 @@ func (client *open115RemoteClient) FindFile(ctx context.Context, parentID string
 				PickCode: item.PickCode,
 				SHA1:     item.Sha1,
 				Size:     item.FileSize,
-				Mtime:    item.ModifiedAt(),
+				Mtime:    helpers.UnixSecondsToMillis(max(item.ModifiedAt(), 0)),
 			}, nil
 		}
 		if len(resp.Data) < pageSize {
@@ -2056,12 +2056,20 @@ func (client *baiduPanRemoteClient) FindFile(ctx context.Context, parentPath str
 			if filePath == "" {
 				filePath = cleanRemoteFilePath(parentPath, fileName)
 			}
+			sizeBytes, err := baidupan.SafeFileSize(item.Size)
+			if err != nil {
+				return nil, err
+			}
+			mtimeMs, err := baidupan.SafeUnixSecondsToMilli(item.ServerMtime)
+			if err != nil {
+				return nil, err
+			}
 			return &RemoteFile{
 				ID:    fileID,
 				Name:  item.ServerFilename,
 				Path:  filePath,
-				Size:  int64(item.Size),
-				Mtime: int64(item.ServerMtime),
+				Size:  sizeBytes,
+				Mtime: mtimeMs,
 			}, nil
 		}
 		if len(items) < pageSize {
@@ -2233,8 +2241,8 @@ func (client *openListRemoteClient) FindFile(ctx context.Context, parentPath str
 			}
 			sha1, md5Sum := openlist.KnownHashes(item.HashInfoMap)
 			var mtime int64
-			if parsed, parseErr := time.Parse(time.RFC3339, item.Modified); parseErr == nil {
-				mtime = parsed.Unix()
+			if parsedMs, parseErr := helpers.ParseRFC3339UnixMilli(item.Modified); parseErr == nil {
+				mtime = parsedMs
 			}
 			return &RemoteFile{
 				ID:    strings.TrimSpace(item.ID),

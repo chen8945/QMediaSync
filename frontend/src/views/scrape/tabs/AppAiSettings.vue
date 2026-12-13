@@ -108,13 +108,13 @@
 
         <SettingRow
           label="请求超时时间"
-          prop="ai_timeout"
-          :error="serverFieldErrors.ai_timeout"
+          prop="ai_timeout_seconds"
+          :error="serverFieldErrors.ai_timeout_seconds"
           :description="`单次 AI 请求的最长等待时间，范围 ${AI_TIMEOUT_LIMITS.min}–${AI_TIMEOUT_LIMITS.max} 秒，默认 ${AI_TIMEOUT_LIMITS.default} 秒。调小后更容易超时失败。`"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="formData.ai_timeout"
+              v-model="formData.ai_timeout_seconds"
               :disabled="loading"
               :min="AI_TIMEOUT_LIMITS.min"
               :max="AI_TIMEOUT_LIMITS.max"
@@ -327,11 +327,17 @@ interface AiSettingsForm {
   aiApiKey: string
   aiModelName: string
   aiPrompt: string
-  ai_timeout: number
+  ai_timeout_seconds: number
 }
 
 type AiServerErrorField =
-  'enableAi' | 'aiProtocol' | 'aiBaseUrl' | 'aiApiKey' | 'aiModelName' | 'aiPrompt' | 'ai_timeout'
+  | 'enableAi'
+  | 'aiProtocol'
+  | 'aiBaseUrl'
+  | 'aiApiKey'
+  | 'aiModelName'
+  | 'aiPrompt'
+  | 'ai_timeout_seconds'
 
 const backendFieldMap: Record<string, AiServerErrorField> = {
   enable_ai: 'enableAi',
@@ -340,7 +346,7 @@ const backendFieldMap: Record<string, AiServerErrorField> = {
   ai_api_key: 'aiApiKey',
   ai_model_name: 'aiModelName',
   ai_prompt: 'aiPrompt',
-  ai_timeout: 'ai_timeout',
+  ai_timeout_seconds: 'ai_timeout_seconds',
 }
 
 const backendFieldRequiredMessageMap: Record<string, string> = {
@@ -350,7 +356,7 @@ const backendFieldRequiredMessageMap: Record<string, string> = {
   ai_api_key: '请填写 API Key',
   ai_model_name: '请填写模型名称',
   ai_prompt: '请填写自定义提示词',
-  ai_timeout: '请填写请求超时时间',
+  ai_timeout_seconds: '请填写请求超时时间',
 }
 
 const normalizeAiAction = (value?: string): AiAction =>
@@ -401,7 +407,7 @@ const formData = reactive<AiSettingsForm>({
   aiApiKey: '',
   aiModelName: '',
   aiPrompt: '',
-  ai_timeout: AI_TIMEOUT_LIMITS.default,
+  ai_timeout_seconds: AI_TIMEOUT_LIMITS.default,
 })
 
 const serverFieldErrors = reactive<Record<AiServerErrorField, string>>({
@@ -411,7 +417,7 @@ const serverFieldErrors = reactive<Record<AiServerErrorField, string>>({
   aiApiKey: '',
   aiModelName: '',
   aiPrompt: '',
-  ai_timeout: '',
+  ai_timeout_seconds: '',
 })
 
 const clearServerFieldErrors = (fields?: AiServerErrorField[]): boolean => {
@@ -559,7 +565,7 @@ const formRules: FormRules = {
       trigger: 'blur',
     },
   ],
-  ai_timeout: [
+  ai_timeout_seconds: [
     {
       validator: (_rule, value: unknown, callback) => {
         if (
@@ -597,10 +603,10 @@ watch(
 )
 
 watch(
-  () => formData.ai_timeout,
+  () => formData.ai_timeout_seconds,
   () => {
-    clearServerFieldErrors(['ai_timeout'])
-    formRef.value?.clearValidate(['ai_timeout'])
+    clearServerFieldErrors(['ai_timeout_seconds'])
+    formRef.value?.clearValidate(['ai_timeout_seconds'])
   },
 )
 
@@ -634,7 +640,7 @@ async function fetchAiSettings() {
     formData.aiApiKey = settings.ai_api_key || ''
     formData.aiModelName = settings.ai_model_name || ''
     formData.aiPrompt = settings.ai_prompt || ''
-    formData.ai_timeout = normalizeAiTimeout(settings.ai_timeout)
+    formData.ai_timeout_seconds = normalizeAiTimeout(settings.ai_timeout_seconds)
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
@@ -664,7 +670,7 @@ const buildSettingsPayload = (): AiSettingsPayload => ({
   ai_api_key: formData.aiApiKey,
   ai_model_name: formData.aiModelName,
   ai_prompt: formData.aiPrompt,
-  ai_timeout: formData.ai_timeout,
+  ai_timeout_seconds: formData.ai_timeout_seconds,
 })
 
 const validateForm = async (mode: 'save' | 'test'): Promise<boolean> => {
@@ -700,7 +706,7 @@ async function saveSettings() {
       aiApiKey: payload.ai_api_key,
       aiModelName: payload.ai_model_name,
       aiPrompt: payload.ai_prompt ?? '',
-      ai_timeout: payload.ai_timeout,
+      ai_timeout_seconds: payload.ai_timeout_seconds,
     })
 
     notify(

@@ -2,6 +2,7 @@ package requests
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/logging"
 	"qmediasync/internal/models"
 	"qmediasync/internal/updater/github"
 	"qmediasync/internal/validation"
@@ -16,10 +18,10 @@ import (
 
 // UpdateLogSettingRequest 更新日志设置请求。
 type UpdateLogSettingRequest struct {
-	Level      string `form:"level" json:"level"`
-	MaxSizeMB  *int   `form:"maxSizeMB" json:"maxSizeMB"`
-	MaxBackups *int   `form:"maxBackups" json:"maxBackups"`
-	MaxAgeDays *int   `form:"maxAgeDays" json:"maxAgeDays"`
+	Level        string `form:"level" json:"level"`
+	MaxSizeBytes *int64 `form:"max_size_bytes" json:"max_size_bytes"`
+	MaxBackups   *int   `form:"max_backups" json:"max_backups"`
+	MaxAgeDays   *int   `form:"max_age_days" json:"max_age_days"`
 }
 
 // Validate 校验日志设置请求。
@@ -27,20 +29,20 @@ func (r UpdateLogSettingRequest) Validate() error {
 	if _, ok := helpers.ParseLogLevel(r.Level); !ok {
 		return validation.New("level", "必须是 debug、info、warn 或 error")
 	}
-	if r.MaxSizeMB != nil {
-		if err := validation.RangeInt("maxSizeMB", *r.MaxSizeMB, 1, 1024); err != nil {
+	if r.MaxSizeBytes != nil {
+		if err := validation.RangeInt64("max_size_bytes", *r.MaxSizeBytes, logging.MinMaxSizeBytes, logging.MaxMaxSizeBytes); err != nil {
 			return err
 		}
 	}
 	if r.MaxBackups != nil {
-		if err := validation.RangeInt("maxBackups", *r.MaxBackups, 1, 100); err != nil {
+		if err := validation.RangeInt("max_backups", *r.MaxBackups, 1, 100); err != nil {
 			return err
 		}
 	}
 	if r.MaxAgeDays == nil {
 		return nil
 	}
-	if err := validation.RangeInt("maxAgeDays", *r.MaxAgeDays, 1, 365); err != nil {
+	if err := validation.RangeInt("max_age_days", *r.MaxAgeDays, 1, 365); err != nil {
 		return err
 	}
 	return nil
@@ -83,7 +85,7 @@ type UpdateThreadsRequest struct {
 	FileDetailThreads              int    `form:"file_detail_threads" json:"file_detail_threads"`
 	OpenlistQPS                    int    `form:"openlist_qps" json:"openlist_qps"`
 	OpenlistRetry                  int    `form:"openlist_retry" json:"openlist_retry"`
-	OpenlistRetryDelay             int    `form:"openlist_retry_delay" json:"openlist_retry_delay"`
+	OpenlistRetryDelaySeconds      int    `form:"openlist_retry_delay_seconds" json:"openlist_retry_delay_seconds"`
 	BaiduPanApiQPS                 *int   `form:"baidupan_api_qps" json:"baidupan_api_qps"`
 	FileListPageSize               int    `form:"file_list_page_size" json:"file_list_page_size"`
 	UploadRapidWaitEnabled         *int   `form:"upload_rapid_wait_enabled" json:"upload_rapid_wait_enabled"`
@@ -115,7 +117,7 @@ func (r UpdateThreadsRequest) Validate() error {
 	if err := validation.RangeInt("openlist_retry", r.OpenlistRetry, 1, 10); err != nil {
 		return err
 	}
-	if err := validation.RangeInt("openlist_retry_delay", r.OpenlistRetryDelay, 30, 3600); err != nil {
+	if err := validation.RangeInt("openlist_retry_delay_seconds", r.OpenlistRetryDelaySeconds, 30, 3600); err != nil {
 		return err
 	}
 	if r.BaiduPanApiQPS != nil {
@@ -142,12 +144,12 @@ func (r UpdateThreadsRequest) Validate() error {
 		}
 	}
 	if r.UploadRapidWaitMinSize != nil {
-		if err := validation.RangeInt64("upload_rapid_wait_min_size", *r.UploadRapidWaitMinSize, 0, 9223372036854775807); err != nil {
+		if err := validation.RangeInt64("upload_rapid_wait_min_size", *r.UploadRapidWaitMinSize, 0, math.MaxInt64); err != nil {
 			return err
 		}
 	}
 	if r.UploadRapidWaitForceSize != nil {
-		if err := validation.RangeInt64("upload_rapid_wait_force_size", *r.UploadRapidWaitForceSize, 0, 9223372036854775807); err != nil {
+		if err := validation.RangeInt64("upload_rapid_wait_force_size", *r.UploadRapidWaitForceSize, 0, math.MaxInt64); err != nil {
 			return err
 		}
 	}
@@ -179,7 +181,7 @@ func (r UpdateThreadsRequest) ToUpdate() configsettings.ThreadSettingsUpdate {
 	return configsettings.ThreadSettingsUpdate{
 		SettingThreads: models.SettingThreads{
 			DownloadThreads: r.DownloadThreads, FileDetailThreads: r.FileDetailThreads,
-			OpenlistQPS: r.OpenlistQPS, OpenlistRetry: r.OpenlistRetry, OpenlistRetryDelay: r.OpenlistRetryDelay, FileListPageSize: r.FileListPageSize,
+			OpenlistQPS: r.OpenlistQPS, OpenlistRetry: r.OpenlistRetry, OpenlistRetryDelaySeconds: r.OpenlistRetryDelaySeconds, FileListPageSize: r.FileListPageSize,
 		},
 		UploadConcurrency:              r.UploadThreads,
 		BaiduPanApiQPS:                 r.BaiduPanApiQPS,
@@ -194,96 +196,12 @@ func (r UpdateThreadsRequest) ToUpdate() configsettings.ThreadSettingsUpdate {
 	}
 }
 
-// UpdateStrmConfigRequest 更新 STRM 配置请求。
-type UpdateStrmConfigRequest struct {
-	MultiPlaybackEnabled int      `form:"multi_playback_enabled" json:"multi_playback_enabled"`
-	StrmPreloadEnabled   *int     `form:"strm_preload_enabled" json:"strm_preload_enabled"`
-	LocalProxy           int      `form:"local_proxy" json:"local_proxy"`
-	StrmBaseURL          string   `form:"strm_base_url" json:"strm_base_url"`
-	Cron                 string   `form:"cron" json:"cron"`
-	MinVideoSize         int64    `form:"min_video_size" json:"min_video_size"`
-	VideoExtArr          []string `json:"video_ext_arr"`
-	MetaExtArr           []string `form:"meta_ext_arr" json:"meta_ext_arr"`
-	ExcludeNameArr       []string `form:"exclude_name_arr" json:"exclude_name_arr"`
-	ExcludeNameRegexArr  []string `form:"exclude_name_regex_arr" json:"exclude_name_regex_arr"`
-	UploadMeta           int      `form:"upload_meta" json:"upload_meta"`
-	DownloadMeta         int      `form:"download_meta" json:"download_meta"`
-	DeleteDir            int      `form:"delete_dir" json:"delete_dir"`
-	AddPath              int      `form:"add_path" json:"add_path"`
-	CheckMetaMtime       int      `form:"check_meta_mtime" json:"check_meta_mtime"`
-}
-
-// Validate 校验 STRM 配置请求。
-func (r UpdateStrmConfigRequest) Validate() error {
-	if err := validation.HTTPURL("strm_base_url", r.StrmBaseURL, false); err != nil {
-		return err
-	}
-	if err := validation.Cron("cron", r.Cron, false); err != nil {
-		return err
-	}
-	if err := validation.RangeInt64("min_video_size", r.MinVideoSize, 0, 9223372036854775807); err != nil {
-		return err
-	}
-	if err := validation.ExtList("video_ext_arr", r.VideoExtArr, true); err != nil {
-		return err
-	}
-	if err := validation.ExtList("meta_ext_arr", r.MetaExtArr, true); err != nil {
-		return err
-	}
-	if err := validation.RegexList("exclude_name_regex_arr", r.ExcludeNameRegexArr); err != nil {
-		return err
-	}
-	if err := validation.OneOfInt("local_proxy", r.LocalProxy, []int{0, 1}); err != nil {
-		return err
-	}
-	if err := validation.OneOfInt("multi_playback_enabled", r.MultiPlaybackEnabled, []int{0, 1}); err != nil {
-		return err
-	}
-	if r.StrmPreloadEnabled != nil {
-		if err := validation.OneOfInt("strm_preload_enabled", *r.StrmPreloadEnabled, []int{0, 1}); err != nil {
-			return err
-		}
-	}
-	if err := validation.OneOfInt("upload_meta", r.UploadMeta, []int{0, 1, 2}); err != nil {
-		return err
-	}
-	if err := validation.OneOfInt("download_meta", r.DownloadMeta, []int{0, 1}); err != nil {
-		return err
-	}
-	if err := validation.OneOfInt("delete_dir", r.DeleteDir, []int{0, 1}); err != nil {
-		return err
-	}
-	if err := validation.OneOfInt("add_path", r.AddPath, []int{1, 2, 3}); err != nil {
-		return err
-	}
-	return validation.OneOfInt("check_meta_mtime", r.CheckMetaMtime, []int{0, 1})
-}
-
-// ToModel 转换为 STRM 配置模型。
-func (r UpdateStrmConfigRequest) ToModel() models.SettingStrm {
-	return models.SettingStrm{
-		LocalProxy:          r.LocalProxy,
-		StrmBaseUrl:         r.StrmBaseURL,
-		Cron:                r.Cron,
-		MinVideoSize:        r.MinVideoSize,
-		VideoExtArr:         r.VideoExtArr,
-		MetaExtArr:          r.MetaExtArr,
-		ExcludeNameArr:      r.ExcludeNameArr,
-		ExcludeNameRegexArr: r.ExcludeNameRegexArr,
-		UploadMeta:          r.UploadMeta,
-		DownloadMeta:        r.DownloadMeta,
-		DeleteDir:           r.DeleteDir,
-		AddPath:             r.AddPath,
-		CheckMetaMtime:      r.CheckMetaMtime,
-	}
-}
-
 // UpdateStrmDefaultsRequest 更新 STRM 生成默认规则请求。
 type UpdateStrmDefaultsRequest struct {
 	LocalProxy          *int     `form:"local_proxy" json:"local_proxy"`
 	StrmBaseURL         string   `form:"strm_base_url" json:"strm_base_url"`
 	Cron                string   `form:"cron" json:"cron"`
-	MinVideoSize        int64    `form:"min_video_size" json:"min_video_size"`
+	MinVideoSizeBytes   int64    `form:"min_video_size_bytes" json:"min_video_size_bytes"`
 	VideoExtArr         []string `json:"video_ext_arr"`
 	MetaExtArr          []string `form:"meta_ext_arr" json:"meta_ext_arr"`
 	ExcludeNameArr      []string `form:"exclude_name_arr" json:"exclude_name_arr"`
@@ -303,7 +221,7 @@ func (r UpdateStrmDefaultsRequest) Validate() error {
 	if err := validation.Cron("cron", r.Cron, false); err != nil {
 		return err
 	}
-	if err := validation.RangeInt64("min_video_size", r.MinVideoSize, 0, 9223372036854775807); err != nil {
+	if err := validation.RangeInt64("min_video_size_bytes", r.MinVideoSizeBytes, 0, math.MaxInt64); err != nil {
 		return err
 	}
 	if err := validation.ExtList("video_ext_arr", r.VideoExtArr, true); err != nil {
@@ -345,7 +263,7 @@ func (r UpdateStrmDefaultsRequest) ToModel() models.SettingStrm {
 		LocalProxy:          localProxy,
 		StrmBaseUrl:         r.StrmBaseURL,
 		Cron:                r.Cron,
-		MinVideoSize:        r.MinVideoSize,
+		MinVideoSizeBytes:   r.MinVideoSizeBytes,
 		VideoExtArr:         r.VideoExtArr,
 		MetaExtArr:          r.MetaExtArr,
 		ExcludeNameArr:      r.ExcludeNameArr,

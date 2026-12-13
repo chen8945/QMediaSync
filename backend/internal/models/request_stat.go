@@ -2,6 +2,7 @@ package models
 
 import (
 	"database/sql"
+	"slices"
 	"time"
 
 	"qmediasync/internal/db"
@@ -10,7 +11,7 @@ import (
 // RequestStat 请求统计记录
 type RequestStat struct {
 	BaseModel
-	RequestTime int64  `json:"request_time" gorm:"column:requested_at;index"` // 请求时间戳（秒）
+	RequestTime int64  `json:"request_time" gorm:"column:requested_at;index"` // 请求时间戳（Unix 毫秒）
 	URL         string `json:"url" gorm:"type:text"`
 	Method      string `json:"method" gorm:"type:varchar(10)"`
 	Duration    int64  `json:"duration" gorm:"column:duration_ms"` // 响应时间（毫秒）
@@ -27,72 +28,72 @@ func CreateRequestStat(stat *RequestStat) error {
 	return db.Db.Save(stat).Error
 }
 
-// GetRequestStatsByDateRange 获取指定日期范围内的请求统计
-func GetRequestStatsByDateRange(startTime, endTime int64) ([]RequestStat, error) {
+// GetRequestStatsByDateRange 获取指定时间范围 [startMs, endMs) 内的请求统计
+func GetRequestStatsByDateRange(startMs, endMs int64) ([]RequestStat, error) {
 	var stats []RequestStat
-	err := db.Db.Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
-		Order("requested_at ASC").
+	err := db.Db.Where("requested_at >= ? AND requested_at < ?", startMs, endMs).
+		Order("requested_at ASC, id ASC").
 		Find(&stats).Error
 	return stats, err
 }
 
-// GetRequestStatsCount 获取指定时间范围内的请求总数
-func GetRequestStatsCount(startTime, endTime int64) (int64, error) {
+// GetRequestStatsCount 获取指定时间范围 [startMs, endMs) 内的请求总数
+func GetRequestStatsCount(startMs, endMs int64) (int64, error) {
 	var count int64
 	err := db.Db.Model(&RequestStat{}).
-		Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
+		Where("requested_at >= ? AND requested_at < ?", startMs, endMs).
 		Count(&count).Error
 	return count, err
 }
 
-// GetThrottledRequestsCount 获取指定时间范围内的限流请求数
-func GetThrottledRequestsCount(startTime, endTime int64) (int64, error) {
+// GetThrottledRequestsCount 获取指定时间范围 [startMs, endMs) 内的限流请求数
+func GetThrottledRequestsCount(startMs, endMs int64) (int64, error) {
 	var count int64
 	err := db.Db.Model(&RequestStat{}).
-		Where("requested_at >= ? AND requested_at <= ? AND is_throttled = ?", startTime, endTime, true).
+		Where("requested_at >= ? AND requested_at < ? AND is_throttled = ?", startMs, endMs, true).
 		Count(&count).Error
 	return count, err
 }
 
 // RequestStatsWindow 115 请求窗口统计
 type RequestStatsWindow struct {
-	TotalRequests     int64 `json:"total_requests"`
-	QPSCount          int64 `json:"qps_count"`
-	QPMCount          int64 `json:"qpm_count"`
-	QPHCount          int64 `json:"qph_count"`
-	ThrottledCount    int64 `json:"throttled_count"`
-	AvgResponseTimeMS int64 `json:"avg_response_time_ms"`
+	TotalRequests     int64   `json:"total_requests"`
+	QPSCount          int64   `json:"qps_count"`
+	QPMCount          int64   `json:"qpm_count"`
+	QPHCount          int64   `json:"qph_count"`
+	ThrottledCount    int64   `json:"throttled_count"`
+	AvgResponseTimeMS float64 `json:"avg_response_time_ms"`
 }
 
-// GetRequestStatsWindow 获取指定时刻之前的请求窗口统计。
-func GetRequestStatsWindow(now int64, timeWindowSeconds int) (RequestStatsWindow, error) {
+// GetRequestStatsWindow 获取指定时刻（Unix 毫秒）之前的半开区间请求窗口统计。
+func GetRequestStatsWindow(nowMs int64, timeWindowSeconds int) (RequestStatsWindow, error) {
 	if timeWindowSeconds <= 0 {
 		timeWindowSeconds = 3600
 	}
 
-	windowStart := now - int64(timeWindowSeconds)
+	windowStart := nowMs - int64(timeWindowSeconds)*1000
 	stats := RequestStatsWindow{}
 
-	countBetween := func(startTime, endTime int64, count *int64) error {
+	countBetween := func(startMs, endMs int64, count *int64) error {
 		return db.Db.Model(&RequestStat{}).
-			Where("requested_at >= ? AND requested_at <= ?", startTime, endTime).
+			Where("requested_at >= ? AND requested_at < ?", startMs, endMs).
 			Count(count).Error
 	}
 
-	if err := countBetween(windowStart, now, &stats.TotalRequests); err != nil {
+	if err := countBetween(windowStart, nowMs, &stats.TotalRequests); err != nil {
 		return stats, err
 	}
-	if err := countBetween(now-1, now, &stats.QPSCount); err != nil {
+	if err := countBetween(nowMs-1000, nowMs, &stats.QPSCount); err != nil {
 		return stats, err
 	}
-	if err := countBetween(now-60, now, &stats.QPMCount); err != nil {
+	if err := countBetween(nowMs-60_000, nowMs, &stats.QPMCount); err != nil {
 		return stats, err
 	}
-	if err := countBetween(now-3600, now, &stats.QPHCount); err != nil {
+	if err := countBetween(nowMs-3_600_000, nowMs, &stats.QPHCount); err != nil {
 		return stats, err
 	}
 	if err := db.Db.Model(&RequestStat{}).
-		Where("requested_at >= ? AND requested_at <= ? AND is_throttled = ?", windowStart, now, true).
+		Where("requested_at >= ? AND requested_at < ? AND is_throttled = ?", windowStart, nowMs, true).
 		Count(&stats.ThrottledCount).Error; err != nil {
 		return stats, err
 	}
@@ -100,123 +101,179 @@ func GetRequestStatsWindow(now int64, timeWindowSeconds int) (RequestStatsWindow
 	var avgResult struct {
 		AvgDuration sql.NullFloat64 `gorm:"column:avg_duration"`
 	}
+	avgExpr := "AVG(duration_ms) AS avg_duration"
+	if db.IsPostgres() {
+		avgExpr = "CAST(AVG(duration_ms) AS DOUBLE PRECISION) AS avg_duration"
+	}
 	if err := db.Db.Model(&RequestStat{}).
-		Select("AVG(duration_ms) AS avg_duration").
-		Where("requested_at >= ? AND requested_at <= ?", windowStart, now).
+		Select(avgExpr).
+		Where("requested_at >= ? AND requested_at < ?", windowStart, nowMs).
 		Scan(&avgResult).Error; err != nil {
 		return stats, err
 	}
 	if avgResult.AvgDuration.Valid {
-		stats.AvgResponseTimeMS = int64(avgResult.AvgDuration.Float64)
+		stats.AvgResponseTimeMS = avgResult.AvgDuration.Float64
 	}
 
 	return stats, nil
 }
 
-// GetHourlyRequestStats 获取按小时分组的请求统计
-func GetHourlyRequestStats(startTime, endTime int64) ([]map[string]any, error) {
-	var results []map[string]any
-
-	// SQLite 使用整除取整，PostgreSQL 使用 date_trunc
-	var query string
-	if db.IsPostgres() {
-		query = `
-			SELECT 
-				EXTRACT(EPOCH FROM date_trunc('hour', to_timestamp(requested_at)))::bigint as hour_ts,
-				COUNT(*) as total_requests,
-				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration_ms) as avg_duration
-			FROM request_stats
-			WHERE requested_at >= ? AND requested_at <= ?
-			GROUP BY date_trunc('hour', to_timestamp(requested_at))
-			ORDER BY hour_ts ASC
-		`
-	} else {
-		query = `
-			SELECT 
-				(CAST(requested_at / 3600 AS INTEGER) * 3600) as hour_ts,
-				COUNT(*) as total_requests,
-				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration_ms) as avg_duration
-			FROM request_stats
-			WHERE requested_at >= ? AND requested_at <= ?
-			GROUP BY CAST(requested_at / 3600 AS INTEGER)
-			ORDER BY hour_ts ASC
-		`
-	}
-
-	err := db.Db.Raw(query, startTime, endTime).Scan(&results).Error
-	if err != nil {
-		return results, err
-	}
-
-	// 处理 Base64 编码的 avg_duration
-	decodeBase64Value(results, "avg_duration")
-
-	return results, nil
+type hourlyRequestStatRow struct {
+	HourTS            int64           `gorm:"column:hour_ts"`
+	TotalRequests     int64           `gorm:"column:total_requests"`
+	ThrottledRequests int64           `gorm:"column:throttled_requests"`
+	AvgDuration       sql.NullFloat64 `gorm:"column:avg_duration"`
 }
 
-// GetDailyRequestStats 获取按天分组的请求统计
-func GetDailyRequestStats(startTime, endTime int64) ([]map[string]any, error) {
-	var results []map[string]any
+// GetHourlyRequestStats 获取指定时间范围 [startMs, endMs) 内按小时分组的请求统计
+func GetHourlyRequestStats(startMs, endMs int64) ([]map[string]any, error) {
+	var rows []hourlyRequestStatRow
 
 	var query string
 	if db.IsPostgres() {
 		query = `
-			SELECT 
-				to_char(to_timestamp(requested_at), 'YYYY-MM-DD') as date,
-				COUNT(*) as total_requests,
-				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration_ms) as avg_duration
+			SELECT
+				((requested_at / 3600000) * 3600000) AS hour_ts,
+				COUNT(*) AS total_requests,
+				COALESCE(SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END), 0) AS throttled_requests,
+				CAST(AVG(duration_ms) AS DOUBLE PRECISION) AS avg_duration
 			FROM request_stats
-			WHERE requested_at >= ? AND requested_at <= ?
-			GROUP BY to_char(to_timestamp(requested_at), 'YYYY-MM-DD')
-			ORDER BY date ASC
+			WHERE requested_at >= ? AND requested_at < ?
+			GROUP BY ((requested_at / 3600000) * 3600000)
+			ORDER BY hour_ts ASC
 		`
 	} else {
 		query = `
-			SELECT 
-				strftime('%Y-%m-%d', datetime(requested_at, 'unixepoch')) as date,
-				COUNT(*) as total_requests,
-				SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END) as throttled_requests,
-				AVG(duration_ms) as avg_duration
+			SELECT
+				(CAST(requested_at / 3600000 AS INTEGER) * 3600000) AS hour_ts,
+				COUNT(*) AS total_requests,
+				COALESCE(SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END), 0) AS throttled_requests,
+				AVG(duration_ms) AS avg_duration
 			FROM request_stats
-			WHERE requested_at >= ? AND requested_at <= ?
-			GROUP BY strftime('%Y-%m-%d', datetime(requested_at, 'unixepoch'))
-			ORDER BY date ASC
+			WHERE requested_at >= ? AND requested_at < ?
+			GROUP BY (CAST(requested_at / 3600000 AS INTEGER) * 3600000)
+			ORDER BY hour_ts ASC
 		`
 	}
 
-	err := db.Db.Raw(query, startTime, endTime).Scan(&results).Error
-	if err != nil {
-		return results, err
+	if err := db.Db.Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
+		return nil, err
 	}
 
-	// 处理 Base64 编码的 avg_duration
-	decodeBase64Value(results, "avg_duration")
-
-	return results, nil
-}
-
-// decodeBase64Value 解码结果集中的 Base64 字段
-func decodeBase64Value(results []map[string]any, fieldName string) {
-	for _, row := range results {
-		if val, ok := row[fieldName]; ok {
-			if bytes, ok := val.([]byte); ok {
-				// Base64 编码的数据会被解析为 []byte
-				row[fieldName] = string(bytes)
-			}
+	results := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		avgDuration := 0.0
+		if row.AvgDuration.Valid {
+			avgDuration = row.AvgDuration.Float64
 		}
+		results = append(results, map[string]any{
+			"hour_ts":            row.HourTS,
+			"total_requests":     row.TotalRequests,
+			"throttled_requests": row.ThrottledRequests,
+			"avg_duration":       avgDuration,
+		})
 	}
+
+	return results, nil
 }
+
+type quarterHourRequestStatRow struct {
+	BucketTS          int64 `gorm:"column:bucket_ts"`
+	TotalRequests     int64 `gorm:"column:total_requests"`
+	ThrottledRequests int64 `gorm:"column:throttled_requests"`
+	SumDuration       int64 `gorm:"column:sum_duration"`
+}
+
+// GetDailyRequestStats 获取指定时间范围 [startMs, endMs) 内按自然日分组的请求统计。
+// 可选传入业务时区 loc（默认 time.Local），在 SQL 侧按 15 分钟桶聚合后于 Go 侧归并自然日，精准支持任意时区与 DST 切换日。
+func GetDailyRequestStats(startMs, endMs int64, loc ...*time.Location) ([]map[string]any, error) {
+	tz := time.Local
+	if len(loc) > 0 && loc[0] != nil {
+		tz = loc[0]
+	}
+
+	var rows []quarterHourRequestStatRow
+	var query string
+	if db.IsPostgres() {
+		query = `
+			SELECT
+				((requested_at / 900000) * 900000) AS bucket_ts,
+				COUNT(*) AS total_requests,
+				COALESCE(SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END), 0) AS throttled_requests,
+				CAST(COALESCE(SUM(duration_ms), 0) AS BIGINT) AS sum_duration
+			FROM request_stats
+			WHERE requested_at >= ? AND requested_at < ?
+			GROUP BY ((requested_at / 900000) * 900000)
+			ORDER BY bucket_ts ASC
+		`
+	} else {
+		query = `
+			SELECT
+				(CAST(requested_at / 900000 AS INTEGER) * 900000) AS bucket_ts,
+				COUNT(*) AS total_requests,
+				COALESCE(SUM(CASE WHEN is_throttled THEN 1 ELSE 0 END), 0) AS throttled_requests,
+				COALESCE(SUM(duration_ms), 0) AS sum_duration
+			FROM request_stats
+			WHERE requested_at >= ? AND requested_at < ?
+			GROUP BY (CAST(requested_at / 900000 AS INTEGER) * 900000)
+			ORDER BY bucket_ts ASC
+		`
+	}
+
+	if err := db.Db.Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	type dailyAggregate struct {
+		totalRequests     int64
+		throttledRequests int64
+		sumDuration       int64
+	}
+	dailyMap := make(map[string]*dailyAggregate)
+	for _, row := range rows {
+		dateKey := time.UnixMilli(row.BucketTS).In(tz).Format("2006-01-02")
+		agg := dailyMap[dateKey]
+		if agg == nil {
+			agg = &dailyAggregate{}
+			dailyMap[dateKey] = agg
+		}
+		agg.totalRequests += row.TotalRequests
+		agg.throttledRequests += row.ThrottledRequests
+		agg.sumDuration += row.SumDuration
+	}
+
+	dates := make([]string, 0, len(dailyMap))
+	for dateKey := range dailyMap {
+		dates = append(dates, dateKey)
+	}
+	slices.Sort(dates)
+
+	results := make([]map[string]any, 0, len(dates))
+	for _, dateKey := range dates {
+		agg := dailyMap[dateKey]
+		avgDuration := 0.0
+		if agg.totalRequests > 0 {
+			avgDuration = float64(agg.sumDuration) / float64(agg.totalRequests)
+		}
+		results = append(results, map[string]any{
+			"date":               dateKey,
+			"total_requests":     agg.totalRequests,
+			"throttled_requests": agg.throttledRequests,
+			"avg_duration":       avgDuration,
+		})
+	}
+
+	return results, nil
+}
+
 func CleanOldRequestStats(days int) error {
-	cutoffTime := time.Now().AddDate(0, 0, -days).Unix()
+	cutoffTime := time.Now().AddDate(0, 0, -days).UTC().UnixMilli()
 	return db.Db.Where("requested_at < ?", cutoffTime).Delete(&RequestStat{}).Error
 }
 
 // CleanOldRequestStatsByHours 清理指定小时之前的请求统计记录
 func CleanOldRequestStatsByHours(hours int) error {
-	cutoffTime := time.Now().Add(-time.Duration(hours) * time.Hour).Unix()
+	cutoffTime := time.Now().Add(-time.Duration(hours) * time.Hour).UTC().UnixMilli()
 	result := db.Db.Where("requested_at < ?", cutoffTime).Delete(&RequestStat{})
 	return result.Error
 }

@@ -140,7 +140,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import type { BackupRecordListItem, BackupStatus } from '@/types/backup'
 import type { RecordColumn } from '@/types/recordTable'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import { formatDateTime, formatDuration } from '@/utils/timeUtils'
+import { formatDateTime, formatDurationMs } from '@/utils/timeUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
 
 const http = useHttpClient()
@@ -220,13 +220,13 @@ const backupRecordColumns: RecordColumn<BackupRecordListItem>[] = [
     },
   },
   {
-    key: 'backup_duration',
+    key: 'duration_ms',
     label: '耗时',
     priority: 'detail',
     detailField: {
-      key: 'backup_duration',
+      key: 'duration_ms',
       label: '耗时',
-      value: (row) => formatDuration(row.backup_duration),
+      value: (row) => formatDurationMs(row.duration_ms),
     },
   },
   {

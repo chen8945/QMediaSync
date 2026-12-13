@@ -616,3 +616,46 @@ func TestBackupMetadataDownloadRoundTrip(t *testing.T) {
 		t.Fatalf("lost recovery fields: %+v", got)
 	}
 }
+
+func TestBackupSubSecondDurationMsAndMillisTimestamps(t *testing.T) {
+	testDB := setupBackupTest(t)
+	if err := testDB.Create(&backupTestItem{ID: 1, Name: "sub-second-timing"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	origZip := zipDir
+	zipDir = func(src, dst string) error {
+		time.Sleep(35 * time.Millisecond)
+		return origZip(src, dst)
+	}
+
+	beforeMs := time.Now().UnixMilli()
+	if err := Backup(models.BackupTypeManual, "sub-second duration"); err != nil {
+		t.Fatal(err)
+	}
+	afterMs := time.Now().UnixMilli()
+
+	var record models.BackupRecord
+	if err := testDB.Order("id DESC").First(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != models.BackupStatusCompleted {
+		t.Fatalf("status=%s, want completed", record.Status)
+	}
+	if record.DurationMs < 20 || record.DurationMs >= 1000 {
+		t.Fatalf("<1s backup duration_ms=%d, want [20, 1000)", record.DurationMs)
+	}
+	if record.CompletedAt < beforeMs || record.CompletedAt > afterMs {
+		t.Fatalf("completed_at=%d outside [%d, %d]", record.CompletedAt, beforeMs, afterMs)
+	}
+	if record.CreatedAt < beforeMs || record.CreatedAt > afterMs {
+		t.Fatalf("created_at=%d outside [%d, %d]", record.CreatedAt, beforeMs, afterMs)
+	}
+
+	files, err := ListBackupFiles()
+	if err != nil || len(files) != 1 {
+		t.Fatalf("ListBackupFiles()=%+v err=%v", files, err)
+	}
+	if files[0].ModifiedAt < 1_000_000_000_000 || files[0].ModifiedAt < beforeMs-5000 || files[0].ModifiedAt > afterMs+5000 {
+		t.Fatalf("BackupFile.ModifiedAt=%d not a valid millisecond timestamp near [%d, %d]", files[0].ModifiedAt, beforeMs, afterMs)
+	}
+}

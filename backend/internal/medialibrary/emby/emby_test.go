@@ -150,7 +150,7 @@ func TestPerformEmbyFullSyncAdvancesIncrementalCursorWithOverlap(t *testing.T) {
 	if count, err := PerformEmbyIncrementalSync(); err != nil || count != 0 {
 		t.Fatalf("incremental sync: count=%d err=%v", count, err)
 	}
-	want := time.Unix(scanStarted.Load()-600, 0).UTC().Format(time.RFC3339)
+	want := time.UnixMilli(scanStarted.Load() - embyIncrementalCursorOverlapMs).UTC().Format(time.RFC3339)
 	if cursor := <-queries; cursor != want {
 		t.Fatalf("后续增量未保留十分钟重叠：cursor=%q want=%q", cursor, want)
 	}

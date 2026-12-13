@@ -119,8 +119,8 @@ func TestDeleteTemporarySyncRecordById允许删除待处理记录(t *testing.T) 
 
 func TestClearExpiredSyncRecords仅清理过期终态记录并保留运行中记录(t *testing.T) {
 	setupSyncDeleteTestDB(t)
-	expiredAt := time.Now().AddDate(0, 0, -8).Unix()
-	recentAt := time.Now().AddDate(0, 0, -2).Unix()
+	expiredAt := time.Now().AddDate(0, 0, -8).UTC().UnixMilli()
+	recentAt := time.Now().AddDate(0, 0, -2).UTC().UnixMilli()
 
 	expiredPending := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusPending, LocalPath: "/local", RemotePath: "/remote/pending"}
 	expiredInProgress := &Sync{BaseModel: BaseModel{CreatedAt: expiredAt}, SyncPathId: 1, Status: SyncStatusInProgress, LocalPath: "/local", RemotePath: "/remote/in-progress"}

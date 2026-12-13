@@ -2,10 +2,10 @@ package controllers
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 )
@@ -22,7 +22,7 @@ func ListUserSessions(c *gin.Context) {
 	if session, ok := CurrentSession(c); ok {
 		currentSessionID = session.SessionID
 	}
-	sessions, err := models.ListActiveUserSessions(user.ID, currentSessionID, time.Now().Unix())
+	sessions, err := models.ListActiveUserSessions(user.ID, currentSessionID, helpers.NowUnixMilli())
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取登录设备失败", Cause: err})
 		return

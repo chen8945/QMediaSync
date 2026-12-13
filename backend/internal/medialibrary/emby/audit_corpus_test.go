@@ -107,7 +107,7 @@ func setupAuditCorpus(t *testing.T) *auditCorpusReplay {
 	t.Cleanup(server.Close)
 	if err := db.Db.Create(&models.MediaServerConfig{MediaServerType: models.MediaServerEmby,
 		ServerURL: server.URL, APIKey: "offline-fixture-only", SyncEnabled: true, Enabled: true, SyncAllLibraries: true,
-		LastSavedCursorAt: 1782698400,
+		LastSavedCursorAt: 1_782_698_400_000,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestEmbyAuditCorpusIndexesEveryPhysicalFile(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			// 生产包使用全局数据库和同步状态，不能并行重设这些依赖。
 			replay := setupAuditCorpus(t)
-			before := time.Now().Unix()
+			before := time.Now().UTC().UnixMilli()
 			count, err := mode.run()
 			if err != nil || count != 157 {
 				t.Fatalf("%s replay: processed=%d error=%v, want 157 physical files", mode.name, count, err)
@@ -191,7 +191,7 @@ func TestEmbyAuditCorpusIndexesEveryPhysicalFile(t *testing.T) {
 			if config.IsRunning || config.LastError != "" || config.LastProcessedCount != 157 {
 				t.Fatalf("incorrect completion state: running=%v error=%q count=%d", config.IsRunning, config.LastError, config.LastProcessedCount)
 			}
-			if mode.name == "incremental" && (config.LastSavedCursorAt < before || config.LastSavedCursorAt > time.Now().Unix()) {
+			if mode.name == "incremental" && (config.LastSavedCursorAt < before || config.LastSavedCursorAt > time.Now().UTC().UnixMilli()) {
 				t.Fatalf("cursor=%d outside scan-start window", config.LastSavedCursorAt)
 			}
 			// 同一真实响应重放不能累加当前关联或改变物理文件代际。

@@ -73,7 +73,7 @@ func ListLocalDirs(ctx context.Context, parentPath string) ([]DirEntry, error) {
 			fullPath := filepath.ToSlash(filepath.Join(parentPath, entry.Name()))
 			directory := DirEntry{Id: fullPath, Name: entry.Name(), Path: fullPath}
 			if info, infoErr := entry.Info(); infoErr == nil {
-				modified := info.ModTime().Unix()
+				modified := info.ModTime().UTC().UnixMilli()
 				directory.ModifiedTime = &modified
 			}
 			pathes = append(pathes, directory)

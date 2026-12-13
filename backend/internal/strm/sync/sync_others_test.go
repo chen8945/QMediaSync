@@ -328,7 +328,7 @@ func TestStartOtherRetryCancellationPublishesOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newFailureScanSyncer(t)
 		s.threadSettings.OpenlistRetry = 3
-		s.threadSettings.OpenlistRetryDelay = 60
+		s.threadSettings.OpenlistRetryDelaySeconds = 60
 		var calls atomic.Int64
 		s.SyncDriver = &failureScanDriver{list: func(context.Context, string, string) ([]*SyncFileCache, error) {
 			calls.Add(1)
@@ -370,7 +370,7 @@ func TestStartOtherKeepsThreadSnapshotAcrossSettingsSave(t *testing.T) {
 		})
 		threads := configsettings.GetThreadSettingsSnapshot().SettingThreads
 		threads.FileDetailThreads, threads.OpenlistQPS = 3, 4
-		threads.OpenlistRetry, threads.OpenlistRetryDelay = 1, 60
+		threads.OpenlistRetry, threads.OpenlistRetryDelaySeconds = 1, 60
 		threads.FileListPageSize = 100
 		save := func() {
 			t.Helper()
@@ -401,7 +401,7 @@ func TestStartOtherKeepsThreadSnapshotAcrossSettingsSave(t *testing.T) {
 			t.Fatalf("旧扫描尚未进入重试等待：calls=%d", oldCalls.Load())
 		}
 		threads.FileDetailThreads, threads.OpenlistQPS = 6, 7
-		threads.OpenlistRetry, threads.OpenlistRetryDelay = 0, 0
+		threads.OpenlistRetry, threads.OpenlistRetryDelaySeconds = 0, 0
 		threads.FileListPageSize = 200
 		save()
 		time.Sleep(59 * time.Second)
@@ -499,7 +499,7 @@ func TestStartOtherOpenListAuthenticationAndDirectoryPermissions(t *testing.T) {
 			s := newFailureScanSyncer(t)
 			s.Account.SourceType = models.SourceTypeOpenList
 			s.threadSettings.OpenlistRetry = 2
-			s.threadSettings.OpenlistRetryDelay = 0
+			s.threadSettings.OpenlistRetryDelaySeconds = 0
 			oldLogger := helpers.OpenListLog
 			helpers.OpenListLog = s.Logger
 			t.Cleanup(func() { helpers.OpenListLog = oldLogger })

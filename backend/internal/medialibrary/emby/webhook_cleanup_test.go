@@ -895,7 +895,7 @@ func TestWebhookCleanupDuplicateEventsNeverReplayCompletedGeneration(t *testing.
 					t.Fatalf("重见拒绝必须落终态 unresolved：status=%s reason=%s", state.Status, state.Reason)
 				}
 				// 确定性拒绝不能在退避后被再次领取或重放写请求。
-				again, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).Unix())
+				again, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).UTC().UnixMilli())
 				if err != nil || again != nil {
 					t.Fatalf("终态重见拒绝仍可领取: %+v %v", again, err)
 				}

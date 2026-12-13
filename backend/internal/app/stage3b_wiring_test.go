@@ -110,11 +110,11 @@ func setupStage3BWiringEnv(t *testing.T) *stage3BTestEnv {
 
 	if err := db.Db.Create(&models.Settings{
 		SettingStrm: models.SettingStrm{
-			StrmBaseUrl:  "http://qms.local:12333",
-			Cron:         "0 0 * * *",
-			VideoExt:     `[".mkv",".mp4"]`,
-			MetaExt:      `[".nfo",".srt"]`,
-			MinVideoSize: 0,
+			StrmBaseUrl:       "http://qms.local:12333",
+			Cron:              "0 0 * * *",
+			VideoExt:          `[".mkv",".mp4"]`,
+			MetaExt:           `[".nfo",".srt"]`,
+			MinVideoSizeBytes: 0,
 		},
 	}).Error; err != nil {
 		t.Fatal(err)
@@ -506,7 +506,12 @@ func TestStage3BDirectoryUploadsCRUDAndSyncPathDeleteActions(t *testing.T) {
 		t.Fatalf("delete 动作应一并删除已绑定规则，实际 err=%v", err)
 	}
 
-	// 8. 兼容旧版 POST /api/sync/path-delete 默认按 detach 处理。
+	// 8. DELETE /api/sync/path/:id 省略 directory_upload_action 时默认按 detach 处理，同时旧版 POST /api/sync/path-delete 已下线并返回 404。
+	legacyDel := env.doJSON(t, http.MethodPost, "/api/sync/path-delete", map[string]any{"id": 1}, "session", nil)
+	if legacyDel.Code != http.StatusNotFound {
+		t.Fatalf("已删除的 POST /api/sync/path-delete 应返回 404，实际 %d body=%s", legacyDel.Code, legacyDel.Body.String())
+	}
+
 	sp3 := &models.SyncPath{SourceType: models.SourceType115, AccountId: env.account.ID, BaseCid: "cid-3", LocalPath: filepath.Join(t.TempDir(), "strm3"), RemotePath: "/Movies"}
 	if err := db.Db.Create(sp3).Error; err != nil {
 		t.Fatal(err)
@@ -517,19 +522,19 @@ func TestStage3BDirectoryUploadsCRUDAndSyncPathDeleteActions(t *testing.T) {
 		SourceType:     models.SourceType115,
 		Enabled:        true,
 		MonitorPath:    t.TempDir(),
-		RemoteRootPath: "/Movies/Legacy",
-		RemoteRootId:   "cid-legacy",
+		RemoteRootPath: "/Movies/DefaultDetach",
+		RemoteRootId:   "cid-default-detach",
 	}
 	if err := models.CreateDirectoryUploadRule(rule3); err != nil {
 		t.Fatal(err)
 	}
-	legacyDel := env.doJSON(t, http.MethodPost, "/api/sync/path-delete", map[string]any{"id": sp3.ID}, "session", nil)
-	if legacyDel.Code != http.StatusOK {
-		t.Fatalf("旧版 path-delete 失败：code=%d body=%s", legacyDel.Code, legacyDel.Body.String())
+	defaultDel := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/sync/path/%d", sp3.ID), nil, "session", nil)
+	if defaultDel.Code != http.StatusOK {
+		t.Fatalf("省略 directory_upload_action 删除同步目录失败：code=%d body=%s", defaultDel.Code, defaultDel.Body.String())
 	}
-	afterLegacy, err := models.GetDirectoryUploadRuleByID(rule3.ID)
-	if err != nil || afterLegacy.SyncPathId != nil {
-		t.Fatalf("旧版 path-delete 默认应 detach 保留规则：rule=%+v err=%v", afterLegacy, err)
+	afterDefaultDel, err := models.GetDirectoryUploadRuleByID(rule3.ID)
+	if err != nil || afterDefaultDel.SyncPathId != nil {
+		t.Fatalf("省略 directory_upload_action 默认应 detach 保留规则：rule=%+v err=%v", afterDefaultDel, err)
 	}
 
 	// 9. DELETE /api/directory-uploads/:id 删除独立规则。
@@ -636,7 +641,7 @@ func TestStage3BBootstrapCrossLayerHooksAndTrustedOrigins(t *testing.T) {
 		LocalFullPath:         srcFile,
 		SourceFingerprint:     models.BuildDirectoryUploadSourceFingerprint(fi.Size(), fi.ModTime().UnixNano()),
 		FileSize:              fi.Size(),
-		LocalMtime:            fi.ModTime().Unix(),
+		LocalMtime:            fi.ModTime().UnixMilli(),
 		LocalMtimeNs:          fi.ModTime().UnixNano(),
 		Status:                models.UploadStatusCompleted,
 		UploadResult:          models.UploadResultRapidUpload,
@@ -753,17 +758,17 @@ func TestStage3BStrmDefaultsNotifiesDirectoryUploadExtensionsChanged(t *testing.
 
 	// 通过 POST /api/setting/strm-defaults 新增 .iso -> 应立即通知目录监控刷新运行态扩展名。
 	updateRec := env.doJSON(t, http.MethodPost, "/api/setting/strm-defaults", map[string]any{
-		"strm_base_url":    "http://qms.local:12333",
-		"cron":             "0 0 * * *",
-		"min_video_size":   0,
-		"video_ext_arr":    []string{".mkv", ".mp4", ".iso"},
-		"meta_ext_arr":     []string{".nfo", ".srt"},
-		"upload_meta":      0,
-		"download_meta":    0,
-		"delete_dir":       0,
-		"add_path":         1,
-		"check_meta_mtime": 0,
-		"local_proxy":      0,
+		"strm_base_url":        "http://qms.local:12333",
+		"cron":                 "0 0 * * *",
+		"min_video_size_bytes": 0,
+		"video_ext_arr":        []string{".mkv", ".mp4", ".iso"},
+		"meta_ext_arr":         []string{".nfo", ".srt"},
+		"upload_meta":          0,
+		"download_meta":        0,
+		"delete_dir":           0,
+		"add_path":             1,
+		"check_meta_mtime":     0,
+		"local_proxy":          0,
 	}, "session", nil)
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("保存 strm-defaults 失败：code=%d body=%s", updateRec.Code, updateRec.Body.String())

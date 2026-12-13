@@ -68,7 +68,7 @@ SyncStrm 创建 sync 记录并执行
 - **状态值与结果模型**：整数状态 `0` 待处理、`1` 进行中、`2` 已完成、`3` 失败、`4` 部分完成、`5` 扫描不完整、`6` 已取消；子状态区分处理网盘文件与本地核对。`scan_result` 聚合去重后的扫描失败原因（保护诊断脱敏并按唯一目录计数）及缺项清理结果（未知目录文件数不计作失败数）。
 - **目录边界、根定位与作用域暂停**：`SyncStrm` 仅处理目录同步（手动单文件已统一交由 `StrmGenerationPipeline` 处理）；执行器先取得 `syncscope` 范围并完成 115 根定位与范围交接，再按同步目录作用域引用计数（`SuspendScope`）暂停受影响的上传／下载候选并将过滤条件下推至 SQL，不暂停全局传输队列（同步完成／退出后立即释放并唤醒，细节见 [下载队列与共同生命周期](upload-and-strm-processing.md#下载队列与共同生命周期)）。
 - **元数据时间与校验规则**：
-  - **115 官方时间基准**：对比、下载任务及本地 `Chtimes` 统一使用 `upt`/`utime` Unix 秒（仅缺失／零值回退 `uppt`/`ptime`）。启用对比且远端严格较新触发下载（本地新且允许上传触发回传，字段见 [115 上传增强](upload-and-strm-processing.md#115-上传增强)）；mtime 不同但大小相同且远端有 SHA1 时流式计算本地 SHA1（前后复核大小与 `ModTime().UnixNano()` 防哈希期间文件变化），SHA1 相同则免传输仅对齐 mtime。
+  - **115 官方时间基准**：外部接口 `upt`/`utime`（仅缺失／零值回退 `uppt`/`ptime`）为协议秒级时间，入库与内部对比统一转为 **UTC Unix 毫秒 `int64`**（本地 `Chtimes` 通过 `time.UnixMilli` 还原）。启用对比且远端严格较新触发下载（本地新且允许上传触发回传，字段见 [115 上传增强](upload-and-strm-processing.md#115-上传增强)）；跨网盘与本地 `mtime` 相等判定统一使用 `helpers.SameSecondUnixMilli` 做整秒对齐，mtime 不同但大小相同且远端有 SHA1 时流式计算本地 SHA1（前后复核大小与精确 `ModTime().UnixNano()` 防哈希期间文件变化），SHA1 相同则免传输仅对齐 mtime。
   - **下载安全发布与去重**：先写同目录临时文件并校验大小与可信摘要（百度列表 `md5` 为云端哈希不参与内容校验；大小 `0` 仅接受空文件；仅补缺发布强制依赖硬链接能力，不支持则失败不退回覆盖）。入队前仅对保存型目录（非零 `sync_path_id`）按 `(source, source_type, account_id, sync_path_id)` 分页预过滤活跃任务；临时同步无 `sync_path_id` 时不能使用同步目录预过滤，交由创建入口以相同来源、账号与 `local_full_path` 作为范围兜底防互阻，并发由下载表部分唯一索引兜底。本地复制写临时文件时算摘要并二次复核源文件与目标身份。
 - **本地核对特有保护**：
   - 上传缺失元数据前必查 `source=strm_sync` 同本地路径活跃上传任务（不缩窄账号／目录范围，DB 失败即止）；
@@ -77,7 +77,7 @@ SyncStrm 创建 sync 记录并执行
 
 ## 生成结果与后台账本
 
-前台生成结束提交结果、数量与 `finish_at` 后立即发送最多一次生成完成通知，随后将 `SyncFile` 差异与 115 同步根祖先链（`sync_root_evidences`）交接后台独立服务 context 异步落库：
+前台生成结束提交结果、数量与 `finish_at`（DB 列 `finished_at`，所有 `syncs` 时间戳均为 UTC Unix 毫秒 `int64`）后立即发送最多一次生成完成通知，随后将 `SyncFile` 差异与 115 同步根祖先链（`sync_root_evidences`）交接后台独立服务 context 异步落库：
 
 - **三状态与耗时**：`ledger_status` 独立维护 `pending`/`running`/`completed`/`failed`/`interrupted`/`not_required`（临时同步与前台失败置 `not_required`；部分完成／扫描不完整仍更新已确认文件并保留失败范围内旧账本），`total_duration_ms` 覆盖从 `created_at` 到生成与后台保存全结束的毫秒耗时（不计异步元数据传输、Emby 扫库与刮削）。后台保存失败不回退 `last_sync_at` 或额外触发全量；重启将遗留 `pending`/`running` 标为 `interrupted`（不补造耗时），停机先止收并在关日志前等待后台最多 `10s`（已退出者留 `5s` 保存终态）。
 - **日志与删除临界区**：任务日志等待通知、后台保存与下游提交全结束后才关闭；生成结束后用户即可删除历史（后台仅跳过后续状态事件广播，不重建已删记录，详见 [实时事件](realtime-events.md#日志-tailer-与事件字段)）。

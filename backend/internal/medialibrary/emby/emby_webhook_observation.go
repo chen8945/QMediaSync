@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -348,7 +348,7 @@ func flushEmbyWebhookObservationUpdatesTx(tx *gorm.DB, kind models.MediaServerTy
 			}
 		}
 	}
-	nowUnix := time.Now().Unix()
+	nowMs := helpers.NowUnixMilli()
 	updateRecords := func(ids []uint, updates map[string]any) error {
 		return tx.Model(&models.EmbyWebhookRecord{}).Where("media_server_type = ? AND id IN ? AND claim_token = ? AND status = ?", kind, ids, claimToken, models.EmbyWebhookRunning).Updates(updates).Error
 	}
@@ -357,9 +357,9 @@ func flushEmbyWebhookObservationUpdatesTx(tx *gorm.DB, kind models.MediaServerTy
 		for start := 0; start < len(group.obsIDs); start += 100 {
 			end := min(start+100, len(group.obsIDs))
 			idsChunk, jsonsChunk := group.obsIDs[start:end], group.obsJSONs[start:end]
-			updates := map[string]any{"observed_at": nowUnix}
+			updates := map[string]any{"observed_at": nowMs}
 			if !keepClaim {
-				updates = buildEmbyWebhookFinishUpdates(outcome.status, outcome.reason, outcome.nextAt, false, nowUnix)
+				updates = buildEmbyWebhookFinishUpdates(outcome.status, outcome.reason, outcome.nextAt, false, nowMs)
 			}
 			updates["observation_json"] = buildIDStringCaseValue("observation_json", idsChunk, jsonsChunk)
 			if err := updateRecords(idsChunk, updates); err != nil {

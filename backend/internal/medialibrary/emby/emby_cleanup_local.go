@@ -240,8 +240,7 @@ func embySameDirectoryRoot(left, right models.EmbyFrozenFile) bool {
 }
 
 func embyFrozenMatchesLedger(file models.EmbyFrozenFile, row models.SyncFile) bool {
-	sha1, openlistObjectID, openlistSHA1, openlistMD5 := syncFileFrozenHashes(row)
-	return file.Reason == "" && row.ID != 0 && file.SyncFileID == row.ID && file.FileCreatedAt == row.CreatedAt && file.SyncPathID == row.SyncPathId && file.AccountID == row.AccountId && file.SourceType == row.SourceType && file.FileID == row.FileId && file.ParentID == row.ParentId && file.FileName == row.FileName && file.Path == row.RemoteDirPath && models.SameSyncFileLocalPath(file.LocalFilePath, row.LocalFilePath) && file.PickCode == models.SanitizeEmbyEvidencePath(models.SyncFileLookupKey(row)) && file.SHA1 == sha1 && file.OpenlistObjectID == openlistObjectID && file.OpenlistSHA1 == openlistSHA1 && file.OpenlistMD5 == openlistMD5 && file.FileSize == row.FileSize && file.MTime == row.ModifiedAt
+	return models.EmbyFrozenMatchesLedger(file, row)
 }
 
 // ValidateEmbyDirectoryScopesTx 在原快照事务内重新检查根链及涉及的目录节点，准备缓存

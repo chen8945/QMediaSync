@@ -364,25 +364,7 @@ func directoryUploadValidationMessage(err error) (string, bool) {
 	return "", false
 }
 
-// ListDirectoryUploadRules 获取目录监控上传规则列表（兼容旧版路由 GET /api/directory-upload/rules）。
-func ListDirectoryUploadRules(c *gin.Context) {
-	syncPathID, err := parseOptionalUintQuery(c, "sync_path_id")
-	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "sync_path_id", Message: "格式错误"}}})
-		return
-	}
-	rules, err := models.GetDirectoryUploadRules(syncPathID)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取目录监控上传规则失败", Cause: err, Data: nil})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, gin.H{
-		"list":  rules,
-		"total": len(rules),
-	}, "获取目录监控上传规则成功")
-}
-
-// ScanDirectoryUploadSyncPathRules 手动触发同步目录下所有启用目录监控规则扫描（兼容旧版路由）。
+// ScanDirectoryUploadSyncPathRules 按同步目录批量触发其名下已启用目录监控规则的补偿扫描。
 func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 	syncPathID, ok := parseUintParam(c, "sync_path_id")
 	if !ok {
@@ -414,15 +396,6 @@ func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, data, "目录监控扫描已完成")
 }
 
-func parseOptionalUintQuery(c *gin.Context, name string) (uint, error) {
-	raw := strings.TrimSpace(c.Query(name))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := strconv.ParseUint(raw, 10, 64)
-	return uint(value), err
-}
-
 func parseUintParam(c *gin.Context, name string) (uint, bool) {
 	raw := strings.TrimSpace(c.Param(name))
 	value, err := strconv.ParseUint(raw, 10, 64)
@@ -431,10 +404,4 @@ func parseUintParam(c *gin.Context, name string) (uint, bool) {
 		return 0, false
 	}
 	return uint(value), true
-}
-
-// GetDirectoryUploadRuntimeStatuses 获取目录监控运行状态。
-func GetDirectoryUploadRuntimeStatuses(c *gin.Context) {
-	statuses := directoryupload.GetDirectoryUploadRuntimeStatuses()
-	httpapi.Success(c, http.StatusOK, gin.H{"items": statuses}, "获取目录监控运行状态成功")
 }

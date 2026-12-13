@@ -302,7 +302,7 @@ func TestLogSecretsPreserveErrorChainAndAccumulateRequestCredentials(t *testing.
 func TestRotationWriterReportsRejectedRecordWithoutDumpingBody(t *testing.T) {
 	useTestLogLevel(t, LogLevelInfo)
 	oldSettings := Snapshot()
-	Publish(Settings{MaxSizeMB: 1})
+	Publish(Settings{MaxSizeBytes: MinMaxSizeBytes})
 	t.Cleanup(func() { Publish(oldSettings) })
 	stderrFile, err := os.CreateTemp(t.TempDir(), "stderr-*")
 	if err != nil {

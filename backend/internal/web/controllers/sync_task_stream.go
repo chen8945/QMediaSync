@@ -42,7 +42,7 @@ type syncTaskSnapshot struct {
 
 func buildSyncTaskSnapshotMessage(task *models.Sync, sequence uint64, logPath string) syncTaskStreamMessage {
 	return syncTaskStreamMessage{Type: syncTaskStreamSnapshot, Version: syncTaskStreamVersion, SyncID: task.ID,
-		Sequence: sequence, ServerTime: time.Now().Unix(), Data: syncTaskSnapshot{Task: task, LogPath: logPath}}
+		Sequence: sequence, ServerTime: helpers.NowUnixMilli(), Data: syncTaskSnapshot{Task: task, LogPath: logPath}}
 }
 
 // SyncTaskStream 只推送任务状态，不等待日志或扫描明细读取。
@@ -233,7 +233,7 @@ func taskStreamMessage(event realtime.TaskStreamEvent) syncTaskStreamMessage {
 		Version:    syncTaskStreamVersion,
 		SyncID:     event.Payload.SyncID,
 		Sequence:   event.Payload.Sequence,
-		ServerTime: time.Now().Unix(),
+		ServerTime: helpers.NowUnixMilli(),
 		Data:       event.Payload,
 	}
 }
@@ -243,7 +243,7 @@ func completeTaskMessage(payload realtime.SyncTaskEventPayload) syncTaskStreamMe
 		Type:       syncTaskStreamComplete,
 		Version:    syncTaskStreamVersion,
 		SyncID:     payload.SyncID,
-		ServerTime: time.Now().Unix(),
+		ServerTime: helpers.NowUnixMilli(),
 		Data:       payload,
 	}
 }
@@ -295,7 +295,7 @@ func writeMissingSyncTaskComplete(c *gin.Context, syncID uint, streamCtx context
 	if err := writeSyncTaskStreamEvent(c, syncTaskStreamComplete, completeTaskMessage(realtime.SyncTaskEventPayload{
 		SyncID:    syncID,
 		Deleted:   true,
-		EventTime: time.Now().Unix(),
+		EventTime: helpers.NowUnixMilli(),
 	}), ""); err != nil {
 		if isSSEStreamStopError(err) {
 			return

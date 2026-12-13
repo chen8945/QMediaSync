@@ -328,7 +328,7 @@ func Test115BrowseSharesRawBatchAcrossFilesAndDirectories(t *testing.T) {
 			t.Fatalf("目录过滤必须共享并保序：%+v %v", dirs, err)
 		}
 		files, err := ListNetFiles(t.Context(), FileListQuery{Account: account, ParentID: "20", SortBy: "name", SortOrder: "asc", Page: 1, PageSize: 50})
-		if err != nil || len(files.List) != 3 || files.List[2].Size != 42 || files.List[2].ModifiedAt != 1234 || files.Cache.Status != CacheHit {
+		if err != nil || len(files.List) != 3 || files.List[2].Size != 42 || files.List[2].ModifiedAt != 1234000 || files.Cache.Status != CacheHit {
 			t.Fatalf("目录过滤不能覆盖文件批次：%+v %v", files, err)
 		}
 	}

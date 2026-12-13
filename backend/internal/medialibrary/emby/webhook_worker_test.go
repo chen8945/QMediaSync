@@ -151,7 +151,7 @@ func setupWebhookWorkerTest(t *testing.T, indexed bool) *webhookFixture {
 	if err := os.MkdirAll(path.GetFullLocalPath(), 0700); err != nil {
 		t.Fatal(err)
 	}
-	f.file = models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: path.ID, FileId: "f1", ParentId: "root", V115PickCode: "p1", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(path.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, ContentSHA1: "sha1", ModifiedAt: 123, IsVideo: true}
+	f.file = models.SyncFile{SourceType: models.SourceType115, AccountId: account.ID, SyncPathId: path.ID, FileId: "f1", ParentId: "root", V115PickCode: "p1", RemoteDirPath: "/movies", LocalFilePath: filepath.Join(path.GetFullLocalPath(), "movie.strm"), FileName: "movie.mkv", FileSize: 100, ContentSHA1: "sha1", ModifiedAt: 123_000, IsVideo: true}
 	if err := conn.Create(&f.file).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func setupWebhookWorkerTest(t *testing.T, indexed bool) *webhookFixture {
 			t.Fatal(err)
 		}
 	}
-	f.provider = &webhookTestProvider{t: t, files: map[string]models.EmbyRemoteFile{"f1": {FileID: "f1", ParentID: "root", FileName: "movie.mkv", Path: "/movies", PickCode: "p1", SHA1: "sha1", FileSize: 100, MTime: 123}}}
+	f.provider = &webhookTestProvider{t: t, files: map[string]models.EmbyRemoteFile{"f1": {FileID: "f1", ParentID: "root", FileName: "movie.mkv", Path: "/movies", PickCode: "p1", SHA1: "sha1", FileSize: 100, MTime: 123_000}}}
 	f.worker = &webhookWorker{verify: verifyEmbyDeletion, provider: func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return f.provider, nil }}
 	return f
 }
@@ -182,7 +182,7 @@ func (f *webhookFixture) envelope(event string) models.EmbyWebhookEnvelope {
 }
 func claimWebhookTest(t *testing.T) models.EmbyWebhookRecord {
 	t.Helper()
-	record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).Unix())
+	record, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).UTC().UnixMilli())
 	if err != nil || record == nil {
 		t.Fatalf("claim: %+v %v", record, err)
 	}
@@ -216,7 +216,7 @@ func TestWebhookWorkerRetainsClaimWhenServiceDisabled(t *testing.T) {
 			if saved.Status != models.EmbyWebhookRetry || saved.Attempts != 0 || saved.ClaimToken != "" || f.provider.calls != 0 {
 				t.Fatalf("关闭端消耗或丢失了待办：status=%s attempts=%d claim=%q provider=%d", saved.Status, saved.Attempts, saved.ClaimToken, f.provider.calls)
 			}
-			if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).Unix()); err != nil || next != nil {
+			if next, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).UTC().UnixMilli()); err != nil || next != nil {
 				t.Fatalf("关闭端仍领取待办：next=%+v err=%v", next, err)
 			}
 			if err := db.Db.Model(&models.MediaServerConfig{}).Where("id = ?", f.config.ID).Update("enabled", true).Error; err != nil {
@@ -518,7 +518,7 @@ func TestWebhookWorkerBusyStillSavesEarlyEvidenceAndDeletesBeforeIndex(t *testin
 				t.Fatal(err)
 			}
 			// 将忙时待办留到未来，当前领取这条删除；不改变它的身份或结果。
-			if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", observed.ID).Update("next_attempt_at", time.Now().Add(2*time.Hour).Unix()).Error; err != nil {
+			if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", observed.ID).Update("next_attempt_at", time.Now().Add(2*time.Hour).UTC().UnixMilli()).Error; err != nil {
 				t.Fatal(err)
 			}
 			f.worker.process(t.Context(), claimWebhookTest(t))
@@ -882,7 +882,7 @@ func TestWebhookWorkerRetriesEarlyObservationWhileSyncRemainsBusy(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", first.ID).Update("next_attempt_at", time.Now().Add(2*time.Hour).Unix())
+	db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", first.ID).Update("next_attempt_at", time.Now().Add(2*time.Hour).UTC().UnixMilli())
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	if f.provider.calls != 1 || readWebhookTest(t, deleted.ID).Status != models.EmbyWebhookDone {
 		t.Fatal("recovered early observation did not authorize frozen file")
@@ -1149,7 +1149,7 @@ func TestWebhookWorkerNonphysicalAddedSkipsOnlyFileIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix())
+	claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli())
 	if err != nil || claimed == nil {
 		t.Fatalf("claim=%+v err=%v", claimed, err)
 	}

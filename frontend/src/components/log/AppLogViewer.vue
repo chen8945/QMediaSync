@@ -200,7 +200,7 @@ const cancelRequest = () => {
 }
 const cancelHistory = scrolling.cancel
 const addSystemLog = (message: string, level: LogEntry['level'] = 'info') => {
-  buffer.append([{ level, message, timestamp: formatDateTime(Math.floor(Date.now() / 1000)) }])
+  buffer.append([{ level, message, timestamp: formatDateTime(Date.now()) }])
   buffer.flush()
 }
 const showFailure = (error: unknown, message: string) => {

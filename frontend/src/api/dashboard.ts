@@ -14,7 +14,7 @@ export interface HourlyStat {
   hour_ts: number
   total_requests: number
   throttled_requests: number
-  avg_duration: string
+  avg_duration: number
 }
 
 export interface HourlyStatsData {

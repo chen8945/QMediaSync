@@ -37,7 +37,7 @@ func buildTemplateContext(sm *models.ScrapeMediaFile) pongo2.Context {
 		ctx["original_title"] = sm.Media.OriginalName
 		ctx["original_language"] = sm.Media.OriginalLanguage
 		ctx["imdbid"] = sm.Media.ImdbId
-		ctx["runtime"] = sm.Media.Runtime
+		ctx["runtime"] = sm.Media.RuntimeMinutes
 		ctx["overview"] = sm.Media.Overview
 		ctx["vote_average"] = sm.Media.VoteAverage
 

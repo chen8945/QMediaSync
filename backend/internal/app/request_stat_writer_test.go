@@ -107,8 +107,8 @@ func TestRequestStatWriterPersistsStats(t *testing.T) {
 	}
 
 	writer := NewRequestStatWriter()
-	writer.Enqueue(1_800_000_000, "/api/test", "GET", 42, true)
-	writer.Enqueue(1_800_000_001, "/api/test", "POST", 84, false)
+	writer.Enqueue(1_800_000_000_123, "/api/test", "GET", 42, true)
+	writer.Enqueue(1_800_000_001_456, "/api/test", "POST", 84, false)
 	writer.Close()
 
 	var stats []models.RequestStat
@@ -118,11 +118,47 @@ func TestRequestStatWriterPersistsStats(t *testing.T) {
 	if len(stats) != 2 {
 		t.Fatalf("批量写入统计数量 = %d，期望 2", len(stats))
 	}
-	if stats[0].RequestTime != 1_800_000_000 || stats[0].Duration != 42 || !stats[0].IsThrottled || stats[0].CreatedAt == 0 || stats[0].UpdatedAt == 0 {
+	if stats[0].RequestTime != 1_800_000_000_123 || stats[0].Duration != 42 || !stats[0].IsThrottled || stats[0].CreatedAt < 1_000_000_000_000 || stats[0].UpdatedAt < 1_000_000_000_000 {
 		t.Fatalf("首条请求统计内容错误: %#v", stats[0])
 	}
-	if stats[1].RequestTime != 1_800_000_001 || stats[1].Method != "POST" || stats[1].IsThrottled || stats[1].CreatedAt == 0 || stats[1].UpdatedAt == 0 {
+	if stats[1].RequestTime != 1_800_000_001_456 || stats[1].Method != "POST" || stats[1].IsThrottled || stats[1].CreatedAt < 1_000_000_000_000 || stats[1].UpdatedAt < 1_000_000_000_000 {
 		t.Fatalf("第二条请求统计内容错误: %#v", stats[1])
+	}
+
+	const fixedNowMs int64 = 1_800_000_099_789
+	explicitBatch := []*models.RequestStat{
+		{
+			RequestTime: 1_800_000_002_000,
+			URL:         "/api/default-ts",
+			Method:      "GET",
+			Duration:    10,
+		},
+		{
+			BaseModel: models.BaseModel{
+				CreatedAt: 1_700_000_111_222,
+				UpdatedAt: 1_700_000_333_444,
+			},
+			RequestTime: 1_800_000_003_000,
+			URL:         "/api/explicit-ts",
+			Method:      "POST",
+			Duration:    20,
+		},
+	}
+	if err := saveRequestStatBatchWithDB(db.Db, explicitBatch, fixedNowMs); err != nil {
+		t.Fatalf("显式毫秒批写入失败: %v", err)
+	}
+	var savedDefault, savedExplicit models.RequestStat
+	if err := db.Db.Where("url = ?", "/api/default-ts").First(&savedDefault).Error; err != nil {
+		t.Fatal(err)
+	}
+	if savedDefault.CreatedAt != fixedNowMs || savedDefault.UpdatedAt != fixedNowMs {
+		t.Fatalf("零时间戳应补写显式毫秒值 %d: %#v", fixedNowMs, savedDefault)
+	}
+	if err := db.Db.Where("url = ?", "/api/explicit-ts").First(&savedExplicit).Error; err != nil {
+		t.Fatal(err)
+	}
+	if savedExplicit.CreatedAt != 1_700_000_111_222 || savedExplicit.UpdatedAt != 1_700_000_333_444 || savedExplicit.RequestTime != 1_800_000_003_000 {
+		t.Fatalf("显式毫秒时间戳未被原样保留: %#v", savedExplicit)
 	}
 }
 
@@ -157,7 +193,7 @@ func TestRequestStatWriterLargeBatchSQLiteAndNoReturning(t *testing.T) {
 	const total = 300
 	writer := NewRequestStatWriter()
 	for i := range total {
-		writer.Enqueue(1_800_000_000+int64(i), "/api/open115/file", "GET", int64(i+1), i%10 == 0)
+		writer.Enqueue(1_800_000_000_000+int64(i), "/api/open115/file", "GET", int64(i+1), i%10 == 0)
 	}
 	writer.Close()
 

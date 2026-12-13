@@ -20,7 +20,7 @@ const ai: AiSettings = {
   ai_model_name: 'example-model',
   ai_prompt: '只返回 JSON',
   ai_enable_proxy: true,
-  ai_timeout: 60,
+  ai_timeout_seconds: 60,
 }
 const tmdb: TmdbSettings = {
   tmdb_url: 'https://tmdb.example.com',
@@ -37,7 +37,7 @@ const aiTest = {
   ai_base_url: ai.ai_base_url,
   ai_api_key: ai.ai_api_key,
   ai_model_name: ai.ai_model_name,
-  ai_timeout: 9,
+  ai_timeout_seconds: 9,
 }
 const tmdbTest = {
   tmdb_url: tmdb.tmdb_url,
@@ -70,7 +70,7 @@ describe('刮削设置 API', () => {
     expect(adapter.mock.calls[0]![0].timeout).toBe(120000)
   })
 
-  it('AI 测试根据 ai_timeout 动态放宽 Axios 超时上限', async () => {
+  it('AI 测试根据 ai_timeout_seconds 动态放宽 Axios 超时上限', async () => {
     const adapter = vi.fn(async (config) => ({
       config,
       status: 200,
@@ -83,7 +83,7 @@ describe('刮削设置 API', () => {
     await expect(
       testAiConnection(http, {
         ...aiTest,
-        ai_timeout: 300,
+        ai_timeout_seconds: 300,
       }),
     ).resolves.toEqual({ warnings: [] })
 

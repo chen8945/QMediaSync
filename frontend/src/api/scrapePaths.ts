@@ -20,7 +20,7 @@ export interface ScrapePath {
   folder_name_template: string
   file_name_template: string
   delete_keyword: string[]
-  min_video_file_size: number
+  min_video_size_bytes: number
   video_ext_list: string[]
   enable_ai: string
   ai_prompt: string
@@ -71,7 +71,8 @@ export const scrapePathErrorOptions: ParseHttpErrorOptions = {
     'video_ext_list：不能包含空值': '视频文件扩展名不能包含空值',
     'video_ext_list：不能包含空白字符': '视频文件扩展名不能包含空白字符',
     'video_ext_list：扩展名必须以 . 开头': '视频文件扩展名必须以 . 开头',
-    'min_video_file_size：不能小于 0': '最小视频文件大小不能小于 0',
+    'min_video_size_bytes：不能小于 0': '最小视频文件大小不能小于 0',
+    'min_video_size_bytes：取值超出允许范围': '最小视频文件大小不能小于 0',
     'max_threads：取值超出允许范围': '刮削线程数超出允许范围',
     'cron_expression：不能为空': 'Cron 表达式不能为空',
     'cron_expression：仅支持 5 位 cron 表达式或 robfig 描述符':

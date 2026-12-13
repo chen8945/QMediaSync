@@ -569,10 +569,6 @@ func buildRulesWithDB(tx *gorm.DB, syncPath *models.SyncPath, inputs []Directory
 		if rule.WatchMode == "" {
 			rule.WatchMode = models.DirectoryUploadWatchModeAuto
 		}
-		rule.StabilitySeconds = models.DirectoryUploadDefaultStabilitySeconds
-		rule.StabilityCheckIntervalSeconds = models.DirectoryUploadDefaultStabilityCheckIntervalSeconds
-		rule.StabilityRequiredCount = models.DirectoryUploadDefaultStabilityRequiredCount
-		rule.RescanIntervalSeconds = models.DirectoryUploadDefaultRescanIntervalSeconds
 		rule.StartupScanEnabled = input.StartupScanEnabled
 		rule.ProcessedCacheTTLSeconds = input.ProcessedCacheTTLSeconds
 		if rule.ProcessedCacheTTLSeconds <= 0 {

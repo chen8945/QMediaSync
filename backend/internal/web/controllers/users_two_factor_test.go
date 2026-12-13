@@ -208,7 +208,7 @@ func setupTwoFactorControllerTest(t *testing.T) *twoFactorTestFixture {
 		Username:  user.Username,
 		UserAgent: "current-device",
 		IPAddress: "127.0.0.1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建当前会话失败: %v", err)
@@ -218,7 +218,7 @@ func setupTwoFactorControllerTest(t *testing.T) *twoFactorTestFixture {
 		Username:  user.Username,
 		UserAgent: "other-device",
 		IPAddress: "127.0.0.2",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建其他会话失败: %v", err)
@@ -489,10 +489,10 @@ func TestTwoFactorSetupEnableAndDisableFlow(t *testing.T) {
 	}
 
 	// 启用后保留当前会话，撤销其他会话
-	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 		t.Fatalf("当前会话应保持有效: %v", err)
 	}
-	if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().Unix()); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().UnixMilli()); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("其他会话应被撤销，实际 err=%v", err)
 	}
 
@@ -502,7 +502,7 @@ func TestTwoFactorSetupEnableAndDisableFlow(t *testing.T) {
 		Username:  fixture.user.Username,
 		UserAgent: "third-device",
 		IPAddress: "127.0.0.3",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -543,10 +543,10 @@ func TestTwoFactorSetupEnableAndDisableFlow(t *testing.T) {
 	if stored.IsTwoFactorEnabled() || stored.TwoFactorSecret != "" || stored.TwoFactorPendingSecret != "" {
 		t.Fatalf("关闭 2FA 后状态或密钥未清空：%+v", stored)
 	}
-	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 		t.Fatalf("关闭 2FA 后当前会话应保持有效: %v", err)
 	}
-	if _, err := models.GetActiveUserSession(third.SessionID, time.Now().Unix()); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := models.GetActiveUserSession(third.SessionID, time.Now().UnixMilli()); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("关闭 2FA 后其他会话应被撤销，实际 err=%v", err)
 	}
 }

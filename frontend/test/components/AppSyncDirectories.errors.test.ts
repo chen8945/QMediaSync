@@ -83,12 +83,12 @@ const mountDirectories = async (
         },
       }
     }
-    if (url.endsWith('/directory-upload/rules'))
+    if (url.endsWith('/directory-uploads'))
       return {
         status: 200,
         message: '',
         data: {
-          list: options?.customRules ?? [
+          items: options?.customRules ?? [
             {
               id: 4,
               sync_path_id: 12,
@@ -98,6 +98,7 @@ const mountDirectories = async (
               recursive: true,
             },
           ],
+          total: (options?.customRules ?? [1]).length,
         },
       }
     if (url.endsWith('/scrape/paths'))
@@ -1137,7 +1138,7 @@ describe('同步目录列表请求行为', () => {
     const pending = createDeferred<APIResponse<unknown>>()
     const { wrapper, getReply, reply, act } = await mountDirectories(0, [12])
     const ruleReads = () =>
-      getReply.mock.calls.filter(([url]) => url.endsWith('/directory-upload/rules')).length
+      getReply.mock.calls.filter(([url]) => url.endsWith('/directory-uploads')).length
     const ruleReadsBefore = ruleReads()
     reply.mockReturnValueOnce(pending.promise)
 

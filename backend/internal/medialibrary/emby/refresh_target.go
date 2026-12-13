@@ -759,7 +759,7 @@ func requestMediaLibraryRefreshTargets(kind models.MediaServerType, syncPathID u
 		}
 	}
 	targets = models.NormalizeEmbyRefreshTargets(expandEmbyRefreshLibraryTargetsWithConfig(syncPathID, prepared, kind, config))
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 	upserted := false
 	for _, target := range targets {
 		effectiveSyncPathID := syncPathID

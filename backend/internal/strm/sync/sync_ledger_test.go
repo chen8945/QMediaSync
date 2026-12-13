@@ -82,8 +82,8 @@ func TestSyncLedgerBatchBoundariesAndFields(t *testing.T) {
 		for _, count := range []int{1, 31, 32, 33, 255, 256, 257} {
 			t.Run(fmt.Sprintf("%s/%d", mode, count), func(t *testing.T) {
 				setupSyncStateTestDB(t)
-				const now = 900
-				db.Db.NowFunc = func() time.Time { return time.Unix(now, 0) }
+				const now = 900_000
+				db.Db.NowFunc = func() time.Time { return time.UnixMilli(now) }
 				rows := make([]models.SyncFile, count)
 				files := make([]*SyncFileCache, count)
 				for i := range rows {
@@ -195,8 +195,8 @@ func TestSyncLedgerLocalPathFormat(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setupSyncStateTestDB(t)
-			const now = 900
-			db.Db.NowFunc = func() time.Time { return time.Unix(now, 0) }
+			const now = 900_000
+			db.Db.NowFunc = func() time.Time { return time.UnixMilli(now) }
 			row := ledgerTestFile(0)
 			row.LocalFilePath = tt.previous
 			if tt.previous != "" {

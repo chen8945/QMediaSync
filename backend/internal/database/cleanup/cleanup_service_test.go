@@ -116,10 +116,10 @@ func TestCleanupServiceSyncAndTransfer(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old35d := now.AddDate(0, 0, -35).Unix()
-	old20d := now.AddDate(0, 0, -20).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	old35d := now.AddDate(0, 0, -35).UTC().UnixMilli()
+	old20d := now.AddDate(0, 0, -20).UTC().UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 	runningLedger := realtime.SyncLedgerRunning
 	doneLedger := realtime.SyncLedgerCompleted
@@ -319,9 +319,9 @@ func TestCleanupServiceMediaServerHistoryReferenceSafety(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old40d := now.AddDate(0, 0, -40).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 	// Evidences
 	evActiveState := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "1"}
@@ -481,10 +481,10 @@ func TestCleanupServiceSessionsScrapeAndBackups(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old40d := now.AddDate(0, 0, -40).Unix()
-	old10d := now.AddDate(0, 0, -10).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
-	future2d := now.AddDate(0, 0, 2).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+	old10d := now.AddDate(0, 0, -10).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
+	future2d := now.AddDate(0, 0, 2).UTC().UnixMilli()
 
 	// Sessions & temp
 	expiredSession := &models.UserSession{SessionID: "s-expired", TokenID: "t-1", UserID: 1, Username: "u", CSRFTokenHash: "h", ExpiresAt: old10d}
@@ -647,7 +647,7 @@ func TestCleanupServiceSQLiteCompactOutsideTxAndRunScheduled(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old40d := now.AddDate(0, 0, -40).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
 	if err := conn.Create(&models.BackupRecord{
 		BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d},
 		Status:    models.BackupStatusFailed,
@@ -718,8 +718,8 @@ func TestCleanupServiceScrapeFreshMetadataAndRecentIgnoreProtection(t *testing.T
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old40d := now.AddDate(0, 0, -40).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 	// (a) 并发刮削协程刚插入、尚未被 ScrapeMediaFile.Save 关联的新元数据（<30d）：绝不能被孤儿兜底清理。
 	freshMedia := &models.Media{BaseModel: models.BaseModel{CreatedAt: recent2d, UpdatedAt: recent2d}, Name: "Fresh TV", MediaType: models.MediaTypeTvShow}
@@ -816,8 +816,8 @@ func TestCleanupServiceMediaServerPlanSupplementsAndSourceBindingsProtection(t *
 	now := time.Unix(1_800_000_000, 0)
 	svc.nowFn = func() time.Time { return now }
 
-	old40d := now.AddDate(0, 0, -40).Unix()
-	recent2d := now.AddDate(0, 0, -2).Unix()
+	old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 	evPlanSup := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "101"}
 	evPlanBinding := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "102"}
@@ -905,8 +905,8 @@ func TestCleanupServiceMediaServerHighWaterStaleRefDetection(t *testing.T) {
 		now := time.Unix(1_800_000_000, 0)
 		svc.nowFn = func() time.Time { return now }
 
-		old40d := now.AddDate(0, 0, -40).Unix()
-		recent2d := now.AddDate(0, 0, -2).Unix()
+		old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+		recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 		evTombProtected := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "201"}
 		evTombDeleted := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "202"}
@@ -997,8 +997,8 @@ func TestCleanupServiceMediaServerHighWaterStaleRefDetection(t *testing.T) {
 		now := time.Unix(1_800_000_000, 0)
 		svc.nowFn = func() time.Time { return now }
 
-		old40d := now.AddDate(0, 0, -40).Unix()
-		recent2d := now.AddDate(0, 0, -2).Unix()
+		old40d := now.AddDate(0, 0, -40).UTC().UnixMilli()
+		recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 
 		ev := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "301"}
 		if err := conn.Create(ev).Error; err != nil {

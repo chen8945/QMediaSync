@@ -62,7 +62,7 @@ interface ApplySyncRecordEventPatchResult {
 
 const mapSyncTaskPayloadToRecord = (
   payload: SyncTaskRecordEventPayload,
-  now = Math.floor(Date.now() / 1000),
+  now = Date.now(),
 ): SyncRecordRow => ({
   id: payload.sync_id,
   start_time: payload.created_at || now,

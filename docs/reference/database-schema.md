@@ -18,9 +18,9 @@
 
 ## 时间字段策略
 
-- 全量 53 张表（含 7 张 `notification_*` 表）均以 **Unix 秒 `int64`** 存时间（`created_at`、`updated_at`、`*_at`）；仅跨版导入 `v67–v74` 或无清单旧包旧通知 `time.Time` 时按 UTC 微秒四舍五入转 `int64`。
-- API 业务时间返回 Unix 秒，前端由 `frontend/src/utils/timeUtils.ts` 按本地时区格式化；毫秒时间／耗时用 `_ms` 后缀；日志保持原始精度文本。
-- 115 修改时间优先 `upt`/`utime`，缺失或零回退 `uppt`/`ptime`；版本接口保留 `date` 兼容，新代码优先 `build_time`/`published_at`。
+- 全量 **53 张表**（含 46 张业务表及 7 张 `notification_*` 表，合计 **166 个绝对时间戳列**）统一以 **UTC Unix 毫秒 `int64`** 存储业务与审计时间（`0` 表示未设置；GORM `autoCreateTime:milli` / `autoUpdateTime:milli`）；仅 `74 → 75` 在线升级及 `v66–v74` 备份恢复时将旧 Unix 秒（`* 1000`）与旧通知 `time.Time` 转为 UTC Unix 毫秒 `int64`（均执行安全范围溢出前校验）。
+- API 业务时间返回 **UTC Unix 毫秒 `int64`**，前端由 `frontend/src/utils/timeUtils.ts` 直接 `new Date(ms)` 按本地时区格式化（禁止二次 `* 1000`）；耗时字段使用 `duration_ms` / `*_duration_ms`（`int64` 毫秒）；`local_mtime_ns` 为后端内部防篡改纳秒基准（`json:"-"`，v75 绝不放大）。
+- **外部协议与边界单位**：JWT `exp`（RFC 7519 `NumericDate`）与 HTTP Cookie `MaxAge` 为秒、OAuth `expires_in` 为秒、Emby/Jellyfin `MinDateLastSaved` 为 UTC RFC3339、百度增量与 115 `upt`/`utime`（缺失／零回退 `uppt`/`ptime`）入库为秒转毫秒；跨网盘与本地 `mtime` 相等核对统一通过 `helpers.SameSecondUnixMilli` 做整秒对齐。版本接口优先 `build_time`（UTC Unix 毫秒）/`published_at`（保留 `date` 兼容）；日志文本保持原始格式。
 
 ## 迁移与初始化
 
@@ -39,7 +39,7 @@
 ## 逻辑备份的数据契约
 
 - **格式版本 2**：ZIP 根含 `manifest.json`（`format_version`、`schema_version`、`application_version`）和 `tables/<模型名>.json`；恢复严格核对文件集与列定义，显式还原 SQL `NULL`、空串、零值与整数精度。
-- **兼容与排他**：格式 2 额外接受 `67–74` 升级（v74 退役列由 `internal/backup/schema_v74_compat.go` 排除），无清单旧包支持 `66–75` 适配（见 [数据库运维](../operations/database.md#恢复与风险边界)）。端口、来源缓存与证书不归档；`user_sessions`、`directory_operations` 及派生索引（`media_server_observed_evidence_indices`、`media_server_item_memberships`）恢复时清空/重建；`backup_records` 仅校验不覆盖目标历史；`api_keys` 哈希、TOTP 密文与 `upload_sessions` 断点保留，预检用 `config/encryption.key` 解密 TOTP（不匹配返回 `RESTORE_KEY_MISMATCH`）。
+- **兼容与排他**：格式 2 额外接受 `67–74` 经 `adaptV74ToV75RestorePlan`（`internal/backup/schema_v74_compat.go`）对称升至 v75 语义（拦截秒／MiB 溢出边界，统一放大时间戳至 UTC Unix 毫秒、MiB 阈值转精确字节、`backup_records.duration_ms`、剔除 8 个死列、升级 `upload_sessions.local_signature` 毫秒基准并同步升级 Emby 冻结证据与身份摘要），无清单旧包支持 `66–75` 适配（见 [数据库运维](../operations/database.md#恢复与风险边界)）。端口、来源缓存与证书不归档；`user_sessions`、`directory_operations` 及派生索引（`media_server_observed_evidence_indices`、`media_server_item_memberships`）恢复时清空/重建；`backup_records` 仅校验不覆盖目标历史；`api_keys` 哈希、TOTP 密文与 `upload_sessions` 断点保留，预检用 `config/encryption.key` 解密 TOTP（不匹配返回 `RESTORE_KEY_MISMATCH`）。
 - **事务与限额**：单事务建表、批量写入（PG 专用连接局部设 `SET LOCAL synchronous_commit = off`、重建表后 `pgxConn.DeallocateAll`，优先按 `4096` 行走 `pgx.CopyFrom`，非 `pgx` 回退受 `60000` 参数约束上限 `2000` 行 `CreateInBatches`；SQLite 受 `999` 参数约束单批 `<= 500` 行）、重建索引与 PG 单块 `DO` 可回滚 `ALTER SEQUENCE ... RESTART`；活跃任务唯一冲突回滚；文本须有效 UTF-8 无零字节，单条上限 8 MiB（诊断截断 4 KiB）。
 
 ## 常用枚举
@@ -80,7 +80,7 @@
 
 ## 表结构
 
-> 公共列约定：全部 **53 张表**均含主键 `id` (`uint,PK`) 与 Unix 秒 `int64` 列 `created_at`、`updated_at`（前 46 表嵌入 `models.BaseModel`，7 张 `notification_*` 表直接声明）；分表列出业务列（`migrator` 特例单列），`*_at` 除 `_ms` 外均为 Unix 秒。简记：`str`=`string`、`u`=`uint`、`i64`=`int64`、`f64`=`float64`、`enum`=枚举、`nn`=`not null`、`uniq`=唯一、`idx`=索引、`def`=默认、`←`=v75 原列名。
+> 公共列约定：全部 **53 张表**均含主键 `id` (`uint,PK`) 与 **UTC Unix 毫秒 `int64`** 列 `created_at`、`updated_at`（前 46 表嵌入 `models.BaseModel`，7 张 `notification_*` 表直接声明）；分表列出业务列（`migrator` 特例单列），所有业务及审计时间戳（`*_at`、`m_time`/`mtime`/`local_mtime`/`rapid_wait_until` 等，不含 `duration_ms`/`*_duration_ms` 耗时毫秒与后端内部 `local_mtime_ns` 纳秒 `json:"-"`）均存 UTC Unix 毫秒 `int64`。简记：`str`=`string`、`u`=`uint`、`i64`=`int64`、`f64`=`float64`、`enum`=枚举、`nn`=`not null`、`uniq`=唯一、`idx`=索引、`def`=默认、`←`=v75 原列名。
 
 ### `migrator`
 
@@ -169,12 +169,12 @@ API Key 认证表。
 |`v115_api_qps`|int,def:3|115 QPS(←`file_detail_threads`)|
 |`openlist_qps`|int,def:3|OpenList QPS|
 |`openlist_retry`|int,def:1|OpenList 重试次数|
-|`openlist_retry_delay`|int,def:60|OpenList 重试间隔(s)|
+|`openlist_retry_delay_seconds`|int,def:60|OpenList 重试间隔(s;←`openlist_retry_delay`)|
 |`file_list_page_size`|int,def:1150|115 分页(100–1150)|
 |`local_proxy_enabled`|int,def:0|本地代理 0/1(←`local_proxy`)|
 |`strm_base_url`|str|STRM 基础 URL|
 |`cron_expression`|str|全局 Cron(←`cron`)|
-|`min_video_size_mb`|i64|最小视频 MB(←`min_video_size`)|
+|`min_video_size_bytes`|i64,def:104857600|最小视频字节(默认 100 MiB;←`min_video_size`)|
 |`video_exts_json`|str|视频扩展名(←`video_ext`)|
 |`meta_exts_json`|str|元数据扩展名(←`meta_ext`)|
 |`exclude_names_json`|str|精确排除(←`exclude_name`)|
@@ -198,7 +198,7 @@ API Key 认证表。
 |`baidupan_api_qps`|int,def:3|百度网盘 QPS(v75)|
 |`github_mirror_url`|text|GitHub 更新镜像(v75)|
 |`log_level`|str,def:'info'|日志等级(v75)|
-|`log_max_size_mb`|int,def:10|单日志上限 MB(v75)|
+|`log_max_size_bytes`|i64,def:10485760|单日志上限字节(默认 10 MiB,v75)|
 |`log_max_backups`|int,def:15|日志保留份数(v75)|
 |`log_max_age_days`|int,def:7|日志保留天数(v75)|
 |`trusted_origins_json`|text|可信跨源列表(v75)|
@@ -223,7 +223,7 @@ API Key 认证表。
 |`local_proxy_mode`|int,def:-1|本地代理 -1/0/1(←`local_proxy`)|
 |`strm_base_url`|str|覆盖 STRM URL|
 |`cron_expression`|str|Cron(←`cron`)|
-|`min_video_size_mb`|i64,def:-1|最小视频 MB(←`min_video_size`)|
+|`min_video_size_bytes`|i64,def:-1|最小视频字节(-1 继承全局,0 不限制;←`min_video_size`)|
 |`video_exts_json`|str|视频扩展名(←`video_ext`)|
 |`meta_exts_json`|str|元数据扩展名(←`meta_ext`)|
 |`exclude_names_json`|str|精确排除(←`exclude_name`)|
@@ -378,10 +378,6 @@ API Key 认证表。
 |`recursive`|bool,def:1|递归监控|
 |`upload_metadata`|bool,def:0|上传元数据|
 |`watch_mode`|enum(32),def:auto|`auto`/`fsnotify`/`polling`|
-|`stability_seconds`|int,def:15|历史稳定秒(运行不读 DB)|
-|`stability_check_interval_seconds`|int,def:2|历史检查间隔秒(运行不读 DB)|
-|`stability_required_count`|int,def:3|历史稳定次数(运行不读 DB)|
-|`rescan_interval_seconds`|int,def:30|历史查漏间隔秒(运行不读 DB)|
 |`startup_scan_enabled`|bool,def:1|启动查漏|
 |`processed_cache_ttl_seconds`|int,def:600|内存去重 TTL(s)|
 |`delete_source_after_success`|bool,def:0|成功后删源文件|
@@ -396,7 +392,7 @@ API Key 认证表。
 |`meta_exts_json`|text,def:''|元数据扩展名(v75)|
 |`exclude_names_json`|text,def:''|精确排除(v75)|
 |`exclude_name_regexes_json`|text,def:'[]'|正则排除(v75)|
-|`min_video_size_mb`|*int|最小视频 MB(v75)|
+|`min_video_size_bytes`|*i64|最小视频字节(`NULL` 唯一继承;v75)|
 |`refresh_media_servers`|bool,def:1|刷新媒体服务器(v75)|
 
 ### `directory_upload_processed_files`
@@ -414,7 +410,7 @@ API Key 认证表。
 |`local_full_path`|text(1024)|本地完整路径|
 |`source_fingerprint`|str(128),idx|`v1:size:mtime_ns`|
 |`file_size`|i64|字节大小|
-|`local_mtime_ns`|i64,def:0|纳秒 mtime|
+|`local_mtime_ns`|i64,def:0|后端内部纳秒 mtime(`json:"-"`,v75 不放大)|
 |`result`|enum(32),idx|处理状态|
 |`upload_task_id`|u,idx|上传任务 ID|
 |`processed_at`|i64,idx|处理时间|
@@ -463,7 +459,7 @@ API Key 认证表。
 |`delete_keywords_json`|str|删关键词(←`deleted_keyword`)|
 |`category_enabled`|bool|启用分类(←`enable_category`)|
 |`video_exts_json`|str|视频扩展名(←`video_ext`)|
-|`min_video_size_mb`|i64|最小视频 MiB(←`min_video_file_size`)|
+|`min_video_size_bytes`|i64,def:0|最小视频字节(0 不限制;←`min_video_file_size`)|
 |`exclude_no_image_actor`|bool|排除无图演员|
 |`ai_mode`|enum|AI 模式(←`enable_ai`)|
 |`ai_prompt`|str|AI 提示词|
@@ -609,7 +605,7 @@ API Key 认证表。
 |`original_language`|str|原语言|
 |`origin_countries_json`|str|国家列表(←`original_country_json`)|
 |`genres_json`|str|流派列表|
-|`runtime`|i64|时长(分钟)|
+|`runtime_minutes`|i64|时长(分钟;←`runtime`)|
 |`last_air_date`|str|末集播出日|
 |`number_of_episodes`|int|总集数|
 |`number_of_seasons`|int|总季数|
@@ -711,7 +707,7 @@ Emby / Jellyfin 统一配置与同步状态表(v75 合并 `emby_config`/`jellyfi
 |`sync_cron`|text,def:'0 * * * *'|同步 Cron|
 |`last_full_sync_at`|i64,idx,def:0|最近全量同步|
 |`last_incremental_sync_at`|i64,idx,def:0|最近增量同步|
-|`last_saved_cursor_at`|i64,idx,def:0|增量游标(600s 重叠)|
+|`last_saved_cursor_at`|i64,idx,def:0|增量游标(UTC Unix 毫秒;查询回退 `600,000ms`)|
 |`last_processed_count`|i64,def:0|处理条目数|
 |`last_success_sync_mode`|str(32),def:''|最近成功模式|
 |`last_error`|text|最近错误|
@@ -970,11 +966,11 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`local_full_path`|str|本地落盘路径|
 |`source`|enum,idx|下载来源|
 |`status`|enum,idx|状态(0–4)|
-|`file_size`|i64|文件字节数(←`size`)|
+|`file_size`|i64|文件字节数(API:`file_size`;←`size`)|
 |`started_at`|i64|开始时间(←`start_time`)|
 |`ended_at`|i64|结束时间(←`end_time`)|
 |`error_message`|str|错误信息(←`error`)|
-|`m_time`|i64|回写 mtime(API:`mtime`)|
+|`m_time`|i64|回写 mtime(UTC Unix 毫秒,API:`mtime`)|
 |`retry_count`|int,def:0|重试次数|
 |`last_retried_at`|i64,def:0|最近重试(←`last_retry_time`)|
 
@@ -1004,8 +1000,8 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`file_name`|str|文件名|
 |`status`|enum,idx|状态(0–6)|
 |`file_size`|i64|文件大小|
-|`local_mtime`|i64,def:0|秒级源文件 mtime|
-|`local_mtime_ns`|i64,def:0|纳秒级源文件 mtime|
+|`local_mtime`|i64,def:0|毫秒级源文件 mtime(UTC Unix 毫秒)|
+|`local_mtime_ns`|i64,def:0|后端内部纳秒源文件 mtime(`json:"-"`,v75 不放大)|
 |`uploaded_bytes`|i64,def:0|已传字节数|
 |`upload_result`|enum(32),def:unknown|结果分类|
 |`resume_state`|enum(32),def:none|续传状态|
@@ -1032,8 +1028,8 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`local_full_path`|text(1024)|本地路径|
 |`file_name`|str(512)|文件名|
 |`file_size`|i64|文件大小|
-|`local_mtime`|i64|本地 mtime 基准|
-|`local_signature`|str(255)|本地复合签名|
+|`local_mtime`|i64|本地 mtime 基准(UTC Unix 毫秒)|
+|`local_signature`|str(255)|本地复合签名(`<file_size>:<local_mtime_ms>:<file_sha1>:<preid>`)|
 |`file_sha1`|str(64)|全文件 SHA-1(不入 callback)|
 |`preid`|str(64)|前 128 KiB SHA-1|
 |`parent_file_id`|str(128)|115 父目录 ID|
@@ -1137,23 +1133,19 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 
 |列|类型|说明|
 |---|---|---|
-|`task_id`|u|任务 ID|
 |`status`|str|状态(含 `unconfirmed`)|
 |`file_path`|str|备份路径|
 |`file_size`|i64|文件字节数|
-|`database_size`|i64|库字节数|
 |`table_count`|int|导出表数|
-|`duration_seconds`|i64|耗时秒(←`backup_duration`)|
+|`duration_ms`|i64|耗时毫秒(←`backup_duration`)|
 |`backup_type`|str|`manual`/`auto`|
 |`created_reason`|str|创建原因|
 |`failure_reason`|str|失败原因|
-|`compression_ratio`|f64|压缩比|
-|`compressed`|bool,def:0|是否压缩(←`is_compressed`)|
 |`completed_at`|i64|完成时间|
 
 ### `notification_channels`
 
-通知渠道基础表(v75 起 7 张 `notification_*` 表时间均为 `int64` Unix 秒)。
+通知渠道基础表(v75 起 7 张 `notification_*` 表时间均为 `int64` UTC Unix 毫秒)。
 
 |列|类型|说明|
 |---|---|---|
@@ -1238,7 +1230,7 @@ Server 酱渠道配置表。
 ## 不变量
 
 - 新增持久化表须加入 `models.AllTables`，并同步更新初始化、修复、备份恢复与模型测试。
-- 业务时间统一 Unix 秒 `int64`，新增毫秒字段用 `_ms` 后缀；枚举/状态只存稳定机器值。
+- 业务与审计时间统一 **UTC Unix 毫秒 `int64`**（不含 `json:"-"` 内部纳秒 `local_mtime_ns` 与外部协议边界），耗时字段用 `duration_ms` / `*_duration_ms` 后缀，容量与阈值列用 `*_bytes` / `file_size`；枚举/状态只存稳定机器值。
 - 迁移版本顺序推进：空库直初始化至 v75，已有库仅支持 `74 → 75` 在线升级。
 
 ## 验证方式
@@ -1290,6 +1282,6 @@ Server 酱渠道配置表。
 |71|72|`syncs` 新增可空 `net_file_duration_ms`、`local_file_duration_ms`、`generation_duration_ms`、`total_duration_ms`。|
 |72|73|`strm_generation_tasks.remote_paths_str`/`sync_paths.root_paths_str` 默认空串；重建活跃上传真实目标索引与 Windows 大小写索引。|
 |73|74|新增 `directory_operations` 表持久化目录操作待办与检查点。|
-|74|75|单事务升级：18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名并删废弃列、拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；重写 6 张媒体表摘要键；7 张 `notification_*` 转 `int64` Unix 秒并建 `idx_notification_rules_channel_event`；补齐 53 表与 v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
+|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；全库 53 表 166 个时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 53 表/v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
 
 > **版本 61、62 升级与回退说明**：升级前须先备份；v61 删旧完成列且 v62 建部分唯一索引后，禁止回退混用不识别新约束的旧二进制。

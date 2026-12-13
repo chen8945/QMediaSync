@@ -52,7 +52,7 @@ func (r *webhookBatchSQLRecorder) reset() []string {
 
 func TestClaimEmbyWebhooksBatchAndPriorityIsolation(t *testing.T) {
 	f := setupWebhookWorkerTest(t, true)
-	now := time.Now().Unix()
+	now := time.Now().UTC().UnixMilli()
 
 	// 按交错顺序入队：2 条未观察 new → 2 条 deleted → 2 条未观察 new → 1 条已观察 modified retry。
 	var newIDs []uint
@@ -83,12 +83,12 @@ func TestClaimEmbyWebhooksBatchAndPriorityIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", retrySync.ID).
-		Updates(map[string]any{"status": models.EmbyWebhookRetry, "observed_at": now - 10, "observation_json": "[]"}).Error; err != nil {
+		Updates(map[string]any{"status": models.EmbyWebhookRetry, "observed_at": now - 10_000, "observation_json": "[]"}).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	// 第一批仅领取优先级 0 的全部 4 条未观察 new，绝不与 deleted 或优先级 1 混批。
-	firstBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10, webhookSyncClaimBatchLimit)
+	firstBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10_000, webhookSyncClaimBatchLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestClaimEmbyWebhooksBatchAndPriorityIsolation(t *testing.T) {
 	}
 
 	// 第二批仅领取 2 条连续的 deleted（在尾部优先级 1 的 modified 之前截断，不混批）。
-	secondBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10, webhookSyncClaimBatchLimit)
+	secondBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10_000, webhookSyncClaimBatchLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestClaimEmbyWebhooksBatchAndPriorityIsolation(t *testing.T) {
 	}
 
 	// 第三批领取剩余的 1 条优先级 1 modified retry。
-	thirdBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10, webhookSyncClaimBatchLimit)
+	thirdBatch, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10_000, webhookSyncClaimBatchLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestWebhookBatchSyncCoalescesDuplicateItemIDsAndReusesCollector(t *testing.
 	}
 
 	recorder.reset()
-	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 	if err != nil || len(claimed) != len(envelopes) {
 		t.Fatalf("claimed=%d want %d err=%v", len(claimed), len(envelopes), err)
 	}
@@ -388,7 +388,7 @@ func TestWebhookBatchSyncBusyAndUnselectedLibrary(t *testing.T) {
 			t.Fatal(err)
 		}
 		SetEmbySyncRunning(true)
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -425,7 +425,7 @@ func TestWebhookBatchSyncBusyAndUnselectedLibrary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -513,7 +513,7 @@ func TestWebhookDeletionBatchSQLAndCheckClaimNoWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Unix()+10)
+	claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000)
 	if err != nil || claimed == nil || claimed.ID != record.ID {
 		t.Fatalf("claim failed: %+v err=%v", claimed, err)
 	}
@@ -620,13 +620,13 @@ func TestWebhookDeletionBatchSQLAndCheckClaimNoWriteLock(t *testing.T) {
 
 func TestClaimEmbyWebhooksDeleteBatchLimitIsEight(t *testing.T) {
 	f := setupWebhookWorkerTest(t, true)
-	now := time.Now().Unix()
+	now := time.Now().UTC().UnixMilli()
 	for range 12 {
 		if _, err := SaveEmbyWebhook(t.Context(), f.envelope("library.deleted")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10, webhookSyncClaimBatchLimit)
+	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10_000, webhookSyncClaimBatchLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestWebhookBatchSyncBusyAbsentRetriesAndRecoversWhenIdle(t *testing.T) {
 
 	// 1. 同步忙时目标 102 不在主列表返回：必须保留 Retry、不耗 Attempt、标记已观察且绝不标 Done。
 	SetEmbySyncRunning(true)
-	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("busy claim=%d err=%v", len(claimed), err)
 	}
@@ -764,7 +764,7 @@ func TestWebhookBatchSyncValidatesEveryUnobservedRecordWithoutPunishingHealthy(t
 			t.Fatal(err)
 		}
 
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -785,7 +785,7 @@ func TestWebhookBatchSyncValidatesEveryUnobservedRecordWithoutPunishingHealthy(t
 	t.Run("later_invalid_unobserved_does_not_punish_healthy_observed_record", func(t *testing.T) {
 		f := setupWebhookWorkerTest(t, false)
 		f.alive.Store(true)
-		now := time.Now().Unix()
+		now := time.Now().UTC().UnixMilli()
 
 		// 两条记录同属优先级 1（observed_at != 0），确保同批领取：
 		// observedRec 已有 ObservationJSON（健康已观察），badUnobs 尚无 ObservationJSON 且 ItemPath 冲突。
@@ -794,7 +794,7 @@ func TestWebhookBatchSyncValidatesEveryUnobservedRecordWithoutPunishingHealthy(t
 			t.Fatal(err)
 		}
 		if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", observedRec.ID).
-			Updates(map[string]any{"observed_at": now - 20, "observation_json": "[]"}).Error; err != nil {
+			Updates(map[string]any{"observed_at": now - 20_000, "observation_json": "[]"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		badEnv := f.envelope("library.modified")
@@ -804,11 +804,11 @@ func TestWebhookBatchSyncValidatesEveryUnobservedRecordWithoutPunishingHealthy(t
 			t.Fatal(err)
 		}
 		if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", badUnobs.ID).
-			Update("observed_at", now-10).Error; err != nil {
+			Update("observed_at", now-10_000).Error; err != nil {
 			t.Fatal(err)
 		}
 
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, now+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -842,7 +842,7 @@ func TestWebhookBatchSyncValidatesEveryUnobservedRecordWithoutPunishingHealthy(t
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1030,7 +1030,7 @@ func TestWebhookBatchSyncDegradedApplyClaimLostAndGroupErrPropagation(t *testing
 			t.Fatal(err)
 		}
 
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 3 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1086,7 +1086,7 @@ func TestWebhookBatchSyncDegradedApplyClaimLostAndGroupErrPropagation(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1123,7 +1123,7 @@ func TestWebhookBatchSyncDegradedApplyClaimLostAndGroupErrPropagation(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed2, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed2, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed2) != 2 {
 			t.Fatalf("claimed2=%d err=%v", len(claimed2), err)
 		}
@@ -1157,7 +1157,7 @@ func TestWebhookBatchSyncDegradedApplyClaimLostAndGroupErrPropagation(t *testing
 			Update("reason", strings.Repeat("x", models.EmbyWebhookMaxStoredBytes-10)).Error; err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1229,7 +1229,7 @@ func TestWebhookBatchSyncRejectsDuplicateItemIDFromServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+	claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 	if err != nil || len(claimed) != 2 {
 		t.Fatalf("claimed=%d err=%v", len(claimed), err)
 	}
@@ -1280,7 +1280,7 @@ func TestWebhookBatchSyncBarrierAdmissionPreservesHealthyGroupWithoutMaskingExte
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1346,7 +1346,7 @@ func TestWebhookBatchSyncBarrierAdmissionPreservesHealthyGroupWithoutMaskingExte
 		if err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1391,7 +1391,7 @@ func TestWebhookBatchSyncApplyItemErrorMarksUnobservedAsObserved(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 2 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}
@@ -1419,7 +1419,7 @@ func TestWebhookBatchSyncApplyItemErrorMarksUnobservedAsObserved(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().Unix()+10, webhookSyncClaimBatchLimit)
+		claimed, err := ClaimEmbyWebhooks(t.Context(), models.MediaServerEmby, time.Now().UTC().UnixMilli()+10_000, webhookSyncClaimBatchLimit)
 		if err != nil || len(claimed) != 1 {
 			t.Fatalf("claimed=%d err=%v", len(claimed), err)
 		}

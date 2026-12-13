@@ -106,7 +106,7 @@ func ListBackupFiles() ([]BackupFile, error) {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		files = append(files, BackupFile{FileName: entry.Name(), FileSize: info.Size(), ModifiedAt: info.ModTime().Unix()})
+		files = append(files, BackupFile{FileName: entry.Name(), FileSize: info.Size(), ModifiedAt: info.ModTime().UnixMilli()})
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].ModifiedAt == files[j].ModifiedAt {

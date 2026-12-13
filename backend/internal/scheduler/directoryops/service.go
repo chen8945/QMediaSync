@@ -237,7 +237,7 @@ func (service *Service) run() {
 }
 
 func (service *Service) cleanup() {
-	if err := service.database.WithContext(service.ctx).Where("status IN ? AND updated_at < ?", []string{"completed", "failed"}, time.Now().Add(-7*24*time.Hour).Unix()).Delete(&models.DirectoryOperation{}).Error; err != nil && service.ctx.Err() == nil {
+	if err := service.database.WithContext(service.ctx).Where("status IN ? AND updated_at < ?", []string{"completed", "failed"}, time.Now().Add(-7*24*time.Hour).UTC().UnixMilli()).Delete(&models.DirectoryOperation{}).Error; err != nil && service.ctx.Err() == nil {
 		helpers.AppLogger.Warnf("清理目录操作记录失败：%v", err)
 	}
 }

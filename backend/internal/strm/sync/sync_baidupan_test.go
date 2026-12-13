@@ -97,7 +97,7 @@ func TestBaiduSavedPathIncrementalScope(t *testing.T) {
 			driver := NewBaiduPanDriver(baidupan.NewBaiDuPanClientWithToken("test-token"))
 			driver.SetSyncStrm(s)
 			s.SyncDriver = driver
-			err := s.StartBaiduPanSyncByMtime(100)
+			err := s.StartBaiduPanSyncByMtime(100_000)
 			if tt.reject {
 				if err == nil || !strings.Contains(err.Error(), "范围外条目") || s.NewStrm != 0 {
 					t.Fatalf("范围外文件未被拒绝：生成数=%d，错误=%v", s.NewStrm, err)
@@ -143,7 +143,7 @@ func newBaiduIncrementalTestSyncer(t *testing.T, handle func(*http.Request, int)
 	s := newFailureScanSyncer(t)
 	s.Account.SourceType = models.SourceTypeBaiduPan
 	s.Config.StrmBaseUrl = "http://qms.local"
-	s.LastSyncAt = 100
+	s.LastSyncAt = 100_000
 	oldClient, oldLogger := http.DefaultClient, helpers.BaiduPanLog
 	t.Cleanup(func() { http.DefaultClient, helpers.BaiduPanLog = oldClient, oldLogger })
 	helpers.BaiduPanLog = s.Logger
@@ -207,14 +207,14 @@ func TestBaiduIncrementalShortPageContinuesAndNewFactsWin(t *testing.T) {
 	if err := db.Db.Create(&old).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StartBaiduPanSyncByMtime(100); err != nil {
+	if err := s.StartBaiduPanSyncByMtime(100_000); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(offsets, []int{0, 5}) || s.memSyncCache.Count() != 2 {
 		t.Fatalf("offsets=%v, cache count=%d", offsets, s.memSyncCache.Count())
 	}
 	fresh, err := s.memSyncCache.GetByFileId("/media/new/renamed.mkv")
-	if err != nil || fresh.PickCode != "1" || fresh.MTime != 200 || fresh.FileSize != 2048 || fresh.Sha1 != "new" {
+	if err != nil || fresh.PickCode != "1" || fresh.MTime != 200_000 || fresh.FileSize != 2048 || fresh.Sha1 != "new" {
 		t.Fatalf("fresh=%+v, err=%v", fresh, err)
 	}
 	unchanged, err := s.memSyncCache.GetByFileId("/media/unchanged.mkv")
@@ -244,7 +244,7 @@ func TestBaiduIncrementalRejectsIncompleteResponses(t *testing.T) {
 					return baidupan.FileListAllResponse{HasMore: 1, Cursor: uint32(offset + 1), List: []*baidupan.FileListAllItem{{FsId: 1, Path: "/media/a.mkv"}}}
 				}
 			})
-			err := s.StartBaiduPanSyncByMtime(100)
+			err := s.StartBaiduPanSyncByMtime(100_000)
 			if err == nil {
 				t.Fatal("incomplete scan returned nil")
 			}
@@ -305,11 +305,11 @@ func TestBaiduDailyFullSelectionUsesSuccessfulFullRecord(t *testing.T) {
 			s := newFailureScanSyncer(t)
 			s.TmpSyncPath = false
 			s.Account.SourceType = models.SourceTypeBaiduPan
-			s.LastSyncAt = 100
+			s.LastSyncAt = 100_000
 			s.FullSync = false
 			if name != "current" {
 				previous := models.Sync{SyncPathId: s.SyncPathId, Status: models.SyncStatusCompleted,
-					IsFullSync: name != "successful-incremental", FinishAt: time.Now().Unix()}
+					IsFullSync: name != "successful-incremental", FinishAt: time.Now().UTC().UnixMilli()}
 				if name == "failed" {
 					previous.Status = models.SyncStatusFailed
 				}
@@ -343,7 +343,7 @@ func TestBaiduIncrementalRateWaitCancels(t *testing.T) {
 			return &baidupan.FileListAllResponse{HasMore: 1, Cursor: uint32(calls), List: []*baidupan.FileListAllItem{{FsId: uint64(calls), Path: fmt.Sprintf("/media/%d.txt", calls)}}}, nil
 		}}
 		done := make(chan error, 1)
-		go func() { done <- s.StartBaiduPanSyncByMtime(100) }()
+		go func() { done <- s.StartBaiduPanSyncByMtime(100_000) }()
 		synctest.Wait()
 		before := time.Now()
 		s.Cancel()
@@ -372,7 +372,7 @@ func TestBaiduIncrementalFileFailureDoesNotStopSibling(t *testing.T) {
 			return "http://qms.local/video"
 		},
 	}
-	if err := s.StartBaiduPanSyncByMtime(100); err != nil {
+	if err := s.StartBaiduPanSyncByMtime(100_000); err != nil {
 		t.Fatal(err)
 	}
 	result := s.scanResultSnapshot()
@@ -397,7 +397,7 @@ func TestBaiduIncrementalMovedDirectoryKeepsDescendantsIncomplete(t *testing.T) 
 	if err := db.Db.Create(&old).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StartBaiduPanSyncByMtime(100); err != nil {
+	if err := s.StartBaiduPanSyncByMtime(100_000); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.memSyncCache.GetByFileId("/media/old/child.mkv"); err != nil {
@@ -458,7 +458,7 @@ func TestBaiduIncrementalAndOldCacheKeepExclusionRules(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := s.StartBaiduPanSyncByMtime(100); err != nil {
+			if err := s.StartBaiduPanSyncByMtime(100_000); err != nil {
 				t.Fatal(err)
 			}
 			if s.memSyncCache.Count() != 2 {

@@ -175,14 +175,20 @@ func TestMakeDefaultConfigLogRotationDefaults(t *testing.T) {
 	if cfg.Log.App != "logs/app.log" {
 		t.Fatalf("Log.App = %q, want logs/app.log", cfg.Log.App)
 	}
-	if cfg.Log.MaxSizeMB != 10 {
-		t.Fatalf("Log.MaxSizeMB = %d, want 10", cfg.Log.MaxSizeMB)
+	if cfg.Log.MaxSizeBytes != logging.DefaultMaxSizeBytes {
+		t.Fatalf("Log.MaxSizeBytes = %d, want %d", cfg.Log.MaxSizeBytes, logging.DefaultMaxSizeBytes)
+	}
+	if cfg.Log.MaxSizeMB != 0 {
+		t.Fatalf("Log.MaxSizeMB = %d, want 0", cfg.Log.MaxSizeMB)
 	}
 	if cfg.Log.MaxBackups != 15 {
 		t.Fatalf("Log.MaxBackups = %d, want 15", cfg.Log.MaxBackups)
 	}
 	if cfg.Log.MaxAgeDays != 7 {
 		t.Fatalf("Log.MaxAgeDays = %d, want 7", cfg.Log.MaxAgeDays)
+	}
+	if cfg.Strm.MinVideoSize != DefaultStrmMinVideoSizeBytes {
+		t.Fatalf("Strm.MinVideoSize = %d, want %d", cfg.Strm.MinVideoSize, DefaultStrmMinVideoSizeBytes)
 	}
 }
 
@@ -330,10 +336,49 @@ func TestInitConfigNormalizesInvalidLogRotationToDefaults(t *testing.T) {
 		if err := InitConfig(); err != nil {
 			t.Fatalf("InitConfig() error = %v", err)
 		}
-		if GlobalConfig.Log.MaxSizeMB != 10 || GlobalConfig.Log.MaxBackups != 15 || GlobalConfig.Log.MaxAgeDays != 7 {
+		if GlobalConfig.Log.MaxSizeBytes != logging.DefaultMaxSizeBytes || GlobalConfig.Log.MaxBackups != 15 || GlobalConfig.Log.MaxAgeDays != 7 {
 			t.Fatalf("日志轮转参数未恢复默认值: %+v", GlobalConfig.Log)
 		}
 	})
+}
+
+func TestNormalizeLogConfigLegacyMaxSizeMBAndOverflow(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        ConfigLog
+		wantBytes int64
+	}{
+		{
+			name:      "legacy maxSizeMB converts to bytes",
+			in:        ConfigLog{MaxSizeMB: 32},
+			wantBytes: 32 * 1024 * 1024,
+		},
+		{
+			name:      "explicit maxSizeBytes overrides legacy maxSizeMB",
+			in:        ConfigLog{MaxSizeBytes: 20 * 1024 * 1024, MaxSizeMB: 32},
+			wantBytes: 20 * 1024 * 1024,
+		},
+		{
+			name:      "overflowing legacy maxSizeMB falls back to default",
+			in:        ConfigLog{MaxSizeMB: int(^uint(0) >> 1)},
+			wantBytes: logging.DefaultMaxSizeBytes,
+		},
+		{
+			name:      "legacy maxSizeMB above max falls back to default",
+			in:        ConfigLog{MaxSizeMB: 2048},
+			wantBytes: logging.DefaultMaxSizeBytes,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.in
+			normalizeLogConfig(&cfg)
+			if cfg.MaxSizeBytes != tc.wantBytes || cfg.MaxSizeMB != 0 {
+				t.Fatalf("normalizeLogConfig(%+v) = %+v, want MaxSizeBytes=%d MaxSizeMB=0", tc.in, cfg, tc.wantBytes)
+			}
+		})
+	}
 }
 
 func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
@@ -345,10 +390,10 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 		}
 
 		next := LogSetting{
-			Level:      LogLevelWarn,
-			MaxSizeMB:  20,
-			MaxBackups: 5,
-			MaxAgeDays: 14,
+			Level:        LogLevelWarn,
+			MaxSizeBytes: 20 * 1024 * 1024,
+			MaxBackups:   5,
+			MaxAgeDays:   14,
 		}
 		if err := SaveLogSetting(next); err != nil {
 			t.Fatalf("SaveLogSetting() error = %v", err)
@@ -357,7 +402,7 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 		if ConfiguredLogLevel() != LogLevelWarn {
 			t.Fatalf("ConfiguredLogLevel() = %s, want warn", ConfiguredLogLevel().String())
 		}
-		if GlobalConfig.Log.Level != "warn" || GlobalConfig.Log.MaxSizeMB != 20 || GlobalConfig.Log.MaxBackups != 5 || GlobalConfig.Log.MaxAgeDays != 14 {
+		if GlobalConfig.Log.Level != "warn" || GlobalConfig.Log.MaxSizeBytes != 20*1024*1024 || GlobalConfig.Log.MaxBackups != 5 || GlobalConfig.Log.MaxAgeDays != 14 {
 			t.Fatalf("GlobalConfig.Log 未更新: %+v", GlobalConfig.Log)
 		}
 		saved, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
@@ -368,7 +413,7 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 		if !strings.Contains(text, "app: logs/app.log") {
 			t.Fatalf("配置文件缺少引导日志路径 app: logs/app.log:\n%s", text)
 		}
-		for _, stripped := range []string{"level:", "maxSizeMB:", "maxBackups:", "maxAgeDays:", "\n    file:"} {
+		for _, stripped := range []string{"level:", "maxSizeBytes:", "maxSizeMB:", "maxBackups:", "maxAgeDays:", "\n    file:"} {
 			if strings.Contains(text, stripped) {
 				t.Fatalf("极简引导 config.yaml 不应继续写入 %q:\n%s", stripped, text)
 			}
@@ -377,9 +422,10 @@ func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
 }
 
 func TestSaveLogSettingConcurrentIO(t *testing.T) {
+	const mib = int64(1024 * 1024)
 	withTempConfigDir(t, func(dir string) {
 		GlobalConfig = *MakeDefaultConfig()
-		if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 10, MaxBackups: 20, MaxAgeDays: 7}); err != nil {
+		if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeBytes: 10 * mib, MaxBackups: 20, MaxAgeDays: 7}); err != nil {
 			t.Fatal(err)
 		}
 		logger := NewLogger("concurrent.log", false, true)
@@ -390,7 +436,7 @@ func TestSaveLogSettingConcurrentIO(t *testing.T) {
 			workers.Go(func() {
 				for i := range 50 {
 					n := (i + worker) % 3
-					if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 10 + n, MaxBackups: 20 + n, MaxAgeDays: 7 + n}); err != nil {
+					if err := SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeBytes: int64(10+n) * mib, MaxBackups: 20 + n, MaxAgeDays: 7 + n}); err != nil {
 						t.Error(err)
 						return
 					}
@@ -406,7 +452,10 @@ func TestSaveLogSettingConcurrentIO(t *testing.T) {
 			for range 1000 {
 				c := LogConfigSnapshot()
 				runtime := logging.Snapshot()
-				if c.MaxBackups-c.MaxSizeMB != 10 || c.MaxSizeMB-c.MaxAgeDays != 3 || runtime.MaxBackups-runtime.MaxSizeMB != 10 || runtime.MaxSizeMB-runtime.MaxAgeDays != 3 {
+				if int64(c.MaxBackups)*mib-c.MaxSizeBytes != 10*mib ||
+					c.MaxSizeBytes-int64(c.MaxAgeDays)*mib != 3*mib ||
+					int64(runtime.MaxBackups)*mib-runtime.MaxSizeBytes != 10*mib ||
+					runtime.MaxSizeBytes-int64(runtime.MaxAgeDays)*mib != 3*mib {
 					t.Error("mixed configuration snapshot")
 					return
 				}
@@ -416,7 +465,7 @@ func TestSaveLogSettingConcurrentIO(t *testing.T) {
 		workers.Wait()
 		current := LogConfigSnapshot()
 		level, _ := ParseLogLevel(current.Level)
-		if got, want := logging.Snapshot(), (logging.Settings{Level: level, MaxSizeMB: current.MaxSizeMB, MaxBackups: current.MaxBackups, MaxAgeDays: current.MaxAgeDays}); got != want {
+		if got, want := logging.Snapshot(), (logging.Settings{Level: level, MaxSizeBytes: current.MaxSizeBytes, MaxBackups: current.MaxBackups, MaxAgeDays: current.MaxAgeDays}); got != want {
 			t.Fatalf("runtime=%+v want %+v", got, want)
 		}
 		data, err := os.ReadFile(ConfigFilePath())
@@ -432,7 +481,7 @@ func TestSaveLogSettingConcurrentIO(t *testing.T) {
 			saved.Log.BaiduPan != current.BaiduPan || saved.Log.SyncLogDir != current.SyncLogDir {
 			t.Fatalf("persisted bootstrap log paths=%+v current=%+v", saved.Log, current)
 		}
-		if saved.Log.Level != "" || saved.Log.MaxSizeMB != 0 || saved.Log.MaxBackups != 0 || saved.Log.MaxAgeDays != 0 {
+		if saved.Log.Level != "" || saved.Log.MaxSizeBytes != 0 || saved.Log.MaxSizeMB != 0 || saved.Log.MaxBackups != 0 || saved.Log.MaxAgeDays != 0 {
 			t.Fatalf("极简引导 config.yaml 不应持久化 DB 日志策略: %+v", saved.Log)
 		}
 		records, err := os.ReadFile(filepath.Join(dir, "concurrent.log"))
@@ -718,7 +767,7 @@ func TestSlowLogSaveDoesNotBlockReadersOrLosePatch(t *testing.T) {
 		saveLogConfig = func(config *Config) error { once.Do(func() { close(entered); <-release }); return SaveConfig(config) }
 		firstDone := make(chan error, 1)
 		go func() {
-			firstDone <- SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeMB: 20, MaxBackups: 27, MaxAgeDays: 14})
+			firstDone <- SaveLogSetting(LogSetting{Level: LogLevelInfo, MaxSizeBytes: 20 * 1024 * 1024, MaxBackups: 27, MaxAgeDays: 14})
 		}()
 		<-entered
 		reader := make(chan ConfigLog, 1)
@@ -743,7 +792,7 @@ func TestSlowLogSaveDoesNotBlockReadersOrLosePatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := LogConfigSnapshot()
-		if got.Level != "warn" || got.MaxSizeMB != 20 || got.MaxBackups != 27 || got.MaxAgeDays != 14 {
+		if got.Level != "warn" || got.MaxSizeBytes != 20*1024*1024 || got.MaxBackups != 27 || got.MaxAgeDays != 14 {
 			t.Fatalf("stale patch: %+v", got)
 		}
 	})
@@ -784,6 +833,7 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 		cfg.Db = ConfigDb{Engine: DbEngineSqlite, SqliteFile: "atomic.db"}
 		cfg.JwtSecret = "atomic-secret"
 		cfg.Log.Level = "warn"
+		cfg.Log.MaxSizeBytes = 32 * 1024 * 1024
 		cfg.Log.MaxSizeMB = 32
 		cfg.Log.MaxBackups = 9
 		cfg.Log.MaxAgeDays = 14
@@ -793,7 +843,7 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 		cfg.Strm = ConfigStrm{
 			VideoExt:     []string{".mkv"},
 			MetaExt:      []string{".nfo"},
-			MinVideoSize: 250,
+			MinVideoSize: 250 * 1024 * 1024,
 			Cron:         "0 * * * *",
 		}
 
@@ -837,7 +887,7 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 		text := string(raw)
 		for _, excluded := range []string{
 			"strm:", "videoExt:", "metaExt:", "minVideoSize:", "web:",
-			"level:", "maxSizeMB:", "maxBackups:", "maxAgeDays:",
+			"level:", "maxSizeBytes:", "maxSizeMB:", "maxBackups:", "maxAgeDays:",
 			"trustedOrigins:", "emby302:", "insecure_skip_verify:", "images_original:",
 			"cacheSize:", "authServer:", "newAuthServer:", "baiDuPanAppId:", "postgresType:",
 		} {
@@ -928,7 +978,7 @@ func TestLoadExistingConfigLegacyFieldsIgnoredAndProbed(t *testing.T) {
 				if GlobalConfig.Log.Web != "" {
 					t.Fatalf("GlobalConfig.Log.Web = %q, want empty", GlobalConfig.Log.Web)
 				}
-				if GlobalConfig.Strm.Cron != DefaultStrmCron || GlobalConfig.Strm.MinVideoSize != DefaultStrmMinVideoSizeMB ||
+				if GlobalConfig.Strm.Cron != DefaultStrmCron || GlobalConfig.Strm.MinVideoSize != DefaultStrmMinVideoSizeBytes ||
 					!slices.Equal(GlobalConfig.Strm.VideoExt, DefaultStrmVideoExts) || !slices.Equal(GlobalConfig.Strm.MetaExt, DefaultStrmMetaExts) {
 					t.Fatalf("GlobalConfig.Strm did not use canonical defaults: %+v", GlobalConfig.Strm)
 				}
@@ -1089,11 +1139,11 @@ func TestBootLogLevelOverride(t *testing.T) {
 
 			// 数据库加载阶段尊重 QMS_BOOT_LOG_LEVEL，且不改写 config.yaml。
 			before := append([]byte(nil), saved...)
-			ApplyDBLogSettings("error", 25, 8, 12)
+			ApplyDBLogSettings("error", 25*1024*1024, 8, 12)
 			if ConfiguredLogLevel() != LogLevelDebug {
 				t.Fatalf("ApplyDBLogSettings should respect QMS_BOOT_LOG_LEVEL=DEBUG, got %s", ConfiguredLogLevel().String())
 			}
-			if got := LogConfigSnapshot(); got.Level != "error" || got.MaxSizeMB != 25 || got.MaxBackups != 8 || got.MaxAgeDays != 12 {
+			if got := LogConfigSnapshot(); got.Level != "error" || got.MaxSizeBytes != 25*1024*1024 || got.MaxBackups != 8 || got.MaxAgeDays != 12 {
 				t.Fatalf("ApplyDBLogSettings did not update LogConfigSnapshot: %+v", got)
 			}
 			after, err := os.ReadFile(configPath)
@@ -1105,7 +1155,7 @@ func TestBootLogLevelOverride(t *testing.T) {
 			}
 
 			// 运行时显式保存仍可切换日志等级。
-			ApplyRuntimeLogSettings("error", 25, 8, 12)
+			ApplyRuntimeLogSettings("error", 25*1024*1024, 8, 12)
 			if ConfiguredLogLevel() != LogLevelError {
 				t.Fatalf("after ApplyRuntimeLogSettings ConfiguredLogLevel() = %s, want error", ConfiguredLogLevel().String())
 			}
@@ -1160,6 +1210,9 @@ baiDuPanAppId: CustomBaiduApp
 
 		if err := LoadExistingConfig(); err != nil {
 			t.Fatalf("LoadExistingConfig() error = %v", err)
+		}
+		if GlobalConfig.Log.MaxSizeBytes != 32*1024*1024 || GlobalConfig.Log.MaxSizeMB != 0 {
+			t.Fatalf("LoadExistingConfig() did not normalize legacy maxSizeMB to bytes: %+v", GlobalConfig.Log)
 		}
 		got := GetLegacyClassAConfig()
 		if !got.HasAny() || !got.HasEmby302CustomValues() {

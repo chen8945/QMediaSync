@@ -790,6 +790,8 @@ func TestTransferScopeSuspendSQLFilterAllowsUnrelatedAndPreventsHOL(t *testing.T
 	}
 
 	dq := NewDownloadQueue(2)
+	// 本测试直接断言 pendingTasks SQL 过滤，屏蔽后台调度循环避免在并发负载下抢先消费待测记录。
+	dq.fetchCandidates = func(context.Context, int, []uint) ([]*models.DbDownloadTask, error) { return nil, nil }
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -868,6 +870,7 @@ func TestTransferScopeSuspendSQLFilterAllowsUnrelatedAndPreventsHOL(t *testing.T
 		}
 	}
 	uq := NewUploadQueue(1)
+	uq.fetchCandidates = func(context.Context, int, []uint) ([]*models.DbUploadTask, error) { return nil, nil }
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

@@ -66,7 +66,7 @@ func (r *QueueStatsRequest) Validate() error {
 	if startDate.After(endDate) {
 		return validation.New("start_date", "不能晚于结束日期")
 	}
-	if endDate.Sub(startDate) > 31*24*time.Hour {
+	if endDate.After(startDate.AddDate(0, 0, 31)) {
 		return validation.New("end_date", "日期范围不能超过 31 天")
 	}
 	return nil

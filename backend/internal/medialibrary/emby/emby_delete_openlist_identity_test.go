@@ -35,7 +35,7 @@ func TestEmbyOpenListDeletionUsesIndependentIdentity(t *testing.T) {
 		{name: "changed SHA1", change: func(f *models.EmbyRemoteFile) { f.OpenlistSHA1 = "replacement" }},
 		{name: "changed MD5", change: func(f *models.EmbyRemoteFile) { f.OpenlistMD5 = "replacement" }},
 		{name: "changed size", change: func(f *models.EmbyRemoteFile) { f.FileSize++ }},
-		{name: "changed time", change: func(f *models.EmbyRemoteFile) { f.MTime++ }},
+		{name: "changed time", change: func(f *models.EmbyRemoteFile) { f.MTime += 1000 }},
 		{name: "changed parent", change: func(f *models.EmbyRemoteFile) { f.ParentID = "/elsewhere" }},
 		{name: "changed path", change: func(f *models.EmbyRemoteFile) { f.Path = "/elsewhere" }},
 	} {

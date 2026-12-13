@@ -51,7 +51,7 @@ const directory: ScrapePath = {
   folder_name_template: '{title} ({year})',
   file_name_template: '{title}',
   delete_keyword: [],
-  min_video_file_size: 0,
+  min_video_size_bytes: 0,
   video_ext_list: ['.mkv'],
   enable_ai: 'off',
   ai_prompt: '',

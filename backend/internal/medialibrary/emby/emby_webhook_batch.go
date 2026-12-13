@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -177,7 +177,7 @@ func BeginEmbyWebhookAttempt(ctx context.Context, record models.EmbyWebhookRecor
 			}
 		}
 		attemptID = models.EmbyDigest([]any{record.ID, record.ClaimToken, keys, attempts})
-		attempt := EmbyDeletionAttempt{ID: attemptID, ClaimToken: record.ClaimToken, TargetKeys: keys, StartedAt: time.Now().Unix()}
+		attempt := EmbyDeletionAttempt{ID: attemptID, ClaimToken: record.ClaimToken, TargetKeys: keys, StartedAt: helpers.NowUnixMilli()}
 		updates := make([]embyWebhookAttemptUpdate, 0, len(rows))
 		for i, row := range rows {
 			var execution EmbyWebhookTargetExecution
@@ -359,7 +359,7 @@ func saveEmbyWebhookBatchResultsWithRows(ctx context.Context, record models.Emby
 		for i, row := range loadedRows {
 			byKey[row.TargetKey] = i
 		}
-		finishedAt := time.Now().Unix()
+		finishedAt := helpers.NowUnixMilli()
 		directChanged := make([]models.EmbyWebhookTarget, 0, len(results))
 		coveredChanged := make([]models.EmbyWebhookTarget, 0, len(pending)-len(results))
 		for pendingIdx, result := range pending {

@@ -108,7 +108,7 @@ func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 	ApplyUpload115TaskResult(task, result)
 	if task.Source == models.UploadSourceStrm {
 		if result.CompletedMtime > 0 {
-			mtime := time.Unix(result.CompletedMtime, 0)
+			mtime := time.UnixMilli(result.CompletedMtime)
 			if err = os.Chtimes(task.LocalFullPath, mtime, mtime); err != nil {
 				task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 				return false
@@ -159,7 +159,7 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 		helpers.AppLogger.Warnf("[上传] 保存百度远端身份信息失败：%s", err.Error())
 	}
 	if task.Source == models.UploadSourceStrm && hasUsableMtime && mtime > 0 {
-		t := time.Unix(mtime, 0)
+		t := time.UnixMilli(mtime)
 		if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
 			task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 			return false
@@ -172,7 +172,7 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 	return true
 }
 
-// ApplyBaiduUploadResponse 只保存百度创建文件响应明确返回的远端身份与正数修改时间。
+// ApplyBaiduUploadResponse 只保存百度创建文件响应明确返回的远端身份与正数修改时间（转换为 Unix 毫秒）。
 // 响应字段均为可选值；缺失或零值时间保留已有身份，但不尝试同步本地修改时间。
 func ApplyBaiduUploadResponse(task *models.DbUploadTask, response *baidupan.UploadResult) (mtime int64, hasUsableMtime bool) {
 	if task == nil || response == nil {
@@ -187,7 +187,11 @@ func ApplyBaiduUploadResponse(task *models.DbUploadTask, response *baidupan.Uplo
 	if response.Mtime == nil || *response.Mtime <= 0 {
 		return 0, false
 	}
-	return int64(*response.Mtime), true
+	mtimeMs, ok := helpers.SafeMultiplyInt64(*response.Mtime, 1000)
+	if !ok {
+		return 0, false
+	}
+	return mtimeMs, true
 }
 
 // UploadOpenListFile 执行 OpenList 流式上传并补齐 STRM 元数据详情。

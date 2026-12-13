@@ -119,19 +119,10 @@ func TestDeleteSyncPathByIDValidatesDirectoryUploadAction(t *testing.T) {
 	setupSyncDeleteControllerTestDB(t)
 	router := gin.New()
 	router.DELETE("/api/sync/path/:id", DeleteSyncPathByID)
-	router.POST("/api/sync/path-delete", DeleteSyncPath)
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/sync/path/1?directory_upload_action=invalid", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("DELETE /api/sync/path/1 非法动作状态码 = %d，期望 400，body=%s", rec.Code, rec.Body.String())
-	}
-
-	legacyRec := httptest.NewRecorder()
-	legacyReq := httptest.NewRequest(http.MethodPost, "/api/sync/path-delete", bytes.NewReader([]byte(`{"id":1,"directory_upload_action":"invalid"}`)))
-	legacyReq.Header.Set("Content-Type", "application/json")
-	router.ServeHTTP(legacyRec, legacyReq)
-	if legacyRec.Code != http.StatusBadRequest {
-		t.Fatalf("POST /api/sync/path-delete 非法动作状态码 = %d，期望 400，body=%s", legacyRec.Code, legacyRec.Body.String())
 	}
 }

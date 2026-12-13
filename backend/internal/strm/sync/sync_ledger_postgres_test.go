@@ -82,7 +82,7 @@ func setupSyncLedgerPostgres(t *testing.T) string {
 func TestSyncLedgerPostgresUnnestUpdateChunksOver256Rows(t *testing.T) {
 	const (
 		totalRows = 260
-		updatedAt = int64(1700000900)
+		updatedAt = int64(1700000900_000)
 	)
 	if totalRows <= syncLedgerPostgresBatchSize {
 		t.Fatalf("totalRows=%d must exceed syncLedgerPostgresBatchSize=%d", totalRows, syncLedgerPostgresBatchSize)
@@ -147,7 +147,7 @@ func TestSyncLedgerPostgresUnnestUpdateChunksOver256Rows(t *testing.T) {
 					v115PickCode:   fmt.Sprintf(`pc_%04d_'"\`, i),
 					remoteObjectID: fmt.Sprintf("obj_%04d_{中文}", i),
 					fileSize:       (int64(1) << 35) + int64(i),
-					modifiedAt:     1700000000 + int64(i),
+					modifiedAt:     1700000000_000 + int64(i),
 					remoteDirPath:  fmt.Sprintf(`/媒体/剧集 'S01'/{%04d}`, i),
 					localFilePath:  fmt.Sprintf(`/target/媒体/剧集_%04d_'".strm`, i),
 					thumbURL:       fmt.Sprintf("https://img.example/%04d?a=1&b='x'", i),
@@ -246,7 +246,7 @@ func TestSyncLedgerPostgresUnnestUpdateChunksOver256Rows(t *testing.T) {
 	t.Run("handle_temp_table_diff_over_256_rows", func(t *testing.T) {
 		setupSyncLedgerPostgres(t)
 		conn := db.Db
-		conn.NowFunc = func() time.Time { return time.Unix(updatedAt, 0) }
+		conn.NowFunc = func() time.Time { return time.UnixMilli(updatedAt) }
 
 		rows := make([]models.SyncFile, totalRows)
 		files := make([]*SyncFileCache, totalRows)
@@ -265,7 +265,7 @@ func TestSyncLedgerPostgresUnnestUpdateChunksOver256Rows(t *testing.T) {
 				cached.OpenlistSign = fmt.Sprintf("sign_%04d_,{}", i)
 				cached.ParentId = fmt.Sprintf("parent_%04d", i)
 				cached.FileSize = (int64(1) << 34) + int64(i)
-				cached.MTime = 1700001000 + int64(i)
+				cached.MTime = 1700001000_000 + int64(i)
 			case 1:
 				cached.FileName = fmt.Sprintf("清空字段_%04d.mkv", i)
 				cached.Path = "/new"

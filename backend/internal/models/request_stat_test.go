@@ -1,7 +1,10 @@
 package models
 
 import (
+	"math"
 	"testing"
+	"time"
+	_ "time/tzdata"
 
 	"gorm.io/gorm"
 
@@ -11,33 +14,46 @@ import (
 
 func setupRequestStatTestDB(t *testing.T) {
 	t.Helper()
-
+	oldDB := db.Db
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
 	db.Db = testDB
+	t.Cleanup(func() {
+		if sqlDB, err := testDB.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		db.Db = oldDB
+	})
 
 	if err := db.Db.AutoMigrate(&RequestStat{}); err != nil {
 		t.Fatalf("创建请求统计表失败: %v", err)
 	}
 }
 
+func assertFloatNear(t *testing.T, label string, got, want, tol float64) {
+	t.Helper()
+	if math.Abs(got-want) > tol {
+		t.Fatalf("%s = %.9f，期望 %.9f (误差容忍 %.1e)", label, got, want, tol)
+	}
+}
+
 func TestGetRequestStatsWindow按时间窗口聚合请求统计(t *testing.T) {
 	setupRequestStatTestDB(t)
 
-	now := int64(1_800_000_000)
+	nowMs := int64(1_800_000_000_000)
 	stats := []RequestStat{
-		{RequestTime: now - 1, Duration: 100, IsThrottled: false},
-		{RequestTime: now - 30, Duration: 200, IsThrottled: true},
-		{RequestTime: now - 120, Duration: 300, IsThrottled: false},
-		{RequestTime: now - 3700, Duration: 400, IsThrottled: true},
+		{RequestTime: nowMs - 500, Duration: 100, IsThrottled: false},
+		{RequestTime: nowMs - 30_000, Duration: 200, IsThrottled: true},
+		{RequestTime: nowMs - 120_000, Duration: 300, IsThrottled: false},
+		{RequestTime: nowMs - 3_700_000, Duration: 400, IsThrottled: true},
 	}
 	if err := db.Db.Create(&stats).Error; err != nil {
 		t.Fatalf("创建请求统计失败: %v", err)
 	}
 
-	got, err := GetRequestStatsWindow(now, 3600)
+	got, err := GetRequestStatsWindow(nowMs, 3600)
 	if err != nil {
 		t.Fatalf("GetRequestStatsWindow() error = %v", err)
 	}
@@ -57,7 +73,196 @@ func TestGetRequestStatsWindow按时间窗口聚合请求统计(t *testing.T) {
 	if got.ThrottledCount != 1 {
 		t.Fatalf("ThrottledCount = %d，期望 1", got.ThrottledCount)
 	}
-	if got.AvgResponseTimeMS != 200 {
-		t.Fatalf("AvgResponseTimeMS = %d，期望 200", got.AvgResponseTimeMS)
+	assertFloatNear(t, "AvgResponseTimeMS", got.AvgResponseTimeMS, 200.0, 1e-9)
+}
+
+func TestGetRequestStatsWindowHalfOpenQPSAndFloatAvg(t *testing.T) {
+	setupRequestStatTestDB(t)
+
+	nowMs := int64(1_800_000_000_000)
+	// 覆盖 QPS 半开区间 [nowMs-1000, nowMs) 精确边界：
+	// - nowMs-1001：不在 QPS 内（落入 QPM/QPH/Total）
+	// - nowMs-1000：精确左闭，命中 QPS
+	// - nowMs-1：命中 QPS
+	// - nowMs：精确右开，不命中任何窗口（消除旧闭区间 <= now 导致的 2x 虚高）
+	// - nowMs+1：未来时刻，不命中任何窗口
+	stats := []RequestStat{
+		{RequestTime: nowMs - 1001, Duration: 10, IsThrottled: false},
+		{RequestTime: nowMs - 1000, Duration: 11, IsThrottled: true},
+		{RequestTime: nowMs - 1, Duration: 11, IsThrottled: false},
+		{RequestTime: nowMs, Duration: 999, IsThrottled: true},
+		{RequestTime: nowMs + 1, Duration: 999, IsThrottled: true},
 	}
+	if err := db.Db.Create(&stats).Error; err != nil {
+		t.Fatalf("创建边界请求统计失败: %v", err)
+	}
+
+	got, err := GetRequestStatsWindow(nowMs, 60)
+	if err != nil {
+		t.Fatalf("GetRequestStatsWindow() error = %v", err)
+	}
+	if got.QPSCount != 2 {
+		t.Fatalf("QPSCount = %d，期望 2（仅命中 nowMs-1000 与 nowMs-1）", got.QPSCount)
+	}
+	if got.QPMCount != 3 || got.QPHCount != 3 || got.TotalRequests != 3 {
+		t.Fatalf("窗口统计 = %+v，期望 QPM=3 QPH=3 Total=3（排除 nowMs 与 nowMs+1）", got)
+	}
+	if got.ThrottledCount != 1 {
+		t.Fatalf("ThrottledCount = %d，期望 1", got.ThrottledCount)
+	}
+	// (10 + 11 + 11) / 3 = 10.666666666...，验证 float64 小数毫秒不被截断为 int64(10)。
+	assertFloatNear(t, "AvgResponseTimeMS", got.AvgResponseTimeMS, 32.0/3.0, 1e-9)
+}
+
+func TestGetHourlyRequestStatsMillisAndFloatAvg(t *testing.T) {
+	setupRequestStatTestDB(t)
+
+	hour0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	hour1 := hour0 + 3_600_000
+	endMs := hour1 + 3_600_000
+
+	stats := []RequestStat{
+		{RequestTime: hour0 - 1, Duration: 500, IsThrottled: true}, // 左界外
+		{RequestTime: hour0, Duration: 10, IsThrottled: false},
+		{RequestTime: hour0 + 3_599_999, Duration: 11, IsThrottled: true},
+		{RequestTime: hour1 + 123, Duration: 1, IsThrottled: false},
+		{RequestTime: hour1 + 456, Duration: 2, IsThrottled: false},
+		{RequestTime: hour1 + 789, Duration: 2, IsThrottled: false},
+		{RequestTime: endMs, Duration: 900, IsThrottled: true}, // 右界外（半开区间）
+	}
+	if err := db.Db.Create(&stats).Error; err != nil {
+		t.Fatalf("创建小时统计测试数据失败: %v", err)
+	}
+
+	rows, err := GetHourlyRequestStats(hour0, endMs)
+	if err != nil {
+		t.Fatalf("GetHourlyRequestStats() error = %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("len(rows) = %d，期望 2: %+v", len(rows), rows)
+	}
+
+	if rows[0]["hour_ts"] != hour0 || rows[0]["total_requests"] != int64(2) || rows[0]["throttled_requests"] != int64(1) {
+		t.Fatalf("hour0 统计异常: %+v", rows[0])
+	}
+	avg0, ok := rows[0]["avg_duration"].(float64)
+	if !ok {
+		t.Fatalf("hour0 avg_duration 类型 = %T，期望 float64", rows[0]["avg_duration"])
+	}
+	assertFloatNear(t, "hour0 avg_duration", avg0, 10.5, 1e-9)
+
+	if rows[1]["hour_ts"] != hour1 || rows[1]["total_requests"] != int64(3) || rows[1]["throttled_requests"] != int64(0) {
+		t.Fatalf("hour1 统计异常: %+v", rows[1])
+	}
+	avg1, ok := rows[1]["avg_duration"].(float64)
+	if !ok {
+		t.Fatalf("hour1 avg_duration 类型 = %T，期望 float64", rows[1]["avg_duration"])
+	}
+	assertFloatNear(t, "hour1 avg_duration", avg1, 5.0/3.0, 1e-9)
+}
+
+func TestGetDailyRequestStatsAcrossDSTTransitions(t *testing.T) {
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("加载 America/New_York 时区失败: %v", err)
+	}
+
+	t.Run("spring_forward_23h_day_and_weighted_avg", func(t *testing.T) {
+		setupRequestStatTestDB(t)
+		// 2026-03-08 America/New_York 夏令时春跳：02:00 EST -> 03:00 EDT，自然日仅 23 小时。
+		// 2026-03-09 00:30 EDT 距 03-08 00:00 EST 仅 23.5h，朴素 +24h 分桶会误归入 2026-03-08。
+		dayStart := time.Date(2026, 3, 7, 0, 0, 0, 0, nyLoc).UnixMilli()
+		dayEnd := time.Date(2026, 3, 10, 0, 0, 0, 0, nyLoc).UnixMilli()
+
+		// 在 2026-03-08 安排不均匀 15 分钟桶计数，验证按总耗时/总请求数加权均值的等价性（非桶均值再平均）：
+		// 桶 A (00:05 EST): 3 条 * 10ms = 30ms
+		// 桶 B (03:05 EDT): 1 条 * 50ms = 50ms
+		// 桶 C (23:50 EDT): 1 条 * 15ms = 15ms
+		// 加权均值 = (30 + 50 + 15) / 5 = 19.0ms；若错用桶均值再平均会得到 (10 + 50 + 15) / 3 = 25.0ms。
+		stats := []RequestStat{
+			{RequestTime: time.Date(2026, 3, 7, 23, 59, 59, 999_000_000, nyLoc).UnixMilli(), Duration: 100, IsThrottled: false},
+			{RequestTime: time.Date(2026, 3, 8, 0, 0, 0, 0, nyLoc).UnixMilli(), Duration: 10, IsThrottled: false},
+			{RequestTime: time.Date(2026, 3, 8, 0, 5, 0, 0, nyLoc).UnixMilli(), Duration: 10, IsThrottled: true},
+			{RequestTime: time.Date(2026, 3, 8, 0, 10, 0, 0, nyLoc).UnixMilli(), Duration: 10, IsThrottled: false},
+			{RequestTime: time.Date(2026, 3, 8, 3, 5, 0, 0, nyLoc).UnixMilli(), Duration: 50, IsThrottled: true},
+			{RequestTime: time.Date(2026, 3, 8, 23, 59, 59, 999_000_000, nyLoc).UnixMilli(), Duration: 15, IsThrottled: false},
+			{RequestTime: time.Date(2026, 3, 9, 0, 0, 0, 0, nyLoc).UnixMilli(), Duration: 21, IsThrottled: false},
+			{RequestTime: time.Date(2026, 3, 9, 0, 30, 0, 0, nyLoc).UnixMilli(), Duration: 22, IsThrottled: true},
+			{RequestTime: dayEnd, Duration: 999, IsThrottled: true}, // 右界外
+		}
+		if err := db.Db.Create(&stats).Error; err != nil {
+			t.Fatalf("创建春跳 DST 请求统计失败: %v", err)
+		}
+
+		rows, err := GetDailyRequestStats(dayStart, dayEnd, nyLoc)
+		if err != nil {
+			t.Fatalf("GetDailyRequestStats() error = %v", err)
+		}
+		if len(rows) != 3 {
+			t.Fatalf("len(rows) = %d，期望 3 天: %+v", len(rows), rows)
+		}
+
+		wantDays := []struct {
+			date      string
+			total     int64
+			throttled int64
+			avg       float64
+		}{
+			{date: "2026-03-07", total: 1, throttled: 0, avg: 100.0},
+			{date: "2026-03-08", total: 5, throttled: 2, avg: 19.0},
+			{date: "2026-03-09", total: 2, throttled: 1, avg: 21.5},
+		}
+		for i, want := range wantDays {
+			got := rows[i]
+			if got["date"] != want.date || got["total_requests"] != want.total || got["throttled_requests"] != want.throttled {
+				t.Fatalf("rows[%d] = %+v，期望 date=%s total=%d throttled=%d", i, got, want.date, want.total, want.throttled)
+			}
+			avg, ok := got["avg_duration"].(float64)
+			if !ok {
+				t.Fatalf("rows[%d] avg_duration 类型 = %T，期望 float64", i, got["avg_duration"])
+			}
+			assertFloatNear(t, want.date+" avg_duration", avg, want.avg, 1e-9)
+		}
+	})
+
+	t.Run("fall_back_25h_day_keeps_25th_hour_in_same_day", func(t *testing.T) {
+		setupRequestStatTestDB(t)
+		// 2026-11-01 America/New_York 夏令时秋回：01:00–01:59 重复，自然日 25 小时。
+		// 2026-11-01 23:30 EST 距 11-01 00:00 EDT 已过 24.5h，朴素 +24h 分桶会误归入 2026-11-02。
+		dayStart := time.Date(2026, 11, 1, 0, 0, 0, 0, nyLoc).UnixMilli()
+		dayEnd := time.Date(2026, 11, 3, 0, 0, 0, 0, nyLoc).UnixMilli()
+
+		first0130 := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT (-0400)
+		second0130 := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC) // 01:30 EST (-0500)
+		hour25 := time.Date(2026, 11, 2, 4, 30, 0, 0, time.UTC)     // 2026-11-01 23:30 EST (-0500)
+		nextDay := time.Date(2026, 11, 2, 5, 0, 0, 0, time.UTC)     // 2026-11-02 00:00 EST (-0500)
+
+		stats := []RequestStat{
+			{RequestTime: dayStart, Duration: 10, IsThrottled: false},
+			{RequestTime: first0130.UnixMilli(), Duration: 20, IsThrottled: true},
+			{RequestTime: second0130.UnixMilli(), Duration: 30, IsThrottled: false},
+			{RequestTime: hour25.UnixMilli(), Duration: 41, IsThrottled: true},
+			{RequestTime: nextDay.UnixMilli(), Duration: 55, IsThrottled: false},
+		}
+		if err := db.Db.Create(&stats).Error; err != nil {
+			t.Fatalf("创建秋回 DST 请求统计失败: %v", err)
+		}
+
+		rows, err := GetDailyRequestStats(dayStart, dayEnd, nyLoc)
+		if err != nil {
+			t.Fatalf("GetDailyRequestStats() error = %v", err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("len(rows) = %d，期望 2 天: %+v", len(rows), rows)
+		}
+		if rows[0]["date"] != "2026-11-01" || rows[0]["total_requests"] != int64(4) || rows[0]["throttled_requests"] != int64(2) {
+			t.Fatalf("2026-11-01 统计异常: %+v", rows[0])
+		}
+		assertFloatNear(t, "2026-11-01 avg_duration", rows[0]["avg_duration"].(float64), 101.0/4.0, 1e-9)
+
+		if rows[1]["date"] != "2026-11-02" || rows[1]["total_requests"] != int64(1) || rows[1]["throttled_requests"] != int64(0) {
+			t.Fatalf("2026-11-02 统计异常: %+v", rows[1])
+		}
+		assertFloatNear(t, "2026-11-02 avg_duration", rows[1]["avg_duration"].(float64), 55.0, 1e-9)
+	})
 }

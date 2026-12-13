@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"time"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -18,7 +17,7 @@ type ApiKey struct {
 	Name       string `gorm:"not null" json:"name"`                               // API Key 名称/描述
 	KeyHash    string `gorm:"unique;not null;index" json:"-"`                     // API Key 的 SHA256 哈希值（不返回给前端）
 	KeyPrefix  string `gorm:"not null" json:"key_prefix"`                         // API Key 前缀（前 8 位明文，用于显示）
-	LastUsedAt int64  `gorm:"default:0" json:"last_used_at"`                      // 最后使用时间
+	LastUsedAt int64  `gorm:"default:0" json:"last_used_at"`                      // 最后使用时间（Unix 毫秒）
 	IsActive   bool   `gorm:"column:enabled;default:true;index" json:"is_active"` // 是否启用
 	User       *User  `gorm:"foreignKey:UserID" json:"user,omitempty"`            // 关联的用户对象
 }
@@ -105,7 +104,7 @@ func ValidateAPIKey(key string) (*ApiKey, error) {
 
 // UpdateLastUsedAt 更新最后使用时间
 func (apiKey *ApiKey) UpdateLastUsedAt() error {
-	apiKey.LastUsedAt = time.Now().Unix()
+	apiKey.LastUsedAt = helpers.NowUnixMilli()
 	if err := db.Db.Model(apiKey).Update("last_used_at", apiKey.LastUsedAt).Error; err != nil {
 		helpers.AppLogger.Errorf("更新 API Key 最后使用时间失败：%v", err)
 		return err
@@ -116,7 +115,7 @@ func (apiKey *ApiKey) UpdateLastUsedAt() error {
 // GetAPIKeysByUserID 获取用户的所有 API Keys
 func GetAPIKeysByUserID(userID uint) ([]ApiKey, error) {
 	var apiKeys []ApiKey
-	result := db.Db.Where("user_id = ?", userID).Order("created_at DESC").Find(&apiKeys)
+	result := db.Db.Where("user_id = ?", userID).Order("created_at DESC, id DESC").Find(&apiKeys)
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("查询用户 API Keys 失败：%v", result.Error)
 		return nil, result.Error

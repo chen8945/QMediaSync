@@ -47,7 +47,7 @@
 |`action`|`string`|否|`upsert`（默认 `file`）或 `delete`（`file_delete`）|
 |`remote_path` / `path`+`file_name` / `file_id`|`string`|条件|至少提供一组定位（保留 115 空格；`file_name` 禁 `/`、`\`、空字节；缺 `sync_path_id` 时单靠 115 `file_id` 无法自动匹配）|
 |`pick_code` / `parent_id` / `sha1`|`string`|否|115 PickCode（不可独立定位）、父目录 ID、文件 SHA-1|
-|`file_size` / `mtime`|`int64`|否|非负字节数、非负修改时间戳|
+|`file_size` / `mtime`|`int64`|否|非负字节数、非负修改时间戳（UTC Unix 毫秒 `int64`）|
 |`download_meta` / `refresh_media_servers`|`bool`|否|同名/缩略图元数据下载、变更后提交媒体刷新（默认均 `false`；未绑定同步目录的独立规则开启 `download_meta=true` 返回 `400 / INVALID_REQUEST`）|
 
 ### 2. 批量文件：`POST /api/strm/webhook/files/batch`
@@ -110,7 +110,7 @@
 ## 任务查询与取消
 
 1. **列表 `GET /api/strm/tasks`**：支持 `page`（默认 `1`，`1–1000000`）、`page_size`（默认 `20`，`1–100`）、关联筛选（`id`/`parent_task_id`/`upload_task_id`/`sync_path_id`/`directory_upload_rule_id`/`request_id`≤128字符）、状态（8态：`pending`/`running`/`finalizing`/`waiting_children`/`completed`/`skipped`/`failed`/`cancelled`）、来源/类型/存储后端（`source`/`task_type`/`source_type`）。未传 `parent_task_id`/`id`/`upload_task_id`/`request_id` 时默认仅查顶层任务，按 `id DESC` 排序。
-2. **详情 `GET /api/strm/tasks/:id`**：支持正整数 `id`，或 `0?request_id=...`；`include_children=true` 返回 `children[]`；父任务默认带 `child_summary`（8态计数）。`StrmTaskSummary` 暴露 `id`、`parent_task_id`、`upload_task_id`、`sync_path_id`、`directory_upload_rule_id`、`request_id`、`source`、`task_type`、`source_type`、`path`、`file_name`、`directory_path`、`status`、`skip_reason`、`error_message`（`helpers.RedactSensitiveLog` 脱敏）、进度计数（`total_items`/`accepted_items`/`failed_items`/`skipped_items`/`changed_items`/`new_meta_items`）、`refresh_media_servers`、`refresh_status`（`not_requested`/`pending`/`retrying`/`submitted`/`no_changes`/`skipped`）及 `created_at`/`updated_at`（Unix 秒），**不暴露 `pick_code`、`request_hash`**。
+2. **详情 `GET /api/strm/tasks/:id`**：支持正整数 `id`，或 `0?request_id=...`；`include_children=true` 返回 `children[]`；父任务默认带 `child_summary`（8态计数）。`StrmTaskSummary` 暴露 `id`、`parent_task_id`、`upload_task_id`、`sync_path_id`、`directory_upload_rule_id`、`request_id`、`source`、`task_type`、`source_type`、`path`、`file_name`、`directory_path`、`status`、`skip_reason`、`error_message`（`helpers.RedactSensitiveLog` 脱敏）、进度计数（`total_items`/`accepted_items`/`failed_items`/`skipped_items`/`changed_items`/`new_meta_items`）、`refresh_media_servers`、`refresh_status`（`not_requested`/`pending`/`retrying`/`submitted`/`no_changes`/`skipped`）及 `created_at`/`updated_at`（UTC Unix 毫秒 `int64`），**不暴露 `pick_code`、`request_hash`**。
 3. **取消 `POST /api/strm/tasks/:id/cancel`**：可取消 4 种非终态，级联取消子任务并实时取消 worker `context.Context`，返回 `200` `{task, cancelled_task_ids, already_cancelled}`；终态返回 `409 / STRM_TASK_NOT_CANCELLABLE`。
 
 ## 调用示例

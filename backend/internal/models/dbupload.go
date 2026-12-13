@@ -88,21 +88,21 @@ type DbUploadTask struct {
 	FileName              string                    `json:"file_name"`                                                                       // 要上传的文件名
 	Status                UploadStatus              `json:"status" gorm:"index:idx_status_new"`                                              // 任务状态
 	FileSize              int64                     `json:"file_size"`                                                                       // 文件大小
-	LocalMtime            int64                     `json:"local_mtime" gorm:"default:0"`                                                    // 本地源文件修改时间，用于源文件清理前校验
-	LocalMtimeNs          int64                     `json:"local_mtime_ns" gorm:"default:0"`                                                 // 本地源文件纳秒级修改时间
+	LocalMtime            int64                     `json:"local_mtime" gorm:"default:0"`                                                    // 本地源文件修改时间（Unix 毫秒），用于源文件清理前校验
+	LocalMtimeNs          int64                     `json:"-" gorm:"default:0"`                                                              // 本地源文件纳秒级修改时间
 	UploadedBytes         int64                     `json:"uploaded_bytes" gorm:"default:0"`                                                 // 已上传字节数
 	UploadResult          UploadResult              `json:"upload_result" gorm:"size:32;default:unknown"`                                    // 上传结果
 	ResumeState           UploadResumeState         `json:"resume_state" gorm:"size:32;default:none"`                                        // 断点续传状态
 	RapidWaitAttempts     int                       `json:"rapid_wait_attempts" gorm:"default:0"`                                            // 秒传等待已尝试次数
-	RapidWaitUntil        int64                     `json:"rapid_wait_until" gorm:"default:0"`                                               // 秒传等待截止时间
+	RapidWaitUntil        int64                     `json:"rapid_wait_until" gorm:"default:0"`                                               // 秒传等待截止时间（Unix 毫秒）
 	Error                 string                    `json:"error" gorm:"column:error_message"`                                               // 错误信息
-	StartTime             int64                     `json:"start_time" gorm:"column:started_at"`                                             // 开始时间
-	EndTime               int64                     `json:"end_time" gorm:"column:ended_at"`                                                 // 结束时间
+	StartTime             int64                     `json:"start_time" gorm:"column:started_at"`                                             // 开始时间（Unix 毫秒）
+	EndTime               int64                     `json:"end_time" gorm:"column:ended_at"`                                                 // 结束时间（Unix 毫秒）
 	RetryCount            int                       `json:"retry_count" gorm:"default:0"`                                                    // 已重试次数
-	LastRetryTime         int64                     `json:"last_retry_time" gorm:"column:last_retried_at;default:0"`                         // 最近重试时间
+	LastRetryTime         int64                     `json:"last_retry_time" gorm:"column:last_retried_at;default:0"`                         // 最近重试时间（Unix 毫秒）
 	SourceCleanupStatus   UploadSourceCleanupStatus `json:"source_cleanup_status" gorm:"size:32;default:none"`                               // 源文件清理状态
 	SourceCleanupError    string                    `json:"source_cleanup_error" gorm:"type:text"`                                           // 源文件清理错误
-	SourceDeletedAt       int64                     `json:"source_deleted_at" gorm:"default:0"`                                              // 源文件删除时间
+	SourceDeletedAt       int64                     `json:"source_deleted_at" gorm:"default:0"`                                              // 源文件删除时间（Unix 毫秒）
 	IsSeasonOrTvshowFile  bool                      `json:"is_season_or_tvshow_file"`                                                        // 是否是剧集或电视剧文件
 	Account               *Account                  `json:"-" gorm:"-"`                                                                      // 账户
 	UploadPhase           string                    `json:"upload_phase" gorm:"-"`                                                           // 上传阶段，仅用于队列展示
@@ -306,7 +306,7 @@ func (task *DbUploadTask) PrepareUploadRetry(maxRetry int) {
 	task.Status = UploadStatusPending
 	task.Error = ""
 	task.RetryCount++
-	task.LastRetryTime = time.Now().Unix()
+	task.LastRetryTime = helpers.NowUnixMilli()
 }
 
 func (task *DbUploadTask) Complete() {
@@ -318,7 +318,7 @@ func (task *DbUploadTask) Complete() {
 func (task *DbUploadTask) complete() error {
 	// 标记为已完成
 	task.Status = UploadStatusCompleted
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	err := db.Db.Save(task).Error
 	if err != nil {
 		return err
@@ -334,7 +334,7 @@ func (task *DbUploadTask) MarkRemoteCompletedPendingFinalize() error {
 		return errors.New("上传任务为空")
 	}
 	task.Status = UploadStatusRemoteCompletedPendingFinalize
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	if err := db.Db.Save(task).Error; err != nil {
 		helpers.AppLogger.Warnf("[上传] 持久化远端完成待收尾状态失败：%s", err.Error())
 		return err
@@ -406,7 +406,7 @@ func (task *DbUploadTask) Fail(err error) {
 	logf("[上传] 本次上传%s：task_id=%d，账号=%d，文件=%q，原因=%q，错误类型=%T", result, task.ID, task.AccountId, task.FileName, helpers.SafeLogError(err, secrets...), err)
 	// 标记为失败
 	task.Status = UploadStatusFailed
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	task.Error = err.Error()
 	err = db.Db.Save(task).Error
 	if err != nil {
@@ -420,7 +420,7 @@ func (task *DbUploadTask) Fail(err error) {
 func (task *DbUploadTask) Cancel() {
 	// 标记为已取消
 	task.Status = UploadStatusCancelled
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	err := db.Db.Save(task).Error
 	if err != nil {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", err.Error())
@@ -437,7 +437,7 @@ func (task *DbUploadTask) cancelWithError(err error) {
 		return
 	}
 	task.Status = UploadStatusCancelled
-	task.EndTime = time.Now().Unix()
+	task.EndTime = helpers.NowUnixMilli()
 	task.Error = err.Error()
 	if saveErr := db.Db.Save(task).Error; saveErr != nil {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", saveErr.Error())
@@ -449,7 +449,7 @@ func (task *DbUploadTask) cancelWithError(err error) {
 }
 
 func (task *DbUploadTask) claimPendingUpload(ctx context.Context) (bool, error) {
-	startTime := time.Now().Unix()
+	startTime := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
 		Where("id = ? AND status = ?", task.ID, UploadStatusPending).
 		Updates(map[string]any{
@@ -1050,7 +1050,7 @@ func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted in
 }
 
 func ClearExpireUploadTasks() error {
-	_, _, err := ClearExpiredUploadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).Unix())
+	_, _, err := ClearExpiredUploadTasksWithDB(db.Db, time.Now().AddDate(0, 0, -7).UTC().UnixMilli())
 	if err != nil {
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Errorf("清除 7 天前的终态上传任务失败：%v", err)
@@ -1136,7 +1136,7 @@ func retryFailedUploadTasksExcluding(ctx context.Context, maxRetry int, exclusio
 		"status":          UploadStatusPending,
 		"error_message":   "",
 		"retry_count":     gorm.Expr("retry_count + 1"),
-		"last_retried_at": time.Now().Unix(),
+		"last_retried_at": helpers.NowUnixMilli(),
 	}
 	retried, skipped := 0, 0
 	for _, task := range failedTasks {

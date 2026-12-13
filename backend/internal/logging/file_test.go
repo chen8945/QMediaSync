@@ -28,7 +28,7 @@ func requireFile(t *testing.T, path, want string) {
 	}
 }
 func TestFileRotationPreservesRecordsAndAppend(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	path := filepath.Join(t.TempDir(), "中文 日志", "app.log")
 	r := NewRuntime()
 	logger := r.NewLogger(path, nil, true)
@@ -78,7 +78,7 @@ func TestFileRotationPreservesRecordsAndAppend(t *testing.T) {
 	}
 }
 func TestSharedPathAndBorrowedOutputs(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	r := NewRuntime()
 	path := filepath.Join(t.TempDir(), "shared.log")
 	console, err := os.CreateTemp(t.TempDir(), "console")
@@ -103,7 +103,7 @@ func TestSharedPathAndBorrowedOutputs(t *testing.T) {
 	}
 }
 func TestMaintenanceDoesNotBlockWritesAndStopWaits(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	r := NewRuntime()
 	a := r.NewLogger(filepath.Join(t.TempDir(), "a.log"), nil, true)
 	b := r.NewLogger(filepath.Join(t.TempDir(), "b.log"), nil, true)
@@ -148,7 +148,7 @@ func TestMaintenanceDoesNotBlockWritesAndStopWaits(t *testing.T) {
 	r.Stop()
 }
 func TestFileFailureRecoversWithoutTruncation(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	path := filepath.Join(t.TempDir(), "app.log")
 	w := &fileWriter{path: path}
 	defer w.Close()
@@ -171,7 +171,7 @@ func TestFileFailureRecoversWithoutTruncation(t *testing.T) {
 	requireFile(t, path, "retry")
 }
 func TestConcurrentSettingsWritesAndClose(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	r := NewRuntime()
 	logger := r.NewLogger(filepath.Join(t.TempDir(), "app.log"), nil, true)
 	r.Start(t.Context())
@@ -185,7 +185,7 @@ func TestConcurrentSettingsWritesAndClose(t *testing.T) {
 	}
 	workers.Go(func() {
 		for i := range 100 {
-			Publish(Settings{MaxSizeMB: 1 + i%2, MaxBackups: 15 + i%2, MaxAgeDays: 7})
+			Publish(Settings{MaxSizeBytes: int64(1+i%2) * MinMaxSizeBytes, MaxBackups: 15 + i%2, MaxAgeDays: 7})
 			r.Notify()
 		}
 	})
@@ -208,7 +208,7 @@ func BenchmarkLoggerFiles(b *testing.B) {
 	for _, count := range []int{1, 5} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			old := Snapshot()
-			Publish(Settings{MaxSizeMB: 1024})
+			Publish(Settings{MaxSizeBytes: MaxMaxSizeBytes})
 			defer Publish(old)
 			r := NewRuntime()
 			loggers := make([]*QLogger, count)
@@ -225,7 +225,7 @@ func BenchmarkLoggerFiles(b *testing.B) {
 }
 
 func TestSlowFileDoesNotBlockOtherFiles(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	r := NewRuntime()
 	dir := t.TempDir()
 	a := r.NewLogger(filepath.Join(dir, "a.log"), nil, true)
@@ -250,7 +250,7 @@ func TestSlowFileDoesNotBlockOtherFiles(t *testing.T) {
 	<-done
 }
 func TestNewActiveOpenFailureKeepsArchiveAndRetries(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	path := filepath.Join(t.TempDir(), "app.log")
 	calls := 0
 	w := &fileWriter{path: path, openFile: func(name string, mode os.FileMode) (*os.File, error) {
@@ -280,7 +280,7 @@ func TestNewActiveOpenFailureKeepsArchiveAndRetries(t *testing.T) {
 }
 
 func TestPeriodicMaintenanceCleansIdleBackupsWithoutRotatingCurrent(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	dir := t.TempDir()
 	path := filepath.Join(dir, "app.log")
 	r := NewRuntime()
@@ -323,7 +323,7 @@ func TestPeriodicMaintenanceCleansIdleBackupsWithoutRotatingCurrent(t *testing.T
 }
 
 func TestLoggerLongPathReadAppendAndRemove(t *testing.T) {
-	testPolicy(t, Settings{MaxSizeMB: 1})
+	testPolicy(t, Settings{MaxSizeBytes: MinMaxSizeBytes})
 	path := t.TempDir()
 	for range 10 {
 		path = filepath.Join(path, "中文-path-with-spaces")
@@ -344,5 +344,30 @@ func TestLoggerLongPathReadAppendAndRemove(t *testing.T) {
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNormalizeMaxSizeBytesBounds(t *testing.T) {
+	tests := []struct {
+		name  string
+		input int64
+		want  int64
+	}{
+		{name: "zero falls back to default", input: 0, want: DefaultMaxSizeBytes},
+		{name: "negative falls back to default", input: -1, want: DefaultMaxSizeBytes},
+		{name: "below min falls back to default", input: MinMaxSizeBytes - 1, want: DefaultMaxSizeBytes},
+		{name: "exact min accepted", input: MinMaxSizeBytes, want: MinMaxSizeBytes},
+		{name: "custom middle byte value accepted", input: 15*1024*1024 + 512, want: 15*1024*1024 + 512},
+		{name: "exact max accepted", input: MaxMaxSizeBytes, want: MaxMaxSizeBytes},
+		{name: "above max falls back to default", input: MaxMaxSizeBytes + 1, want: DefaultMaxSizeBytes},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Normalize(Settings{MaxSizeBytes: tc.input})
+			if got.MaxSizeBytes != tc.want {
+				t.Fatalf("Normalize(MaxSizeBytes=%d).MaxSizeBytes = %d, want %d", tc.input, got.MaxSizeBytes, tc.want)
+			}
+		})
 	}
 }

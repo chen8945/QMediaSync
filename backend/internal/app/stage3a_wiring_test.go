@@ -253,7 +253,7 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		Username:  user.Username,
 		UserAgent: "stage3a-test",
 		IPAddress: "127.0.0.1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -339,8 +339,6 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network/test"},
-		{http.MethodPost, "/api/setting/http-proxy"},
-		{http.MethodPost, "/api/setting/test-http-proxy"},
 		{http.MethodPost, "/api/setting/notification/channels/telegram"},
 		{http.MethodGet, "/api/setting/notification/channels/telegram/1"},
 		{http.MethodPut, "/api/setting/notification/channels/telegram"},
@@ -385,8 +383,8 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/update/progress"},
 		{http.MethodPost, "/api/update/cancel"},
 	}
-	if len(sessionOnlyRoutes) != 68 {
-		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 68", len(sessionOnlyRoutes))
+	if len(sessionOnlyRoutes) != 66 {
+		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 66", len(sessionOnlyRoutes))
 	}
 	for _, tc := range sessionOnlyRoutes {
 		t.Run("api-key forbidden on "+tc.method+" "+tc.path, func(t *testing.T) {

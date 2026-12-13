@@ -19,7 +19,7 @@
         </li>
         <li class="qms-grouped-row restore-tips-row">
           <span class="restore-tips-text">
-            恢复说明：仅支持不超过 1 GB 的
+            恢复说明：仅支持不超过 1 GiB 的
             <code class="qms-mono">.zip</code> 备份。迁移时请一并保留原
             <code class="qms-mono">config/</code>（尤其是
             <code class="qms-mono">encryption.key</code>），否则两步验证密钥将无法使用。
@@ -64,7 +64,7 @@
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">将备份文件拖到此处，或<em>点击选择文件</em></div>
         <template #tip>
-          <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GB</div>
+          <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GiB</div>
         </template>
       </el-upload>
 
@@ -105,7 +105,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="文件类型"> ZIP 压缩 </el-descriptions-item>
           <el-descriptions-item label="最后修改">
-            <span class="qms-tabular">{{ formatDateTime(selectedFile.lastModified / 1000) }}</span>
+            <span class="qms-tabular">{{ formatDateTime(selectedFile.lastModified) }}</span>
           </el-descriptions-item>
         </el-descriptions>
       </div>
@@ -167,7 +167,7 @@ const handleFileChange = (uploadFile: UploadFile) => {
 
   const maxSize = 1073741824
   if (file.size > maxSize) {
-    ElMessage.error('文件大小不能超过 1 GB')
+    ElMessage.error('文件大小不能超过 1 GiB')
     uploadRef.value?.clearFiles()
     return
   }

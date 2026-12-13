@@ -38,7 +38,7 @@ func TestListBackupFilesReadsMetadataOnly(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "folder.zip"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	when := time.Unix(1700000000, 0)
+	when := time.UnixMilli(1700000000123)
 	for _, name := range []string{"invalid.zip", "大文件.ZIP"} {
 		if err := os.Chtimes(filepath.Join(root, name), when, when); err != nil {
 			t.Fatal(err)
@@ -46,8 +46,8 @@ func TestListBackupFilesReadsMetadataOnly(t *testing.T) {
 	}
 	files, err = ListBackupFiles()
 	want := []BackupFile{
-		{FileName: "invalid.zip", FileSize: int64(len("not a valid archive")), ModifiedAt: when.Unix()},
-		{FileName: "大文件.ZIP", FileSize: MaxArchiveSize + 1, ModifiedAt: when.Unix()},
+		{FileName: "invalid.zip", FileSize: int64(len("not a valid archive")), ModifiedAt: when.UnixMilli()},
+		{FileName: "大文件.ZIP", FileSize: MaxArchiveSize + 1, ModifiedAt: when.UnixMilli()},
 	}
 	if err != nil || !reflect.DeepEqual(files, want) {
 		t.Fatalf("文件元数据不符：%+v，%v", files, err)

@@ -38,7 +38,7 @@ export interface BackupRecordListItem {
   file_size: number
   file_status: 'available' | 'missing' | 'unavailable'
   backup_type: BackupType
-  backup_duration: number
+  duration_ms: number
   created_reason: string
 }
 

@@ -50,7 +50,7 @@ func createEmbyRefreshItem(t *testing.T, itemID string, itemType string, seasonI
 		LibraryId:  "lib-tv",
 		Path:       "/strm/remote/item-" + itemID + ".strm",
 		PickCode:   "pick-" + itemID,
-		LastSeenAt: models.NowUnix(),
+		LastSeenAt: helpers.NowUnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建 EmbyMediaItem 失败: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestResolveEmbyRefreshTargetUsesSiblingLibraryEvidenceFromSameEpisode(t *te
 		SeriesId:   "401",
 		SeriesName: "剧集",
 		LibraryId:  "lib-tv",
-		LastSeenAt: models.NowUnix(),
+		LastSeenAt: helpers.NowUnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建带媒体库 sibling item 失败: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestResolveEmbyRefreshTargetUsesSiblingLibraryEvidenceFromSameEpisode(t *te
 		SeasonName: "未确认第一季",
 		SeriesId:   "401",
 		SeriesName: "未确认剧集",
-		LastSeenAt: models.NowUnix(),
+		LastSeenAt: helpers.NowUnixMilli(),
 	}).Error; err != nil {
 		t.Fatalf("创建无媒体库 sibling item 失败: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestResolveEmbyRefreshTargetResolvesSiblingSeasonLibraryConflictFromAncesto
 			SeriesId:   "401",
 			SeriesName: "剧集",
 			LibraryId:  libraryID,
-			LastSeenAt: models.NowUnix(),
+			LastSeenAt: helpers.NowUnixMilli(),
 		}).Error; err != nil {
 			t.Fatalf("创建 sibling item 失败: %v", err)
 		}
@@ -476,7 +476,7 @@ func TestResolveEmbyRefreshTargetPathLookupPrefersSiblingLibraryOverAncestors(t 
 	setupEmbyRefreshTestDB(t)
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-a", LibraryName: "剧集 A", SyncPathId: 10})
 	db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-b", LibraryName: "剧集 B", SyncPathId: 10})
-	if err := db.Db.Create(&models.EmbyMediaItem{ItemId: "501", ItemIdInt: 501, Type: "Episode", SeasonId: "301", LibraryId: "lib-a", LastSeenAt: models.NowUnix()}).Error; err != nil {
+	if err := db.Db.Create(&models.EmbyMediaItem{ItemId: "501", ItemIdInt: 501, Type: "Episode", SeasonId: "301", LibraryId: "lib-a", LastSeenAt: helpers.NowUnixMilli()}).Error; err != nil {
 		t.Fatalf("创建本地 sibling item 失败: %v", err)
 	}
 	syncFile := createEmbyRefreshSyncFile(t, 10, "/remote/show", "episode.mkv", "path-sibling")
@@ -880,7 +880,7 @@ func TestRequestEmbyRefreshTargetsSetsDebounceTime(t *testing.T) {
 	if err := db.Db.First(&task).Error; err != nil {
 		t.Fatalf("查询刷新任务失败: %v", err)
 	}
-	want := task.LastEventAt + models.DefaultEmbyRefreshDebounceSeconds
+	want := task.LastEventAt + models.DefaultEmbyRefreshDebounceMs
 	if task.RefreshAfterAt != want {
 		t.Fatalf("refresh_after_at = %d，期望 %d", task.RefreshAfterAt, want)
 	}
@@ -889,8 +889,8 @@ func TestRequestEmbyRefreshTargetsSetsDebounceTime(t *testing.T) {
 func TestEmbyRefreshTargetWaitsForSameSyncPathDownloads(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 
-	now := models.NowUnix()
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-tv", "剧集", []uint{10}, now-models.DefaultEmbyRefreshDebounceSeconds-1)
+	now := helpers.NowUnixMilli()
+	task := models.NewPendingEmbyLibraryRefreshTask("lib-tv", "剧集", []uint{10}, now-models.DefaultEmbyRefreshDebounceMs-1)
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatalf("创建刷新任务失败: %v", err)
 	}

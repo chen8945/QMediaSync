@@ -35,7 +35,7 @@ Jellyfin 使用独立标签与原生管理接口，支持选库、手动／Cron 
 | 维度 | 协议与实现边界（`backend/internal/medialibrary/client/`） |
 | --- | --- |
 | **产品探测与隔离** | 仅判别产品请求 `/System/Ping`（支持 Emby 纯文本与 Jellyfin JSON 字符串），需真实 `ServerID` 时请求 `/System/Info/Public`；保留反代子路径，仅明确 `404` 尝试 Emby 前缀。探测失败保留未确认诊断且不缓存失败（未知产品沿用原 Emby 协议；明确为另一产品则拒绝执行本端业务）。并发探测合并中发起者取消不拖累等待者。 |
-| **认证与分页查询** | 使用原生管理路由与 `Authorization: MediaBrowser … Token="..."`。Items 请求 `DateCreated,ParentId,Path,MediaSources`，按 `DateCreated,SortName` 排序；增量使用 `MinDateLastSaved` 与 `600s` 重叠窗口（游标取扫描起始时间）。总数变化、重复身份、提前空页或组不完整时不推进游标、不清旧。 |
+| **认证与分页查询** | 使用原生管理路由与 `Authorization: MediaBrowser … Token="..."`。Items 请求 `DateCreated,ParentId,Path,MediaSources`，按 `DateCreated,SortName` 排序；增量使用 `MinDateLastSaved`（UTC RFC3339）与 `600_000ms` 重叠窗口（游标按 UTC Unix 毫秒存扫描起始时间）。总数变化、重复身份、提前空页或组不完整时不推进游标、不清旧。 |
 | **UUID、版本组与逻辑集合过滤** | Jellyfin UUID 在分页去重前规范化为 32 位小写非零值；静态 `MediaSources[].Id` 经来源与归属核对补入，分组按规范化 GUID 取稳定根（不按标题合并），分段用 `AdditionalParts`。自动排除 `CollectionType=boxsets` 与 Jellyfin 播放列表集合（`Type=ManualPlaylistsFolder` 或 `CollectionType=playlists`），不按名称过滤普通库；若返回完整空库表（非错误／缺字段），清理本端 `media_server_libraries` 与关联（另一端保留）。 |
 | **受管 STRM 补读与 Windows 兼容** | 本地 STRM 来源先有界补读有权限用户的同一条目详情，仍无 URL 时受限复用已有同步文件与可信根读取本地 STRM 核对来源（不访问播放 URL 或网盘）；Windows 账本与有限根回退在单次查询内去重兼容原始、原生与正斜杠路径。受管 STRM 读取或身份校验失败时不提交该组；删除前存活核验同样拒绝无法恢复来源的受管条目。 |
 | **隐藏版本与原生刷新** | 隐藏版本通过全部媒体库权限用户查询 `Items/{id}?UserId=...` 补详情，以主项核验成员。原生 `POST /Items/{id}/Refresh` 固定发送 `MetadataRefreshMode=Default`、`ImageRefreshMode=Default`，不发 Emby `Fields`/`Recursive` 或强制覆盖元数据。 |
@@ -144,7 +144,9 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 
 #### 定时增量同步
 
-调用 `/emby/Items`（或 Jellyfin 原生路由）携带 `MinDateLastSaved = max(0, last_saved_cursor_at - 600s)`、`SortBy=DateLastSaved,SortOrder=Descending`、`Limit=100`；本轮开始记录 `scan_started_at = now.UTC().Unix()`，内部按 item ID 去重，仅当全部库成功时单调推进 `last_saved_cursor_at = scan_started_at`（因响应不返回 `DateLastSaved`，绝不取末条时间推进游标）。空集合不触发任何删除。
+调用 `/emby/Items`（或 Jellyfin 原生路由）携带 `MinDateLastSaved = max(0, last_saved_cursor_at - 600_000ms)`（由 `buildMinDateLastSaved` 转为 UTC RFC3339 发送）、`SortBy=DateLastSaved,SortOrder=Descending`、`Limit=100`；本轮开始记录 `scan_started_at = helpers.NowUnixMilli()`（UTC Unix 毫秒 `int64`），内部按 item ID 去重，仅当全部库成功时单调推进 `last_saved_cursor_at = scan_started_at`（因响应不返回 `DateLastSaved`，绝不取末条时间推进游标）。空集合不触发任何删除。
+
+> 注：`v74 → v75` 迁移及 `v74` 逻辑备份恢复会同步升级冻结证据 JSON（`media_server_item_evidences`、`media_server_webhook_records`、`media_server_webhook_targets` 内的时间戳与字节阈值）并重算 `identity_key`、`evidence_key` 等身份摘要（见 [数据库 schema 与迁移](../reference/database-schema.md#迁移与初始化)）。
 
 #### Webhook 单条同步
 
@@ -195,11 +197,11 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 | **Series** | 确认整剧删除且无保留成员时直接删除最高可信剧目录（不再逐子项发请求，不继续上溯分类目录）。 |
 
 - **最高可信剧根与排他检查**：必须从正常同步／早期观察的真实父链（或 `jellyfin_managed_movie`、已完成重命名的刮削输出目录；百度刮削回退额外要求历史 `VideoPickCode` `fsid` 匹配）正向选取，绝不凭目录名或“无其他关联”反推，并受全部同步根及其祖先保护。排他检查结合 `embyDirectorySourceLedger` 分页扫描（`embyDirectorySourceLedgerPageSize`、响应取消）、本轮完整 Emby 存活核验、**整删前一层完整目录清单**与有限同来源／同账号 STRM URL 只读反查（仅用于定位完整清单中仍被使用的未知来源，定位在目录外方解除该阻挡，清单与反查结果须在进入队列最终发送前完成并在有效窗内；异常或仍在读则直接拒发）。
-- **批预算与缺失确认**：文件批量目标以 `100` 项／`16 KiB` 编码体积为单批预算（按来源、账号与真实父目录分包，接受非原子部分成功按身份逐项保存，不重发未确认批）。115 整目录删除采用“明确成功响应 + 按原目录 ID 确认不存在”完成并覆盖记录已知成员；首次构建计划若父目录清单不可取，115／百度允许对所有已知冻结稳定 ID 做只读缺失核验，全部明确缺失才保存 `already_absent`（OpenList 保持待核验）。任何查询受并发、时效窗口或写入失效影响均拒绝发送且不自动重放。
+- **批预算与缺失确认**：文件批量目标以 `100` 项／`16 KiB` 编码体积为单批预算（按来源、账号与真实父目录分包，接受非原子部分成功按身份逐项保存，不重发未确认批）；跨网盘与本地 `mtime`／文件时间戳核对统一通过 `helpers.SameSecondUnixMilli` 做整秒对齐（忽略本地亚秒毫秒尾差）。115 整目录删除采用“明确成功响应 + 按原目录 ID 确认不存在”完成并覆盖记录已知成员；首次构建计划若父目录清单不可取，115／百度允许对所有已知冻结稳定 ID 做只读缺失核验，全部明确缺失才保存 `already_absent`（OpenList 保持待核验）。任何查询受并发、时效窗口或写入失效影响均拒绝发送且不自动重放。
 
 ## 同步运行状态
 
-`GET /api/{emby|jellyfin}/sync/status` 返回 HTTP `200` 快照（未配置也是正常查询 `exists=false`；DB 异常返回 `500 / INTERNAL_ERROR`）：核心字段含 `is_running`、`sync_mode`、`started_at`、`last_sync_time`、`last_success_sync_mode`、`last_full_sync_at`、`last_incremental_sync_at`、`last_saved_cursor_at`、`last_processed_count`、`last_error` 与 `total_items`。前端经 `api/mediaLibrary.ts` 与 `useMediaLibrarySyncStatus` 管理状态与防过期覆盖；`last_error` 不透传原始底层堆栈。
+`GET /api/{emby|jellyfin}/sync/status` 返回 HTTP `200` 快照（未配置也是正常查询 `exists=false`；DB 异常返回 `500 / INTERNAL_ERROR`）：核心字段含 `is_running`、`sync_mode`、`started_at`、`last_sync_time`、`last_success_sync_mode`、`last_full_sync_at`、`last_incremental_sync_at`、`last_saved_cursor_at`、`last_processed_count`、`last_error` 与 `total_items`（所有时间字段均为 UTC Unix 毫秒 `int64`，`0` 表示未设置）。前端经 `api/mediaLibrary.ts` 与 `useMediaLibrarySyncStatus` 管理状态与防过期覆盖；`last_error` 不透传原始底层堆栈。
 
 “提取媒体信息”扫描本端全部媒体库（不受选库与自动入库开关限制），每端同时只运行一轮（`202 submitted` / `409 MEDIA_LIBRARY_UNAVAILABLE` / `500`），为缺失流信息的条目按 `source=emby_media|jellyfin_media` 入队下载（持久化 `media_server_item_id`、`media_server_id`，仅允许同端同实例轮换地址／密钥，须 HTTP `200` 合法 JSON 无 `ErrorCode` 且具主流 codec 方标完成）。程序启动迁移后自动重置遗留 `is_running=true` 并写明 `last_error`（不改写历史成功时间与游标）。
 

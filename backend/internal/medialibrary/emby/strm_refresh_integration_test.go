@@ -259,7 +259,7 @@ func testStrmRefreshRetryHealthyEndpoint(t *testing.T, account *models.Account, 
 		t.Fatal(err)
 	}
 	// 把首次防抖时间移到已到期，避免靠真实等待验证重试是否推迟执行。
-	due := time.Now().Unix() - 1
+	due := time.Now().UTC().UnixMilli() - 1
 	if err := db.Db.Model(&queued).Update("refresh_after_at", due).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -480,11 +480,11 @@ func testStrmRefreshConfigReadFailureRetainsTargets(t *testing.T, account *model
 	if err := conn.Find(&queued).Error; err != nil || len(queued) != 1 || queued[0].MediaServerType == failed {
 		t.Fatalf("failed endpoint blocked healthy submission: tasks=%+v err=%v", queued, err)
 	}
-	due := time.Now().Unix() - 1
+	due := time.Now().UTC().UnixMilli() - 1
 	if err := conn.Model(&queued[0]).Update("refresh_after_at", due).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
+	if err := conn.Model(task).Update("last_retried_at", time.Now().UTC().UnixMilli()-5_000).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n, err := syncstrm.ProcessPendingStrmGenerationTasks(t.Context(), service, 1); n != 1 || err != nil {
@@ -666,7 +666,7 @@ func testStrmRefreshFailureForSource(t *testing.T, account *models.Account, sp *
 	} else {
 		offline.Store(false)
 		if task.Status == models.StrmGenerationStatusFinalizing {
-			if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
+			if err := db.Db.Model(task).Update("last_retried_at", time.Now().UTC().UnixMilli()-5_000).Error; err != nil {
 				t.Fatal(err)
 			}
 		} else {

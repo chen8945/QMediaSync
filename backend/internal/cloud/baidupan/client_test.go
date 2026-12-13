@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1295,4 +1296,53 @@ func TestMoveCrossDirectorySameNameAndSameDirNoOp(t *testing.T) {
 			t.Fatalf("同目录改名 filelist 异常：%+v", requests)
 		}
 	})
+}
+
+func TestBaiduPanOverflowGuardsAndPostY2038Mtime(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	gotMaxSize, err := SafeFileSize(math.MaxInt64)
+	if err != nil || gotMaxSize != math.MaxInt64 {
+		t.Fatalf("SafeFileSize(MaxInt64) = (%d, %v)，期望 (%d, nil)", gotMaxSize, err, int64(math.MaxInt64))
+	}
+	if _, err := SafeFileSize(uint64(math.MaxInt64) + 1); err == nil {
+		t.Fatal("SafeFileSize(MaxInt64+1) 必须返回错误，禁止静默溢出")
+	}
+
+	if gotZero, err := SafeUnixSecondsToMilli(0); err != nil || gotZero != 0 {
+		t.Fatalf("SafeUnixSecondsToMilli(0) = (%d, %v)，期望 (0, nil)", gotZero, err)
+	}
+	const maxSafeSec = uint64(math.MaxInt64 / 1000)
+	gotMaxMilli, err := SafeUnixSecondsToMilli(maxSafeSec)
+	if err != nil || gotMaxMilli != int64(maxSafeSec)*1000 {
+		t.Fatalf("SafeUnixSecondsToMilli(%d) = (%d, %v)，期望 (%d, nil)", maxSafeSec, gotMaxMilli, err, int64(maxSafeSec)*1000)
+	}
+	if _, err := SafeUnixSecondsToMilli(maxSafeSec + 1); err == nil {
+		t.Fatal("SafeUnixSecondsToMilli(MaxInt64/1000+1) 必须返回错误，禁止静默溢出")
+	}
+
+	const postY2038Mtime int64 = 4_102_444_800 // 2100-01-01T00:00:00Z (> math.MaxInt32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("method") != "precreate" {
+			t.Errorf("意外请求：%s", r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"errno":0,"path":"/future/movie.mkv","return_type":2,"info":{"fs_id":12345,"path":"/future/movie.mkv","size":20,"md5":"future-md5","mtime":%d}}`, postY2038Mtime)
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "future-token")
+	localPath := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(localPath, []byte("post y2038 upload test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Upload(t.Context(), localPath, "/future/movie.mkv")
+	if err != nil {
+		t.Fatalf("Upload 超 Y2038 mtime 不应失败：%v", err)
+	}
+	if result == nil || result.Mtime == nil || *result.Mtime != postY2038Mtime {
+		t.Fatalf("UploadResult.Mtime = %+v，期望 *int64(%d)", result, postY2038Mtime)
+	}
 }

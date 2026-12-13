@@ -173,7 +173,7 @@ func createExpiredV115Account(t *testing.T) models.Account {
 		AppId:             "test-app-id",
 		Token:             "old-access-token",
 		RefreshToken:      "old-refresh-token",
-		TokenExpiriesTime: time.Now().Unix() - 60,
+		TokenExpiriesTime: time.Now().UTC().UnixMilli() - 60*1000,
 		UserId:            "115-user-1",
 		Username:          "115 用户",
 	}
@@ -248,7 +248,7 @@ func TestRefreshOAuthAccessTokenUpdatesCredentialsOnSuccess(t *testing.T) {
 	if account.TokenFailedReason != "" {
 		t.Fatalf("刷新成功后不应保留失败原因，实际保留：%s", account.TokenFailedReason)
 	}
-	if account.TokenExpiriesTime <= time.Now().Unix() {
+	if account.TokenExpiriesTime <= time.Now().UTC().UnixMilli() {
 		t.Fatalf("刷新成功后应更新过期时间，实际：%d", account.TokenExpiriesTime)
 	}
 }
@@ -260,7 +260,7 @@ func createExpiredBaiduAccount(t *testing.T) models.Account {
 		SourceType:        models.SourceTypeBaiduPan,
 		Token:             "old-access-token",
 		RefreshToken:      "old-refresh-token",
-		TokenExpiriesTime: time.Now().Unix() - 60,
+		TokenExpiriesTime: time.Now().UTC().UnixMilli() - 60*1000,
 		UserId:            "baidu-user-1",
 		Username:          "百度用户",
 	}
@@ -323,7 +323,7 @@ func TestRefreshOAuthAccessTokenBaiduUpdatesCredentialsOnSuccess(t *testing.T) {
 	if account.Token != "new-access-token" || account.RefreshToken != "new-refresh-token" {
 		t.Fatal("刷新成功后应写入百度网盘新凭据")
 	}
-	if account.TokenExpiriesTime <= time.Now().Unix() {
+	if account.TokenExpiriesTime <= time.Now().UTC().UnixMilli() {
 		t.Fatalf("刷新成功后应更新过期时间，实际：%d", account.TokenExpiriesTime)
 	}
 }
@@ -405,7 +405,7 @@ func TestRefreshOAuthAccessTokenReplaysPendingTokenNextCycle(t *testing.T) {
 	if account.Token != "new-access-token" || account.RefreshToken != "new-refresh-token" {
 		t.Fatal("第二轮应补写轮换后的新凭据")
 	}
-	if account.TokenExpiriesTime <= time.Now().Unix() {
+	if account.TokenExpiriesTime <= time.Now().UTC().UnixMilli() {
 		t.Fatalf("补写后应更新过期时间，实际：%d", account.TokenExpiriesTime)
 	}
 	if refreshCalls != 0 {
@@ -438,7 +438,7 @@ func TestRefreshOAuthAccessTokenDropsPendingTokenWhenCredentialsReplaced(t *test
 	if err := db.Db.Model(&models.Account{}).Where("id = ?", created.ID).Updates(map[string]any{
 		"access_token":     "reauth-access-token",
 		"refresh_token":    "reauth-refresh-token",
-		"token_expires_at": time.Now().Unix() + 7200,
+		"token_expires_at": time.Now().UTC().UnixMilli() + 7200*1000,
 	}).Error; err != nil {
 		t.Fatalf("模拟重新授权失败: %v", err)
 	}
@@ -524,7 +524,7 @@ func TestRefreshOAuthAccessTokenDoesNotRetryPersistOnCredentialChange(t *testing
 			if err := db.Db.Model(&models.Account{}).Where("id = ?", account.ID).Updates(map[string]any{
 				"access_token":     "reauth-access-token",
 				"refresh_token":    "reauth-refresh-token",
-				"token_expires_at": time.Now().Unix() + 7200,
+				"token_expires_at": time.Now().UTC().UnixMilli() + 7200*1000,
 			}).Error; err != nil {
 				t.Fatalf("模拟并发重新授权失败: %v", err)
 			}
@@ -557,7 +557,7 @@ func TestRefreshOAuthAccessTokenKeepsPendingOnAccountQueryFailure(t *testing.T) 
 		token:           "new-access-token",
 		refreshToken:    "new-refresh-token",
 		expiresIn:       7200,
-		rotatedAt:       time.Now().Unix(),
+		rotatedAt:       time.Now().UTC().UnixMilli(),
 	}
 	refreshCalls := 0
 	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
@@ -601,7 +601,7 @@ func TestRefreshOAuthAccessTokenReplayAnchorsExpiryAtRotationTime(t *testing.T) 
 		token:           "new-access-token",
 		refreshToken:    "new-refresh-token",
 		expiresIn:       7200,
-		rotatedAt:       time.Now().Unix() - 3600,
+		rotatedAt:       time.Now().UTC().UnixMilli() - 3600*1000,
 	}
 	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
 		return nil, fmt.Errorf("存在待写记录时不应刷新")
@@ -614,8 +614,8 @@ func TestRefreshOAuthAccessTokenReplayAnchorsExpiryAtRotationTime(t *testing.T) 
 	if account.Token != "new-access-token" {
 		t.Fatal("本轮应完成补写")
 	}
-	anchoredExpiry := time.Now().Unix() + 3600
-	if account.TokenExpiriesTime > anchoredExpiry+60 || account.TokenExpiriesTime < anchoredExpiry-60 {
+	anchoredExpiry := time.Now().UTC().UnixMilli() + 3600*1000
+	if account.TokenExpiriesTime > anchoredExpiry+60_000 || account.TokenExpiriesTime < anchoredExpiry-60_000 {
 		t.Fatalf("补写应按轮换时刻锚定过期时间（约 %d），实际：%d", anchoredExpiry, account.TokenExpiriesTime)
 	}
 }

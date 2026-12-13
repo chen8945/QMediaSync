@@ -31,7 +31,7 @@ func TestLocalDirectoryBrowseIncludesModificationTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := ListLocalDirs(t.Context(), parent)
-	if err != nil || len(got) != 1 || got[0].Name != "visible" || got[0].ModifiedTime == nil || *got[0].ModifiedTime != modified.Unix() {
+	if err != nil || len(got) != 1 || got[0].Name != "visible" || got[0].ModifiedTime == nil || *got[0].ModifiedTime != modified.UTC().UnixMilli() {
 		t.Fatalf("目录列表=%+v，错误=%v", got, err)
 	}
 }

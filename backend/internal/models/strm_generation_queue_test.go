@@ -16,13 +16,15 @@ import (
 
 func TestStrmGenerationQueueCursor(t *testing.T) {
 	setupStrmGenerationTaskTestDB(t)
+	const nowMs = int64(10_000)
 	tasks := []StrmGenerationTask{
-		{BaseModel: BaseModel{CreatedAt: 10}, Status: StrmGenerationStatusPending},
-		{BaseModel: BaseModel{CreatedAt: 1}, Status: StrmGenerationStatusFinalizing, LastRetryTime: 10},
-		{BaseModel: BaseModel{CreatedAt: 10}, Status: StrmGenerationStatusFinalizing},
-		{BaseModel: BaseModel{CreatedAt: 11}, Status: StrmGenerationStatusPending},
-		{BaseModel: BaseModel{CreatedAt: 2}, Status: StrmGenerationStatusFinalizing, LastRetryTime: 99},
-		{BaseModel: BaseModel{CreatedAt: 3}, Status: StrmGenerationStatusCompleted},
+		{BaseModel: BaseModel{CreatedAt: 1_000}, Status: StrmGenerationStatusPending},
+		{BaseModel: BaseModel{CreatedAt: 100}, Status: StrmGenerationStatusFinalizing, LastRetryTime: 1_000},
+		{BaseModel: BaseModel{CreatedAt: 1_000}, Status: StrmGenerationStatusFinalizing},
+		{BaseModel: BaseModel{CreatedAt: 5_000}, Status: StrmGenerationStatusPending},
+		{BaseModel: BaseModel{CreatedAt: 200}, Status: StrmGenerationStatusFinalizing, LastRetryTime: 5_000}, // 刚好达到 5000ms 退避边界，应可领取
+		{BaseModel: BaseModel{CreatedAt: 201}, Status: StrmGenerationStatusFinalizing, LastRetryTime: 5_001}, // 仍在 5000ms 退避窗口内，应跳过
+		{BaseModel: BaseModel{CreatedAt: 300}, Status: StrmGenerationStatusCompleted},
 	}
 	if err := db.Db.Create(&tasks).Error; err != nil {
 		t.Fatal(err)
@@ -30,7 +32,7 @@ func TestStrmGenerationQueueCursor(t *testing.T) {
 	if err := db.Db.Model(&tasks[2]).UpdateColumn("last_retried_at", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	first, err := GetPendingStrmGenerationTaskPage(2, nil, 100)
+	first, err := GetPendingStrmGenerationTaskPage(2, nil, nowMs)
 	if err != nil || len(first) != 2 {
 		t.Fatalf("first page: %+v %v", first, err)
 	}
@@ -39,7 +41,7 @@ func TestStrmGenerationQueueCursor(t *testing.T) {
 	if err := db.Db.Model(&StrmGenerationTask{}).Where("id IN ?", []uint{first[0].ID, first[1].ID}).UpdateColumn("status", StrmGenerationStatusCompleted).Error; err != nil {
 		t.Fatal(err)
 	}
-	second, err := GetPendingStrmGenerationTaskPage(2, cursor, 100)
+	second, err := GetPendingStrmGenerationTaskPage(4, cursor, nowMs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func TestStrmGenerationQueueCursor(t *testing.T) {
 	for _, task := range append(first, second...) {
 		ids = append(ids, task.ID)
 	}
-	expected := []uint{tasks[0].ID, tasks[1].ID, tasks[2].ID, tasks[3].ID}
+	expected := []uint{tasks[0].ID, tasks[1].ID, tasks[2].ID, tasks[3].ID, tasks[4].ID}
 	if !reflect.DeepEqual(ids, expected) {
 		t.Fatalf("order = %v, want %v", ids, expected)
 	}
@@ -118,7 +120,7 @@ func testStrmGenerationQueueQueryPlan(t *testing.T, conn *gorm.DB) {
 	}
 	for _, cursor := range []*StrmGenerationTaskCursor{nil, {Time: 1000, ID: 1000}} {
 		var result []*StrmGenerationTask
-		query := pendingStrmGenerationTaskQuery(conn.Session(&gorm.Session{DryRun: true}), 5, cursor, 3000).Find(&result)
+		query := pendingStrmGenerationTaskQuery(conn.Session(&gorm.Session{DryRun: true}), 5, cursor, 10_000).Find(&result)
 		prefix := "EXPLAIN "
 		if conn.Dialector.Name() == "sqlite" {
 			prefix = "EXPLAIN QUERY PLAN "
@@ -154,7 +156,7 @@ func testStrmGenerationQueueQueryPlan(t *testing.T, conn *gorm.DB) {
 		if !strings.Contains(plan.String(), strmGenerationQueueIndexName) || strings.Contains(plan.String(), "TEMP B-TREE") || strings.Contains(plan.String(), "Sort") {
 			t.Fatalf("queue must use ordered index without sort: %s", plan.String())
 		}
-		if err := pendingStrmGenerationTaskQuery(conn, 5, cursor, 3000).Find(&result).Error; err != nil {
+		if err := pendingStrmGenerationTaskQuery(conn, 5, cursor, 10_000).Find(&result).Error; err != nil {
 			t.Fatal(err)
 		}
 		if len(result) != 5 {

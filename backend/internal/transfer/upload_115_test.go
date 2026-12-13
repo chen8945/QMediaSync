@@ -13,8 +13,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
+	"gorm.io/gorm"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
@@ -198,8 +200,8 @@ func TestBuild115RapidUploadCompleteResult(t *testing.T) {
 			t.Fatalf("构造秒传完成结果失败: %v", err)
 		}
 		if got.FileId != "file-rapid" || got.PickCode != "pick-detail" || got.ParentId != "parent-1" ||
-			got.Sha1 != "sha1-detail" || got.RemoteSha1 != "sha1-detail" || got.Size != 2048 || got.Mtime != 123456 {
-			t.Fatalf("秒传完成结果 = %+v，期望补齐远端详情和 mtime", got)
+			got.Sha1 != "sha1-detail" || got.RemoteSha1 != "sha1-detail" || got.Size != 2048 || got.Mtime != 123_456_000 {
+			t.Fatalf("秒传完成结果 = %+v，期望补齐远端详情和毫秒 mtime", got)
 		}
 	})
 
@@ -339,7 +341,7 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			RemotePathId:          "cid-s01",
 			FileName:              "ep01.mkv",
 			FileSize:              info.Size(),
-			LocalMtime:            info.ModTime().Unix(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
 			LocalMtimeNs:          info.ModTime().UnixNano(),
 			Status:                models.UploadStatusPending,
 			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
@@ -441,7 +443,7 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			RemotePathId:          "cid-unbound",
 			FileName:              "movie.mkv",
 			FileSize:              info.Size(),
-			LocalMtime:            info.ModTime().Unix(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
 			LocalMtimeNs:          info.ModTime().UnixNano(),
 			Status:                models.UploadStatusPending,
 			SourceCleanupStatus:   models.UploadSourceCleanupStatusNone,
@@ -492,4 +494,185 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			t.Fatalf("未绑定 STRM 任务或唤醒异常：task=%+v notified=%v", st, notified)
 		}
 	})
+}
+
+func TestUpload115SpeedSamplerMonotonicSubSecondAndProtections(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	const twoMiB = int64(2 * 1024 * 1024)
+	const tenMiBPerSec = int64(10 * 1024 * 1024)
+
+	t.Run("sub_second_chunk_speed_accurate", func(t *testing.T) {
+		sampler := newUpload115SpeedSamplerAt(base, 0)
+		// 200ms 完成 2 MiB 分片 -> ~10 MiB/s，不再同秒归零。
+		got := sampler.sampleAt(base.Add(200*time.Millisecond), twoMiB, false)
+		if got < tenMiBPerSec-1024 || got > tenMiBPerSec+1024 {
+			t.Fatalf("亚秒分片速度 = %d B/s，期望约 %d B/s (10 MiB/s)", got, tenMiBPerSec)
+		}
+		// 同一秒内再过 200ms 完成下一个 2 MiB 分片仍准确输出 ~10 MiB/s。
+		got2 := sampler.sampleAt(base.Add(400*time.Millisecond), 2*twoMiB, false)
+		if got2 < tenMiBPerSec-1024 || got2 > tenMiBPerSec+1024 {
+			t.Fatalf("同秒连续分片速度 = %d B/s，期望约 %d B/s", got2, tenMiBPerSec)
+		}
+	})
+
+	t.Run("resumed_rebuilds_baseline_and_outputs_zero", func(t *testing.T) {
+		sampler := newUpload115SpeedSamplerAt(base, 0)
+		if got := sampler.sampleAt(base.Add(100*time.Millisecond), 10*twoMiB, true); got != 0 {
+			t.Fatalf("Resumed=true 速度 = %d，期望重建基线输出 0", got)
+		}
+		// 续传基线之后 200ms 再上传 2 MiB，仅按增量计算 ~10 MiB/s，不得包含历史已传字节。
+		got := sampler.sampleAt(base.Add(300*time.Millisecond), 11*twoMiB, false)
+		if got < tenMiBPerSec-1024 || got > tenMiBPerSec+1024 {
+			t.Fatalf("续传后增量速度 = %d B/s，期望约 %d B/s", got, tenMiBPerSec)
+		}
+	})
+
+	t.Run("negative_delta_and_zero_interval_protection", func(t *testing.T) {
+		sampler := newUpload115SpeedSamplerAt(base, 0)
+		first := sampler.sampleAt(base.Add(200*time.Millisecond), twoMiB, false)
+		if first <= 0 {
+			t.Fatalf("首次有效采样速度 = %d，期望 > 0", first)
+		}
+		// 零间隔与亚毫秒间隔：不除零、不重置基线，返回上一次有效速度。
+		if got := sampler.sampleAt(base.Add(200*time.Millisecond), twoMiB+512*1024, false); got != first {
+			t.Fatalf("零间隔采样速度 = %d，期望保持上一次速度 %d", got, first)
+		}
+		if got := sampler.sampleAt(base.Add(200*time.Millisecond+500*time.Microsecond), twoMiB+1024*1024, false); got != first {
+			t.Fatalf("亚毫秒间隔采样速度 = %d，期望保持上一次速度 %d", got, first)
+		}
+		// 到达 200ms 有效窗口后按保留的基线累计字节计算：累计 +2 MiB / 200ms = ~10 MiB/s。
+		afterShort := sampler.sampleAt(base.Add(400*time.Millisecond), 2*twoMiB, false)
+		if afterShort < tenMiBPerSec-1024 || afterShort > tenMiBPerSec+1024 {
+			t.Fatalf("极短间隔后累积窗口速度 = %d B/s，期望约 %d B/s", afterShort, tenMiBPerSec)
+		}
+		// 零增量返回 0。
+		if got := sampler.sampleAt(base.Add(600*time.Millisecond), 2*twoMiB, false); got != 0 {
+			t.Fatalf("零增量速度 = %d，期望 0", got)
+		}
+		// 负增量（如重启会话进度回退）重建基线并返回 0。
+		if got := sampler.sampleAt(base.Add(800*time.Millisecond), 512*1024, false); got != 0 {
+			t.Fatalf("负增量速度 = %d，期望重建基线输出 0", got)
+		}
+		// 负增量后以 512 KiB 为新基线继续计算：+1 MiB / 200ms = ~5 MiB/s。
+		afterReset := sampler.sampleAt(base.Add(time.Second), 512*1024+1024*1024, false)
+		const fiveMiBPerSec = int64(5 * 1024 * 1024)
+		if afterReset < fiveMiBPerSec-1024 || afterReset > fiveMiBPerSec+1024 {
+			t.Fatalf("负增量重建基线后速度 = %d B/s，期望约 %d B/s", afterReset, fiveMiBPerSec)
+		}
+		// nil 保护。
+		var nilSampler *upload115SpeedSampler
+		if got := nilSampler.sampleAt(base, twoMiB, false); got != 0 {
+			t.Fatalf("nil sampler 速度 = %d，期望 0", got)
+		}
+	})
+}
+
+func TestBuildUpload115LocalFileInfoUsesMillisecondLocalSignature(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "sample.mkv")
+	payload := []byte("millisecond-signature-payload")
+	if err := os.WriteFile(filePath, payload, 0o600); err != nil {
+		t.Fatalf("写入测试文件失败: %v", err)
+	}
+	targetTime := time.UnixMilli(1_700_000_123_456).UTC()
+	if err := os.Chtimes(filePath, targetTime, targetTime); err != nil {
+		t.Fatalf("设置测试文件 mtime 失败: %v", err)
+	}
+	stat, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("读取测试文件信息失败: %v", err)
+	}
+	wantMtimeMs := stat.ModTime().UTC().UnixMilli()
+	if wantMtimeMs < 1_000_000_000_000 {
+		t.Fatalf("stat mtime_ms = %d，期望 13 位 Unix 毫秒", wantMtimeMs)
+	}
+
+	info, err := BuildUpload115LocalFileInfo(filePath, "")
+	if err != nil {
+		t.Fatalf("BuildUpload115LocalFileInfo() error = %v", err)
+	}
+	if info.LocalMtime != wantMtimeMs {
+		t.Fatalf("LocalMtime = %d，期望 %d", info.LocalMtime, wantMtimeMs)
+	}
+	wantSig := fmt.Sprintf("%d:%d:%s:%s", int64(len(payload)), wantMtimeMs, info.FileSha1, info.Preid)
+	if info.LocalSignature != wantSig {
+		t.Fatalf("LocalSignature = %q，期望毫秒格式 %q", info.LocalSignature, wantSig)
+	}
+}
+
+func TestUpload115SaveProgressUpdatesSpeedSamplerBeforeSessionSaveFailure(t *testing.T) {
+	setupTransferTestDB(t)
+
+	task := &models.DbUploadTask{
+		Source:        models.UploadSourceDirectoryMonitor,
+		SourceType:    models.SourceType115,
+		AccountId:     1,
+		FileName:      "resumed.mkv",
+		LocalFullPath: "/watch/resumed.mkv",
+		FileSize:      120 * 1024 * 1024,
+		Status:        models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatalf("创建上传任务失败: %v", err)
+	}
+	session := &models.UploadSession{
+		UploadTaskId: task.ID,
+		AccountId:    1,
+		Status:       models.UploadSessionStatusMultipart,
+		ResumeState:  models.UploadResumeStateResumedSession,
+		UploadId:     "upload-resume-err",
+	}
+	if err := session.Save(); err != nil {
+		t.Fatalf("创建上传会话失败: %v", err)
+	}
+
+	const callbackName = "test:fail_first_upload_session_save"
+	failedOnce := false
+	if err := db.Db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+		if !failedOnce && tx.Statement != nil && tx.Statement.Table == "upload_sessions" {
+			failedOnce = true
+			tx.AddError(errors.New("transient upload_sessions write failure"))
+		}
+	}); err != nil {
+		t.Fatalf("注册 GORM 回调失败: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Db.Callback().Update().Remove(callbackName)
+	})
+
+	const resumedBytes = int64(100 * 1024 * 1024)
+	const nextChunkBytes = int64(2 * 1024 * 1024)
+	sampler := newUpload115SpeedSamplerAt(time.Now().Add(-500*time.Millisecond), 0)
+
+	// 首次 Resumed=true 回调恰好遇到 session.Save() 瞬时写失败提前返回，sampler 基线必须仍已重置为 resumedBytes。
+	save115UploadProgress(task, session, v115open.OSSMultipartProgress{
+		UploadId:      "upload-resume-err",
+		PartSize:      nextChunkBytes,
+		TotalParts:    60,
+		UploadedBytes: resumedBytes,
+		UploadedParts: 50,
+		Resumed:       true,
+	}, sampler)
+
+	if !failedOnce {
+		t.Fatal("期望首次 session.Save() 触发注入的瞬时失败")
+	}
+	if sampler.lastBytes != resumedBytes {
+		t.Fatalf("session.Save() 失败后 sampler.lastBytes = %d，期望已重置为续传字节 %d", sampler.lastBytes, resumedBytes)
+	}
+
+	// 将采样基准前移 500ms 后触发下一次非 resumed 回调：仅计算 +2 MiB / 0.5s ≈ 4 MiB/s，不得把 100 MiB 历史字节算成 ~204 MiB/s。
+	sampler.lastSampleAt = time.Now().Add(-500 * time.Millisecond)
+	save115UploadProgress(task, session, v115open.OSSMultipartProgress{
+		UploadId:      "upload-resume-err",
+		PartSize:      nextChunkBytes,
+		TotalParts:    60,
+		UploadedBytes: resumedBytes + nextChunkBytes,
+		UploadedParts: 51,
+		Resumed:       false,
+	}, sampler)
+
+	const maxExpectedSpeed = int64(20 * 1024 * 1024) // 20 MiB/s 上限，远低于虚高值 ~204 MiB/s
+	if task.UploadSpeedBytes <= 0 || task.UploadSpeedBytes > maxExpectedSpeed {
+		t.Fatalf("续传写失败恢复后的上传速度 = %d B/s，期望落在 (0, %d] B/s（约 4 MiB/s），禁止计入历史续传字节", task.UploadSpeedBytes, maxExpectedSpeed)
+	}
 }

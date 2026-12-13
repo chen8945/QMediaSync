@@ -967,13 +967,27 @@ func (c *Client) GetFileListWithOptions(ctx context.Context, parentPath string, 
 	if fileList.List == nil {
 		return nil, fmt.Errorf("百度网盘目录响应缺少完整 list 数组")
 	}
+	for _, item := range fileList.List {
+		if item == nil {
+			continue
+		}
+		if _, err := SafeFileSize(item.Size); err != nil {
+			return nil, err
+		}
+	}
 	return fileList.List, nil
 }
 
-// GetAllFiles 调用递归接口获取所有文件，必须传入文件修改时间（上一次同步时间）。
+// GetAllFiles 调用递归接口获取所有文件，必须传入文件修改时间（上一次同步时间，Unix 秒）。
 func (c *Client) GetAllFiles(ctx context.Context, parentPath string, start int, limit int, mtime int64) (*FileListAllResponse, error) {
 	if helpers.AppLogger != nil {
-		helpers.AppLogger.Infof("递归获取百度网盘文件列表：父目录：%s，开始：%d，限制：%d，修改时间：%s", parentPath, start, limit, helpers.FormatUnixLogTime(mtime))
+		var mtimeMs int64
+		if mtime > 0 {
+			if scaled, ok := helpers.SafeMultiplyInt64(mtime, 1000); ok {
+				mtimeMs = scaled
+			}
+		}
+		helpers.AppLogger.Infof("递归获取百度网盘文件列表：父目录：%s，开始：%d，限制：%d，修改时间：%s", parentPath, start, limit, helpers.FormatUnixMilliLogTime(mtimeMs))
 	}
 	parentPath = normalizeBaiduPath(parentPath)
 	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
@@ -1001,6 +1015,16 @@ func (c *Client) GetAllFiles(ctx context.Context, parentPath string, start int, 
 	var fileList *FileListAllResponse
 	if err := json.Unmarshal(resp.Body, &fileList); err != nil {
 		return nil, err
+	}
+	if fileList != nil {
+		for _, item := range fileList.List {
+			if item == nil {
+				continue
+			}
+			if _, err := SafeFileSize(item.Size); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return fileList, nil
 }
@@ -1053,6 +1077,9 @@ func (c *Client) GetFileDetail(ctx context.Context, fileId string, dlink int32) 
 	}
 	if len(fileDetail.List) != 1 || fileDetail.List[0] == nil {
 		return nil, fmt.Errorf("百度网盘详情响应条目无效")
+	}
+	if _, err := SafeFileSize(fileDetail.List[0].Size); err != nil {
+		return nil, err
 	}
 	return fileDetail.List[0], nil
 }
@@ -1200,6 +1227,9 @@ func (c *Client) GetPreloadDownloadURL(ctx context.Context, fileID string) (stri
 		return "", failure
 	}
 	file := envelope.List[0]
+	if _, sizeErr := SafeFileSize(file.Size); sizeErr != nil {
+		return "", failure
+	}
 	if file.IsDir != 0 || file.FsID != id || validation.DownloadProxyURL("url", file.Dlink) != nil {
 		return "", failure
 	}
@@ -1295,8 +1325,8 @@ type fileCreateResponse struct {
 	Errno          *int64  `json:"errno,omitempty"`
 	FsID           *int64  `json:"fs_id,omitempty"`
 	Md5            *string `json:"md5,omitempty"`
-	Mtime          *int32  `json:"mtime,omitempty"`
-	Ctime          *int32  `json:"ctime,omitempty"`
+	Mtime          *int64  `json:"mtime,omitempty"`
+	Ctime          *int64  `json:"ctime,omitempty"`
 	Path           *string `json:"path,omitempty"`
 	ServerFilename *string `json:"server_filename,omitempty"`
 	Size           *int64  `json:"size,omitempty"`
@@ -1464,7 +1494,7 @@ func (c *Client) Upload(ctx context.Context, localPath string, remotePath string
 			}
 			result.Size = preResp.Info.Size
 			if preResp.Info.Mtime != nil {
-				mtime := int32(*preResp.Info.Mtime)
+				mtime := *preResp.Info.Mtime
 				result.Mtime = &mtime
 			}
 		}

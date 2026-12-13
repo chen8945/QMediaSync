@@ -183,7 +183,7 @@ func TestEmbyDeleteProviderBaiduLedgerBatchComposition(t *testing.T) {
 			if writes == 0 {
 				for _, f := range files {
 					id, _ := strconv.ParseUint(f.RemoteObjectId, 10, 64)
-					entries = append(entries, &baidupan.FileInfo{FsId: id, Path: f.FileId, ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.ModifiedAt), Md5: f.ContentMD5})
+					entries = append(entries, &baidupan.FileInfo{FsId: id, Path: f.FileId, ServerFilename: f.FileName, Size: uint64(f.FileSize), ServerMtime: uint64(f.ModifiedAt / 1000), Md5: f.ContentMD5})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "list": entries})

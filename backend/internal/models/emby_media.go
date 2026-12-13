@@ -580,7 +580,7 @@ func DeleteEmbyMediaSyncFilesByPickCode(kind MediaServerType, pickCode string) e
 
 // UpdateLastSyncTime 更新最后同步时间戳
 func UpdateLastSyncTime(kind MediaServerType) error {
-	return UpdateMediaLibraryConfig(kind, map[string]any{"last_synced_at": helpers.NowUnix()})
+	return UpdateMediaLibraryConfig(kind, map[string]any{"last_synced_at": helpers.NowUnixMilli()})
 }
 
 // 使用 SyncPath 查询关联的 Emby LibraryId -> LibraryName 列表
@@ -652,7 +652,7 @@ func GetLastItemDateCreatedTimeByLibraryID(kind MediaServerType, libraryID strin
 		return 0, err
 	}
 	var lastItem EmbyMediaItem
-	if err := db.Db.Where("media_server_type = ?", kind).Where("library_id = ?", libraryID).Order("item_id_int DESC").First(&lastItem).Error; err != nil {
+	if err := db.Db.Where("media_server_type = ?", kind).Where("library_id = ?", libraryID).Order("item_id_int DESC, id DESC").First(&lastItem).Error; err != nil {
 		return 0, err
 	}
 	return lastItem.DateCreatedTime, nil

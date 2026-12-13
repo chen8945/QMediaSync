@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 )
 
 func TestCreateEmbyLibraryRefreshTaskIfAbsentDoesNotAbortAfterDuplicate(t *testing.T) {
@@ -45,7 +46,7 @@ func TestMergeSyncPathIds(t *testing.T) {
 
 func TestCancelAbsorbedEmbyItemTasksRequiresAllItemsPending(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	pendingTask := newPendingEmbyItemRefreshTask(EmbyRefreshTarget{
 		TargetType:        EmbyRefreshTargetTypeItem,
 		ItemID:            "pending-item",
@@ -79,7 +80,7 @@ func TestCancelAbsorbedEmbyItemTasksRequiresAllItemsPending(t *testing.T) {
 
 func TestFindActivePendingEmbyItemRefreshTasksExcludesHistoryAndUnresolved(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := nowUnix()
+	now := helpers.NowUnixMilli()
 	active := newPendingEmbyItemRefreshTask(EmbyRefreshTarget{
 		TargetType:        EmbyRefreshTargetTypeItem,
 		ItemID:            "active",
@@ -93,7 +94,7 @@ func TestFindActivePendingEmbyItemRefreshTasksExcludesHistoryAndUnresolved(t *te
 		TargetType:        EmbyRefreshTargetTypeItem,
 		ItemID:            "expired",
 		FallbackLibraryId: "lib-movie",
-	}, 10, now-100)
+	}, 10, now-100_000)
 	expired.DeadlineAt = now - 1
 	completed := newPendingEmbyItemRefreshTask(EmbyRefreshTarget{
 		TargetType:        EmbyRefreshTargetTypeItem,
@@ -119,5 +120,22 @@ func TestEmbyRefreshTaskMutationUsesProcessLockForSQLite(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
 	if !shouldUseEmbyRefreshTaskProcessLock(db.Db) {
 		t.Fatal("SQLite 应使用 Emby 刷新任务进程级写锁")
+	}
+}
+
+func TestNextPendingEmbyLibraryRefreshCheckAtSameMillisecondDeterministic(t *testing.T) {
+	setupEmbyRefreshTestDB(t)
+	const nowMs = int64(1_800_000_000_000)
+	const dueAt = nowMs + 10_000
+	t1 := newPendingEmbyLibraryRefreshTask("lib-a", "A", []uint{1}, nowMs)
+	t1.RefreshAfterAt = dueAt
+	t2 := newPendingEmbyLibraryRefreshTask("lib-b", "B", []uint{2}, nowMs)
+	t2.RefreshAfterAt = dueAt
+	if err := db.Db.Create([]*EmbyLibraryRefreshTask{t1, t2}).Error; err != nil {
+		t.Fatalf("创建刷新任务失败: %v", err)
+	}
+	gotAt, found, err := NextPendingEmbyLibraryRefreshCheckAt(nowMs, []MediaServerType{MediaServerEmby})
+	if err != nil || !found || gotAt != dueAt {
+		t.Fatalf("NextPendingEmbyLibraryRefreshCheckAt = (%d, %v, %v)，期望 (%d, true, nil)", gotAt, found, err, dueAt)
 	}
 }

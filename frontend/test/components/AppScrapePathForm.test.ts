@@ -33,7 +33,7 @@ const directory: ScrapePath = {
   folder_name_template: 'custom/{title}',
   file_name_template: '',
   delete_keyword: [],
-  min_video_file_size: 0,
+  min_video_size_bytes: 0,
   video_ext_list: ['.mkv'],
   exclude_no_image_actor: false,
   enable_ai: 'off',
@@ -713,5 +713,30 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
       expect.any(Object),
     )
     expect(inherited.router.currentRoute.value.path).toBe('/scrape-paths')
+  })
+
+  it('最小视频文件大小支持无损字节往返（1 B / 0.5 MiB）与小数 MiB 编辑', async () => {
+    const preserved = await mountForm({ min_video_size_bytes: 1 })
+    const sizeField = field(preserved.wrapper, '最小视频文件大小')
+    expect(sizeField.text()).toContain('MiB')
+    expect(sizeField.text()).toContain('1 B')
+    await preserved.submit()
+    expect(preserved.http.post).toHaveBeenCalledWith(
+      '/api/scrape/paths',
+      expect.objectContaining({ min_video_size_bytes: 1 }),
+      expect.any(Object),
+    )
+
+    const edited = await mountForm({ min_video_size_bytes: 524288 })
+    const sizeInput = field(edited.wrapper, '最小视频文件大小').getComponent(ElInputNumber)
+    expect(sizeInput.props('modelValue')).toBe(0.5)
+    sizeInput.vm.$emit('update:modelValue', 1.5)
+    await nextTick()
+    await edited.submit()
+    expect(edited.http.post).toHaveBeenCalledWith(
+      '/api/scrape/paths',
+      expect.objectContaining({ min_video_size_bytes: 1572864 }),
+      expect.any(Object),
+    )
   })
 })

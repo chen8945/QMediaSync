@@ -86,6 +86,7 @@ type OSSMultipartProgress struct {
 	UploadedParts  int
 	LastPartNumber int
 	LastPartEtag   string
+	Resumed        bool
 }
 
 // CalculateMultipartPartSize 计算 OSS multipart 分片大小和分片数量。
@@ -248,6 +249,7 @@ func (u *OSSMultipartUploader) UploadFileWithResult(ctx context.Context, input O
 				UploadedParts:  uploadedParts,
 				LastPartNumber: partNumber,
 				LastPartEtag:   existing.ETag,
+				Resumed:        true,
 			})
 			continue
 		}

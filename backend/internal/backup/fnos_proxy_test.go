@@ -229,7 +229,7 @@ func fnosCompatibilityBackupDirectory(t *testing.T, conn *gorm.DB, version int) 
 		var stored models.FnosProxyConfig
 		if err := conn.First(&stored).Error; err == nil {
 			rows["fnos_proxy_config"] = []map[string]any{{
-				"id": int64(stored.ID), "created_at": stored.CreatedAt, "updated_at": stored.UpdatedAt,
+				"id": int64(stored.ID), "created_at": stored.CreatedAt / 1000, "updated_at": stored.UpdatedAt / 1000,
 				"enabled": stored.Enabled, "fnos_url": stored.FnosURL, "path_mappings_json": stored.PathMappingsJSON,
 			}}
 		}

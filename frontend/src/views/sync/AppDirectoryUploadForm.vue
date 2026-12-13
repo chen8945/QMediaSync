@@ -357,23 +357,25 @@
 
         <el-form-item
           label="最小视频大小"
-          prop="min_video_size_mb"
-          :error="fieldErrors.min_video_size_mb"
+          prop="min_video_size_mib"
+          :error="fieldErrors.min_video_size_bytes"
         >
           <div class="setting-number-control">
             <el-input-number
-              v-model="form.min_video_size_mb"
+              v-model="form.min_video_size_mib"
               :min="-1"
+              :max="MAX_SAFE_MIB"
               :step="1"
-              :precision="0"
               :value-on-clear="-1"
               controls-position="right"
               class="setting-number-input qms-tabular"
+              @update:model-value="handleMinVideoSizeChange"
             />
-            <span class="field-unit">MB</span>
+            <span class="field-unit">MiB</span>
           </div>
           <div class="form-tip">
             小于该体积的视频将跳过生成 STRM；填 -1 继承全局或同步目录设置，填 0 不限制
+            <template v-if="minVideoSizeExactHint">（{{ minVideoSizeExactHint }}）</template>
           </div>
         </el-form-item>
 
@@ -517,6 +519,13 @@ import { navigateBackOrReplace } from '@/utils/navigation'
 import { showOperationResult } from '@/utils/operationFeedback'
 import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import { sourceTypeMap, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
+import {
+  createLosslessMiBBaseline,
+  formatExactBytesHint,
+  MAX_SAFE_MIB,
+  resolveLosslessBytes,
+  type LosslessMiBBaseline,
+} from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
 
 type BindingMode = 'bound' | 'unbound'
@@ -600,9 +609,19 @@ const form = reactive({
   meta_exts: [] as string[],
   exclude_names: [] as string[],
   exclude_name_regexes: [] as string[],
-  min_video_size_mb: -1,
+  min_video_size_mib: -1,
   refresh_media_servers: true,
 })
+
+const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
+  createLosslessMiBBaseline(null, { inheritValue: -1 }),
+)
+const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
+
+const handleMinVideoSizeChange = () => {
+  minVideoSizeBaseline.edited = true
+  clearFieldError('min_video_size_bytes')
+}
 
 const formDisabled = computed(
   () => loading.value || hasInvalidRouteId.value || (isEditMode.value && !ruleLoaded.value),
@@ -769,6 +788,25 @@ const formRules: FormRules = {
         callback(error ? new Error(error) : undefined)
       },
       trigger: 'change',
+    },
+  ],
+  min_video_size_mib: [
+    {
+      validator: (_rule, value: unknown, callback) => {
+        if (value === -1) {
+          callback()
+          return
+        }
+        if (
+          typeof value !== 'number' ||
+          resolveLosslessBytes(minVideoSizeBaseline, value) === null
+        ) {
+          callback(new Error('请填写 -1（继承设置）或大于等于 0 的有效数字'))
+          return
+        }
+        callback()
+      },
+      trigger: ['blur', 'change'],
     },
   ],
 }
@@ -945,7 +983,11 @@ const applyRuleToForm = (rule: DirectoryUploadRule) => {
   form.meta_exts = parseJsonStringArray(rule.meta_exts_json)
   form.exclude_names = parseJsonStringArray(rule.exclude_names_json)
   form.exclude_name_regexes = parseJsonStringArray(rule.exclude_name_regexes_json)
-  form.min_video_size_mb = typeof rule.min_video_size_mb === 'number' ? rule.min_video_size_mb : -1
+  Object.assign(
+    minVideoSizeBaseline,
+    createLosslessMiBBaseline(rule.min_video_size_bytes, { inheritValue: -1 }),
+  )
+  form.min_video_size_mib = minVideoSizeBaseline.displayMiB
   form.refresh_media_servers = rule.refresh_media_servers !== false
   if (bindingMode.value === 'bound' && selectedSyncPath.value) {
     applySyncPathToForm(selectedSyncPath.value, false)
@@ -987,7 +1029,10 @@ const buildPayload = (): SaveDirectoryUploadPayload => {
     meta_exts: includeCustomStrmFilters ? [...form.meta_exts] : [],
     exclude_names: includeCustomStrmFilters ? [...form.exclude_names] : [],
     exclude_name_regexes: includeCustomStrmFilters ? [...form.exclude_name_regexes] : [],
-    min_video_size_mb: form.min_video_size_mb < 0 ? null : form.min_video_size_mb,
+    min_video_size_bytes:
+      form.min_video_size_mib < 0
+        ? null
+        : resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib),
     refresh_media_servers: form.refresh_media_servers,
   }
 }

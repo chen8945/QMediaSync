@@ -49,7 +49,7 @@ func TestGenerationMetadataSourceLinks(t *testing.T) {
 			upload := &models.DbUploadTask{
 				Source: models.UploadSourceDirectoryMonitor, AccountId: account.ID, SyncPathId: syncPath.ID,
 				SourceType: models.SourceType115, LocalFullPath: source, FileName: "episode.nfo", FileSize: 3,
-				LocalMtime: 100, SourceFingerprint: models.BuildDirectoryUploadSourceFingerprint(3, mtime.UnixNano()),
+				LocalMtime: 100_000, SourceFingerprint: models.BuildDirectoryUploadSourceFingerprint(3, mtime.UnixNano()),
 				Status: models.UploadStatusCompleted, UploadResult: models.UploadResultMultipartUploaded,
 				RemoteFileId: "meta", RemotePickCode: "pick-meta", SourceCleanupStatus: models.UploadSourceCleanupStatusPending,
 			}
@@ -85,7 +85,7 @@ func TestGenerationMetadataSourceLinks(t *testing.T) {
 				Source: models.StrmGenerationSourceUploadCompleted, TaskType: models.StrmGenerationTaskTypeFile,
 				UploadTaskId: upload.ID, SyncPathId: syncPath.ID, AccountId: account.ID,
 				FileId: "meta", ParentId: "root", PickCode: "pick-meta", FileName: "episode.nfo",
-				Path: "/remote", FileSize: 3, Mtime: 100, Sha1: "remote-sha1",
+				Path: "/remote", FileSize: 3, Mtime: 100_000, Sha1: "remote-sha1",
 			})
 			if err != nil {
 				t.Fatal(err)

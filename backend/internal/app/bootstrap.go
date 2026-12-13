@@ -197,7 +197,7 @@ func initOthers() error {
 		qps = 2
 	}
 	v115open.SetGlobalExecutorConfig(qps, qps*60, qps*3600)
-	openlist.SetRateLimitConfig(threadSettings.OpenlistQPS, threadSettings.OpenlistRetry, threadSettings.OpenlistRetryDelay)
+	openlist.SetRateLimitConfig(threadSettings.OpenlistQPS, threadSettings.OpenlistRetry, threadSettings.OpenlistRetryDelaySeconds)
 	configsettings.LoadScrapeSettings()
 	transfer.InitDownloadQueue()
 	transfer.InitUploadQueue()

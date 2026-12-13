@@ -115,7 +115,7 @@ func TestSyncScopeChecksPathAndRefreshesSettingsAfterWait(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { done <- s.acquireScope() }()
 				synctest.Wait()
-				updates := map[string]any{"last_sync_at": 1234, "is_full_sync": true, "min_video_size_mb": 5678}
+				updates := map[string]any{"last_sync_at": 1234, "is_full_sync": true, "min_video_size_bytes": 5678}
 				if change == "path" {
 					updates["remote_path"] = "/changed"
 				} else if change == "account" {
@@ -134,7 +134,7 @@ func TestSyncScopeChecksPathAndRefreshesSettingsAfterWait(t *testing.T) {
 				hold()
 				err = <-done
 				if change == "settings" {
-					if err != nil || s.LastSyncAt != 1234 || !s.FullSync || s.Config.MinVideoSize != 5678 {
+					if err != nil || s.LastSyncAt != 1234 || !s.FullSync || s.Config.MinVideoSizeBytes != 5678 {
 						t.Fatalf("waiting sync kept old settings: %v %+v", err, s.Config)
 					}
 				} else if err == nil {

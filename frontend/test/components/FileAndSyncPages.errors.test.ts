@@ -97,8 +97,8 @@ const filesPage = { list: [file], total: 1, page: 1, page_size: 50 }
 const directory = { id: '/strm', name: '目标目录', path: '/strm' }
 const record = {
   id: 1,
-  created_at: 1,
-  finish_at: 2,
+  created_at: 1000,
+  finish_at: 2000,
   status: 2,
   sub_status: 0,
   total: 3,
@@ -748,7 +748,7 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
         sync_path_id: 2,
         sequence,
         ledger_status,
-        ledger_finished_at: ledger_status === 'running' ? null : 10,
+        ledger_finished_at: ledger_status === 'running' ? null : 10_000,
         ledger_error: ledger_status === 'failed' ? '事务写入失败' : '',
       })
     return {
@@ -785,7 +785,7 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
   it('在途请求收到多个有效事件后合并快照，不补读', async () => {
     const { readReply, refresh, patch, field } = await mountRecords()
     const old = createDeferred<unknown>()
-    readReply.mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot('completed', 10))
+    readReply.mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot('completed', 10_000))
     refresh()
     patch('running', 1)
     patch('running', 2)
@@ -819,8 +819,8 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
         sub_status: 0,
         total: sequence,
         new_strm: sequence,
-        finish_at: sequence === 6 ? 10 : 0,
-        created_at: 1,
+        finish_at: sequence === 6 ? 10_000 : 0,
+        created_at: 1000,
       })
       await flushPromises()
     }
@@ -837,7 +837,7 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
       .mocked(useRealtimeEvent)
       .mock.calls.find(([name]) => name === 'sync_task_deleted')![1]
     const old = createDeferred<unknown>()
-    readReply.mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot('completed', 10))
+    readReply.mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot('completed', 10_000))
     refresh()
     deleted({ sync_id: 50, deleted: true })
     deleted({ sync_id: 51, deleted: true })
@@ -884,7 +884,7 @@ describe('同步记录 HTTP 快照与实时事件交错', () => {
     await flushPromises()
     expect(field('ledger_status')).toBe('记录更新完成')
 
-    current.resolve(snapshot('completed', 11))
+    current.resolve(snapshot('completed', 11_000))
     await flushPromises()
     expect(field('total_duration')).toBe('10 秒')
     expect(readReply).toHaveBeenCalledTimes(2)

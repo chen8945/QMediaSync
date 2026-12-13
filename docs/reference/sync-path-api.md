@@ -4,11 +4,11 @@
 >
 > 权威范围：本文档维护 `/api/sync/paths*`、`/api/sync/path/*`、`/api/directory-uploads*`、`/api/directory-operations*` 与 `/api/path/*`（文件/目录浏览排序与文件写操作）的 API 契约；同步排队与上传/watcher 运行态见 [STRM 同步调度与任务记录](../architecture/sync-orchestration.md) 和 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 >
-> 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 8 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
+> 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 9 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
 >
 > 相关代码：`backend/internal/web/controllers/{sync_config,sync,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/browser/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,directory_upload,scrape_category}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
 
-同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 8 个规范端点管理，聚合接口中的 `directory_upload` 保持向后兼容。
+同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 8 个规范端点（及按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`）管理，聚合接口中的 `directory_upload` 保持向后兼容。
 
 ## 入口与鉴权
 
@@ -18,12 +18,14 @@
 |---|---|---|
 |创建同步目录|`POST /api/sync/paths`|创建同步目录（可选携带兼容 `directory_upload` 规则集合）|
 |更新同步目录|`PUT /api/sync/paths/:id`|更新既有同步目录（路径 `id` 须正整数）|
-|删除同步目录|`DELETE /api/sync/path/:id?directory_upload_action=detach\|delete`|删除同步目录并按 `directory_upload_action` 处置已绑定规则（默认 `detach`；`POST /api/sync/path-delete` 兼容同名参数）|
+|删除同步目录|`DELETE /api/sync/path/:id?directory_upload_action=detach\|delete`|删除同步目录并按 `directory_upload_action` 处置已绑定规则（默认 `detach`）|
 |查询关联刮削目录|`GET /api/sync/path/:id/scrape-paths`|读取同步目录关联的刮削目录 ID 列表|
 |更新关联刮削目录|`POST /api/sync/path/scrape-paths`|请求体规范字段 `{"sync_path_id": 1, "scrape_path_ids": [10, 20]}`（显式空数组清空；旧 `id`/`scrape_path_id` 已下线）|
 |刮削目录反向关联|`GET/POST /api/scrape/sync-paths`|从刮削目录侧读取／保存关联的同步目录|
 
-### 独立目录监控规则接口（8 个规范端点）
+### 独立目录监控规则接口（9 个端点）
+
+本节涵盖 8 个 `/api/directory-uploads*` 规范端点与 1 个按同步目录批量触发扫描端点（共 9 行）：
 
 |动作|方法与路径|成功状态|说明|
 |---|---|---|---|
@@ -35,6 +37,7 @@
 |绑定同步目录|`POST /api/directory-uploads/:id/bind`|`200`|请求体 `{"sync_path_id": 1}`，校验账号/来源/路径边界后绑定并热重载|
 |解绑同步目录|`POST /api/directory-uploads/:id/unbind`|`200`|复制当前 `SyncPath` 的 STRM/账号/过滤快照至规则自身，置 `sync_path_id = NULL`，保留 `v2` 处理账本零重复上传|
 |手动触发扫描|`POST /api/directory-uploads/:id/scan`|`200`|补偿扫描（10 分钟超时）返回 `{rule_id, accepted}`；未启用返回 `409 / DIRECTORY_UPLOAD_DISABLED`|
+|按同步目录触发扫描|`POST /api/directory-upload/sync-paths/:sync_path_id/scan`|`200` / `202`|批量触发名下已启用规则补偿扫描（10 分钟超时，支持 `Prefer: respond-async`）；无启用规则返回 `409 / DIRECTORY_UPLOAD_DISABLED`|
 
 上述接口均挂载于受保护 `/api` 路由组（Cookie 会话需 CSRF 校验，API Key 支持 `X-API-Key` 或 `?api_key=`，见 [认证与浏览器会话](../architecture/authentication-sessions.md)）。写接口可带 `Idempotency-Key` 请求头。
 
@@ -71,7 +74,7 @@
 |`setting`|`custom_config=true`|嵌套 STRM 配置（非零嵌套字段优先于兼容顶层同名字段）；`custom_config=false` 时回写全局默认值|
 |`directory_upload_enabled`|不应使用|聚合接口忽略此字段，总开关以 `directory_upload.enabled` 为准|
 
-- **`custom_config=true` 子字段**：`local_proxy`（`-1`/`0`/`1`）、`strm_base_url`（空或合法 `http`/`https` URL）、`cron`（空或合法 5 段 Cron/描述符）、`min_video_size`（`>=-1` 字节）、`video_ext_arr`/`meta_ext_arr`（空数组或 `.` 开头无空白扩展名）、`exclude_name_arr`（精确匹配数组，忽略大小写）、`exclude_name_regex_arr`（Go `regexp` 合法非空原始正则，错误带字段和规则序号）、`upload_meta`（`-1`/`0`/`1`/`2`）、`download_meta`/`delete_dir`/`check_meta_mtime`（`-1`/`0`/`1`）、`add_path`（`-1`/`1`/`2`/`3`）。视频/元数据/两类排除列表各自按非空覆盖全局、空列表继承全局（规则见 [STRM 列表与继承](../operations/configuration.md#strm-列表与继承) 与 [STRM 名称排除](../operations/configuration.md#strm-名称排除)）。
+- **`custom_config=true` 子字段**：`local_proxy`（`-1`/`0`/`1`）、`strm_base_url`（空或合法 `http`/`https` URL）、`cron`（空或合法 5 段 Cron/描述符）、`min_video_size_bytes`（`>=-1` 字节，`-1` 继承全局，`0` 不限制）、`video_ext_arr`/`meta_ext_arr`（空数组或 `.` 开头无空白扩展名）、`exclude_name_arr`（精确匹配数组，忽略大小写）、`exclude_name_regex_arr`（Go `regexp` 合法非空原始正则，错误带字段和规则序号）、`upload_meta`（`-1`/`0`/`1`/`2`）、`download_meta`/`delete_dir`/`check_meta_mtime`（`-1`/`0`/`1`）、`add_path`（`-1`/`1`/`2`/`3`）。视频/元数据/两类排除列表各自按非空覆盖全局、空列表继承全局（规则见 [STRM 列表与继承](../operations/configuration.md#strm-列表与继承) 与 [STRM 名称排除](../operations/configuration.md#strm-名称排除)）。
 
 ### 2. 聚合兼容易用规则 `directory_upload`
 
@@ -91,7 +94,7 @@
 |`strm_enabled` / `local_strm_path`|`*bool` / `string`|独立且开启时必填|`strm_enabled` 默认 `true`（设为 `false` 走纯上传，不建 STRM 任务并可直接清源文件）；独立开 STRM 须设本地输出根目录（不写 `sync_files`）|
 |`custom_strm_config` / `strm_base_url` / `strm_url_path_mode`|`*bool` / `string` / `*int`|否|默认 `false`；合法 HTTP(S) URL；`-1`（继承）/`1`/`2`/`3`|
 |`video_exts` / `meta_exts` / `exclude_names` / `exclude_name_regexes`|`[]string`|否|数组（或 `*_json`），留空继承同步目录或全局|
-|`min_video_size_mb` / `refresh_media_servers`|`*int` / `*bool`|否|MB（`null`/`-1` 继承，`>=-1`）；STRM 变更触发 Emby/Jellyfin 刷新（默认 `true`）|
+|`min_video_size_bytes` / `refresh_media_servers`|`*int64` / `*bool`|否|字节阈值（`null` 为库内唯一继承哨兵，入参 `<0` 自动归一化为 `null`，`>=0` 为精确字节且 `0` 不限制）；STRM 变更触发 Emby/Jellyfin 刷新（默认 `true`）|
 
 ### 4. 删除同步目录规则处置（`directory_upload_action`）
 

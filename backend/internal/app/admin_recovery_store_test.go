@@ -90,7 +90,7 @@ func testRecoverAdmin(t *testing.T, openDB func(*testing.T) *gorm.DB) {
 				t.Fatal(err)
 			}
 			for i, session := range []models.UserSession{
-				{SessionID: "active", TokenID: "token-active", ExpiresAt: time.Now().Unix() + 3600},
+				{SessionID: "active", TokenID: "token-active", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()},
 				{SessionID: "expired", TokenID: "token-expired", ExpiresAt: 1},
 				{SessionID: "revoked", TokenID: "token-revoked", RevokedAt: 1, RevokeReason: "logout"},
 			} {

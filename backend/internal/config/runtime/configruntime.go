@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
 )
 
@@ -121,27 +122,27 @@ func parseValidTrustedProxyCIDRs(cidrs []string) []netip.Prefix {
 
 // LogPolicySnapshot 表示运行期日志等级与轮转策略的不可变快照。
 type LogPolicySnapshot struct {
-	Level      string
-	MaxSizeMB  int
-	MaxBackups int
-	MaxAgeDays int
+	Level        string
+	MaxSizeBytes int64
+	MaxBackups   int
+	MaxAgeDays   int
 }
 
 // StrmDefaultsSnapshot 表示 STRM 默认扩展名、调度周期及过滤基线的不可变快照。
 type StrmDefaultsSnapshot struct {
-	Cron             string
-	MinVideoSizeMB   int64
-	VideoExts        []string
-	MetaExts         []string
-	StrmBaseURL      string
-	LocalProxy       int
-	UploadMeta       int
-	DownloadMeta     int
-	DeleteDir        int
-	AddPath          int
-	CheckMetaMtime   int
-	ExcludeNames     []string
-	ExcludeNameRegex []string
+	Cron              string
+	MinVideoSizeBytes int64
+	VideoExts         []string
+	MetaExts          []string
+	StrmBaseURL       string
+	LocalProxy        int
+	UploadMeta        int
+	DownloadMeta      int
+	DeleteDir         int
+	AddPath           int
+	CheckMetaMtime    int
+	ExcludeNames      []string
+	ExcludeNameRegex  []string
 }
 
 // PlaybackSnapshot 表示播放代理与直链校验参数的不可变快照。
@@ -214,18 +215,18 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 	return AppSettingsSnapshot{
 		AccessSecurity: DefaultAccessSecuritySnapshot(),
 		LogPolicy: LogPolicySnapshot{
-			Level:      logging.LogLevelInfo.String(),
-			MaxSizeMB:  logging.DefaultMaxSizeMB,
-			MaxBackups: logging.DefaultMaxBackups,
-			MaxAgeDays: logging.DefaultMaxAgeDays,
+			Level:        logging.LogLevelInfo.String(),
+			MaxSizeBytes: logging.DefaultMaxSizeBytes,
+			MaxBackups:   logging.DefaultMaxBackups,
+			MaxAgeDays:   logging.DefaultMaxAgeDays,
 		},
 		StrmDefaults: StrmDefaultsSnapshot{
-			Cron:           "30 * * * *",
-			MinVideoSizeMB: 100,
-			VideoExts:      slices.Clip([]string{".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".3gp", ".ts"}),
-			MetaExts:       slices.Clip([]string{".jpg", ".jpeg", ".png", ".webp", ".nfo", ".srt", ".ass", ".svg", ".sup", ".lrc"}),
-			DeleteDir:      1,
-			AddPath:        3,
+			Cron:              "30 * * * *",
+			MinVideoSizeBytes: helpers.DefaultStrmMinVideoSizeBytes,
+			VideoExts:         slices.Clip([]string{".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".3gp", ".ts"}),
+			MetaExts:          slices.Clip([]string{".jpg", ".jpeg", ".png", ".webp", ".nfo", ".srt", ".ass", ".svg", ".sup", ".lrc"}),
+			DeleteDir:         1,
+			AddPath:           3,
 		},
 		Playback: PlaybackSnapshot{
 			URLValidityCheckEnabled:        true,

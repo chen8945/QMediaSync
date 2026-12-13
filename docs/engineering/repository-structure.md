@@ -50,7 +50,7 @@ qmediasync/
 ├── frontend/
 │   ├── src/
 │   │   ├── main.ts / App.vue         # 启动 bootstrap、外观初始化、KeepAlive 壳与全局弹窗懒挂载
-│   │   ├── views/                    # 28 个路由直达页 + 10 个嵌入 Tab 面板（views/<domain>/tabs/）
+│   │   ├── views/                    # 28 个路由直达页 + 9 个嵌入 Tab 面板（views/<domain>/tabs/）
 │   │   │   ├── accounts/             # 网盘账号管理
 │   │   │   ├── auth/                 # 登录与首次管理员设置
 │   │   │   ├── backup/               # 备份设置、备份记录、备份恢复与数据库修复
@@ -58,7 +58,7 @@ qmediasync/
 │   │   │   ├── files/                # 网盘文件管理
 │   │   │   ├── queues/               # 上传队列与下载队列
 │   │   │   ├── scrape/               # 刮削目录、记录、分类策略、设置（tabs/: AI / TMDB）
-│   │   │   ├── settings/             # 账号安全/媒体库/并发限流/通知/系统运维/更新（tabs/: 8 个子面板）
+│   │   │   ├── settings/             # 账号安全/媒体库/并发限流/通知/系统运维/更新（tabs/: 7 个子面板）
 │   │   │   └── sync/                 # 同步目录、同步记录、任务详情、目录监控与 STRM 设置
 │   │   ├── components/               # shell/、common/ 共享原语与各领域组件
 │   │   ├── api/ / http/              # 领域接口封装与唯一 Axios 客户端/包络解析

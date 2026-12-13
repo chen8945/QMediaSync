@@ -19,10 +19,10 @@ import (
 
 func TestIsEmbyLibraryRefreshTaskReadyAllowsUnboundConcreteTargetsAndRejectsEmpty(t *testing.T) {
 	setupEmbyRefreshTestDB(t)
-	now := models.NowUnix()
+	now := helpers.NowUnixMilli()
 
 	// 1. 未绑定同步目录但携带明确 library_id 的刷新任务应就绪。
-	unboundLib := models.NewPendingEmbyLibraryRefreshTask("lib-movies", "电影", nil, now-models.DefaultEmbyRefreshDebounceSeconds-5, models.EmbyRefreshTarget{
+	unboundLib := models.NewPendingEmbyLibraryRefreshTask("lib-movies", "电影", nil, now-models.DefaultEmbyRefreshDebounceMs-5_000, models.EmbyRefreshTarget{
 		MediaServerType: models.MediaServerEmby,
 		ServerID:        "refresh-test",
 	})
@@ -42,7 +42,7 @@ func TestIsEmbyLibraryRefreshTaskReadyAllowsUnboundConcreteTargetsAndRejectsEmpt
 		ItemID:            "item-501",
 		ItemName:          "Avatar",
 		FallbackLibraryId: "lib-movies",
-	}, 0, now-models.DefaultEmbyRefreshDebounceSeconds-5)
+	}, 0, now-models.DefaultEmbyRefreshDebounceMs-5_000)
 	if err := db.Db.Create(unboundItem).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -75,9 +75,9 @@ func TestIsEmbyLibraryRefreshTaskReadyAllowsUnboundConcreteTargetsAndRejectsEmpt
 		TargetType:      models.EmbyLibraryRefreshTargetTypeLibrary,
 		SyncPathIdsStr:  "[]",
 		Status:          models.EmbyLibraryRefreshStatusPending,
-		LastEventAt:     now - 20,
-		RefreshAfterAt:  now - 10,
-		DeadlineAt:      now + 3600,
+		LastEventAt:     now - 20_000,
+		RefreshAfterAt:  now - 10_000,
+		DeadlineAt:      now + 3_600_000,
 	}
 	ready, reason, err = models.IsEmbyLibraryRefreshTaskReady(emptyLib, now)
 	if err != nil || ready || reason != "empty_sync_paths" {
@@ -92,9 +92,9 @@ func TestIsEmbyLibraryRefreshTaskReadyAllowsUnboundConcreteTargetsAndRejectsEmpt
 		SyncPathIdsStr:  "[]",
 		ItemIdsStr:      "[]",
 		Status:          models.EmbyLibraryRefreshStatusPending,
-		LastEventAt:     now - 20,
-		RefreshAfterAt:  now - 10,
-		DeadlineAt:      now + 3600,
+		LastEventAt:     now - 20_000,
+		RefreshAfterAt:  now - 10_000,
+		DeadlineAt:      now + 3_600_000,
 	}
 	ready, reason, err = models.IsEmbyLibraryRefreshTaskReady(emptyItem, now)
 	if err != nil || ready || reason != "empty_sync_paths" {
@@ -181,7 +181,7 @@ func TestDualTrackRefreshEmbyTier3FindItemByPathHitAndParentDirHit(t *testing.T)
 	}
 
 	// 推进防抖时间并执行协调器派发。
-	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingRefreshTasks()
@@ -312,7 +312,7 @@ func TestDualTrackRefreshFindItemMissLocationsJSONLongestPrefixHitEmbyAndJellyfi
 				t.Fatalf("tasks = %+v, want single unbound library task for %s", tasks, lib4KID)
 			}
 
-			if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("id = ?", tasks[0].ID).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+			if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("id = ?", tasks[0].ID).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 				t.Fatal(err)
 			}
 			CheckPendingRefreshTasks()
@@ -514,7 +514,7 @@ func TestDualTrackRefreshJellyfinLocalIndexedPathHit(t *testing.T) {
 	if err := RequestMediaLibraryRefreshByLocalPaths([]string{"/qms/movies/Inception/Inception.strm"}); err != nil {
 		t.Fatalf("RequestMediaLibraryRefreshByLocalPaths() error = %v", err)
 	}
-	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingRefreshTasks()
@@ -567,7 +567,7 @@ func TestDualTrackRefreshUnboundItemFailureFallsBackToVerifiedLocationsLibrary(t
 	}}); err != nil {
 		t.Fatalf("submit unbound item target error = %v", err)
 	}
-	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", models.NowUnix()-1).Error; err != nil {
+	if err := db.Db.Model(&models.EmbyLibraryRefreshTask{}).Where("status = ?", models.EmbyLibraryRefreshStatusPending).Update("refresh_after_at", helpers.NowUnixMilli()-1).Error; err != nil {
 		t.Fatal(err)
 	}
 	CheckPendingRefreshTasks()

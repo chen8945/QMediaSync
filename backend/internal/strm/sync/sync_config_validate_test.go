@@ -137,7 +137,7 @@ func TestSyncStrmConfigStringOmitsCompiledRegexCache(t *testing.T) {
 	}
 
 	got := fmt.Sprintf("%+v", config)
-	want := "{StrmBaseUrl:http://127.0.0.1:12333 MinVideoSize:0 EnableDownloadMeta:1 NetNotFoundFileAction:1 VideoExt:[.mp4 .mkv] MetaExt:[.jpg .nfo] ExcludeNames:[] ExcludeNameRegexes:[(?i)^eXtras( \\d+)?$] StrmUrlNeedPath:2 DelEmptyLocalDir:true CheckMetaMtime:1}"
+	want := "{StrmBaseUrl:http://127.0.0.1:12333 MinVideoSizeBytes:0 EnableDownloadMeta:1 NetNotFoundFileAction:1 VideoExt:[.mp4 .mkv] MetaExt:[.jpg .nfo] ExcludeNames:[] ExcludeNameRegexes:[(?i)^eXtras( \\d+)?$] StrmUrlNeedPath:2 DelEmptyLocalDir:true CheckMetaMtime:1}"
 	if got != want {
 		t.Fatalf("配置日志格式 = %q，期望 %q", got, want)
 	}

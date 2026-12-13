@@ -71,7 +71,7 @@ func StartMediaLibrarySyncRun(kind MediaServerType, mode string, startedAt int64
 		return false, err
 	}
 	if startedAt <= 0 {
-		startedAt = helpers.NowUnix()
+		startedAt = helpers.NowUnixMilli()
 	}
 	if mode == "" {
 		mode = EmbySyncModeFull
@@ -84,7 +84,7 @@ func StartMediaLibrarySyncRun(kind MediaServerType, mode string, startedAt int64
 
 func FinishMediaLibrarySyncRun(kind MediaServerType, mode string, processedCount, finishedAt int64, runErr error) error {
 	if finishedAt <= 0 {
-		finishedAt = helpers.NowUnix()
+		finishedAt = helpers.NowUnixMilli()
 	}
 	if mode == "" {
 		mode = EmbySyncModeFull
@@ -155,7 +155,7 @@ func InitMediaServerConfig(conn *gorm.DB, kind MediaServerType) error {
 	if count > 0 {
 		return nil
 	}
-	now := helpers.NowUnix()
+	now := helpers.NowUnixMilli()
 	return conn.Model(&MediaServerConfig{}).Create(map[string]any{
 		"created_at":                    now,
 		"updated_at":                    now,

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
+	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 )
@@ -442,11 +442,11 @@ func collectEmbySnapshotsWithReader(ctx context.Context, client *embyclientrestg
 				break
 			}
 		}
-		if parsed, err := time.Parse(time.RFC3339, value.DateCreated); err == nil {
-			record.DateCreatedTime = parsed.Unix()
+		if parsedMs, err := helpers.ParseRFC3339UnixMilli(value.DateCreated); err == nil {
+			record.DateCreatedTime = parsedMs
 		}
-		if parsed, err := time.Parse(time.RFC3339, value.DateModified); err == nil {
-			record.DateModifiedTime = parsed.Unix()
+		if parsedMs, err := helpers.ParseRFC3339UnixMilli(value.DateModified); err == nil {
+			record.DateModifiedTime = parsedMs
 		}
 		snapshots = append(snapshots, EmbyItemSnapshot{Item: record, Sources: ownSources, LibraryName: libraryName, MembersComplete: value.Type == "Movie" || value.Type == "Episode", VersionMembershipKnown: len(foreignIDs) > 0 || current.versionRoot != ""})
 	}

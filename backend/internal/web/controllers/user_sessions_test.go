@@ -25,11 +25,11 @@ func setupUserSessionsRouter(t *testing.T) (*gin.Engine, *models.User, *models.U
 	if err := db.Db.Create(user).Error; err != nil {
 		t.Fatalf("创建用户失败: %v", err)
 	}
-	current, csrf, err := models.CreateUserSession(models.CreateUserSessionInput{UserID: user.ID, Username: user.Username, ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	current, csrf, err := models.CreateUserSession(models.CreateUserSessionInput{UserID: user.ID, Username: user.Username, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
 	if err != nil {
 		t.Fatalf("创建当前 session 失败: %v", err)
 	}
-	other, _, err := models.CreateUserSession(models.CreateUserSessionInput{UserID: user.ID, Username: user.Username, UserAgent: "other", IPAddress: "127.0.0.2", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	other, _, err := models.CreateUserSession(models.CreateUserSessionInput{UserID: user.ID, Username: user.Username, UserAgent: "other", IPAddress: "127.0.0.2", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
 	if err != nil {
 		t.Fatalf("创建其他 session 失败: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestListUserSessionsMarksCurrentSession(t *testing.T) {
 	r, _, current, otherSessionID, csrf := setupUserSessionsRouter(t)
 	if err := db.Db.Model(&models.UserSession{}).
 		Where("session_id = ?", otherSessionID).
-		Update("last_seen_at", time.Now().Add(time.Hour).Unix()).Error; err != nil {
+		Update("last_seen_at", time.Now().Add(time.Hour).UnixMilli()).Error; err != nil {
 		t.Fatalf("设置其他会话最后活跃时间失败: %v", err)
 	}
 	tokenString := buildSessionCookieTokenForTest(t, current)
@@ -95,7 +95,7 @@ func TestRevokeOtherSession(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("HTTP = %d, body=%s", w.Code, w.Body.String())
 	}
-	sessions, err := models.ListActiveUserSessions(user.ID, current.SessionID, time.Now().Unix())
+	sessions, err := models.ListActiveUserSessions(user.ID, current.SessionID, time.Now().UnixMilli())
 	if err != nil {
 		t.Fatalf("查询 session 失败: %v", err)
 	}

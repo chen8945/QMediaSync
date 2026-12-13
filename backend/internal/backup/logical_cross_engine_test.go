@@ -224,7 +224,7 @@ func seedCrossEngineRecords(t *testing.T, conn *gorm.DB) []crossEngineRecord {
 		{&models.UploadSession{}, 63, map[string]any{"upload_task_id": uint(62), "upload_id": "oss-checkpoint", "uploaded_parts": 3}},
 		{&models.Media{}, 81, map[string]any{"actors_json": `[{"name":"演员"}]`, "genres_json": `["剧情"]`, "subtitle_files_json": `[{"path":"/字幕/中文.srt"}]`}},
 		{&models.MediaSeason{}, 82, map[string]any{"vote_average": 7.875456789012345}},
-		{&models.NotificationChannel{}, 83, map[string]any{"channel_type": "webhook", "channel_name": "disabled notification", "is_enabled": false, "created_at": when.Unix(), "updated_at": when.Unix()}},
+		{&models.NotificationChannel{}, 83, map[string]any{"channel_type": "webhook", "channel_name": "disabled notification", "is_enabled": false, "created_at": when.UnixMilli(), "updated_at": when.UnixMilli()}},
 		{&models.Account{}, 91, map[string]any{"name": "long credential account", "access_token": strings.Repeat("t", 2048), "refresh_token": strings.Repeat("r", 2048), "username": strings.Repeat("用", 100), "token_error": strings.Repeat("远端错误", 200)}},
 	}
 	for _, record := range records {

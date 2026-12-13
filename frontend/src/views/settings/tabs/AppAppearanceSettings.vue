@@ -94,7 +94,7 @@ const warningFeedback = computed<SettingsFeedback | null>(() =>
 
 const formatBytes = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`
-  return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024).toFixed(1)} KiB`
 }
 
 const isThemeCardSelected = (themeId: BuiltinThemeId): boolean => resolvedTheme.value.id === themeId
@@ -159,7 +159,7 @@ const handleImportFile = async (event: Event) => {
 
   try {
     if (file.size > MAX_CUSTOM_CSS_BYTES * 2) {
-      feedbackError.value = '所选样式文件过大，请控制在 32 KB 以内。'
+      feedbackError.value = '所选样式文件过大，请控制在 32 KiB 以内。'
       feedbackWarnings.value = []
       return
     }
@@ -319,7 +319,7 @@ const handleExitSafeMode = () => {
 
           <div class="editor-meta">
             <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
-              已用 {{ formatBytes(draftValidation.bytes) }} / 32 KB
+              已用 {{ formatBytes(draftValidation.bytes) }} / 32 KiB
             </span>
             <span v-if="hasUnsavedCss" class="editor-dirty">内容已修改，点击「应用样式」生效</span>
           </div>

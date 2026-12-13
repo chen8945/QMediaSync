@@ -30,24 +30,21 @@ func createUnboundRuleForTest(t *testing.T, monitorPath string, localStrmPath st
 		t.Fatalf("创建测试账号失败: %v", err)
 	}
 	rule := &models.DirectoryUploadRule{
-		AccountId:                     1,
-		SourceType:                    models.SourceType115,
-		Name:                          "unbound-test",
-		Enabled:                       true,
-		MonitorPath:                   monitorPath,
-		RemoteRootPath:                "/remote/unbound",
-		RemoteRootId:                  "cid-unbound",
-		Recursive:                     true,
-		WatchMode:                     models.DirectoryUploadWatchModeAuto,
-		StabilitySeconds:              0,
-		StabilityCheckIntervalSeconds: 1,
-		StabilityRequiredCount:        1,
-		ProcessedCacheTTLSeconds:      600,
-		DeleteSourceAfterSuccess:      deleteSource,
-		StrmEnabled:                   strmEnabled,
-		LocalStrmPath:                 localStrmPath,
-		StrmBaseURL:                   "http://127.0.0.1:12333",
-		RefreshMediaServers:           strmEnabled,
+		AccountId:                1,
+		SourceType:               models.SourceType115,
+		Name:                     "unbound-test",
+		Enabled:                  true,
+		MonitorPath:              monitorPath,
+		RemoteRootPath:           "/remote/unbound",
+		RemoteRootId:             "cid-unbound",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModeAuto,
+		ProcessedCacheTTLSeconds: 600,
+		DeleteSourceAfterSuccess: deleteSource,
+		StrmEnabled:              strmEnabled,
+		LocalStrmPath:            localStrmPath,
+		StrmBaseURL:              "http://127.0.0.1:12333",
+		RefreshMediaServers:      strmEnabled,
 	}
 	if err := models.CreateDirectoryUploadRule(rule); err != nil {
 		t.Fatalf("创建独立未绑定规则失败: %v", err)
@@ -264,7 +261,7 @@ func TestPureUploadModeZeroStrmTaskAndSourceDeletion(t *testing.T) {
 					PickCode: "pick-1",
 					SHA1:     sha1Hex,
 					Size:     int64(len(content)),
-					Mtime:    1700001000,
+					Mtime:    1700001000_000,
 				},
 			},
 		}

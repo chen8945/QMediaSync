@@ -3,6 +3,11 @@ import { DataAnalysis, WarningFilled } from '@element-plus/icons-vue'
 import { useQueueStats } from '@/composables/useQueueStats'
 
 const { queueStats, queueStatsLoading } = useQueueStats()
+const responseTimeFormatter = new Intl.NumberFormat('zh-CN', {
+  maximumFractionDigits: 2,
+})
+const formatResponseTimeMs = (value: number): string =>
+  Number.isFinite(value) && value >= 0 ? responseTimeFormatter.format(value) : '0'
 </script>
 
 <template>
@@ -65,7 +70,8 @@ const { queueStats, queueStatsLoading } = useQueueStats()
         <div class="highlight-card highlight-teal">
           <div class="highlight-label">平均响应</div>
           <div class="highlight-value qms-tabular">
-            {{ queueStats.avg_response_time_ms }}<span class="highlight-unit">ms</span>
+            {{ formatResponseTimeMs(queueStats.avg_response_time_ms)
+            }}<span class="highlight-unit">ms</span>
           </div>
         </div>
         <div

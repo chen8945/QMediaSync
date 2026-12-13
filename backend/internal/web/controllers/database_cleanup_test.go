@@ -116,7 +116,7 @@ func TestCleanupDatabaseHidesInternalErrors(t *testing.T) {
 
 func TestCleanupDatabaseSuccessPayloadAndUserFriendlySummary(t *testing.T) {
 	conn := setupControllerTestDB(t, &models.UserSession{}, &models.BackupRecord{})
-	old40d := time.Now().AddDate(0, 0, -40).Unix()
+	old40d := time.Now().AddDate(0, 0, -40).UnixMilli()
 	if err := conn.Create(&models.UserSession{
 		SessionID:     "ctrl-expired",
 		TokenID:       "ctrl-tok",

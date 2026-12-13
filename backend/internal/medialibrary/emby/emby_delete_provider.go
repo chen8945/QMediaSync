@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -91,7 +92,7 @@ func embyProviderFileMatches(file models.EmbyFrozenFile, current models.EmbyRemo
 			return false
 		}
 	}
-	return file.MTime == 0 || file.MTime == current.MTime
+	return file.MTime == 0 || (current.MTime != 0 && helpers.SameSecondUnixMilli(file.MTime, current.MTime))
 }
 
 // EmbyDeleteProviderError 统一屏蔽上游响应中的敏感凭据并保留取消/超时错误语义。

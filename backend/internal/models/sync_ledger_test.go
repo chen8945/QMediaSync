@@ -59,12 +59,12 @@ func TestSyncLedgerPreservesGenerationAndPublishesPersistedSnapshot(t *testing.T
 	if running.Terminal || running.Payload.Status != int(SyncStatusCompleted) || running.Payload.FinishAt != task.FinishAt || running.Payload.NewStrm != 3 {
 		t.Fatalf("后台事件使用了旧生成快照: %+v", running)
 	}
-	finishedAt := time.Unix(task.FinishAt+8, 0)
+	finishedAt := time.UnixMilli(task.FinishAt + 8_000).UTC()
 	if err := stale.UpdateLedger(t.Context(), realtime.SyncLedgerFailed, &finishedAt, "access_token=secret-value"); err != nil {
 		t.Fatal(err)
 	}
 	finished := <-events
-	if !finished.Terminal || finished.Payload.Sequence != running.Payload.Sequence+1 || finished.Payload.LedgerFinishedAt == nil || *finished.Payload.LedgerFinishedAt != finishedAt.Unix() {
+	if !finished.Terminal || finished.Payload.Sequence != running.Payload.Sequence+1 || finished.Payload.LedgerFinishedAt == nil || *finished.Payload.LedgerFinishedAt != finishedAt.UnixMilli() {
 		t.Fatalf("后台终态事件错误: %+v", finished)
 	}
 	var stored Sync
@@ -124,7 +124,7 @@ func TestSyncLedgerRequiredWritesFailWithoutPublishing(t *testing.T) {
 	if err := db.Db.Delete(&Sync{}, task.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	finishedAt := time.Unix(100, 0)
+	finishedAt := time.UnixMilli(100_000).UTC()
 	if err := task.UpdateLedger(t.Context(), realtime.SyncLedgerCompleted, &finishedAt, ""); err == nil {
 		t.Fatal("已删除任务不能重新写回")
 	}
@@ -183,15 +183,15 @@ func TestSyncLedgerNoWorkAndObservedInterruption(t *testing.T) {
 		t.Fatalf("无需后台不能结束: %+v", task)
 	}
 	pending := realtime.SyncLedgerPending
-	interrupted := &Sync{Status: SyncStatusCompleted, FinishAt: 120, LedgerStatus: &pending}
+	interrupted := &Sync{Status: SyncStatusCompleted, FinishAt: 120_000, LedgerStatus: &pending}
 	if err := db.Db.Create(interrupted).Error; err != nil {
 		t.Fatal(err)
 	}
-	exit := time.Unix(128, 0)
+	exit := time.UnixMilli(128_000).UTC()
 	if err := interrupted.UpdateLedger(t.Context(), realtime.SyncLedgerInterrupted, &exit, "service shutdown"); err != nil {
 		t.Fatal(err)
 	}
-	if interrupted.LedgerFinishedAt == nil || *interrupted.LedgerFinishedAt != 128 || !interrupted.SyncTaskEventPayload().IsTerminal() {
+	if interrupted.LedgerFinishedAt == nil || *interrupted.LedgerFinishedAt != 128_000 || !interrupted.SyncTaskEventPayload().IsTerminal() {
 		t.Fatalf("已观察到的退出时间未保留: %+v", interrupted)
 	}
 }

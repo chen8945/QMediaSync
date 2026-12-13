@@ -37,10 +37,11 @@ func seedEmbyObservationBackup(t *testing.T, conn *gorm.DB) (*gorm.DB, models.Em
 		t.Fatal(err)
 	}
 	var evidence []models.EmbyItemEvidence
+	const seedMs int64 = 1700000000000
 	for i, season := range []string{"200", "201"} {
 		item := models.EmbyMediaItem{ItemId: "101", ServerId: "server-a", Type: "Episode", Generation: 1, SeasonId: season, SeriesId: "300"}
 		evidence = append(evidence, models.EmbyItemEvidence{
-			BaseModel: models.BaseModel{ID: uint(11 + i)}, ServerID: "server-a", ServerConfigKey: "connection", ConfigKey: "different-sync-scope",
+			BaseModel: models.BaseModel{ID: uint(11 + i), CreatedAt: seedMs, UpdatedAt: seedMs}, ServerID: "server-a", ServerConfigKey: "connection", ConfigKey: "different-sync-scope",
 			ItemID: "101", Generation: 1, ItemJSON: cleanupBackupJSON(t, item), SourcesJSON: "[]", FilesJSON: "[]", SidecarsJSON: "[]",
 		})
 	}
@@ -53,8 +54,8 @@ func seedEmbyObservationBackup(t *testing.T, conn *gorm.DB) (*gorm.DB, models.Em
 		t.Fatal(err)
 	}
 	record := models.EmbyWebhookRecord{
-		BaseModel: models.BaseModel{ID: 21}, ServerID: "server-a", ServerConfigKey: "connection",
-		Event: "library.modified", ItemID: "101", ItemType: "Episode", ObservedAt: 1, Status: models.EmbyWebhookDone,
+		BaseModel: models.BaseModel{ID: 21, CreatedAt: seedMs, UpdatedAt: seedMs}, ServerID: "server-a", ServerConfigKey: "connection",
+		Event: "library.modified", ItemID: "101", ItemType: "Episode", ObservedAt: 1000, Status: models.EmbyWebhookDone,
 		ObservationJSON: `[{"evidence_id":11,"expected_state_revision":7},{"evidence_id":12,"expected_state_revision":8}]`,
 	}
 	if err := conn.Create(&record).Error; err != nil {
@@ -98,9 +99,18 @@ func testRestoreEmbyObservationIndexRebuildsFromOriginals(t *testing.T, setup fu
 			} else {
 				files := map[string]string{"backupTestItem.json": "{\"ID\":1,\"Name\":\"restored\"}\n", "Migrator.json": "{\"id\":1,\"version_code\":71}\n"}
 				if scenario == "old archive without index" {
+					v70Record := record
+					v70Record.CreatedAt /= 1000
+					v70Record.UpdatedAt /= 1000
+					v70Record.ObservedAt /= 1000
+					v70Ev0, v70Ev1 := evidence[0], evidence[1]
+					v70Ev0.CreatedAt /= 1000
+					v70Ev0.UpdatedAt /= 1000
+					v70Ev1.CreatedAt /= 1000
+					v70Ev1.UpdatedAt /= 1000
 					files["Migrator.json"] = "{\"id\":1,\"version_code\":70}\n"
-					files["EmbyWebhookRecord.json"] = cleanupBackupJSON(t, record) + "\n"
-					files["EmbyItemEvidence.json"] = cleanupBackupJSON(t, evidence[0]) + "\n" + cleanupBackupJSON(t, evidence[1]) + "\n"
+					files["EmbyWebhookRecord.json"] = cleanupBackupJSON(t, v70Record) + "\n"
+					files["EmbyItemEvidence.json"] = cleanupBackupJSON(t, v70Ev0) + "\n" + cleanupBackupJSON(t, v70Ev1) + "\n"
 				}
 				archivePath = writeBackupArchive(t, files, zip.Deflate)
 			}

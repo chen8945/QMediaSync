@@ -28,7 +28,7 @@ type StrmLists = Record<`${(typeof listFields)[number]}_arr`, string[]>
 
 const baseDefaults: StrmDefaultsSettings = {
   video_ext_arr: ['.mkv'],
-  min_video_size: 0,
+  min_video_size_bytes: 0,
   meta_ext_arr: ['.nfo'],
   cron: '0 * * * *',
   strm_base_url: 'http://qms.local',
@@ -204,7 +204,7 @@ function createStrmHttp(
     meta_ext_arr: ['.nfo'],
     exclude_name_arr: ['sample'],
     exclude_name_regex_arr: patterns,
-    min_video_size: 0,
+    min_video_size_bytes: 0,
     cron: '0 * * * *',
     strm_base_url: 'http://qms.local',
     upload_meta: 0,
@@ -359,6 +359,104 @@ describe('STRM 设置双卡片与 115 播放设置', () => {
     expect(defaultsPayloads()).toHaveLength(1)
     expect(defaultsPayloads()[0]).not.toHaveProperty('local_proxy')
     expect(defaultsPayloads()[0]).not.toHaveProperty('strm_preload_enabled')
+  })
+
+  it('STRM 默认最小文件大小支持无损字节往返（1 B / 0.5 MiB / 1.5 MiB）与小数编辑', async () => {
+    const { wrapper, saveDefaults, defaultsPayloads } = mountDualCardStrmSettings({
+      defaults: { min_video_size_bytes: 1 },
+    })
+    await flushPromises()
+
+    const sizeItem = formItemByProp(wrapper, 'min_video_size_mib')
+    expect(sizeItem.text()).toContain('MiB')
+    expect(sizeItem.text()).toContain('1 B')
+
+    // 仅修改无关字段保存，1 B 原样回传
+    await formItemByProp(wrapper, 'strm_base_url').get('input').setValue('http://changed.local')
+    await saveDefaults()
+    expect(defaultsPayloads()[0]?.min_video_size_bytes).toBe(1)
+
+    // 主动输入 0.5 MiB / 1.5 MiB 精确提交字节
+    const sizeControl = sizeItem.getComponent({ name: 'ElInputNumber' })
+    sizeControl.vm.$emit('update:modelValue', 0.5)
+    await flushPromises()
+    await saveDefaults()
+    expect(defaultsPayloads()[1]?.min_video_size_bytes).toBe(524288)
+
+    sizeControl.vm.$emit('update:modelValue', 1.5)
+    await flushPromises()
+    await saveDefaults()
+    expect(defaultsPayloads()[2]?.min_video_size_bytes).toBe(1572864)
+  })
+
+  it('无损基线与脏状态联动：1 B 改为 5 再改回 0 仍保持脏状态可放弃，显式重输 0 触发脏状态', async () => {
+    const { wrapper, saveDefaults, defaultsPayloads } = mountDualCardStrmSettings({
+      defaults: { min_video_size_bytes: 1 },
+    })
+    await flushPromises()
+
+    const sizeItem = formItemByProp(wrapper, 'min_video_size_mib')
+    const sizeControl = sizeItem.getComponent({ name: 'ElInputNumber' })
+    expect(sizeControl.props('modelValue')).toBe(0)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    sizeControl.vm.$emit('update:modelValue', 5)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    sizeControl.vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    const discardBtn = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '放弃更改')
+    expect(discardBtn).toBeDefined()
+    await discardBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(sizeItem.text()).toContain('1 B')
+
+    // 放弃后修改无关字段保存，仍无损回传 1 B
+    await formItemByProp(wrapper, 'strm_base_url').get('input').setValue('http://preserved.local')
+    await saveDefaults()
+    expect(defaultsPayloads()[0]?.min_video_size_bytes).toBe(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+    // 在 displayMiB=0（实际 1 B）上显式重输 0，必须触发脏状态并在保存后写入 0 B
+    sizeControl.vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await saveDefaults()
+    expect(defaultsPayloads()[1]?.min_video_size_bytes).toBe(0)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('输入超 4 位小数 0.000001 MiB 保存为 1 B 后回写展示值 0，后续改其他字段仍原样提交 1 B', async () => {
+    const { wrapper, saveDefaults, defaultsPayloads } = mountDualCardStrmSettings({
+      defaults: { min_video_size_bytes: 0 },
+    })
+    await flushPromises()
+
+    const sizeItem = formItemByProp(wrapper, 'min_video_size_mib')
+    const sizeControl = sizeItem.getComponent({ name: 'ElInputNumber' })
+
+    sizeControl.vm.$emit('update:modelValue', 0.000001)
+    await flushPromises()
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+
+    await saveDefaults()
+    expect(defaultsPayloads()[0]?.min_video_size_bytes).toBe(1)
+    expect(sizeControl.props('modelValue')).toBe(0)
+    expect((sizeItem.get('input').element as HTMLInputElement).value).toBe('0')
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    expect(sizeItem.text()).toContain('1 B')
+
+    await formItemByProp(wrapper, 'strm_base_url').get('input').setValue('http://after-sync.local')
+    await saveDefaults()
+    expect(defaultsPayloads()[1]?.min_video_size_bytes).toBe(1)
+    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
   it.each([0, 1] as const)(

@@ -41,22 +41,22 @@ const sampleRule: DirectoryUploadRule = {
   meta_exts_json: '[]',
   exclude_names_json: '[]',
   exclude_name_regexes_json: '[]',
-  min_video_size_mb: null,
+  min_video_size_bytes: null,
   refresh_media_servers: true,
   runtime_status: {
     rule_id: 11,
     configured_mode: 'auto',
     actual_mode: 'fsnotify',
     fallback_reason: '',
-    last_scan_at: 1730000000,
+    last_scan_at: 1730000000000,
     last_scan_duration_ms: 120,
     last_scan_candidates: 5,
     last_scan_skipped: 1,
     last_error: '',
     pending_count: 1,
   },
-  created_at: 1730000000,
-  updated_at: 1730000100,
+  created_at: 1730000000000,
+  updated_at: 1730000100000,
 }
 
 const samplePayload: SaveDirectoryUploadPayload = {

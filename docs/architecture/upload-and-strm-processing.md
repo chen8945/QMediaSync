@@ -40,7 +40,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
 | --- | --- |
 | **初始化与 `preid`** | 先调用 `/open/upload/init`；`preid` 按 115 规范计算文件前 `128 KiB` 的 SHA1。未命中秒传且开启等待策略时，按 `upload_rapid_wait_interval_seconds` 重试 init（受 `upload_rapid_wait_timeout_seconds` 总上限裁剪，最后一次按剩余时间等待）；`upload_rapid_wait_min_size` 控制进入阈值、`upload_rapid_wait_force_size` 控制强制等到超时阈值，`upload_rapid_wait_skip_upload` 决定超时后是否跳过真实上传。 |
 | **秒传结果补齐** | 官方秒传只保证返回 `file_id`，成功后按 `file_id` 查详情补齐 PickCode、SHA1、大小与官方修改时间（`upt`/`utime` 优先，缺失／零值回退 `uppt`/`ptime`）并记 `upload_result=rapid_upload`。`remote_sha1` 只采信远端详情或完成 callback 返回值（绝不拿本地 SHA1 兜底）。`strm_sync` 上传需以远端官方时间同步本地元数据，详情失败即失败；目录监控上传可用 init 的 `file_id` 兜底入队后由 STRM worker 补齐。 |
-| **OSS Multipart 与 `upload_sessions`** | 非秒传使用 OSS multipart 并固定携带 `sequential=1` 使对象完成时产出可供 115 校验的 SHA1。默认 part size 为 `32 MiB`，按 `9999` 分片上限动态放大并向上取整到 `1 MiB`。首次创建后在 `upload_sessions` 持久化 part size、OSS `upload_id`、本地文件签名、115 调度字段与进度。 |
+| **OSS Multipart 与 `upload_sessions`** | 非秒传使用 OSS multipart 并固定携带 `sequential=1` 使对象完成时产出可供 115 校验的 SHA1。默认 part size 为 `32 MiB`，按 `9999` 分片上限动态放大并向上取整到 `1 MiB`；实时上传速率由 `upload115SpeedSampler` 基于 Go 单调时钟计算（bytes/s，免疫系统壁钟跳变）。首次创建后在 `upload_sessions` 持久化 part size、OSS `upload_id`、本地文件签名（`<file_size>:<local_mtime_ms>:<file_sha1>:<preid>`，毫秒基准）、115 调度字段与进度。 |
 | **双层断点续传** | 恢复时先调 115 `/open/upload/resume`（取消／超时退出保留有效断点，不判会话失效），再用 OSS `ListParts` 跳过已完成分片。若本地大小、mtime、SHA1 或快速签名变化，在同一 `upload_sessions` 保存新签名、清空旧调度／`upload_id`／进度并标 `session_expired_restarted` 后同次执行重走 init；若 OSS 报 `NoSuchUpload`/`InvalidUploadId`，清空旧 `upload_id` 与进度标 `session_expired_restarted` 后复用当前 115 调度重建 multipart。 |
 | **Callback 透传与 STS 脱敏** | `CompleteMultipartUpload` 必须原样 Base64 编码 115 返回的 `callback`（数组取首项）与 `callback_var` 传给 `x-oss-callback`／`x-oss-callback-var`，由 OSS 展开 `${bucket}`／`${object}`／`${size}`／`${sha1}`／`${x:...}`（后端不得提前展开或注入非 `x:` 字段）。若 `state=false`、缺远端 ID／PickCode 或无法解析则上传失败，错误记入 `upload_sessions.complete_callback_error`，不创建 STRM 任务。当次 STS 凭据仅经私有诊断上下文随错误链保护，日志脱敏见 [日志行为与脱敏](../operations/configuration.md#日志行为与脱敏)。 |
 
@@ -50,7 +50,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
 
 - **绑定模式（`sync_path_id` 非空）**：关联已有同步目录，上传完成后生成 STRM 并更新 `sync_files`；同步目录删除选用 `detach` 时自动复制快照转为独立规则。
 - **独立模式（`sync_path_id IS NULL`）**：无需绑定同步目录即可运行——`strm_enabled=false` 时走**纯上传模式**（上传成功后经 `DirectoryUploadPureUploadCleanupHook` 触发 `directoryupload.CleanupPureUploadSourceTask` 直接清理源文件）；`strm_enabled=true` 时按规则 `local_strm_path` 与独立 STRM 配置生成 STRM，**零写入 `sync_files`**，并经双轨路径映射触发媒体库刷新。自 schema `75` 起已删除 `sync_paths.directory_upload_enabled` 列，运行时直接加载 `directory_upload_rules.enabled = true`。
-- **接口入口**：规范管理接口 `GET/POST /api/directory-uploads`、`GET/PUT/DELETE /api/directory-uploads/:id`、`POST /api/directory-uploads/:id/{bind,unbind,scan}`（详情见 [同步目录与目录监控 API](../reference/sync-path-api.md#独立目录监控规则接口8-个规范端点)）及旧兼容路由。
+- **接口入口**：规范管理接口为 `GET/POST /api/directory-uploads`、`GET/PUT/DELETE /api/directory-uploads/:id`、`POST /api/directory-uploads/:id/{bind,unbind,scan}` 与按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`（详情见 [同步目录与目录监控 API](../reference/sync-path-api.md#独立目录监控规则接口9-个端点)）。规则视频最小阈值统一使用 `min_video_size_bytes`（可空 `*int64`，`NULL` 为库内唯一继承哨兵）。
 
 ### 共享运行时与监听模式选择
 
@@ -59,7 +59,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
 | 组件／模式 | 核心机制与资源边界 |
 | --- | --- |
 | **`watchMultiplexer`** | 全进程仅维护 **1 个** OS `fsnotify.Watcher` 按监控根前缀多路复用活动规则；去重合并同路径高频事件，由有界异步池（默认 `2` 路）在锁外执行磁盘 I/O。监控根目录被移删时记录异常，恢复并重存同配置可重建。 |
-| **`StabilityScheduler` & `StabilityQueue`** | 全局 `2` 路 worker 队列跟踪候选，`os.Stat`／`EvalSymlinks` 全在锁外执行。允许监控目录内 symlink 指向普通文件，但扫描、稳定性检查与入队前均通过 `EvalSymlinks` 复核真实目标仍在 `monitor_path` 内；稳定签名格式 `v1:size:mtime_ns`，内置 `2s` 间隔、`15s` 稳定窗口与连续 `3` 次不变后入队。 |
+| **`StabilityScheduler` & `StabilityQueue`** | 全局 `2` 路 worker 队列跟踪候选，`os.Stat`／`EvalSymlinks` 全在锁外执行。允许监控目录内 symlink 指向普通文件，但扫描、稳定性检查与入队前均通过 `EvalSymlinks` 复核真实目标仍在 `monitor_path` 内；稳定签名格式 `v1:size:mtime_ns`，固定内置常量 `2s` 检查间隔、`15s` 稳定窗口与连续 `3` 次不变后入队（与 `30s` 轮询间隔同于运行期固化的常量，schema `75` 已移除旧表死列）。 |
 | **`scanExecutor`** | 启动查漏（`startup_scan_enabled`）、`30s` polling 与 fsnotify 新目录补偿共用并发上限为 `2` 的执行器，按 `rule_id + clean(root)` 去重合并。 |
 | **监控模式（`auto` / `fsnotify` / `polling`）** | `auto` 在 Linux 下先经 mount info 识别 `nfs`/`cifs`/`smb`/`fuse` 并切 `polling`，再通过 `/proc/self/fdinfo` 检查 inotify `max_user_watches`/`max_user_instances` 是否已达（加本规则后）`80%` 阈值，超限则切 `polling`（非 Linux 仅在 fsnotify 初始化失败时回退）；`fsnotify` 强制监听（失败即规则启动失败）；`polling` 维护 `relative_path -> source_fingerprint` 快照每 `30s` 错峰轮询（`startup_scan_enabled=false` 时先建 baseline 不处理存量文件；partial 扫描错误不覆写完整 baseline）。 |
 
@@ -124,7 +124,7 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 ### 后处理配置何时生效
 
 - `StrmGenerationPipeline` 按批领取待处理与待收尾任务并在执行前统一读取涉及目录或独立规则的生效配置；批内修改全局或目录 STRM 配置从下一批生效。
-- **独立文件收尾与 `finalizing`**：独立文件正常生成后直接完成；仅当写入后刷新媒体库提交失败时保存持久目标并进入 `finalizing`（按 `5 秒` 退避只重试未成功端，不重新生成 STRM 或清源）。其余非取消收尾错误将 `running` 标记 `failed` 保留现场。
+- **独立文件收尾与 `finalizing`**：独立文件正常生成后直接完成；仅当写入后刷新媒体库提交失败时保存持久目标并进入 `finalizing`（按 `5000ms` 退避只重试未成功端，不重新生成 STRM 或清源）。其余非取消收尾错误将 `running` 标记 `failed` 保留现场。
 - **目录删除与上传记录缺失**：关联同步目录已删除时遗留任务记失败并保留已生成文件（不再刷新或清源）；关联上传记录已被清空时，若其余信息足额则继续生成 STRM 并跳过源文件清理，仍依赖上传记录核验的本地元数据任务单独失败。
 
 ### 源文件安全清理契约

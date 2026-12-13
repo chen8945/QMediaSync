@@ -103,8 +103,7 @@ func validEmbyDirectoryScope(scope models.EmbyDirectoryScope) bool {
 
 // EmbyDirectoryScopeKey 对目录角色和固定对象去重，不按目录 mtime 或未知子项取键。
 func EmbyDirectoryScopeKey(scope models.EmbyDirectoryScope) string {
-	file := scope.Root
-	return models.EmbyDigest([]any{file.SourceType, file.AccountID, file.AccountIdentity, file.SyncPathID, file.FileID, file.ParentID, file.Path, file.FileName, scope.MediaType, scope.ItemID})
+	return models.EmbyDirectoryScopeKey(scope)
 }
 
 // CaptureEmbyDirectoryScopesTx 仅复制所选历史成员的原始证据，不查询当前路径或网盘。

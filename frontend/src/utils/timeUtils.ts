@@ -32,10 +32,10 @@ const parseMaybeTimeValue = (value: MaybeTimeValue): Date | null => {
   }
 
   if (typeof value === 'number') {
-    if (!value) {
+    if (!Number.isFinite(value) || value <= 0) {
       return null
     }
-    return new Date(value * 1000)
+    return new Date(value)
   }
 
   const trimmed = value.trim()
@@ -45,7 +45,7 @@ const parseMaybeTimeValue = (value: MaybeTimeValue): Date | null => {
 
   if (/^\d+$/.test(trimmed)) {
     const timestamp = Number(trimmed)
-    return timestamp ? new Date(timestamp * 1000) : null
+    return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp) : null
   }
 
   if (trimmed.includes('T') || /(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
@@ -70,11 +70,16 @@ export const normalizeLegacyDateTime = (value: string): string => {
 }
 
 export const formatUnixDateTime = (timestamp: number | null | undefined): string => {
-  if (!timestamp) {
+  if (
+    timestamp === null ||
+    timestamp === undefined ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= 0
+  ) {
     return DATE_TIME_PLACEHOLDER
   }
 
-  return formatDateObject(new Date(timestamp * 1000))
+  return formatDateObject(new Date(timestamp))
 }
 
 export const formatMaybeUnixDateTime = (value: MaybeUnixDateTime): string => {
@@ -117,19 +122,18 @@ export const formatUnixDate = (timestamp: number | null | undefined): string => 
     .replace(/\//g, '-')
 }
 
-export const formatRelativeTime = (
-  value: MaybeTimeValue,
-  nowSeconds = Math.floor(Date.now() / 1000),
-): string => {
+export const formatRelativeTime = (value: MaybeTimeValue, nowMs = Date.now()): string => {
   const date = parseMaybeTimeValue(value)
   if (!date || Number.isNaN(date.getTime())) {
     return DATE_TIME_PLACEHOLDER
   }
 
-  const diffSeconds = nowSeconds - Math.floor(date.getTime() / 1000)
-  if (diffSeconds < 0) {
+  const diffMs = nowMs - date.getTime()
+  if (diffMs < 0) {
     return formatDateObject(date)
   }
+
+  const diffSeconds = Math.floor(diffMs / 1000)
   if (diffSeconds < 60) {
     return '刚刚'
   }
@@ -154,7 +158,7 @@ export const formatRelativeTime = (
 
 /**
  * 格式化日期时间戳为可读字符串
- * @param timestamp 时间戳 (秒)
+ * @param timestamp 时间戳 (UTC Unix 毫秒)
  * @returns 格式化后的日期时间字符串
  */
 export const formatDateTime = (timestamp: number): string => {
@@ -167,7 +171,7 @@ export const formatDateTime = (timestamp: number): string => {
  * @returns 格式化后的时间字符串
  */
 export const formatDuration = (seconds: number): string => {
-  if (!seconds || seconds <= 0) return '0 秒'
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '0 秒'
 
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
@@ -181,10 +185,11 @@ export const formatDuration = (seconds: number): string => {
   return parts.join(' ')
 }
 
-/** 格式化毫秒耗时，满一分钟后显示整秒的时分秒。 */
+/** 格式化毫秒耗时，不足 1 秒显示毫秒，满 1 分钟后显示整秒的时分秒。 */
 export const formatDurationMs = (milliseconds: number): string => {
-  if (milliseconds < 1) return '<1 ms'
-  if (milliseconds < 1000) return `${milliseconds} ms`
-  if (milliseconds < 60000) return `${Math.floor(milliseconds / 10) / 100} 秒`
-  return formatDuration(milliseconds / 1000)
+  if (!Number.isFinite(milliseconds) || milliseconds < 1) return '<1 ms'
+  const roundedMs = Math.round(milliseconds)
+  if (roundedMs < 1000) return `${roundedMs} ms`
+  if (roundedMs < 60000) return `${Math.floor(roundedMs / 10) / 100} 秒`
+  return formatDuration(roundedMs / 1000)
 }

@@ -14,15 +14,19 @@ const (
 	LogLevelError LogLevel = 2
 )
 const (
-	DefaultMaxSizeMB  = 10
-	DefaultMaxBackups = 15
-	DefaultMaxAgeDays = 7
+	MinMaxSizeBytes     int64 = 1 * 1024 * 1024
+	DefaultMaxSizeBytes int64 = 10 * 1024 * 1024
+	MaxMaxSizeBytes     int64 = 1024 * 1024 * 1024
+	DefaultMaxBackups         = 15
+	DefaultMaxAgeDays         = 7
 )
 
 // Settings 是一次发布的完整运行设置。
 type Settings struct {
-	Level                             LogLevel
-	MaxSizeMB, MaxBackups, MaxAgeDays int
+	Level        LogLevel
+	MaxSizeBytes int64
+	MaxBackups   int
+	MaxAgeDays   int
 }
 
 var settings atomic.Pointer[Settings]
@@ -34,8 +38,8 @@ func Normalize(s Settings) Settings {
 	if s.Level < LogLevelDebug || s.Level > LogLevelError {
 		s.Level = LogLevelInfo
 	}
-	if s.MaxSizeMB < 1 || s.MaxSizeMB > 1024 {
-		s.MaxSizeMB = DefaultMaxSizeMB
+	if s.MaxSizeBytes < MinMaxSizeBytes || s.MaxSizeBytes > MaxMaxSizeBytes {
+		s.MaxSizeBytes = DefaultMaxSizeBytes
 	}
 	if s.MaxBackups < 1 || s.MaxBackups > 100 {
 		s.MaxBackups = DefaultMaxBackups

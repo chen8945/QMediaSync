@@ -171,11 +171,8 @@ func TestDirectoryUploadRuleSaveAndDefaults(t *testing.T) {
 	if got.WatchMode != DirectoryUploadWatchModeAuto {
 		t.Fatalf("watch_mode = %s，期望 auto", got.WatchMode)
 	}
-	if got.StabilitySeconds != 15 || got.StabilityCheckIntervalSeconds != 2 || got.StabilityRequiredCount != 3 {
-		t.Fatalf("稳定性默认值 = %+v，期望 15/2/3", got)
-	}
-	if got.RescanIntervalSeconds != 30 || !got.StartupScanEnabled || got.ProcessedCacheTTLSeconds != 600 {
-		t.Fatalf("补偿扫描默认值 = %+v，期望 rescan=30 startup=true ttl=600", got)
+	if !got.StartupScanEnabled || got.ProcessedCacheTTLSeconds != 600 {
+		t.Fatalf("补偿扫描默认值 = %+v，期望 startup=true ttl=600", got)
 	}
 	if got.DeleteSourceAfterSuccess {
 		t.Fatal("delete_source_after_success 默认应为 false")
@@ -1464,5 +1461,122 @@ func TestSaveDirectoryUploadRulesForSyncPathWithDBRejectsCrossRuleOverlap(t *tes
 				t.Fatalf("保存后规则数量 = %d，期望 1", len(saved))
 			}
 		})
+	}
+}
+
+func TestDirectoryUploadRuleMinVideoSizeBytes64BitNormalizeAndUnbindSnapshot(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+
+	for _, deadCol := range []string{
+		"stability_seconds",
+		"stability_check_interval_seconds",
+		"stability_required_count",
+		"rescan_interval_seconds",
+	} {
+		if db.Db.Migrator().HasColumn(&DirectoryUploadRule{}, deadCol) {
+			t.Fatalf("directory_upload_rules 不应再包含已删除死列 %q", deadCol)
+		}
+	}
+	if !db.Db.Migrator().HasColumn(&DirectoryUploadRule{}, "min_video_size_bytes") {
+		t.Fatal("directory_upload_rules 缺少 min_video_size_bytes 列")
+	}
+
+	const fiveGiB = int64(5) * 1024 * 1024 * 1024 // 5368709120，超过 int32 上限
+	syncPath := &SyncPath{
+		AccountId:    11,
+		SourceType:   SourceType115,
+		LocalPath:    filepath.Join(t.TempDir(), "strm-5gib"),
+		RemotePath:   "/remote-5gib",
+		BaseCid:      "cid-5gib",
+		CustomConfig: true,
+		SyncPathStrm: SyncPathStrm{
+			MinVideoSizeBytes: fiveGiB,
+			StrmBaseUrl:       "http://127.0.0.1:12333",
+		},
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatalf("创建同步目录失败: %v", err)
+	}
+
+	// 1. 显式写入 > 32 位字节阈值（5 GiB）不得被截断。
+	explicitFiveGiB := fiveGiB
+	largeRule := &DirectoryUploadRule{
+		AccountId:         syncPath.AccountId,
+		SourceType:        SourceType115,
+		Enabled:           true,
+		MonitorPath:       filepath.Join(t.TempDir(), "watch-5gib"),
+		RemoteRootPath:    "/remote-5gib/large",
+		RemoteRootId:      "cid-large",
+		StrmEnabled:       false,
+		MinVideoSizeBytes: &explicitFiveGiB,
+	}
+	if err := CreateDirectoryUploadRule(largeRule); err != nil {
+		t.Fatalf("创建 5 GiB 阈值规则失败: %v", err)
+	}
+	reloadedLarge, err := GetDirectoryUploadRuleByID(largeRule.ID)
+	if err != nil {
+		t.Fatalf("读取 5 GiB 阈值规则失败: %v", err)
+	}
+	if reloadedLarge.MinVideoSizeBytes == nil || *reloadedLarge.MinVideoSizeBytes != fiveGiB {
+		t.Fatalf("reloaded MinVideoSizeBytes = %v，期望 %d", reloadedLarge.MinVideoSizeBytes, fiveGiB)
+	}
+
+	// 2. 显式传入 0 字节保留为非 nil（&0），不与 nil 继承混淆。
+	zeroBytes := int64(0)
+	reloadedLarge.MinVideoSizeBytes = &zeroBytes
+	if err := UpdateDirectoryUploadRule(reloadedLarge); err != nil {
+		t.Fatalf("更新 0 字节阈值失败: %v", err)
+	}
+	reloadedZero, err := GetDirectoryUploadRuleByID(largeRule.ID)
+	if err != nil {
+		t.Fatalf("读取 0 字节阈值失败: %v", err)
+	}
+	if reloadedZero.MinVideoSizeBytes == nil || *reloadedZero.MinVideoSizeBytes != 0 {
+		t.Fatalf("0 字节阈值被误清空: %v", reloadedZero.MinVideoSizeBytes)
+	}
+
+	// 3. 显式传入负数（如 -1）自动归一化为 nil（唯一继承语义），并在解绑同步目录时无损拷贝原同步目录 5 GiB 有效阈值。
+	negative := int64(-1)
+	boundRule := &DirectoryUploadRule{
+		SyncPathId:        UintPtr(syncPath.ID),
+		AccountId:         syncPath.AccountId,
+		SourceType:        SourceType115,
+		Enabled:           true,
+		MonitorPath:       filepath.Join(t.TempDir(), "watch-inherit"),
+		RemoteRootPath:    "/remote-5gib/inherit",
+		RemoteRootId:      "cid-inherit",
+		StrmEnabled:       true,
+		MinVideoSizeBytes: &negative,
+	}
+	if err := CreateDirectoryUploadRule(boundRule); err != nil {
+		t.Fatalf("创建负数继承阈值规则失败: %v", err)
+	}
+	if boundRule.MinVideoSizeBytes != nil {
+		t.Fatalf("创建后负数阈值未归一化为 nil: %d", *boundRule.MinVideoSizeBytes)
+	}
+	reloadedBound, err := GetDirectoryUploadRuleByID(boundRule.ID)
+	if err != nil {
+		t.Fatalf("读取绑定规则失败: %v", err)
+	}
+	if reloadedBound.MinVideoSizeBytes != nil {
+		t.Fatalf("落库后负数阈值应为 SQL NULL/nil，实际 %d", *reloadedBound.MinVideoSizeBytes)
+	}
+
+	// 即使库中残留历史脏值 -1，解绑时也会先归一化为 nil 再无损拷贝同步目录的 5 GiB 有效阈值。
+	if err := db.Db.Model(&DirectoryUploadRule{}).Where("id = ?", boundRule.ID).Update("min_video_size_bytes", int64(-1)).Error; err != nil {
+		t.Fatalf("写入历史 -1 脏值失败: %v", err)
+	}
+	unbound, err := UnbindDirectoryUploadRuleSyncPath(boundRule.ID)
+	if err != nil {
+		t.Fatalf("解绑绑定规则失败: %v", err)
+	}
+	if unbound.SyncPathId != nil {
+		t.Fatalf("解绑后 sync_path_id = %v，期望 nil", unbound.SyncPathId)
+	}
+	if unbound.MinVideoSizeBytes == nil || *unbound.MinVideoSizeBytes != fiveGiB {
+		t.Fatalf("解绑后 MinVideoSizeBytes = %v，期望无损拷贝 %d (5 GiB)", unbound.MinVideoSizeBytes, fiveGiB)
+	}
+	if !unbound.CustomStrmConfig {
+		t.Fatal("解绑拷贝同步目录自定义字节阈值后应置 custom_strm_config=true")
 	}
 }

@@ -131,7 +131,7 @@ describe('queueTaskDetailUtils', () => {
   it('按来源展示远端身份，并隐藏本地与 Emby 的执行定位', () => {
     const regularGroups = buildDownloadTaskDetailGroups(
       createDownloadTask({
-        size: 1024,
+        file_size: 1024,
         remote_file_id: 'file-id',
         remote_pick_code: 'pick-code',
         remote_path: '/remote',
@@ -139,10 +139,10 @@ describe('queueTaskDetailUtils', () => {
         remote_sha1: 'remote-sha1',
         local_full_path: '/library/movie.mkv',
         retry_count: 2,
-        last_retry_time: 1_700_000_000,
+        last_retry_time: 1_700_000_000_000,
         error: '下载失败',
-        start_time: 1_700_000_001,
-        end_time: 1_700_000_002,
+        start_time: 1_700_000_001_000,
+        end_time: 1_700_000_002_000,
       }),
     )
     const regularFields = getFields(regularGroups)
@@ -153,7 +153,7 @@ describe('queueTaskDetailUtils', () => {
         expect.objectContaining({ label: '来源', value: 'STRM 同步' }),
         expect.objectContaining({ label: '来源类型', value: '115 网盘' }),
         expect.objectContaining({ label: '状态', value: '下载完成' }),
-        expect.objectContaining({ label: '文件大小', value: '1 KB' }),
+        expect.objectContaining({ label: '文件大小', value: '1 KiB' }),
         expect.objectContaining({ label: '远端文件 ID', value: 'file-id' }),
         expect.objectContaining({ label: 'PickCode', value: 'pick-code' }),
         expect.objectContaining({ label: '远端目录路径', value: '/remote', fullWidth: true }),
@@ -185,11 +185,23 @@ describe('queueTaskDetailUtils', () => {
       columns: 2,
     })
 
-    const sizeOnlyGroups = buildDownloadTaskDetailGroups(createDownloadTask({ size: 1024 }))
+    const sizeOnlyGroups = buildDownloadTaskDetailGroups(createDownloadTask({ file_size: 1024 }))
     expect(getGroup(sizeOnlyGroups, 'summary').fields).toEqual(
-      expect.arrayContaining([expect.objectContaining({ label: '文件大小', value: '1 KB' })]),
+      expect.arrayContaining([expect.objectContaining({ label: '文件大小', value: '1 KiB' })]),
     )
     expect(sizeOnlyGroups.map((group) => group.key)).not.toContain('transfer')
+
+    const subSecondFields = getFields(
+      buildDownloadTaskDetailGroups(
+        createDownloadTask({
+          start_time: 1_700_000_001_000,
+          end_time: 1_700_000_001_350,
+        }),
+      ),
+    )
+    expect(subSecondFields).toEqual(
+      expect.arrayContaining([expect.objectContaining({ label: '耗时', value: '350 ms' })]),
+    )
 
     const localFields = getFields(
       buildDownloadTaskDetailGroups(
@@ -255,15 +267,15 @@ describe('queueTaskDetailUtils', () => {
         remote_sha1: 'remote-sha1',
         replaced_remote_file_id: 'old-file-id',
         relative_path: 'Season 1/movie.mkv',
-        source_deleted_at: 1_700_000_000,
+        source_deleted_at: 1_700_000_000_000,
         resume_state: 'resumed_session',
         total_parts: 10,
         uploaded_parts: 10,
         source_cleanup_status: 'completed',
         source_cleanup_error: '旧清理错误',
         error: '上传后回调失败',
-        start_time: 1_700_000_001,
-        end_time: 1_700_000_002,
+        start_time: 1_700_000_001_000,
+        end_time: 1_700_000_002_000,
       }),
     )
     const fields = getFields(groups)
@@ -334,7 +346,7 @@ describe('queueTaskDetailUtils', () => {
           remote_path_id: '/media',
           upload_phase: 'rapid_waiting',
           rapid_wait_attempts: 2,
-          rapid_wait_until: 1_700_000_000,
+          rapid_wait_until: 1_700_000_000_000,
         }),
       ),
     )
@@ -352,7 +364,7 @@ describe('queueTaskDetailUtils', () => {
           source_type: 'baidupan',
           upload_phase: 'multipart_uploading',
           rapid_wait_attempts: 3,
-          rapid_wait_until: 1_700_000_000,
+          rapid_wait_until: 1_700_000_000_000,
           upload_result: 'multipart_uploaded',
           status: 1,
         }),

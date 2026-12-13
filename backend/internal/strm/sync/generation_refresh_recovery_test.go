@@ -243,7 +243,7 @@ func TestOrdinaryStrmRefreshRecoveryPreservesUploadSource(t *testing.T) {
 			if _, err := os.Stat(source); err != nil {
 				t.Fatalf("source cleaned after failed submission: %v", err)
 			}
-			if err := db.Db.Model(task).Update("last_retried_at", time.Now().Unix()-5).Error; err != nil {
+			if err := db.Db.Model(task).Update("last_retried_at", time.Now().UTC().UnixMilli()-6*1000).Error; err != nil {
 				t.Fatal(err)
 			}
 			if n, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 1); n != 1 || err != nil {

@@ -72,10 +72,10 @@ func GetAIBaseURL(s *models.ScrapeSettings) string {
 
 // GetAITimeout 返回 AI 识别生效的超时时间（秒）。
 func GetAITimeout(s *models.ScrapeSettings) int {
-	if s == nil || s.AiTimeout <= 0 {
+	if s == nil || s.AiTimeoutSeconds <= 0 {
 		return ai.DefaultTimeoutSeconds
 	}
-	return s.AiTimeout
+	return s.AiTimeoutSeconds
 }
 
 // GetAIModelName 返回 AI 识别生效的模型名称。

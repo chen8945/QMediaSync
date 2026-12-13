@@ -599,7 +599,7 @@ func loadScrapeStrmDefaults() models.SettingStrm {
 		defaults := snap.StrmDefaults
 		return models.SettingStrm{
 			StrmBaseUrl:         defaults.StrmBaseURL,
-			MinVideoSize:        defaults.MinVideoSizeMB,
+			MinVideoSizeBytes:   defaults.MinVideoSizeBytes,
 			DownloadMeta:        defaults.DownloadMeta,
 			UploadMeta:          defaults.UploadMeta,
 			AddPath:             defaults.AddPath,
@@ -622,8 +622,8 @@ func scrapeStrmConfigForSyncPath(syncPath *models.SyncPath, fileSize int64) *syn
 	if setting.DownloadMeta == -1 {
 		setting.DownloadMeta = defaults.DownloadMeta
 	}
-	if setting.MinVideoSize == -1 {
-		setting.MinVideoSize = defaults.MinVideoSize
+	if setting.MinVideoSizeBytes < 0 {
+		setting.MinVideoSizeBytes = defaults.MinVideoSizeBytes
 	}
 	if setting.UploadMeta == -1 {
 		setting.UploadMeta = defaults.UploadMeta
@@ -654,7 +654,7 @@ func scrapeStrmConfigForSyncPath(syncPath *models.SyncPath, fileSize int64) *syn
 	}
 	cfg := syncstrm.SyncStrmConfig{
 		EnableDownloadMeta:    int64(setting.DownloadMeta),
-		MinVideoSize:          setting.MinVideoSize,
+		MinVideoSizeBytes:     setting.MinVideoSizeBytes,
 		VideoExt:              slices.Clone(setting.VideoExtArr),
 		MetaExt:               slices.Clone(setting.MetaExtArr),
 		ExcludeNames:          slices.Clone(setting.ExcludeNameArr),
@@ -671,7 +671,7 @@ func scrapeStrmConfigForSyncPath(syncPath *models.SyncPath, fileSize int64) *syn
 	// 刮削记录不持久化视频字节大小（扫描阶段已按 ScrapePath 最小体积过滤）；
 	// FileSize 未知（<=0）时不做最小体积拦截，避免误跳过已完成整理的刮削视频。
 	if fileSize <= 0 {
-		cfg.MinVideoSize = 0
+		cfg.MinVideoSizeBytes = 0
 	}
 	return &cfg
 }
@@ -1077,7 +1077,7 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 		Outline:    fmt.Sprintf("<![CDATA[%s]]>", mediaFile.Media.Overview),
 		Plot:       fmt.Sprintf("<![CDATA[%s]]>", mediaFile.Media.Overview),
 		Tagline:    mediaFile.Media.Tagline,
-		Runtime:    mediaFile.Media.Runtime,
+		Runtime:    mediaFile.Media.RuntimeMinutes,
 		Id:         mediaFile.Media.ImdbId,
 		TmdbId:     mediaFile.Media.TmdbId,
 		ImdbId:     mediaFile.Media.ImdbId,

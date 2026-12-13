@@ -17,7 +17,7 @@ const payload: SaveSyncPathPayload = {
       local_proxy: 0,
       strm_base_url: '',
       cron: '',
-      min_video_size: -1,
+      min_video_size_bytes: -1,
       video_ext_arr: [],
       meta_ext_arr: [],
       exclude_name_arr: [],

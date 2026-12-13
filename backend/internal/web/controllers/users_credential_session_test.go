@@ -58,7 +58,7 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 		Username:  user.Username,
 		UserAgent: "current-device",
 		IPAddress: "127.0.0.1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建当前会话失败: %v", err)
@@ -68,7 +68,7 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 		Username:  user.Username,
 		UserAgent: "other-device",
 		IPAddress: "127.0.0.2",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建其他会话失败: %v", err)
@@ -78,7 +78,7 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 		Username:  user.Username,
 		UserAgent: "expired-device",
 		IPAddress: "127.0.0.3",
-		ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+		ExpiresAt: time.Now().Add(-time.Hour).UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("创建过期会话失败: %v", err)
@@ -226,7 +226,7 @@ func TestChangeCredentials_RevokesAllPreviousSessions(t *testing.T) {
 				t.Fatalf("重新登录后的登录设备 = %+v，期望仅有当前设备", sessions)
 			}
 
-			active, err := models.ListActiveUserSessions(fixture.user.ID, sessions.Data[0].SessionID, time.Now().Unix())
+			active, err := models.ListActiveUserSessions(fixture.user.ID, sessions.Data[0].SessionID, time.Now().UnixMilli())
 			if err != nil {
 				t.Fatalf("查询活动会话失败: %v", err)
 			}
@@ -299,10 +299,10 @@ func TestChangeCredentialsRejectsUnchangedCredentials(t *testing.T) {
 			if _, err := models.CheckLogin("admin", "old-password"); err != nil {
 				t.Fatalf("拒绝未变化凭据后原密码应仍可登录: %v", err)
 			}
-			if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+			if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 				t.Fatalf("拒绝未变化凭据后当前会话应保持有效: %v", err)
 			}
-			if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().Unix()); err != nil {
+			if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().UnixMilli()); err != nil {
 				t.Fatalf("拒绝未变化凭据后其他会话应保持有效: %v", err)
 			}
 		})
@@ -344,10 +344,10 @@ func TestChangeCredentials_RollsBackWhenSessionRevocationFails(t *testing.T) {
 	if _, err := models.CheckLogin("admin", "new-password"); err == nil {
 		t.Fatal("事务回滚后新密码不应可登录")
 	}
-	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+	if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 		t.Fatalf("事务回滚后原会话应保持有效: %v", err)
 	}
-	if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().Unix()); err != nil {
+	if _, err := models.GetActiveUserSession(fixture.other.SessionID, time.Now().UnixMilli()); err != nil {
 		t.Fatalf("事务回滚后其他活动会话应保持有效: %v", err)
 	}
 	var expiredSession models.UserSession
@@ -516,7 +516,7 @@ func TestChangeCredentialsRevokesConcurrentOldPasswordLogin(t *testing.T) {
 	if oldLoginResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("旧密码并发登录产生的会话 HTTP = %d，期望 %d，body=%s", oldLoginResponse.Code, http.StatusUnauthorized, oldLoginResponse.Body.String())
 	}
-	active, err := models.ListActiveUserSessions(fixture.user.ID, "", time.Now().Unix())
+	active, err := models.ListActiveUserSessions(fixture.user.ID, "", time.Now().UnixMilli())
 	if err != nil {
 		t.Fatalf("查询活动会话失败: %v", err)
 	}
@@ -558,7 +558,7 @@ func TestLoginActionRejectsWhenCredentialsChangeBeforeLock(t *testing.T) {
 	if loginResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("锁外 bcrypt 期间凭据已变更时应拒绝登录，实际 HTTP=%d body=%s", loginResponse.Code, loginResponse.Body.String())
 	}
-	active, err := models.ListActiveUserSessions(fixture.user.ID, "", time.Now().Unix())
+	active, err := models.ListActiveUserSessions(fixture.user.ID, "", time.Now().UnixMilli())
 	if err != nil {
 		t.Fatalf("查询活动会话失败: %v", err)
 	}
@@ -626,7 +626,7 @@ func TestChangeCredentialsRequiresCurrentPasswordAndValidTOTPWhen2FAEnabled(t *t
 		if _, err := models.CheckLogin("admin", "old-password"); err != nil {
 			t.Fatalf("错误当前密码后原密码应仍可登录: %v", err)
 		}
-		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 			t.Fatalf("错误当前密码后会话应保持有效: %v", err)
 		}
 	})
@@ -815,7 +815,7 @@ func TestChangeCredentialsTOTPRateLimitAndUnchangedPasswordCheckOrder(t *testing
 		if sameW.Code != http.StatusConflict || sameResp.ErrorCode != "CREDENTIALS_UNCHANGED" {
 			t.Fatalf("有效 TOTP 且新旧密码相同时应返回 409 CREDENTIALS_UNCHANGED，实际 HTTP=%d body=%s", sameW.Code, sameW.Body.String())
 		}
-		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().Unix()); err != nil {
+		if _, err := models.GetActiveUserSession(fixture.current.SessionID, time.Now().UnixMilli()); err != nil {
 			t.Fatalf("409 拒绝后当前会话应保持有效: %v", err)
 		}
 	})

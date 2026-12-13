@@ -227,7 +227,7 @@ func commitMediaLibrarySettings(kind models.MediaServerType, command mediaLibrar
 			fields["last_success_sync_mode"] = ""
 		}
 		if isNew {
-			now := helpers.NowUnix()
+			now := helpers.NowUnixMilli()
 			fields["media_server_type"] = kind
 			fields["created_at"], fields["updated_at"] = now, now
 			if values.SelectedLibraries == "" {

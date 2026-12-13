@@ -50,7 +50,7 @@ type Media struct {
 	OriginalCountryJson string               `json:"-" gorm:"column:origin_countries_json"`                  // 原始国家 JSON 字符串
 	Genres              []tmdb.Genre         `json:"genres" gorm:"-"`                                        // 流派
 	GenresJson          string               `json:"-"`                                                      // 流派 JSON 字符串
-	Runtime             int64                `json:"runtime"`                                                // 运行时间，单位：分钟
+	RuntimeMinutes      int64                `json:"runtime_minutes" gorm:"column:runtime_minutes"`          // 运行时间，单位：分钟
 	LastAirDate         string               `json:"last_air_date"`                                          // 最后一集播出时间
 	NumberOfEpisodes    int                  `json:"number_of_episodes"`                                     // 剧集总数
 	NumberOfSeasons     int                  `json:"number_of_seasons"`                                      // 季数
@@ -442,7 +442,7 @@ func MakeMovieMediaFromNfo(movie *mediautil.Movie) (*Media, error) {
 	if media.ImdbId == "" {
 		media.ImdbId = movie.ImdbId
 	}
-	media.Runtime = movie.Runtime
+	media.RuntimeMinutes = movie.Runtime
 	// 提取演员
 	if movie.Actor != nil {
 		media.Actors = movie.Actor
