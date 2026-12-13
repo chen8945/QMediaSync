@@ -30,7 +30,7 @@ func TestStrmPathResolverPreserves115SpacesAndMapsAllSources(t *testing.T) {
 		t.Fatalf("JoinRemotePath(115) = %q，期望 %q", joined, full115)
 	}
 
-	// 2. add_path 模式 1 / 2 / 3。
+	// 2. add_path 模式 1 / 2 / 3 / 未知值(0)。
 	if got := StrmQueryPathValue(1, full115, name); got != full115 {
 		t.Fatalf("add_path=1 got %q want %q", got, full115)
 	}
@@ -39,6 +39,9 @@ func TestStrmPathResolverPreserves115SpacesAndMapsAllSources(t *testing.T) {
 	}
 	if got := StrmQueryPathValue(3, full115, name); got != "" {
 		t.Fatalf("add_path=3 got %q want empty", got)
+	}
+	if got := StrmQueryPathValue(0, full115, name); got != "" {
+		t.Fatalf("add_path=0 got %q want empty", got)
 	}
 
 	// 3. 本地目标路径计算（视频转 .strm，字幕/元数据保持原扩展名）。

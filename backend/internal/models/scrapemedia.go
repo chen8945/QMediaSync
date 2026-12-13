@@ -701,14 +701,33 @@ func (sm *ScrapeMediaFile) RemoveTvShowTmpFile(sp *ScrapePath, task *DbUploadTas
 	}
 	// 检查电视剧目录是否可以删除
 	tvShowPath := sm.GetTmpFullTvshowPath()
-	// 检查电视剧目录是否为空
-	dirEntries, _ := os.ReadDir(tvShowPath)
-	if len(dirEntries) == 0 {
-		os.RemoveAll(tvShowPath)
-		helpers.AppLogger.Debugf("删除电视剧 %s 的刮削临时目录 %s 成功", sm.Name, tvShowPath)
-	} else {
-		helpers.AppLogger.Warnf("电视剧 %s 的刮削临时目录 %s 下还有其他文件，不能删除整个目录", sm.Name, tvShowPath)
+	sourcePathID := ""
+	if sp != nil {
+		sourcePathID = sp.SourcePathId
+	}
+	if tvShowPath == "" || isFilesystemRootDir(tvShowPath) || sameTmpDirPath(tvShowPath, sm.ScrapeRootPath) || sameTmpDirPath(tvShowPath, sourcePathID) {
 		return
+	}
+	// 检查电视剧目录是否为空
+	dirEntries, err := os.ReadDir(tvShowPath)
+	if err != nil {
+		if !os.IsNotExist(err) && helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("读取电视剧 %s 的刮削临时目录 %s 失败，跳过删除：%v", sm.Name, tvShowPath, err)
+		}
+		return
+	}
+	if len(dirEntries) > 0 {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("电视剧 %s 的刮削临时目录 %s 下还有其他文件，不能删除整个目录", sm.Name, tvShowPath)
+		}
+		return
+	}
+	if err := os.Remove(tvShowPath); err == nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("删除电视剧 %s 的刮削临时目录 %s 成功", sm.Name, tvShowPath)
+		}
+	} else if !os.IsNotExist(err) && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("删除电视剧 %s 的刮削临时目录 %s 失败：%v", sm.Name, tvShowPath, err)
 	}
 }
 

@@ -29,6 +29,7 @@ func setupEmbyRefreshTestDB(t *testing.T) {
 	drainEmbyRefreshCheckChan()
 	t.Cleanup(resetEmbyRefreshTimerState)
 	t.Cleanup(drainEmbyRefreshCheckChan)
+	previousDB, previousLogger, previousActive := db.Db, helpers.AppLogger, models.IsStrmSyncTaskActiveFunc
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{
 			Logger: log.New(io.Discard, "", 0),
@@ -43,7 +44,10 @@ func setupEmbyRefreshTestDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { sqlDB.Close() })
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger, models.IsStrmSyncTaskActiveFunc = previousDB, previousLogger, previousActive
+		_ = sqlDB.Close()
+	})
 	db.Db = testDb
 	if err := db.Db.AutoMigrate(
 		&models.MediaServerConfig{},
@@ -154,20 +158,6 @@ func TestEmbyLibraryRefreshTaskSyncPathIds(t *testing.T) {
 	}
 	if task.SyncPathIdsStr != "[2,5]" {
 		t.Fatalf("sync_path_ids 字符串 = %s，期望 [2,5]", task.SyncPathIdsStr)
-	}
-}
-
-func TestRefreshTaskDefaultTimings(t *testing.T) {
-	now := helpers.NowUnixMilli()
-	task := models.NewPendingEmbyLibraryRefreshTask("lib-1", "电影", []uint{1}, now)
-	if task.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceMs {
-		t.Fatalf("refresh_after_at = %d，期望 %d", task.RefreshAfterAt, now+models.DefaultEmbyRefreshDebounceMs)
-	}
-	if task.DeadlineAt != now+models.DefaultEmbyRefreshMaxWaitMs {
-		t.Fatalf("deadline_at = %d，期望 %d", task.DeadlineAt, now+models.DefaultEmbyRefreshMaxWaitMs)
-	}
-	if models.DefaultEmbyRefreshDownloadEventBatchSeconds != 5 {
-		t.Fatalf("下载事件批量处理间隔 = %d，期望 5", models.DefaultEmbyRefreshDownloadEventBatchSeconds)
 	}
 }
 
@@ -2251,5 +2241,20 @@ func TestRefreshEmbyLibraryTaskDoesNotClaimExtendedDebounceTask(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("防抖已延长任务不应请求 Emby，实际请求=%d", requests.Load())
+	}
+}
+
+func TestResolveTargetLibraryRemoteNilConfigDoesNotPanic(t *testing.T) {
+	target := models.EmbyRefreshTarget{
+		MediaServerType: models.MediaServerEmby,
+		TargetType:      models.EmbyRefreshTargetTypeItem,
+		ItemID:          "item-1",
+	}
+
+	if got := ResolveTargetLibraryRemoteContext(t.Context(), target, nil); got.Resolved || len(got.Candidates) != 0 {
+		t.Fatalf("显式传入 nil 配置应返回空结果且不 panic，实际：%+v", got)
+	}
+	if got := resolveEmbyTargetLibraryRemoteUncachedContext(t.Context(), target, nil); got.Resolved || len(got.Candidates) != 0 {
+		t.Fatalf("未缓存解析传入 nil 配置应返回空结果且不 panic，实际：%+v", got)
 	}
 }

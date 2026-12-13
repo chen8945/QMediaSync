@@ -223,6 +223,21 @@ func GetCachedClient(accountId uint, appId string, token string, refreshToken st
 	})
 }
 
+// EvictClient 从共享缓存移除指定账号的 115 客户端，并在锁外关闭其空闲 HTTP 连接。
+func EvictClient(accountID uint) {
+	if evicted, ok := cachedClients.Evict(accountID); ok && evicted != nil {
+		_ = evicted.Close()
+	}
+}
+
+// Close 释放客户端持有的空闲 HTTP 连接资源。
+func (c *OpenClient) Close() error {
+	if c == nil || c.client == nil {
+		return nil
+	}
+	return c.client.Close()
+}
+
 func (c *OpenClient) credentialSnapshot() clientCredentials {
 	if current := c.credentials.Load(); current != nil {
 		return *current

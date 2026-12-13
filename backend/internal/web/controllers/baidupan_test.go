@@ -483,3 +483,40 @@ func TestGetBaiduPanURLTruncatesCacheAndTicketTTLBeforeTokenExpiry(t *testing.T)
 		})
 	}
 }
+
+func TestGetStatusRejectsMismatchedSourceType(t *testing.T) {
+	setupControllerTestDB(t, &models.Account{})
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	acc115 := &models.Account{Name: "a115", SourceType: models.SourceType115, Token: "tok-115"}
+	accBaidu := &models.Account{Name: "abaidu", SourceType: models.SourceTypeBaiduPan, Token: "tok-baidu"}
+	if err := db.Db.Create(acc115).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(accBaidu).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.GET("/115/status", Get115Status)
+	router.GET("/baidupan/status", GetBaiDuPanStatus)
+
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{name: "Get115Status_rejects_baidupan_account", url: fmt.Sprintf("/115/status?account_id=%d", accBaidu.ID)},
+		{name: "GetBaiDuPanStatus_rejects_115_account", url: fmt.Sprintf("/baidupan/status?account_id=%d", acc115.ID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.url, nil))
+			resp := decodeAPIMessage(t, w.Body)
+			if w.Code != http.StatusBadRequest || resp.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("%s got HTTP=%d body=%s, want 400 INVALID_REQUEST", tc.name, w.Code, w.Body.String())
+			}
+		})
+	}
+}

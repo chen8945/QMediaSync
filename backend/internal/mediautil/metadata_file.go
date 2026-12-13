@@ -90,6 +90,21 @@ func MetadataFingerprint(path string) (string, error) {
 	return fmt.Sprintf("%d:%d:%x", after.Size(), after.ModTime().UnixNano(), h.Sum(nil)), nil
 }
 
+type boundedMetadataWriter struct {
+	dst     io.Writer
+	limit   int64
+	written int64
+}
+
+func (w *boundedMetadataWriter) Write(p []byte) (int, error) {
+	if w.limit >= 0 && int64(len(p)) > w.limit-w.written {
+		return 0, fmt.Errorf("元数据大小超出限制：期望至多 %d 字节", w.limit)
+	}
+	n, err := w.dst.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
 // WriteMetadataFile 写完并检查临时文件后才发布；baseline 为空时只创建缺失文件。
 // mtime 为 UTC Unix 毫秒时间戳（<= 0 时不修改文件时间）；beforePublish 在文件通过校验后保存恢复信息，也可复核复制源是否变化。
 func WriteMetadataFile(path, baseline string, size int64, sha1Value, md5Value string, mtime int64, write func(io.Writer) error, beforePublish func(string) error) error {
@@ -104,7 +119,11 @@ func WriteMetadataFile(path, baseline string, size int64, sha1Value, md5Value st
 	defer os.Remove(f.Name())
 	defer f.Close()
 	h1, hm, h256 := sha1.New(), md5.New(), sha256.New()
-	if err := write(io.MultiWriter(f, h1, hm, h256)); err != nil {
+	var dst io.Writer = io.MultiWriter(f, h1, hm, h256)
+	if size >= 0 {
+		dst = &boundedMetadataWriter{dst: dst, limit: size}
+	}
+	if err := write(dst); err != nil {
 		return err
 	}
 	info, err := f.Stat()

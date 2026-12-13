@@ -149,6 +149,14 @@ func TestExtList(t *testing.T) {
 }
 
 func TestRegexList(t *testing.T) {
+	maxCountPatterns := make([]string, 256)
+	for i := range maxCountPatterns {
+		maxCountPatterns[i] = "a"
+	}
+	overCountPatterns := append(append([]string(nil), maxCountPatterns...), "a")
+	maxLenPattern := strings.Repeat("a", 1024)
+	overLenPattern := strings.Repeat("a", 1025)
+
 	tests := []struct {
 		name      string
 		patterns  []string
@@ -157,6 +165,10 @@ func TestRegexList(t *testing.T) {
 		{name: "空列表"},
 		{name: "保留大小写与空格", patterns: []string{" (?i)AbC ", " "}},
 		{name: "合法 Go 表达式", patterns: []string{"(?im-s)^Sample$", "(?P<name>AbC)", "\\A\\Q(?=)\\E\\z", "\\123", "a{1,3}"}},
+		{name: "条目数边界256通过", patterns: maxCountPatterns},
+		{name: "条目数超限257失败", patterns: overCountPatterns, wantField: "exclude_name_regex_arr"},
+		{name: "单条长度边界1024通过", patterns: []string{maxLenPattern}},
+		{name: "单条长度超限1025失败", patterns: []string{"valid", overLenPattern}, wantField: "exclude_name_regex_arr[1]"},
 		{name: "空条目定位", patterns: []string{"valid", ""}, wantField: "exclude_name_regex_arr[1]"},
 		{name: "无效语法定位", patterns: []string{"["}, wantField: "exclude_name_regex_arr[0]"},
 		{name: "前瞻不支持", patterns: []string{"(?=abc)"}, wantField: "exclude_name_regex_arr[0]"},

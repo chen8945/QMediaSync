@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -974,5 +975,78 @@ func TestStopAllContextCancelDropsRemainingQueuedItemsImmediately(t *testing.T) 
 	}
 	if failLogs := strings.Count(buf.String(), "发送失败"); failLogs > notificationWorkerCount {
 		t.Fatalf("关闭期间产生多余错误日志风暴：failLogs=%d（上限 %d）", failLogs, notificationWorkerCount)
+	}
+}
+
+type rawURLErrorHandler struct {
+	err error
+}
+
+func (h rawURLErrorHandler) Send(context.Context, *notification.Notification) error { return h.err }
+func (h rawURLErrorHandler) GetChannelType() string                                 { return "custom" }
+func (h rawURLErrorHandler) IsHealthy() bool                                        { return true }
+
+func TestNotificationManagerRedactsChannelSecretsInErrorLogs(t *testing.T) {
+	manager, _, buf := setupNotificationManagerTest(t)
+
+	closedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedServer.URL
+	closedServer.Close()
+
+	manager.handlers[1] = &channelInfo{
+		handler: NewServerChanChannelHandler(&notification.ServerChanChannelConfig{
+			Endpoint: closedURL,
+			SCKEY:    "SCT987654SECRETKEY",
+		}),
+		config: &notification.NotificationChannel{ID: 1, ChannelType: "serverchan"},
+	}
+	manager.handlers[2] = &channelInfo{
+		handler: NewCustomWebhookChannelHandler(&notification.CustomWebhookChannelConfig{
+			Endpoint:     closedURL + "/notify",
+			Method:       "POST",
+			Format:       "text",
+			Template:     "{{title}}",
+			AuthType:     "query",
+			AuthQueryKey: "x_sig",
+			AuthToken:    "WEBHOOK_SECRET_TOKEN_99",
+		}),
+		config: &notification.NotificationChannel{ID: 2, ChannelType: "webhook"},
+	}
+	manager.handlers[3] = &channelInfo{
+		handler: rawURLErrorHandler{
+			err: &url.Error{
+				Op:  "Post",
+				URL: "https://sc.ftqq.com/SCT_RAW_LEAK.send?x_sig=RAW_QUERY_SECRET",
+				Err: errors.New("dial tcp 127.0.0.1:1: connection refused"),
+			},
+		},
+		config: &notification.NotificationChannel{ID: 3, ChannelType: "custom"},
+	}
+	manager.rules[string(notification.SystemAlert)] = []uint{1, 2, 3}
+
+	err := manager.SendNotification(t.Context(), &notification.Notification{
+		Type:    notification.SystemAlert,
+		Title:   "alert",
+		Content: "body",
+	})
+	if err == nil {
+		t.Fatal("expected SendNotification to return an error")
+	}
+
+	logged := buf.String()
+	for _, secret := range []string{
+		"SCT987654SECRETKEY",
+		"WEBHOOK_SECRET_TOKEN_99",
+		"x_sig",
+		"SCT_RAW_LEAK",
+		"RAW_QUERY_SECRET",
+		closedURL,
+	} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("error log leaked %q: %s", secret, logged)
+		}
+	}
+	if !strings.Contains(logged, "发送失败") {
+		t.Fatalf("expected failure log entry, got %q", logged)
 	}
 }

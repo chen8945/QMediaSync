@@ -1,6 +1,8 @@
 package synccron
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -28,6 +30,9 @@ var syncCronState struct {
 
 // InitSyncCronWithError 先准备完整计划，读取或校验失败时保留现有定时任务。
 func InitSyncCronWithError() error {
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用同步目录定时任务")
+	}
 	syncCronState.Lock()
 	syncCronState.revision++
 	revision := syncCronState.revision
@@ -48,6 +53,10 @@ func InitSyncCronWithError() error {
 	syncCronState.apply.Lock()
 	defer syncCronState.apply.Unlock()
 	syncCronState.Lock()
+	if db.IsMaintenance(db.Db) {
+		syncCronState.Unlock()
+		return errors.New("数据库维护期间无法应用同步目录定时任务")
+	}
 	if revision != syncCronState.revision {
 		syncCronState.Unlock()
 		return fmt.Errorf("同步定时应用已被后续重载替代")
@@ -69,7 +78,7 @@ func InitSyncCronWithError() error {
 			syncCronState.Lock()
 			current := SyncCron == plan && syncCronState.entries[id] == entry
 			syncCronState.Unlock()
-			if !current {
+			if !current || db.IsMaintenance(db.Db) {
 				return
 			}
 			if err := AddNewSyncTask(&NewSyncTask{ID: id, AccountId: entry.accountID,
@@ -81,6 +90,13 @@ func InitSyncCronWithError() error {
 		helpers.AppLogger.Infof("已设置同步目录 %d 的定时任务：%s", id, entry.expression)
 	}
 	syncCronState.Lock()
+	if db.IsMaintenance(db.Db) {
+		syncCronState.Unlock()
+		for _, id := range added {
+			plan.Remove(id)
+		}
+		return errors.New("数据库维护期间无法应用同步目录定时任务")
+	}
 	if revision != syncCronState.revision {
 		syncCronState.Unlock()
 		for _, id := range added {
@@ -97,4 +113,22 @@ func InitSyncCronWithError() error {
 	}
 	plan.Start()
 	return nil
+}
+
+// StopSyncCron 失效旧计划及准备中的候选；等待回调退出在调用方锁外完成。
+func StopSyncCron() context.Context {
+	syncCronState.apply.Lock()
+	defer syncCronState.apply.Unlock()
+	syncCronState.Lock()
+	syncCronState.revision++
+	old := SyncCron
+	SyncCron = nil
+	syncCronState.entries = nil
+	syncCronState.Unlock()
+	if old != nil {
+		return old.Stop()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
 }

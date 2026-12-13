@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"qmediasync/internal/logging"
@@ -809,6 +810,43 @@ func TestClientTransportProxyAndConcurrency(t *testing.T) {
 		if tr.MaxIdleConnsPerHost != DefaultMaxIdleConnsPerHost {
 			t.Fatalf("MaxIdleConnsPerHost=%d, want %d", tr.MaxIdleConnsPerHost, DefaultMaxIdleConnsPerHost)
 		}
+		if tr.Proxy != nil {
+			t.Fatal("default direct transport must explicitly set Proxy to nil")
+		}
+	})
+
+	t.Run("default transport ignores HTTP_PROXY environment variable", func(t *testing.T) {
+		var envProxyHits atomic.Int32
+		envProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			envProxyHits.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		t.Cleanup(envProxy.Close)
+
+		var targetHits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+			_, _ = io.WriteString(w, "direct-ok")
+		}))
+		t.Cleanup(target.Close)
+
+		t.Setenv("HTTP_PROXY", envProxy.URL)
+		t.Setenv("HTTPS_PROXY", envProxy.URL)
+		t.Setenv("NO_PROXY", "")
+
+		client, err := NewClient(ClientConfig{BaseURL: target.URL})
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		defer client.Close()
+
+		resp, err := client.Do(t.Context(), RequestSpec{Path: "/direct"}, nil)
+		if err != nil {
+			t.Fatalf("direct request should ignore env proxy, got err: %v", err)
+		}
+		if string(resp.Body) != "direct-ok" || targetHits.Load() != 1 || envProxyHits.Load() != 0 {
+			t.Fatalf("body=%q targetHits=%d envProxyHits=%d", resp.Body, targetHits.Load(), envProxyHits.Load())
+		}
 	})
 
 	t.Run("proxy transport configuration and fail-closed on invalid proxy", func(t *testing.T) {
@@ -880,5 +918,130 @@ func TestClientTransportProxyAndConcurrency(t *testing.T) {
 		if err := client.Close(); err != nil {
 			t.Fatalf("Close failed: %v", err)
 		}
+	})
+}
+
+func TestDo429RespectsCappedRetryAfter(t *testing.T) {
+	t.Run("uses Retry-After ahead of RetryDelay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+			var timestamps []time.Time
+			client, err := NewClient(ClientConfig{
+				BaseURL: "https://example.invalid",
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					timestamps = append(timestamps, time.Now())
+					if attempts.Add(1) == 1 {
+						return &http.Response{
+							StatusCode: http.StatusTooManyRequests,
+							Header:     http.Header{"Retry-After": {"5"}},
+							Body:       io.NopCloser(strings.NewReader("rate limited")),
+							Request:    r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader("ok")),
+						Request:    r,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+			defer client.Close()
+
+			resp, err := client.Do(t.Context(), RequestSpec{Path: "/rl"}, WithRetries(1).WithRetryDelay(time.Second))
+			if err != nil {
+				t.Fatalf("Do failed: %v", err)
+			}
+			if resp.StatusCode != http.StatusOK || len(timestamps) != 2 {
+				t.Fatalf("status=%d timestamps=%d", resp.StatusCode, len(timestamps))
+			}
+			if elapsed := timestamps[1].Sub(timestamps[0]); elapsed != 5*time.Second {
+				t.Fatalf("429 Retry-After wait = %v, want 5s", elapsed)
+			}
+		})
+	})
+
+	t.Run("caps excessive Retry-After at DefaultMaxRetryAfter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+			var timestamps []time.Time
+			client, err := NewClient(ClientConfig{
+				BaseURL: "https://example.invalid",
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					timestamps = append(timestamps, time.Now())
+					if attempts.Add(1) == 1 {
+						return &http.Response{
+							StatusCode: http.StatusTooManyRequests,
+							Header:     http.Header{"Retry-After": {"3600"}},
+							Body:       io.NopCloser(strings.NewReader("rate limited")),
+							Request:    r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader("ok")),
+						Request:    r,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+			defer client.Close()
+
+			resp, err := client.Do(t.Context(), RequestSpec{Path: "/rl-cap"}, WithRetries(1).WithRetryDelay(time.Second))
+			if err != nil {
+				t.Fatalf("Do failed: %v", err)
+			}
+			if resp.StatusCode != http.StatusOK || len(timestamps) != 2 {
+				t.Fatalf("status=%d timestamps=%d", resp.StatusCode, len(timestamps))
+			}
+			if elapsed := timestamps[1].Sub(timestamps[0]); elapsed != DefaultMaxRetryAfter {
+				t.Fatalf("capped 429 Retry-After wait = %v, want %v", elapsed, DefaultMaxRetryAfter)
+			}
+		})
+	})
+
+	t.Run("falls back to RetryDelay when Retry-After is absent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+			var timestamps []time.Time
+			client, err := NewClient(ClientConfig{
+				BaseURL: "https://example.invalid",
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					timestamps = append(timestamps, time.Now())
+					if attempts.Add(1) == 1 {
+						return &http.Response{
+							StatusCode: http.StatusTooManyRequests,
+							Header:     http.Header{},
+							Body:       io.NopCloser(strings.NewReader("rate limited")),
+							Request:    r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader("ok")),
+						Request:    r,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+			defer client.Close()
+
+			resp, err := client.Do(t.Context(), RequestSpec{Path: "/rl-fallback"}, WithRetries(1).WithRetryDelay(3*time.Second))
+			if err != nil {
+				t.Fatalf("Do failed: %v", err)
+			}
+			if resp.StatusCode != http.StatusOK || len(timestamps) != 2 {
+				t.Fatalf("status=%d timestamps=%d", resp.StatusCode, len(timestamps))
+			}
+			if elapsed := timestamps[1].Sub(timestamps[0]); elapsed != 3*time.Second {
+				t.Fatalf("fallback 429 wait = %v, want 3s", elapsed)
+			}
+		})
 	})
 }

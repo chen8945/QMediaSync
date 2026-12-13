@@ -4,12 +4,12 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"qmediasync/internal/helpers"
 	emby302cfg "qmediasync/internal/proxy/emby302/config"
@@ -33,7 +33,6 @@ func saveAppRuntimeEnvState(t *testing.T) {
 	oldNewAuthServer := helpers.NewAuthServer
 	oldBaiduPanAppID := helpers.BaiduPanAppID
 	oldLock := instanceLock
-	oldLocal := time.Local
 
 	t.Cleanup(func() {
 		if instanceLock != nil && instanceLock != oldLock {
@@ -54,7 +53,6 @@ func saveAppRuntimeEnvState(t *testing.T) {
 		helpers.NewAuthServer = oldNewAuthServer
 		helpers.BaiduPanAppID = oldBaiduPanAppID
 		instanceLock = oldLock
-		time.Local = oldLocal
 	})
 }
 
@@ -198,6 +196,16 @@ func TestLoadBootEnvOAuthAndBaiduPanOverrides(t *testing.T) {
 }
 
 func TestRuntimeInitEnvDirResolutionBeforeDotEnv(t *testing.T) {
+	// initEnv 修改进程全局时区（time.Local），使用独立子进程隔离以避免数据竞争。
+	const childEnv = "QMS_TEST_RUNTIME_INIT_ENV_DIR_RESOLUTION"
+	if os.Getenv(childEnv) != "1" {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRuntimeInitEnvDirResolutionBeforeDotEnv$", "-test.timeout=30s", "-test.v")
+		command.Env = append(os.Environ(), childEnv+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("子进程执行 initEnv 目录解析校验失败：%v\n%s", err, output)
+		}
+		return
+	}
 	saveAppRuntimeEnvState(t)
 
 	for _, key := range []string{

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
@@ -82,52 +81,11 @@ func (s *Scan115Impl) GetNetFileFiles() error {
 	}
 	// 初始化路径队列，容量为接口线程数
 	threadCount := s.threadSettings.FileDetailThreads
-	s.pathTasks = make(chan string, threadCount)
-	// 启动一个控制 buffer 的 context
-	bufferCtx, cancelBuffer := context.WithCancel(context.Background())
-	bufferDone := make(chan struct{})
-	// 启动 buffer 到任务队列的转移协程
-	go func() {
-		defer close(bufferDone)
-		s.bufferMonitor(bufferCtx)
-	}()
-	// 加入根目录
-	s.wg = sync.WaitGroup{}
-	s.addPathToTasks(s.scrapePath.SourcePathId)
-	// 启动一个协程处理目录
-	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
-	for i := 0; i < threadCount; i++ {
-		// 在限速器控制下执行 startPathWork
-		go s.startPathWorkWithLimiter(i)
-	}
-	go func() {
-		<-s.ctx.Done()
-		for range s.pathTasks {
-			s.wg.Done()
-		}
-	}()
-	s.wg.Wait()        // 等待最后一个目录处理完
-	close(s.pathTasks) // 关闭 pathTasks，释放资源
-	cancelBuffer()     // 取消 bufferMonitor 上下文，释放资源
-	<-bufferDone
-	return s.scanError()
+	return s.runWorkers(threadCount, s.scrapePath.SourcePathId, s.processDirTask)
 }
 
 func (s *Scan115Impl) startPathWorkWithLimiter(workerID int) {
-	// 从 channel 获取路径任务
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case pathId, ok := <-s.pathTasks:
-			if !ok {
-				return
-			}
-			if !s.processDirTask(workerID, pathId) {
-				return
-			}
-		}
-	}
+	s.runWorkerLoop(workerID, s.processDirTask)
 }
 
 func (s *Scan115Impl) processDirTask(workerID int, pathId string) bool {

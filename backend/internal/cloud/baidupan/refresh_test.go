@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -426,4 +427,50 @@ type roundTripFuncTest func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFuncTest) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
+}
+
+func TestRefreshTokenDoesNotEchoBodyAndCapsOversizedResponse(t *testing.T) {
+	t.Run("non_json_error_does_not_echo_raw_body", func(t *testing.T) {
+		const secretBody = "secret-gateway-leak-token"
+		setupRefreshRelayTest(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, secretBody)
+		})
+		refreshRetryCount = 0
+
+		_, err := RefreshToken(1, "old-refresh-token")
+		if err == nil {
+			t.Fatal("非 JSON 响应应返回错误")
+		}
+		if strings.Contains(err.Error(), secretBody) {
+			t.Fatalf("错误消息不应回显原始响应体：%q", err.Error())
+		}
+	})
+
+	t.Run("oversized_response_rejected", func(t *testing.T) {
+		oversized := strings.Repeat("x", int(maxOAuthRefreshResponseBytes)+32)
+		setupRefreshRelayTest(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, oversized)
+		})
+		refreshRetryCount = 0
+
+		_, err := RefreshToken(1, "old-refresh-token")
+		if err == nil {
+			t.Fatal("超过 1 MiB 上限的响应应返回错误")
+		}
+		if strings.Contains(err.Error(), "xxxx") {
+			t.Fatalf("超限错误不应回显响应体：%q", err.Error())
+		}
+	})
+
+	t.Run("refresh_client_default_transport_disables_env_proxy", func(t *testing.T) {
+		tr, ok := refreshTokenHTTPClient.Transport.(*http.Transport)
+		if !ok || tr == nil {
+			t.Fatalf("expected *http.Transport, got %T", refreshTokenHTTPClient.Transport)
+		}
+		if tr.Proxy != nil {
+			t.Fatal("refreshTokenHTTPClient transport must explicitly set Proxy to nil")
+		}
+	})
 }

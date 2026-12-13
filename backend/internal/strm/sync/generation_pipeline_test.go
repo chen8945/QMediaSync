@@ -2483,3 +2483,222 @@ func TestGenerationBoundOpenListPreservesSignWithoutDetailLookup(t *testing.T) {
 		t.Fatalf("sync_files.openlist_sign = %q，期望 %q", saved.OpenlistSign, "bound-openlist-sign-999")
 	}
 }
+
+func TestUnboundRuleHonorsTaskRefreshSnapshotForUpsertAndDelete(t *testing.T) {
+	account, _ := setupPipelineConcurrentTestDB(t)
+	localStrmRoot := t.TempDir()
+	rule := &models.DirectoryUploadRule{
+		SyncPathId:          nil,
+		AccountId:           account.ID,
+		Name:                "未绑定刷新快照规则",
+		SourceType:          models.SourceType115,
+		Enabled:             true,
+		MonitorPath:         t.TempDir(),
+		RemoteRootPath:      "/unbound_snap",
+		RemoteRootId:        "root-snap",
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrmRoot,
+		CustomStrmConfig:    true,
+		StrmBaseURL:         "http://qms.local:12333",
+		StrmUrlPathMode:     2,
+		VideoExtsJSON:       `[".mkv"]`,
+		RefreshMediaServers: true, // 规则默认开启刷新，不应覆盖任务快照 RefreshEmby=false
+	}
+	if err := db.Db.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var resolveCalls, submitCalls int
+	service := NewStrmGenerationService()
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		resolveCalls++
+		return []models.EmbyRefreshTarget{{
+			MediaServerType:   models.MediaServerEmby,
+			ServerID:          "srv-snap",
+			TargetType:        models.EmbyRefreshTargetTypeLibrary,
+			FallbackLibraryId: "lib-snap",
+		}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(_ uint, _ []models.EmbyRefreshTarget) error {
+		submitCalls++
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	// 1. Webhook upsert with RefreshEmby=false must NOT refresh even though rule.RefreshMediaServers=true.
+	upsertRes, err := service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeFile,
+			SyncPathId:            0,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             account.ID,
+			FileId:                "snap-1",
+			ParentId:              "root-snap",
+			PickCode:              "pick-snap-1",
+			Path:                  "/unbound_snap/Show",
+			FileName:              "ep01.mkv",
+			FileSize:              10240,
+			Sha1:                  "sha-snap-1",
+			Mtime:                 1700001000_000,
+			RefreshEmby:           false,
+		},
+	})
+	if err != nil || !upsertRes.Changed {
+		t.Fatalf("未绑定 upsert 失败：res=%+v err=%v", upsertRes, err)
+	}
+	if resolveCalls != 0 || submitCalls != 0 || upsertRes.RefreshSubmitted {
+		t.Fatalf("RefreshEmby=false 不应触发解析或刷新：resolve=%d submit=%d submitted=%v", resolveCalls, submitCalls, upsertRes.RefreshSubmitted)
+	}
+
+	// 2. Webhook delete with RefreshEmby=false must delete STRM without resolving or submitting refresh.
+	delRes, err := service.deleteUnboundGeneratedFile(context.Background(), &models.StrmGenerationTask{
+		Source:                models.StrmGenerationSourceWebhook,
+		TaskType:              models.StrmGenerationTaskTypeFileDelete,
+		SyncPathId:            0,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		AccountId:             account.ID,
+		FileId:                "snap-1",
+		PickCode:              "pick-snap-1",
+		Path:                  "/unbound_snap/Show",
+		FileName:              "ep01.mkv",
+		RefreshEmby:           false,
+	})
+	if err != nil || !delRes.Changed {
+		t.Fatalf("未绑定 delete 失败：res=%+v err=%v", delRes, err)
+	}
+	if resolveCalls != 0 || submitCalls != 0 || delRes.RefreshSubmitted {
+		t.Fatalf("delete RefreshEmby=false 不应触发解析或刷新：resolve=%d submit=%d submitted=%v", resolveCalls, submitCalls, delRes.RefreshSubmitted)
+	}
+
+	// 3. Directory upload task with RefreshEmby=true MUST refresh.
+	uploadRes, err := service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:                models.StrmGenerationSourceUploadCompleted,
+			TaskType:              models.StrmGenerationTaskTypeFile,
+			SyncPathId:            0,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             account.ID,
+			FileId:                "snap-2",
+			ParentId:              "root-snap",
+			PickCode:              "pick-snap-2",
+			Path:                  "/unbound_snap/Show",
+			FileName:              "ep02.mkv",
+			FileSize:              10240,
+			Sha1:                  "sha-snap-2",
+			Mtime:                 1700001001_000,
+			RefreshEmby:           true,
+		},
+	})
+	if err != nil || !uploadRes.Changed || !uploadRes.RefreshSubmitted || resolveCalls != 1 || submitCalls != 1 {
+		t.Fatalf("RefreshEmby=true 应触发一次刷新：res=%+v resolve=%d submit=%d err=%v", uploadRes, resolveCalls, submitCalls, err)
+	}
+}
+
+func TestDeleteUnboundPreResolvesRefreshTargetsAndPreservesFileOnResolutionError(t *testing.T) {
+	account, _ := setupPipelineConcurrentTestDB(t)
+	localStrmRoot := t.TempDir()
+	rule := &models.DirectoryUploadRule{
+		SyncPathId:          nil,
+		AccountId:           account.ID,
+		Name:                "未绑定预解析删除测试规则",
+		SourceType:          models.SourceType115,
+		Enabled:             true,
+		MonitorPath:         t.TempDir(),
+		RemoteRootPath:      "/unbound_preresolve",
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrmRoot,
+		RefreshMediaServers: true,
+	}
+	if err := db.Db.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	resolver := NewStrmPathResolver(models.SourceType115, rule.RemoteRootPath, localStrmRoot, nil)
+	targetLocal, _ := resolver.ResolveLocalPath("/unbound_preresolve/Show", "ep01.mkv", true, nil, "")
+	strmContent := "http://qms.local/115/url/video.mkv?pickcode=pick-ep01"
+	if err := NewStrmWriter().WriteAtomic(targetLocal, strmContent, 1700001200_000); err != nil {
+		t.Fatal(err)
+	}
+
+	failResolve := true
+	var lockFreeDuringResolve bool
+	var submitCount int
+	service := NewStrmGenerationService()
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		if unlock, ok := defaultStrmTargetLockTable.TryLock(targetLocal); ok {
+			lockFreeDuringResolve = true
+			unlock()
+		}
+		if failResolve {
+			return nil, errors.New("media server config unavailable")
+		}
+		return []models.EmbyRefreshTarget{{
+			MediaServerType:   models.MediaServerEmby,
+			ServerID:          "srv-pre",
+			TargetType:        models.EmbyRefreshTargetTypeLibrary,
+			FallbackLibraryId: "lib-pre",
+		}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(_ uint, _ []models.EmbyRefreshTarget) error {
+		submitCount++
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	// 1. 解析失败时跳过其他版本（不触发删盘）应干净返回跳过，不误报解析错误。
+	skipRes, err := service.deleteUnboundGeneratedFile(context.Background(), &models.StrmGenerationTask{
+		Source:                models.StrmGenerationSourceWebhook,
+		TaskType:              models.StrmGenerationTaskTypeFileDelete,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		AccountId:             account.ID,
+		PickCode:              "pick-other",
+		Path:                  "/unbound_preresolve/Show",
+		FileName:              "ep01.mp4",
+		RefreshEmby:           true,
+	})
+	if err != nil || skipRes.Changed || skipRes.SkipReason == "" {
+		t.Fatalf("跳过其他版本不应受预解析错误影响：res=%+v err=%v", skipRes, err)
+	}
+
+	// 2. 命中目标且预解析失败时，返回错误并保留本地 STRM 文件，确保重试可恢复。
+	delTask := &models.StrmGenerationTask{
+		Source:                models.StrmGenerationSourceWebhook,
+		TaskType:              models.StrmGenerationTaskTypeFileDelete,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		AccountId:             account.ID,
+		PickCode:              "pick-ep01",
+		Path:                  "/unbound_preresolve/Show",
+		FileName:              "ep01.mkv",
+		RefreshEmby:           true,
+	}
+	if _, err := service.deleteUnboundGeneratedFile(context.Background(), delTask); err == nil {
+		t.Fatal("刷新目标预解析失败时应返回错误")
+	}
+	if !lockFreeDuringResolve {
+		t.Fatal("刷新目标预解析必须在文件路径锁外执行")
+	}
+	if raw, readErr := os.ReadFile(targetLocal); readErr != nil || string(raw) != strmContent {
+		t.Fatalf("预解析失败时本地 STRM 文件必须保持完整：raw=%q err=%v", string(raw), readErr)
+	}
+	if submitCount != 0 {
+		t.Fatalf("预解析失败不应提交刷新：submitCount=%d", submitCount)
+	}
+
+	// 3. 解析恢复后重试：成功删除本地 STRM 并提交媒体库刷新。
+	failResolve = false
+	retryRes, err := service.deleteUnboundGeneratedFile(context.Background(), delTask)
+	if err != nil || !retryRes.Changed || !retryRes.RefreshSubmitted || submitCount != 1 {
+		t.Fatalf("恢复后重试应删除文件并刷新：res=%+v submitCount=%d err=%v", retryRes, submitCount, err)
+	}
+	if _, err := os.Stat(targetLocal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("重试成功后本地 STRM 应已删除：err=%v", err)
+	}
+
+	// 4. 幂等重复删除（文件已不存在），即使解析失败也应干净返回 Changed=false、无错误、无刷新。
+	failResolve = true
+	idempotentRes, err := service.deleteUnboundGeneratedFile(context.Background(), delTask)
+	if err != nil || idempotentRes.Changed || idempotentRes.RefreshSubmitted || submitCount != 1 {
+		t.Fatalf("幂等重复删除应干净返回：res=%+v submitCount=%d err=%v", idempotentRes, submitCount, err)
+	}
+}

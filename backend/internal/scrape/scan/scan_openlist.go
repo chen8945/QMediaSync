@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"qmediasync/internal/cloud/openlist"
@@ -25,8 +24,8 @@ func NewOpenlistScanImpl(scrapePath *models.ScrapePath, client *openlist.Client,
 	return &ScanOpenlistImpl{ctx: ctx, scrapePath: scrapePath, client: client}
 }
 
-var checkOpenlistScanPathExists = func(client *openlist.Client, path string) error {
-	_, err := client.FileDetail(path)
+var checkOpenlistScanPathExists = func(ctx context.Context, client *openlist.Client, path string) error {
+	_, err := client.FileDetailContext(ctx, path)
 	return err
 }
 
@@ -37,14 +36,14 @@ var listOpenlistScanFilesPage = func(ctx context.Context, client *openlist.Clien
 // 检查来源目录和目标目录是否存在
 func (s *ScanOpenlistImpl) CheckPathExists() error {
 	// 检查来源目录 ID 是否存在
-	_, err := s.client.FileDetail(s.scrapePath.SourcePathId)
+	_, err := s.client.FileDetailContext(s.ctx, s.scrapePath.SourcePathId)
 	if err != nil {
 		ferr := fmt.Errorf("刮削来源目录 %s 疑似不存在，请检查或编辑后重新选择来源目录：%w", s.scrapePath.SourcePathId, err)
 		return ferr
 	}
 	if s.scrapePath.ScrapeType != models.ScrapeTypeOnly {
 		// 检查目标目录 ID 是否存在
-		_, err = s.client.FileDetail(s.scrapePath.DestPathId)
+		_, err = s.client.FileDetailContext(s.ctx, s.scrapePath.DestPathId)
 		if err != nil {
 			ferr := fmt.Errorf("刮削目标目录 %s 疑似不存在，请检查或编辑后重新选择目标目录：%w", s.scrapePath.DestPathId, err)
 			return ferr
@@ -65,57 +64,16 @@ func (s *ScanOpenlistImpl) GetNetFileFiles() error {
 		return errors.New("任务已停止")
 	}
 	// 检查源目录是否存在
-	if err := checkOpenlistScanPathExists(s.client, s.scrapePath.SourcePathId); err != nil {
+	if err := checkOpenlistScanPathExists(s.ctx, s.client, s.scrapePath.SourcePathId); err != nil {
 		return fmt.Errorf("源目录 %s 不存在或者其他错误：%w", s.scrapePath.SourcePathId, err)
 	}
 	// 初始化路径队列，容量为接口线程数
 	threadCount := configsettings.GetThreadSettingsSnapshot().FileDetailThreads
-	s.pathTasks = make(chan string, threadCount)
-	// 启动一个控制 buffer 的 context
-	bufferCtx, cancelBuffer := context.WithCancel(context.Background())
-	bufferDone := make(chan struct{})
-	// 启动 buffer 到任务队列的转移协程
-	go func() {
-		defer close(bufferDone)
-		s.bufferMonitor(bufferCtx)
-	}()
-	// 加入根目录
-	s.wg = sync.WaitGroup{}
-	s.addPathToTasks(s.scrapePath.SourcePathId)
-	// 启动一个协程处理目录
-	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
-	for i := 0; i < threadCount; i++ {
-		// 在限速器控制下执行 startPathWork
-		go s.startPathWorkWithLimiter(i)
-	}
-	go func() {
-		<-s.ctx.Done()
-		for range s.pathTasks {
-			s.wg.Done()
-		}
-	}()
-	s.wg.Wait()        // 等待最后一个目录处理完
-	close(s.pathTasks) // 关闭 pathTasks，释放资源
-	cancelBuffer()     // 让 bufferMonitor 退出
-	<-bufferDone
-	return s.scanError()
+	return s.runWorkers(threadCount, s.scrapePath.SourcePathId, s.processDirTask)
 }
 
 func (s *ScanOpenlistImpl) startPathWorkWithLimiter(workerID int) {
-	// 从 channel 获取路径任务
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case pathId, ok := <-s.pathTasks:
-			if !ok {
-				return
-			}
-			if !s.processDirTask(workerID, pathId) {
-				return
-			}
-		}
-	}
+	s.runWorkerLoop(workerID, s.processDirTask)
 }
 
 func (s *ScanOpenlistImpl) processDirTask(workerID int, pathId string) bool {

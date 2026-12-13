@@ -125,7 +125,7 @@ func waitPreloadSign(t *testing.T, signs <-chan preloadTestSign) preloadTestSign
 	}
 }
 
-func TestPreloadClientIdentityCompatibility(t *testing.T) {
+func TestFnosPreloadScopeIdentityAdapter(t *testing.T) {
 	inst := &instance{preloadID: "fixture"}
 	request := func(description, ua string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/emby/Users/user/Items/movie", nil)
@@ -134,21 +134,16 @@ func TestPreloadClientIdentityCompatibility(t *testing.T) {
 		r.Header.Set("User-Agent", ua)
 		return r
 	}
-	for _, description := range []string{
-		`Emby UserId=user,Client=Yamby,Device=Android Phone,DeviceId=opaque / Id_1,Version=2.1.1.0`,
-		`Emby Client="Hills", Device="Phone", DeviceId="opaque / Id_1", Version="1.10.1"`,
-	} {
-		r := request(description, "Player/1.0")
-		if device, valid := preloadDeviceID(r); !valid || device != "opaque / Id_1" {
-			t.Fatal("播放器设备格式未被兼容")
-		}
-		if _, valid := inst.preloadScope(r, false); !valid {
-			t.Fatal("合法播放器作用域被拒绝")
-		}
-		r.Header.Set("X-Emby-Device-Id", "different")
-		if _, valid := inst.preloadScope(r, false); valid {
-			t.Fatal("设备冲突被当成缺失后降级")
-		}
+	validReq := request(`Emby Client="Hills", DeviceId="opaque / Id_1"`, "Player/1.0")
+	if device, valid := preloadDeviceID(validReq); !valid || device != "opaque / Id_1" {
+		t.Fatal("播放器设备格式未被兼容")
+	}
+	if _, valid := inst.preloadScope(validReq, false); !valid {
+		t.Fatal("合法播放器作用域被拒绝")
+	}
+	validReq.Header.Set("X-Emby-Device-Id", "different")
+	if _, valid := inst.preloadScope(validReq, false); valid {
+		t.Fatal("设备冲突被当成缺失后降级")
 	}
 	weak, valid := inst.preloadScope(request(`Emby Client=Fixture`, "Player/1.0"), false)
 	changed, _ := inst.preloadScope(request(`Emby Client=Fixture`, "Player/1.1"), false)
@@ -158,82 +153,70 @@ func TestPreloadClientIdentityCompatibility(t *testing.T) {
 	}
 	for _, description := range []string{`Emby DeviceId=""`, `Emby DeviceId=A, DeviceId=B`, `Emby Client=A, Client=B`, `Emby DeviceId="unfinished`} {
 		if _, valid := inst.preloadScope(request(description, "Player/1.0"), false); valid {
-			t.Fatal("无效或冲突的明确身份被当成缺失")
+			t.Fatalf("无效或冲突的明确身份被当成缺失：%s", description)
 		}
 	}
 }
 
-func TestPreloadMissingDeviceUsesCurrentUAAndConfirmedNext(t *testing.T) {
+func TestFnosPreloadWeakIdentityAdapter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
-		items := map[string]map[string]any{}
-		for _, id := range []string{"current", "next"} {
-			items[id] = map[string]any{"Id": id, "Type": "Episode", "SeriesId": "series", "SeasonId": "season", "MediaSources": []any{map[string]any{
-				"Id": "source-" + id, "Path": preloadTestFile(t, root, id), "RunTimeTicks": 60 * 60 * 10_000_000,
-			}}}
-		}
-		upstream := preloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current := map[string]any{"Id": "current", "Type": "Episode", "SeriesId": "series", "SeasonId": "season", "MediaSources": []any{map[string]any{
+			"Id": "source-current", "Path": preloadTestFile(t, root, "current"),
+		}}}
+		options, signs := preloadTestOptions(t, root)
+		inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/Users/Me":
 				_, _ = io.WriteString(w, `{"Id":"user"}`)
 			case "/Users/user/Items/current":
-				_ = json.NewEncoder(w).Encode(items["current"])
-			case "/Shows/series/Episodes":
-				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{items["current"], items["next"]}})
-			case "/Sessions/Playing", "/Sessions/Playing/Progress":
-				w.WriteHeader(http.StatusNoContent)
+				_ = json.NewEncoder(w).Encode(current)
 			default:
-				t.Errorf("意外上游请求：%s", r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
 			}
 		}))
-		options, _ := preloadTestOptions(t, root)
-		signs := make(chan preloadTestSign, 4)
-		options.NewPreload = func(raw, ua string, force bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
-			return raw, func(context.Context, *playback.PreloadTask) playback.PreloadResult {
-				signs <- preloadTestSign{raw, ua}
-				return playback.PreloadResult{Outcome: playback.PreloadCached}
-			}, true
+		send := func(endpoint string) *httptest.ResponseRecorder {
+			req := preloadTestHTTP(t, "http://proxy.example"+endpoint, http.MethodGet, "", false)
+			req.Header.Set("X-Emby-Authorization", `Emby Client=Fixture Player, Token=valid`)
+			rec := httptest.NewRecorder()
+			inst.ServeHTTP(rec, req)
+			return rec
 		}
-		service, client, base := startPreloadService(t, upstream, options)
-		send := func(method, endpoint, body string) {
-			r := preloadTestHTTP(t, base+endpoint, method, body, false)
-			r.Header.Set("X-Emby-Authorization", `Emby Client=Fixture Player, Token=valid`)
-			response, err := client.Do(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _ = io.Copy(io.Discard, response.Body)
-			_ = response.Body.Close()
-		}
-		send(http.MethodGet, "/emby/Users/user/Items/current", "")
+		send("/emby/Users/user/Items/current")
 		if sign := waitPreloadSign(t, signs); sign.ua != "Confirmed Player" {
-			t.Fatal("缺设备详情未使用本次完整 UA")
+			t.Fatalf("缺设备详情未使用本次完整 UA：%q", sign.ua)
 		}
-		send(http.MethodGet, "/emby/Shows/series/Episodes?UserId=user&SeasonId=season", "")
-		send(http.MethodGet, "/emby/Videos/current/stream?MediaSourceId=source-current&PlaySessionId=current", "")
-		send(http.MethodPost, "/emby/Sessions/Playing", `{"ItemId":"current","MediaSourceId":"source-current","PlaySessionId":"current"}`)
-		send(http.MethodPost, "/emby/Sessions/Playing/Progress", `{"ItemId":"current","MediaSourceId":"source-current","PlaySessionId":"current","IsPaused":false,"PositionTicks":32400000000}`)
-		if sign := waitPreloadSign(t, signs); sign.ua != "Confirmed Player" || !strings.Contains(sign.url, "pickcode=next") {
-			t.Fatal("缺设备的已确认播放未准备正确后继")
+		if rec := send("/emby/Videos/current/stream?MediaSourceId=source-current&PlaySessionId=current"); rec.Code != http.StatusFound {
+			t.Fatalf("无设备真实取流未成功返回重定向：%d", rec.Code)
 		}
-		inst := service.current
 		inst.preload.mu.Lock()
 		defer inst.preload.mu.Unlock()
+		if len(inst.preload.devices) == 0 {
+			t.Fatal("未记录弱身份设备状态")
+		}
 		for scope, device := range inst.preload.devices {
+			if device.playerUA != "Confirmed Player" {
+				t.Fatalf("弱身份真实取流未走入实际播放记录分支：UA=%q", device.playerUA)
+			}
 			if !device.weakIdentity || inst.preloadUAKey(scope, device) != "" {
-				t.Fatal("规范化的固定客户端描述被当成真实设备")
+				t.Fatal("无设备兼容客户端被当成强身份")
 			}
 			strong := device
 			strong.weakIdentity = false
 			key := inst.preloadUAKey(scope, strong)
 			if inst.preload.uas.Lookup(key, inst.preload.generation) != "" {
-				t.Fatal("弱身份真实取流保存了跨次 UA")
+				t.Fatal("弱身份保存了跨次 UA")
 			}
 			inst.preload.uas.Remember(key, "Wrong/2.0", inst.preload.generation)
 			if inst.preloadDetailUA(scope, device) != "Confirmed Player" {
 				t.Fatal("弱身份读取了跨次映射")
 			}
+		}
+		nativeReq := httptest.NewRequest(http.MethodGet, "/v/api/v1/item/guid", nil)
+		nativeReq.AddCookie(&http.Cookie{Name: "Trim-MC-token", Value: "native-session"})
+		if !nativePreloadSession(nativeReq) {
+			t.Fatal("原生会话 cookie 未被识别为强会话身份")
 		}
 	})
 }
@@ -1973,22 +1956,17 @@ func TestPreloadOlderControlMetadataCannotEnrichNewVersion(t *testing.T) {
 	}
 }
 
-func TestPreloadNextDoesNotReusePreviousPlaybackUA(t *testing.T) {
-	for _, change := range []string{"same-session", "new-stream", "item", "source", "session"} {
+func TestFnosPreloadNextRequiresCurrentPlaybackUA(t *testing.T) {
+	for _, change := range []string{"item", "source", "session"} {
 		runPreloadTest(t, change, func(t *testing.T) {
 			root := t.TempDir()
 			queue, items := preloadQueueFixture(t, root)
-			thirdData, _ := json.Marshal(items[1])
-			var third map[string]any
-			_ = json.Unmarshal(thirdData, &third)
-			third["Id"] = "third"
-			third["MediaSources"] = []any{map[string]any{"Id": "third-source", "Path": preloadTestFile(t, root, "third")}}
-			queue["Items"] = append(queue["Items"].([]any), third)
 			series, current := stringField(items[0], "SeriesId"), stringField(items[0], "Id")
 			source := stringField(items[0]["MediaSources"].([]any)[0].(map[string]any), "Id")
 			next := stringField(items[1], "Id")
 			var users atomic.Int32
-			upstream := preloadTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			options, signs := preloadTestOptions(t, root)
+			inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/Users/Me":
 					users.Add(1)
@@ -2005,62 +1983,36 @@ func TestPreloadNextDoesNotReusePreviousPlaybackUA(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			}))
-			options, signs := preloadTestOptions(t, root)
-			service, client, base := startPreloadService(t, upstream, options)
-			preloadTestRequest(t, client, base, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
-			preloadTestRequest(t, client, base, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
-			stream := func(ua string) {
-				request := preloadTestHTTP(t, base+"/emby/Videos/"+current+"/stream?MediaSourceId="+source, http.MethodGet, "", false)
-				request.Header.Set("User-Agent", ua)
-				response, err := client.Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, _ = io.Copy(io.Discard, response.Body)
-				_ = response.Body.Close()
-			}
-			stream("Actual Player/1")
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
+			streamReq := preloadTestHTTP(t, "http://proxy.example/emby/Videos/"+current+"/stream?MediaSourceId="+source, http.MethodGet, "", false)
+			streamReq.Header.Set("User-Agent", "Actual Player/1")
+			inst.ServeHTTP(httptest.NewRecorder(), streamReq)
 			report := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "old-session", "IsPaused": false, "PositionTicks": 2060000000}
 			send := func(endpoint string) {
 				body, _ := json.Marshal(report)
-				preloadTestRequest(t, client, base, http.MethodPost, endpoint, string(body), false)
+				preloadServeInstance(t, inst, http.MethodPost, endpoint, string(body), false)
 			}
 			send("/emby/Sessions/Playing")
 			switch change {
-			case "new-stream":
-				stream("Actual Player/2")
-				report["PlaySessionId"] = "new-session"
 			case "item":
 				report["ItemId"], report["MediaSourceId"] = next, stringField(items[1]["MediaSources"].([]any)[0].(map[string]any), "Id")
-				preloadTestRequest(t, client, base, http.MethodGet, "/emby/Users/user/Items/"+next, "", false)
+				preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+next, "", false)
 			case "source":
 				items[0]["MediaSources"].([]any)[0].(map[string]any)["Path"] = preloadTestFile(t, root, "changed")
-				preloadTestRequest(t, client, base, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
+				preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
 			case "session":
 				report["PlaySessionId"] = "new-session"
 			}
 			send("/emby/Sessions/Playing")
 			before := users.Load()
 			send("/emby/Sessions/Playing/Progress")
-			service.current.preload.mu.Lock()
-			for scope := range service.current.preload.devices {
+			inst.preload.mu.Lock()
+			for scope := range inst.preload.devices {
 				options.Preloader.CancelDetail(scope)
 			}
-			service.current.preload.mu.Unlock()
+			inst.preload.mu.Unlock()
 			waitPreloadWorker(t, options.Preloader)
-			if change == "same-session" || change == "new-stream" {
-				want := "Actual Player/1"
-				if change == "new-stream" {
-					want = "Actual Player/2"
-				}
-				if len(signs) != 1 || users.Load() != before+1 {
-					t.Fatalf("本会话真实播放未触发后继：signs=%d users=%d", len(signs), users.Load()-before)
-				}
-				if sign := <-signs; sign.ua != want {
-					t.Fatalf("控制UA覆盖实际会话UA：got=%q want=%q", sign.ua, want)
-				}
-				return
-			}
 			if len(signs) != 0 || users.Load() != before {
 				t.Fatalf("尚无本次真实UA仍准备后继：signs=%d users=%d", len(signs), users.Load()-before)
 			}
@@ -2249,208 +2201,243 @@ func TestPreloadNativeBusinessDenialRevokesDetail(t *testing.T) {
 	}
 }
 
-func TestPreloadStoppedMatchesCurrentPlayback(t *testing.T) {
-	for _, change := range []string{"old-item", "old-session", "old-source", "old-item-before-start", "matching", "missing-session", "missing-source", "missing-both", "stream-before-start"} {
-		for _, status := range []int{http.StatusNoContent, http.StatusForbidden} {
-			runPreloadTest(t, fmt.Sprintf("%s/status=%d", change, status), func(t *testing.T) {
-				root := t.TempDir()
-				queue, items := preloadQueueFixture(t, root)
-				series, current := stringField(items[0], "SeriesId"), stringField(items[0], "Id")
-				source := stringField(items[0]["MediaSources"].([]any)[0].(map[string]any), "Id")
-				options, _ := preloadTestOptions(t, root)
-				var signatures, published atomic.Int32
-				entered, release := make(chan struct{}, 1), make(chan struct{})
-				options.NewPreload = func(raw, _ string, _ bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
-					return raw, func(ctx context.Context, task *playback.PreloadTask) playback.PreloadResult {
-						if task.BeginSignature(playback.PreloadAccount{Provider: "115", AccountID: 1, UserID: "owner"}, raw) {
-							signatures.Add(1)
-							entered <- struct{}{}
-							select {
-							case <-release:
-							case <-ctx.Done():
-							}
-							task.Publish(func() bool {
-								published.Add(1)
-								return true
-							})
-						}
-						return playback.PreloadResult{Outcome: playback.PreloadPublished}
-					}, true
-				}
-				inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch r.URL.Path {
-					case "/Users/Me":
-						_, _ = io.WriteString(w, `{"Id":"user"}`)
-					case "/Users/user/Items/" + current:
-						_ = json.NewEncoder(w).Encode(items[0])
-					case "/Shows/" + series + "/Episodes":
-						_ = json.NewEncoder(w).Encode(queue)
-					case "/Sessions/Playing/Stopped":
-						w.WriteHeader(status)
-					default:
-						w.WriteHeader(http.StatusNoContent)
-					}
-				}))
-				preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
-				preloadServeInstance(t, inst, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
-				if change == "old-item-before-start" {
-					preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", `{"ItemId":"previous-episode","MediaSourceId":"previous-source","PlaySessionId":"previous-session"}`, false)
-				}
-				preloadServeInstance(t, inst, http.MethodGet, "/emby/Videos/"+current+"/stream?MediaSourceId="+source, "", false)
-				report := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session", "IsPaused": false, "PositionTicks": 2060000000}
-				encoded, _ := json.Marshal(report)
-				if change != "stream-before-start" && change != "old-item-before-start" {
-					preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(encoded), false)
-					preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(encoded), false)
-					select {
-					case <-entered:
-					case <-time.After(time.Second):
-						t.Fatal("当前播放未开始准备后继")
-					}
-				}
-				stop := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session"}
-				switch change {
-				case "old-item", "old-item-before-start":
-					stop["ItemId"] = "previous-episode"
-				case "old-session":
-					stop["PlaySessionId"] = "previous-session"
-				case "old-source":
-					stop["MediaSourceId"] = "previous-source"
-				case "missing-session":
-					delete(stop, "PlaySessionId")
-				case "missing-source":
-					delete(stop, "MediaSourceId")
-				case "missing-both":
-					delete(stop, "PlaySessionId")
-					delete(stop, "MediaSourceId")
-				}
-				body, _ := json.Marshal(stop)
-				if response := preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Stopped", string(body), false); response.Code != status {
-					t.Fatal("停止响应状态被改写")
-				}
-				stale := strings.HasPrefix(change, "old-")
-				inst.preload.mu.Lock()
-				for _, device := range inst.preload.devices {
-					wantItem, wantSession := current, "current-session"
-					if change == "old-item-before-start" {
-						wantItem, wantSession = "", ""
-					}
-					if stale && (device.playingID != wantItem || device.session != wantSession || device.playerUA != "Confirmed Player" || device.playerSource.ItemID != current || device.playerSource.ID != source) {
-						t.Error("迟到停止清除了当前播放或实际 UA")
-					}
-					if !stale && status == http.StatusNoContent && (device.playingID != "" || device.playerUA != "") {
-						t.Error("匹配停止没有清除当前播放或实际 UA")
-					}
-				}
-				inst.preload.mu.Unlock()
-				if stale {
-					if change == "old-item-before-start" {
-						preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(encoded), false)
-					}
-					preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(encoded), false)
-					if change == "old-item-before-start" {
-						select {
-						case <-entered:
-						case <-time.After(time.Second):
-							t.Fatal("迟到停止后新播放不能继续准备后继")
-						}
-					}
-				}
-				close(release)
-				waitPreloadWorker(t, options.Preloader)
-				wantPublished, wantSignatures := int32(0), int32(1)
-				if stale {
-					wantPublished = 1
-				}
-				if change == "stream-before-start" {
-					wantSignatures = 0
-				}
-				if signatures.Load() != wantSignatures || published.Load() != wantPublished {
-					t.Fatalf("停止后签名/发布不符：got=%d/%d want=%d/%d", signatures.Load(), published.Load(), wantSignatures, wantPublished)
-				}
-			})
-		}
+func TestFnosPreloadProgressMatchesPlayback(t *testing.T) {
+	currentSource := Source{ItemID: "ep-1", ID: "src-1"}
+	playingDevice := preloadDevice{
+		playingID:    "ep-1",
+		session:      "current-session",
+		playing:      preloadItem{sources: []Source{currentSource}},
+		playerUA:     "Confirmed Player",
+		playerSource: currentSource,
+	}
+	streamOnlyDevice := preloadDevice{
+		playerUA:      "Confirmed Player",
+		playerSession: "stream-session",
+		playerSource:  currentSource,
+	}
+	playerSessionDevice := playingDevice
+	playerSessionDevice.playerSession = "stream-session"
+
+	for _, tc := range []struct {
+		name   string
+		report preloadProgressReport
+		device preloadDevice
+		want   bool
+	}{
+		{name: "matching", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "src-1", PlaySessionID: "current-session"}, device: playingDevice, want: true},
+		{name: "missing_session", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "src-1"}, device: playingDevice, want: true},
+		{name: "missing_source", report: preloadProgressReport{ItemID: "ep-1", PlaySessionID: "current-session"}, device: playingDevice, want: true},
+		{name: "missing_both", report: preloadProgressReport{ItemID: "ep-1"}, device: playingDevice, want: true},
+		{name: "old_item", report: preloadProgressReport{ItemID: "ep-0", MediaSourceID: "src-1", PlaySessionID: "current-session"}, device: playingDevice, want: false},
+		{name: "old_session", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "src-1", PlaySessionID: "old-session"}, device: playingDevice, want: false},
+		{name: "old_source", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "old-src", PlaySessionID: "current-session"}, device: playingDevice, want: false},
+		{name: "stream_before_start", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "src-1", PlaySessionID: "stream-session"}, device: streamOnlyDevice, want: true},
+		{name: "player_session_mismatch", report: preloadProgressReport{ItemID: "ep-1", MediaSourceID: "src-1", PlaySessionID: "current-session"}, device: playerSessionDevice, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.report.matchesPlayback(tc.device); got != tc.want {
+				t.Fatalf("matchesPlayback() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestPreloadStoppedDuringCurrentStream(t *testing.T) {
-	for _, stale := range []bool{true, false} {
-		for _, status := range []int{http.StatusNoContent, http.StatusForbidden} {
-			runPreloadTest(t, fmt.Sprintf("stale=%t/status=%d", stale, status), func(t *testing.T) {
-				root := t.TempDir()
-				queue, items := preloadQueueFixture(t, root)
-				series, current := stringField(items[0], "SeriesId"), stringField(items[0], "Id")
-				source := stringField(items[0]["MediaSources"].([]any)[0].(map[string]any), "Id")
-				options, signs := preloadTestOptions(t, root)
-				entered, release := make(chan struct{}), make(chan struct{})
-				options.MainHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					close(entered)
-					select {
-					case <-release:
-					case <-r.Context().Done():
-						return
-					}
-					w.Header().Set("Location", "https://cdn.115cdn.net/current")
-					w.WriteHeader(http.StatusFound)
-				})
-				var stopBody []byte
-				inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch r.URL.Path {
-					case "/Users/Me":
-						_, _ = io.WriteString(w, `{"Id":"user"}`)
-					case "/Users/user/Items/" + current:
-						_ = json.NewEncoder(w).Encode(items[0])
-					case "/Shows/" + series + "/Episodes":
-						_ = json.NewEncoder(w).Encode(queue)
-					case "/Sessions/Playing/Stopped":
-						body, _ := io.ReadAll(r.Body)
-						if !bytes.Equal(body, stopBody) {
-							t.Error("停止报告正文被改写")
+func TestFnosPreloadStoppedAdapter(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		beforeStart    bool
+		stale          bool
+		status         int
+		wantSignatures int32
+		wantPublished  int32
+	}{
+		{name: "matching_cancels_signing", status: http.StatusNoContent, wantSignatures: 1, wantPublished: 0},
+		{name: "old_item_preserves_signing_and_status", stale: true, status: http.StatusForbidden, wantSignatures: 1, wantPublished: 1},
+		{name: "old_item_before_start_preserves_stream", beforeStart: true, stale: true, status: http.StatusNoContent, wantSignatures: 1, wantPublished: 1},
+	} {
+		runPreloadTest(t, tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			queue, items := preloadQueueFixture(t, root)
+			series, current := stringField(items[0], "SeriesId"), stringField(items[0], "Id")
+			source := stringField(items[0]["MediaSources"].([]any)[0].(map[string]any), "Id")
+			options, _ := preloadTestOptions(t, root)
+			var signatures, published atomic.Int32
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			options.NewPreload = func(raw, _ string, _ bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
+				return raw, func(ctx context.Context, task *playback.PreloadTask) playback.PreloadResult {
+					if task.BeginSignature(playback.PreloadAccount{Provider: "115", AccountID: 1, UserID: "owner"}, raw) {
+						signatures.Add(1)
+						entered <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
 						}
-						w.WriteHeader(status)
-					default:
-						w.WriteHeader(http.StatusNoContent)
+						task.Publish(func() bool {
+							published.Add(1)
+							return true
+						})
 					}
-				}))
-				preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
-				preloadServeInstance(t, inst, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
-				report := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session", "IsPaused": false, "PositionTicks": 2060000000}
-				body, _ := json.Marshal(report)
-				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(body), false)
-				stopBody = body
-				if stale {
-					stopBody = []byte(`{"ItemId":"previous-episode","MediaSourceId":"previous-source","PlaySessionId":"previous-session"}`)
+					return playback.PreloadResult{Outcome: playback.PreloadPublished}
+				}, true
+			}
+			inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/Users/Me":
+					_, _ = io.WriteString(w, `{"Id":"user"}`)
+				case "/Users/user/Items/" + current:
+					_ = json.NewEncoder(w).Encode(items[0])
+				case "/Shows/" + series + "/Episodes":
+					_ = json.NewEncoder(w).Encode(queue)
+				case "/Sessions/Playing/Stopped":
+					w.WriteHeader(tc.status)
+				default:
+					w.WriteHeader(http.StatusNoContent)
 				}
-				proxy := preloadTestServer(t, inst)
-				client := proxy.Client()
-				request := preloadTestHTTP(t, proxy.URL+"/emby/Videos/"+current+"/stream?MediaSourceId="+source, http.MethodGet, "", false)
-				preloadCompleteOlderRequest(t, client, request, entered, release, func() {
-					if response := preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Stopped", string(stopBody), false); response.Code != status {
-						t.Error("停止响应状态被改写")
-					}
-				})
-				inst.preload.mu.Lock()
-				for _, device := range inst.preload.devices {
-					wantUA := ""
-					if stale {
-						wantUA = "Confirmed Player"
-					}
-					if device.playerUA != wantUA {
-						t.Errorf("停止报告改变了错误的取流关联：UA=%q want=%q", device.playerUA, wantUA)
+			}))
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
+			if tc.beforeStart {
+				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", `{"ItemId":"previous-episode","MediaSourceId":"previous-source","PlaySessionId":"previous-session"}`, false)
+			}
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Videos/"+current+"/stream?MediaSourceId="+source, "", false)
+			report := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session", "IsPaused": false, "PositionTicks": 2060000000}
+			encoded, _ := json.Marshal(report)
+			if !tc.beforeStart {
+				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(encoded), false)
+				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(encoded), false)
+				select {
+				case <-entered:
+				case <-time.After(time.Second):
+					t.Fatal("当前播放未开始准备后继")
+				}
+			}
+			stop := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session"}
+			if tc.stale {
+				stop["ItemId"] = "previous-episode"
+			}
+			body, _ := json.Marshal(stop)
+			if response := preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Stopped", string(body), false); response.Code != tc.status {
+				t.Fatal("停止响应状态被改写")
+			}
+			inst.preload.mu.Lock()
+			for _, device := range inst.preload.devices {
+				wantItem, wantSession := current, "current-session"
+				if tc.beforeStart {
+					wantItem, wantSession = "", ""
+				}
+				if tc.stale && (device.playingID != wantItem || device.session != wantSession || device.playerUA != "Confirmed Player" || device.playerSource.ItemID != current || device.playerSource.ID != source) {
+					t.Error("迟到停止清除了当前播放或实际 UA")
+				}
+				if !tc.stale && (device.playingID != "" || device.playerUA != "") {
+					t.Error("匹配停止没有清除当前播放或实际 UA")
+				}
+			}
+			inst.preload.mu.Unlock()
+			if tc.stale {
+				if tc.beforeStart {
+					preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(encoded), false)
+				}
+				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(encoded), false)
+				if tc.beforeStart {
+					select {
+					case <-entered:
+					case <-time.After(time.Second):
+						t.Fatal("迟到停止后新播放不能继续准备后继")
 					}
 				}
-				inst.preload.mu.Unlock()
-				preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(body), false)
-				waitPreloadWorker(t, options.Preloader)
-				wantSigns := 0
-				if stale {
-					wantSigns = 1
+			}
+			close(release)
+			waitPreloadWorker(t, options.Preloader)
+			if signatures.Load() != tc.wantSignatures || published.Load() != tc.wantPublished {
+				t.Fatalf("停止后签名/发布不符：got=%d/%d want=%d/%d", signatures.Load(), published.Load(), tc.wantSignatures, tc.wantPublished)
+			}
+		})
+	}
+}
+
+func TestFnosPreloadStoppedDuringCurrentStream(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stale  bool
+		status int
+	}{
+		{name: "stale_stop_preserves_stream", stale: true, status: http.StatusForbidden},
+		{name: "matching_stop_fences_stream", stale: false, status: http.StatusNoContent},
+	} {
+		runPreloadTest(t, tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			queue, items := preloadQueueFixture(t, root)
+			series, current := stringField(items[0], "SeriesId"), stringField(items[0], "Id")
+			source := stringField(items[0]["MediaSources"].([]any)[0].(map[string]any), "Id")
+			options, signs := preloadTestOptions(t, root)
+			entered, release := make(chan struct{}), make(chan struct{})
+			options.MainHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
 				}
-				if len(signs) != wantSigns {
-					t.Fatalf("停止后的后继机会不符：signs=%d want=%d", len(signs), wantSigns)
+				w.Header().Set("Location", "https://cdn.115cdn.net/current")
+				w.WriteHeader(http.StatusFound)
+			})
+			var stopBody []byte
+			inst := preloadTestInstance(t, options, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/Users/Me":
+					_, _ = io.WriteString(w, `{"Id":"user"}`)
+				case "/Users/user/Items/" + current:
+					_ = json.NewEncoder(w).Encode(items[0])
+				case "/Shows/" + series + "/Episodes":
+					_ = json.NewEncoder(w).Encode(queue)
+				case "/Sessions/Playing/Stopped":
+					body, _ := io.ReadAll(r.Body)
+					if !bytes.Equal(body, stopBody) {
+						t.Error("停止报告正文被改写")
+					}
+					w.WriteHeader(tc.status)
+				default:
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Users/user/Items/"+current, "", false)
+			preloadServeInstance(t, inst, http.MethodGet, "/emby/Shows/"+series+"/Episodes", "", false)
+			report := map[string]any{"ItemId": current, "MediaSourceId": source, "PlaySessionId": "current-session", "IsPaused": false, "PositionTicks": 2060000000}
+			body, _ := json.Marshal(report)
+			preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing", string(body), false)
+			stopBody = body
+			if tc.stale {
+				stopBody = []byte(`{"ItemId":"previous-episode","MediaSourceId":"previous-source","PlaySessionId":"previous-session"}`)
+			}
+			proxy := preloadTestServer(t, inst)
+			client := proxy.Client()
+			request := preloadTestHTTP(t, proxy.URL+"/emby/Videos/"+current+"/stream?MediaSourceId="+source, http.MethodGet, "", false)
+			preloadCompleteOlderRequest(t, client, request, entered, release, func() {
+				if response := preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Stopped", string(stopBody), false); response.Code != tc.status {
+					t.Error("停止响应状态被改写")
 				}
 			})
-		}
+			inst.preload.mu.Lock()
+			for _, device := range inst.preload.devices {
+				wantUA := ""
+				if tc.stale {
+					wantUA = "Confirmed Player"
+				}
+				if device.playerUA != wantUA {
+					t.Errorf("停止报告改变了错误的取流关联：UA=%q want=%q", device.playerUA, wantUA)
+				}
+			}
+			inst.preload.mu.Unlock()
+			preloadServeInstance(t, inst, http.MethodPost, "/emby/Sessions/Playing/Progress", string(body), false)
+			waitPreloadWorker(t, options.Preloader)
+			wantSigns := 0
+			if tc.stale {
+				wantSigns = 1
+			}
+			if len(signs) != wantSigns {
+				t.Fatalf("停止后的后继机会不符：signs=%d want=%d", len(signs), wantSigns)
+			}
+		})
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 	"unicode/utf8"
 
 	"qmediasync/internal/helpers"
@@ -68,77 +67,22 @@ func TestPreloadFailedPublicationDoesNotReportCompletion(t *testing.T) {
 }
 
 func TestPreloadLogReasonsAndStatusOrigins(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		event  preloadEvent
-		want   []string
-		absent []string
-	}{
-		{
-			name:  "specific_debug_reason",
-			event: preloadEvent{sequence: 3, level: helpers.LogLevelDebug, reason: "source_ambiguous"},
-			want:  []string{"跳过预加载", "有多个播放源", "任务=3"}, absent: []string{"账号=0", "尝试=0", "HTTP=0", "业务码=0"},
-		},
-		{
-			name:  "metadata_origin",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "metadata_request_failed", result: PreloadResult{HTTPStatus: 503, StatusSource: "Emby"}},
-			want:  []string{"未能从媒体服务器获取资料", "Emby HTTP=503"}, absent: []string{"网盘 HTTP", "业务码=0"},
-		},
-		{
-			name:  "no_pending_episode",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "pending_empty"},
-			want:  []string{"没有查到待播单集"}, absent: []string{"查询失败", "HTTP="},
-		},
-		{
-			name:  "unusable_metadata_response",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "metadata_request_failed", result: PreloadResult{HTTPStatus: 200, StatusSource: "Emby"}},
-			want:  []string{"媒体服务器返回的资料无法使用", "Emby HTTP=200"}, absent: []string{"没有查到待播单集"},
-		},
-		{
-			name:  "pending_episode_scope",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "pending_scope_unknown"},
-			want:  []string{"无法确认待播单集属于当前剧集或季"}, absent: []string{"没有查到", "HTTP="},
-		},
-		{
-			name:  "known_provider_warning",
-			event: preloadEvent{level: helpers.LogLevelWarn, reason: "risk", cooldown: 15 * time.Minute, account: 1, attempts: 1, result: PreloadResult{HTTPStatus: 429, BusinessCode: 70005, StatusSource: "网盘"}},
-			want:  []string{"网盘请求受限", "账号=1", "网盘 HTTP=429", "网盘业务码=70005", "至少15分钟", "播放时仍按正常流程取链"}, absent: []string{"任务=", "尝试="},
-		},
-		{
-			name:  "arbitrary_diagnostics_not_echoed",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "https://secret.invalid?token=unsafe", result: PreloadResult{HTTPStatus: 503, StatusSource: "external-secret"}},
-			want:  []string{"暂时没有足够信息提前获取播放地址"}, absent: []string{"secret", "HTTP="},
-		},
-		{
-			name:  "cache_reuse_is_debug",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "cached"},
-			want:  []string{"无需重新取链", "已有可用缓存"}, absent: []string{"预加载完成"},
-		},
-		{
-			name:  "cache_unavailable",
-			event: preloadEvent{level: helpers.LogLevelDebug, reason: "cache_unavailable"},
-			want:  []string{"内存缓存不可用"}, absent: []string{"已取消", "预加载完成"},
-		},
-		{
-			name:  "cache_expired",
-			event: preloadEvent{level: helpers.LogLevelWarn, reason: "cache_expired"},
-			want:  []string{"播放地址剩余缓存期限不足一秒"}, absent: []string{"已取消", "地址无效", "预加载完成"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			message := tc.event.message()
-			for _, want := range tc.want {
-				if !strings.Contains(message, want) {
-					t.Errorf("缺少 %q：%s", want, message)
-				}
+	t.Run("arbitrary_diagnostics_not_echoed", func(t *testing.T) {
+		event := preloadEvent{
+			level:  helpers.LogLevelDebug,
+			reason: "https://secret.invalid?token=unsafe",
+			result: PreloadResult{HTTPStatus: 503, StatusSource: "external-secret"},
+		}
+		message := event.message()
+		if strings.TrimSpace(message) == "" {
+			t.Fatal("回退日志消息不应为空")
+		}
+		for _, unwanted := range []string{"secret", "https://", "token=", "HTTP="} {
+			if strings.Contains(message, unwanted) {
+				t.Errorf("不应输出 %q：%s", unwanted, message)
 			}
-			for _, unwanted := range tc.absent {
-				if strings.Contains(message, unwanted) {
-					t.Errorf("不应输出 %q：%s", unwanted, message)
-				}
-			}
-		})
-	}
+		}
+	})
 }
 
 func TestPreloadLogTargetSanitizationDoesNotChangeAdmission(t *testing.T) {

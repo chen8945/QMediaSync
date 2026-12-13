@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/notification"
@@ -348,5 +350,217 @@ func TestCustomWebhookStripsAuthHeadersOnHTTPSDowngradeSameHostPort(t *testing.T
 	}
 	if sameOriginReq.Header.Get("Authorization") != "Bearer secret-token" || sameOriginReq.Header.Get("Cookie") != "sid=secret" {
 		t.Fatalf("同协议同主机同端口重定向不应剥离鉴权头：%v", sameOriginReq.Header)
+	}
+}
+
+func TestNotificationHandlersDirectModeIgnoresEnvironmentProxy(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	var trapHits atomic.Int32
+	trapProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trapHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer trapProxy.Close()
+
+	t.Setenv("HTTP_PROXY", trapProxy.URL)
+	t.Setenv("HTTPS_PROXY", trapProxy.URL)
+	t.Setenv("http_proxy", trapProxy.URL)
+	t.Setenv("https_proxy", trapProxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	var directHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"status":200,"code":0}`)
+	}))
+	defer target.Close()
+
+	handlers := []struct {
+		name string
+		h    ChannelHandler
+	}{
+		{
+			name: "MeoW",
+			h:    NewMeoWChannelHandler(&notification.MeoWChannelConfig{Endpoint: target.URL, Nickname: "nick"}),
+		},
+		{
+			name: "Bark",
+			h:    NewBarkChannelHandler(&notification.BarkChannelConfig{ServerURL: target.URL, DeviceKey: "dev"}),
+		},
+		{
+			name: "ServerChan",
+			h:    NewServerChanChannelHandler(&notification.ServerChanChannelConfig{Endpoint: target.URL, SCKEY: "key"}),
+		},
+		{
+			name: "WebhookPOST",
+			h:    NewCustomWebhookChannelHandler(&notification.CustomWebhookChannelConfig{Endpoint: target.URL, Method: "POST", Format: "text", Template: "{{title}}"}),
+		},
+		{
+			name: "WebhookGET",
+			h:    NewCustomWebhookChannelHandler(&notification.CustomWebhookChannelConfig{Endpoint: target.URL, Method: "GET", Format: "text", Template: "{{title}}"}),
+		},
+	}
+
+	for _, tc := range handlers {
+		t.Run(tc.name, func(t *testing.T) {
+			var client *http.Client
+			var err error
+			switch h := tc.h.(type) {
+			case *MeoWChannelHandler:
+				client, err = h.httpClient.getClient(nil)
+			case *BarkChannelHandler:
+				client, err = h.httpClient.getClient(nil)
+			case *ServerChanChannelHandler:
+				client, err = h.httpClient.getClient(nil)
+			case *CustomWebhookChannelHandler:
+				client, err = h.httpClient.getClient(h.redirectChecker())
+			}
+			if err != nil {
+				t.Fatalf("getClient error: %v", err)
+			}
+			tr, ok := client.Transport.(*http.Transport)
+			if !ok || tr == nil {
+				t.Fatalf("direct mode must configure an explicit *http.Transport, got %T", client.Transport)
+			}
+			if tr.Proxy != nil {
+				t.Fatal("direct mode transport must set Proxy: nil to avoid inheriting HTTP_PROXY/HTTPS_PROXY")
+			}
+			if err := tc.h.Send(t.Context(), &notification.Notification{Title: "t", Content: "c"}); err != nil {
+				t.Fatalf("direct Send failed: %v", err)
+			}
+		})
+	}
+	if trapHits.Load() != 0 {
+		t.Fatalf("environment proxy was unexpectedly hit %d times", trapHits.Load())
+	}
+	if directHits.Load() != int32(len(handlers)) {
+		t.Fatalf("direct hits = %d, want %d", directHits.Load(), len(handlers))
+	}
+}
+
+func TestNotificationHandlersRedactSecretsInRequestErrors(t *testing.T) {
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
+
+	closedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedServer.URL
+	closedServer.Close()
+
+	echoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":"invalid key BARK_SECRET_KEY_12345 and SCT123456SECRETKEY"}`)
+	}))
+	defer echoServer.Close()
+
+	cases := []struct {
+		name      string
+		handler   ChannelHandler
+		forbidden []string
+	}{
+		{
+			name:      "ServerChan path SCKEY on transport error",
+			handler:   NewServerChanChannelHandler(&notification.ServerChanChannelConfig{Endpoint: closedURL, SCKEY: "SCT123456SECRETKEY"}),
+			forbidden: []string{"SCT123456SECRETKEY", closedURL},
+		},
+		{
+			name:      "ServerChan short SCKEY on transport error",
+			handler:   NewServerChanChannelHandler(&notification.ServerChanChannelConfig{Endpoint: closedURL, SCKEY: "k12"}),
+			forbidden: []string{"k12.send", closedURL},
+		},
+		{
+			name: "CustomWebhook POST query auth on transport error",
+			handler: NewCustomWebhookChannelHandler(&notification.CustomWebhookChannelConfig{
+				Endpoint:     closedURL + "/hook?existing=secret_param_val",
+				Method:       "POST",
+				Format:       "text",
+				Template:     "{{title}}",
+				AuthType:     "query",
+				AuthQueryKey: "custom_sig",
+				AuthToken:    "MY_SUPER_SECRET_QUERY_TOKEN",
+			}),
+			forbidden: []string{"MY_SUPER_SECRET_QUERY_TOKEN", "custom_sig", "secret_param_val", closedURL},
+		},
+		{
+			name: "CustomWebhook GET query auth on transport error",
+			handler: NewCustomWebhookChannelHandler(&notification.CustomWebhookChannelConfig{
+				Endpoint:     closedURL + "/hook",
+				Method:       "GET",
+				Format:       "text",
+				Template:     "{{title}}",
+				AuthType:     "query",
+				AuthQueryKey: "custom_sig",
+				AuthToken:    "MY_SUPER_SECRET_QUERY_TOKEN",
+			}),
+			forbidden: []string{"MY_SUPER_SECRET_QUERY_TOKEN", "custom_sig", closedURL},
+		},
+		{
+			name:      "MeoW nickname path on transport error",
+			handler:   NewMeoWChannelHandler(&notification.MeoWChannelConfig{Endpoint: closedURL, Nickname: "secret_nick_12345"}),
+			forbidden: []string{"secret_nick_12345", closedURL},
+		},
+		{
+			name:      "Bark DeviceKey echoed in response body",
+			handler:   NewBarkChannelHandler(&notification.BarkChannelConfig{ServerURL: echoServer.URL, DeviceKey: "BARK_SECRET_KEY_12345"}),
+			forbidden: []string{"BARK_SECRET_KEY_12345"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.handler.Send(t.Context(), &notification.Notification{Title: "hello", Content: "world"})
+			if err == nil {
+				t.Fatal("expected Send to fail")
+			}
+			msg := err.Error()
+			for _, secret := range tc.forbidden {
+				if strings.Contains(msg, secret) {
+					t.Fatalf("error message leaked %q: %s", secret, msg)
+				}
+			}
+		})
+	}
+}
+
+func TestSanitizeValueTruncatesByUTF8Runes(t *testing.T) {
+	chinese := strings.Repeat("中", 10)
+	got := sanitizeValue(chinese, 6)
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated string is invalid UTF-8: %q", got)
+	}
+	if want := "中中中..."; got != want {
+		t.Fatalf("sanitizeValue(10 Chinese runes, 6) = %q, want %q", got, want)
+	}
+
+	// 10 Chinese runes = 30 bytes, which exceeds byte length 10 but fits within 10 runes.
+	if got := sanitizeValue(chinese, 10); got != chinese {
+		t.Fatalf("10 runes should not be truncated when maxLen=10, got %q", got)
+	}
+
+	emojis := "🎬🎥📽️🎞️🍿🎭"
+	gotEmoji := sanitizeValue(emojis, 5)
+	if !utf8.ValidString(gotEmoji) || utf8.RuneCountInString(gotEmoji) != 5 || !strings.HasSuffix(gotEmoji, "...") {
+		t.Fatalf("emoji truncation invalid: %q (valid=%v runes=%d)", gotEmoji, utf8.ValidString(gotEmoji), utf8.RuneCountInString(gotEmoji))
+	}
+
+	for _, maxLen := range []int{-1, 0, 1, 2, 3} {
+		out := sanitizeValue("中文测试", maxLen)
+		if !utf8.ValidString(out) {
+			t.Fatalf("maxLen=%d produced invalid UTF-8: %q", maxLen, out)
+		}
+		wantRunes := max(0, maxLen)
+		if utf8.RuneCountInString(out) != wantRunes {
+			t.Fatalf("maxLen=%d rune count = %d, want %d (%q)", maxLen, utf8.RuneCountInString(out), wantRunes, out)
+		}
+	}
+
+	withCtrl := "a\x00b\x07\nc\td\r"
+	if got := sanitizeValue(withCtrl, 20); got != "ab\nc\td\r" {
+		t.Fatalf("control character filtering = %q, want %q", got, "ab\nc\td\r")
 	}
 }

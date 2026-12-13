@@ -23,7 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestProxy115只允许115和百度网盘下载域名(t *testing.T) {
+func TestProxy115AllowsOnly115AndBaiduDownloadHosts(t *testing.T) {
 	cases := []struct {
 		name    string
 		target  string
@@ -97,14 +97,14 @@ func TestProxy115只允许115和百度网盘下载域名(t *testing.T) {
 	}
 }
 
-func TestProxy115拒绝重定向到非网盘域名(t *testing.T) {
+func TestProxy115RejectsRedirectToNonNetdiskHost(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	originalLogger := helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = originalLogger })
 
 	originalTransport := http.DefaultTransport
-	defer func() {
-		http.DefaultTransport = originalTransport
-	}()
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
 
 	requestedURLs := make([]string, 0)
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -497,6 +497,22 @@ func TestProxy115CopyFailureLogLevels(t *testing.T) {
 				t.Fatalf("日志不应包含 %s，实际日志：%s", tc.forbidLevel, logText)
 			}
 		})
+	}
+}
+
+func TestNewProxy115SharedTransportIgnoresEnvProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+
+	tr := newProxy115SharedTransport()
+	if tr == nil {
+		t.Fatal("newProxy115SharedTransport() returned nil")
+	}
+	if tr.Proxy != nil {
+		t.Fatal("newProxy115SharedTransport().Proxy must be nil")
+	}
+	if tr.ResponseHeaderTimeout != 60*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 60s", tr.ResponseHeaderTimeout)
 	}
 }
 

@@ -158,6 +158,19 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 			t.Fatal(err)
 		}
 
+		var hookCalled []uint
+		var statusAtHook models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			hookCalled = append(hookCalled, uploadTaskID)
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtHook = stored.Status
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
 		ExecuteUploadTask(t.Context(), task)
 
 		var gotTask models.DbUploadTask
@@ -166,8 +179,7 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 		}
 		if gotTask.Status != models.UploadStatusCompleted ||
 			gotTask.UploadResult != models.UploadResultMultipartUploaded ||
-			gotTask.UploadedBytes != info.Size() ||
-			gotTask.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted {
+			gotTask.UploadedBytes != info.Size() {
 			t.Fatalf("百度目录监控上传终态异常: %+v", gotTask)
 		}
 		var gotProcessed models.DirectoryUploadProcessedFile
@@ -177,8 +189,8 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 		if gotProcessed.Result != models.DirectoryUploadProcessedResultUploaded {
 			t.Fatalf("百度账本状态 = %s，期望 uploaded", gotProcessed.Result)
 		}
-		if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
-			t.Fatalf("百度纯上传完成后应删除源文件，err=%v", err)
+		if len(hookCalled) != 1 || hookCalled[0] != task.ID || statusAtHook != models.UploadStatusCompleted {
+			t.Fatalf("百度纯上传完成后应在持久化 completed 后调用清理钩子：calls=%v status=%s", hookCalled, statusAtHook.String())
 		}
 	})
 
@@ -271,6 +283,19 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 			t.Fatal(err)
 		}
 
+		var hookCalled []uint
+		var statusAtHook models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			hookCalled = append(hookCalled, uploadTaskID)
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtHook = stored.Status
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
 		ExecuteUploadTask(t.Context(), task)
 
 		var gotTask models.DbUploadTask
@@ -279,8 +304,7 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 		}
 		if gotTask.Status != models.UploadStatusCompleted ||
 			gotTask.UploadResult != models.UploadResultMultipartUploaded ||
-			gotTask.UploadedBytes != info.Size() ||
-			gotTask.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted {
+			gotTask.UploadedBytes != info.Size() {
 			t.Fatalf("OpenList 目录监控上传终态异常: %+v", gotTask)
 		}
 		var gotProcessed models.DirectoryUploadProcessedFile
@@ -290,8 +314,8 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 		if gotProcessed.Result != models.DirectoryUploadProcessedResultUploaded {
 			t.Fatalf("OpenList 账本状态 = %s，期望 uploaded", gotProcessed.Result)
 		}
-		if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
-			t.Fatalf("OpenList 纯上传完成后应删除源文件，err=%v", err)
+		if len(hookCalled) != 1 || hookCalled[0] != task.ID || statusAtHook != models.UploadStatusCompleted {
+			t.Fatalf("OpenList 纯上传完成后应在持久化 completed 后调用清理钩子：calls=%v status=%s", hookCalled, statusAtHook.String())
 		}
 	})
 }

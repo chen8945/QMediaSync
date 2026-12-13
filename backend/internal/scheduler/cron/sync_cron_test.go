@@ -2,6 +2,7 @@ package synccron
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,4 +102,53 @@ func TestSyncCronUnchangedScheduleKeepsDeadline(t *testing.T) {
 			t.Fatalf("不相关设置变化推迟了下次同步：%v => %v", entry.Next, got.Next)
 		}
 	})
+}
+
+func TestStopSyncCronAndMaintenanceGuard(t *testing.T) {
+	setupSyncCronTest(t)
+	if err := InitSyncCronWithError(); err != nil {
+		t.Fatal(err)
+	}
+	if SyncCron == nil || len(SyncCron.Entries()) != 1 {
+		t.Fatal("初始化后应存在 1 条同步定时任务")
+	}
+
+	stopCtx := StopSyncCron()
+	select {
+	case <-stopCtx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("StopSyncCron 未在超时前退出")
+	}
+	if SyncCron != nil {
+		t.Fatal("StopSyncCron 后 SyncCron 应清空")
+	}
+
+	// 再次调用 StopSyncCron 应安全幂等并立即返回已完成 context。
+	select {
+	case <-StopSyncCron().Done():
+	default:
+		t.Fatal("空计划 StopSyncCron 应立即返回已完成 context")
+	}
+
+	// 维护期间 InitSyncCronWithError 必须拒绝且不得复活 SyncCron。
+	maintDB := db.InitSqlite3(filepath.Join(t.TempDir(), "sync-cron-maint.db"))
+	sqlDB, err := maintDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevDB := db.Db
+	t.Cleanup(func() {
+		db.Db = prevDB
+		_ = sqlDB.Close()
+	})
+	db.Db = maintDB
+	if _, err := db.BeginMaintenance(t.Context(), maintDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitSyncCronWithError(); err == nil {
+		t.Fatal("数据库维护期间 InitSyncCronWithError 应返回错误")
+	}
+	if SyncCron != nil {
+		t.Fatal("数据库维护期间不得复活 SyncCron")
+	}
 }

@@ -102,7 +102,7 @@ func GetBackupRecord(c *gin.Context) {
 	}
 
 	var record models.BackupRecord
-	if err := db.Db.First(&record, req.ID).Error; err != nil {
+	if err := db.Db.WithContext(c.Request.Context()).First(&record, req.ID).Error; err != nil {
 		backupRecordFailure(c, err)
 		return
 	}
@@ -141,7 +141,7 @@ func DownloadBackup(c *gin.Context) {
 	}
 
 	var record models.BackupRecord
-	if err := db.Db.First(&record, req.ID).Error; err != nil {
+	if err := db.Db.WithContext(c.Request.Context()).First(&record, req.ID).Error; err != nil {
 		backupRecordFailure(c, err)
 		return
 	}
@@ -168,6 +168,7 @@ func DownloadBackup(c *gin.Context) {
 	c.Header("Content-Transfer-Encoding", "binary")
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
 	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Cache-Control", "no-store, private")
 	http.ServeContent(c.Writer, c.Request, fileName, info.ModTime(), file)
 }
 
@@ -239,7 +240,7 @@ func RestoreFromBackup(c *gin.Context) {
 	var filePath string
 	if req.RecordID > 0 {
 		var record models.BackupRecord
-		if err := db.Db.First(&record, req.RecordID).Error; err != nil {
+		if err := db.Db.WithContext(c.Request.Context()).First(&record, req.RecordID).Error; err != nil {
 			backupRecordFailure(c, err)
 			return
 		}

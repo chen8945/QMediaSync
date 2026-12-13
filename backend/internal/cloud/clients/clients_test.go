@@ -658,3 +658,86 @@ func TestV115AuthSourceResolvesExplicitAndLegacyAccounts(t *testing.T) {
 		t.Fatalf("历史 115 账号来源回退解析错误: %+v", gotLegacy)
 	}
 }
+
+func TestEvictAccountClientRemovesCachedClients(t *testing.T) {
+	id115 := nextOpenListAuthorizationTestAccountID()
+	idBaidu := nextOpenListAuthorizationTestAccountID()
+	idOpenList := nextOpenListAuthorizationTestAccountID()
+	t.Cleanup(func() {
+		EvictAccountClient(models.SourceType115, id115)
+		EvictAccountClient(models.SourceTypeBaiduPan, idBaidu)
+		EvictAccountClient(models.SourceTypeOpenList, idOpenList)
+	})
+
+	acc115 := &models.Account{BaseModel: models.BaseModel{ID: id115}, SourceType: models.SourceType115, AppId: "app", Token: "t1", RefreshToken: "r1"}
+	first115 := Get115Client(acc115)
+	EvictAccountClient(models.SourceType115, id115)
+	if second115 := Get115Client(acc115); second115 == first115 {
+		t.Fatal("EvictAccountClient(115) 后应移除旧缓存实例")
+	}
+
+	accBaidu := &models.Account{BaseModel: models.BaseModel{ID: idBaidu}, SourceType: models.SourceTypeBaiduPan, Token: "t1"}
+	firstBaidu := GetBaiDuPanClient(accBaidu)
+	EvictAccountClient(models.SourceTypeBaiduPan, idBaidu)
+	if secondBaidu := GetBaiDuPanClient(accBaidu); secondBaidu == firstBaidu {
+		t.Fatal("EvictAccountClient(baidupan) 后应移除旧缓存实例")
+	}
+
+	accOpenList := &models.Account{BaseModel: models.BaseModel{ID: idOpenList}, SourceType: models.SourceTypeOpenList, BaseUrl: "http://openlist.invalid", Username: "u", Password: "p", Token: "t1"}
+	firstOpenList := GetOpenListClient(accOpenList)
+	EvictAccountClient(models.SourceTypeOpenList, idOpenList)
+	if secondOpenList := GetOpenListClient(accOpenList); secondOpenList == firstOpenList {
+		t.Fatal("EvictAccountClient(openlist) 后应移除旧缓存实例")
+	}
+}
+
+func TestOpenListVerificationErrorIncludesUsernameInSecrets(t *testing.T) {
+	setupAccountClientsTest(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeOpenListResponse(w, `{"code":401,"message":"invalid login","data":null}`)
+	}))
+	defer server.Close()
+
+	hasSecret := func(secrets []string, want string) bool {
+		for _, s := range secrets {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("create_account", func(t *testing.T) {
+		_, err := CreateOpenListAccount(server.URL, "secret-create-user", "secret-create-pass", "")
+		verErr, ok := errors.AsType[*OpenListVerificationError](err)
+		if !ok {
+			t.Fatalf("期望 OpenListVerificationError，实际 %v", err)
+		}
+		if !hasSecret(verErr.Secrets, "secret-create-user") || !hasSecret(verErr.Secrets, "secret-create-pass") {
+			t.Fatalf("CreateOpenListAccount Secrets 未包含用户名和密码：%v", verErr.Secrets)
+		}
+	})
+
+	t.Run("update_account", func(t *testing.T) {
+		account := &models.Account{
+			SourceType: models.SourceTypeOpenList,
+			BaseUrl:    server.URL,
+			Username:   "old-user",
+			Password:   "old-pass",
+			Token:      "old-token",
+			UserId:     "1",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := UpdateOpenList(account, server.URL, "secret-update-user", "secret-update-pass", "", "password")
+		verErr, ok := errors.AsType[*OpenListVerificationError](err)
+		if !ok {
+			t.Fatalf("期望 OpenListVerificationError，实际 %v", err)
+		}
+		if !hasSecret(verErr.Secrets, "secret-update-user") || !hasSecret(verErr.Secrets, "secret-update-pass") {
+			t.Fatalf("UpdateOpenList Secrets 未包含用户名和密码：%v", verErr.Secrets)
+		}
+	})
+}

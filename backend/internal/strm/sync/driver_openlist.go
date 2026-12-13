@@ -3,6 +3,7 @@ package syncstrm
 import (
 	"context"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -105,7 +106,7 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 	// 反向检查，找到哪一级不存在，再正向创建
 	notExistIndex := -1
 	for i := range slices.Backward(pathParts) {
-		dir := filepath.Join(pathParts[:i+1]...)
+		dir := pathpkg.Join(pathParts[:i+1]...)
 		fsDetail, err := d.client.FileDetailContext(ctx, dir)
 		if ctx != nil && ctx.Err() != nil {
 			return "", "", ctx.Err()
@@ -125,7 +126,7 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 	}
 	// 正向创建
 	for i := notExistIndex; i < len(pathParts); i++ {
-		dir := filepath.Join(pathParts[:i+1]...)
+		dir := pathpkg.Join(pathParts[:i+1]...)
 		err := d.client.MkdirContext(ctx, dir)
 		if err != nil {
 			return "", "", fmt.Errorf("创建目录失败：%s，错误：%w", dir, err)
@@ -133,8 +134,8 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 		// fullLocalPath := filepath.ToSlash(filepath.Join(d.s.TargetPath, dir))
 		// 将新添加的目录加入同步缓存
 		syncFileCache := &SyncFileCache{
-			ParentId:   filepath.Dir(dir),
-			FileName:   filepath.Base(dir),
+			ParentId:   pathpkg.Dir(dir),
+			FileName:   pathpkg.Base(dir),
 			FileType:   cloudtypes.TypeDir,
 			IsVideo:    false,
 			IsMeta:     false,
@@ -171,7 +172,7 @@ func (d *openListDriver) DetailByFileId(ctx context.Context, fileId string) (*Sy
 	if fsDetail != nil && fsDetail.Name == "" {
 		return nil, fmt.Errorf("文件 ID %s 不存在：%v", fileId, err)
 	}
-	parentId := filepath.ToSlash(filepath.Dir(fileId))
+	parentId := pathpkg.Dir(fileId)
 	mtime, err := helpers.ParseRFC3339UnixMilli(fsDetail.Modified)
 	if err != nil {
 		d.s.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, fsDetail.Modified)
@@ -211,7 +212,7 @@ func (d *openListDriver) DetailByFileId(ctx context.Context, fileId string) (*Sy
 func (d *openListDriver) DeleteFile(ctx context.Context, parentId string, fileIds []string) error {
 	names := make([]string, len(fileIds))
 	for i, fileId := range fileIds {
-		names[i] = filepath.Base(fileId)
+		names[i] = pathpkg.Base(fileId)
 	}
 
 	err := d.client.DelContext(ctx, parentId, names)

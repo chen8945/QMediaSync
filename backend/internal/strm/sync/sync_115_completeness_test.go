@@ -88,8 +88,8 @@ func Test115DispatcherRejectsIncompleteRawPagesBeforeCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "complete" {
-				if len(s.sync115.rawFileIDs) != 250 || s.memSyncCache.Count() != 1 || s.NewStrm != 1 {
-					t.Fatalf("raw=%d cache=%d generated=%d", len(s.sync115.rawFileIDs), s.memSyncCache.Count(), s.NewStrm)
+				if s.sync115.rawFileCount != 250 || s.sync115.rawFileIDs != nil || s.memSyncCache.Count() != 1 || s.NewStrm != 1 {
+					t.Fatalf("raw=%d rawMapNil=%v cache=%d generated=%d", s.sync115.rawFileCount, s.sync115.rawFileIDs == nil, s.memSyncCache.Count(), s.NewStrm)
 				}
 				if len(s.scanResultSnapshot().Failures) != 0 {
 					t.Fatalf("complete pages reported failure: %+v", s.scanResultSnapshot())
@@ -295,8 +295,8 @@ func Test115FileAnomaliesKeepIndependentVideos(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || s.sync115.incompletePages || len(s.sync115.rawFileIDs) != 3 {
-				t.Fatalf("单条异常被升级为缺页：err=%v, incomplete=%v", err, s.sync115.incompletePages)
+			if err != nil || s.sync115.incompletePages || s.sync115.rawFileCount != 3 || s.sync115.rawFileIDs != nil {
+				t.Fatalf("单条异常被升级为缺页或未释放去重表：err=%v, incomplete=%v, raw=%d, rawMapNil=%v", err, s.sync115.incompletePages, s.sync115.rawFileCount, s.sync115.rawFileIDs == nil)
 			}
 			if err := s.Start115PathDispathcer(); err != nil {
 				t.Fatal(err)

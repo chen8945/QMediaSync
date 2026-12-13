@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2413,5 +2414,340 @@ func TestWebhookServiceConcurrentIdempotencyKeyCollisionAndOrphanCleanup(t *test
 		diffBatchChildren[0].ParentTaskId != batchWinnerParentID ||
 		diffBatchChildren[1].ParentTaskId != batchWinnerParentID {
 		t.Fatalf("异参并发批量失败方不应残留孤儿子任务: rows=%+v winnerParent=%d", diffBatchChildren, batchWinnerParentID)
+	}
+}
+
+func TestWebhookServiceUnboundRuleValidationAndDualIDPropagation(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	ctx := context.Background()
+	sp115 := paths[models.SourceType115]
+	spBaidu := paths[models.SourceTypeBaiduPan]
+
+	unboundBaiduRule := &models.DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      spBaidu.AccountId,
+		Name:           "未绑定百度规则",
+		SourceType:     models.SourceTypeBaiduPan,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/baidu-unbound",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(unboundBaiduRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	bound115Rule := &models.DirectoryUploadRule{
+		SyncPathId:     models.UintPtr(sp115.ID),
+		AccountId:      sp115.AccountId,
+		Name:           "绑定115规则",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: sp115.RemotePath,
+		StrmEnabled:    true,
+		LocalStrmPath:  sp115.LocalPath,
+	}
+	if err := db.Db.Create(bound115Rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 未绑定规则显式传错 source_type -> 400 validation error。
+	if _, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unboundBaiduRule.ID),
+		SourceType:            models.SourceType115,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/baidu-unbound/movie.mkv"},
+	}); err == nil {
+		t.Fatal("未绑定规则 source_type 不一致应返回错误")
+	} else if _, ok := errors.AsType[validation.Error](err); !ok {
+		t.Fatalf("未绑定规则 source_type 不一致应返回 400 validation error，got=%v", err)
+	}
+
+	// 2. 未绑定规则显式传错 account_id -> 400 validation error。
+	if _, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unboundBaiduRule.ID),
+		AccountID:             sp115.AccountId,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/baidu-unbound/movie.mkv"},
+	}); err == nil {
+		t.Fatal("未绑定规则 account_id 不一致应返回错误")
+	} else if _, ok := errors.AsType[validation.Error](err); !ok {
+		t.Fatalf("未绑定规则 account_id 不一致应返回 400 validation error，got=%v", err)
+	}
+
+	// 3. 省略 source_type/account_id 时自动从独立规则推断并成功受理。
+	inferredRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unboundBaiduRule.ID),
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/baidu-unbound/movie.mkv"},
+	})
+	if err != nil || len(inferredRes.TaskIDs) != 1 {
+		t.Fatalf("未绑定规则省略 source_type/account_id 应自动推断成功：res=%+v err=%v", inferredRes, err)
+	}
+	inferredTask, err := models.GetStrmGenerationTaskByID(inferredRes.TaskIDs[0])
+	if err != nil || inferredTask.AccountId != spBaidu.AccountId || inferredTask.DirectoryUploadRuleId == nil || *inferredTask.DirectoryUploadRuleId != unboundBaiduRule.ID {
+		t.Fatalf("未绑定规则推断落库异常：task=%+v err=%v", inferredTask, err)
+	}
+
+	// 4. 双传 sync_path_id + 不存在的 directory_upload_rule_id -> 400。
+	missingRuleID := uint(999999)
+	if _, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:            sp115.ID,
+		DirectoryUploadRuleID: &missingRuleID,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/remote/movie.mkv"},
+	}); err == nil {
+		t.Fatal("双传不存在的 rule_id 应返回错误")
+	} else if _, ok := errors.AsType[validation.Error](err); !ok {
+		t.Fatalf("双传不存在的 rule_id 应返回 400，got=%v", err)
+	}
+
+	// 5. 双传 sync_path_id + 未绑定或归属其他目录的 rule_id -> 400。
+	if _, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:            sp115.ID,
+		DirectoryUploadRuleID: models.UintPtr(unboundBaiduRule.ID),
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/remote/movie.mkv"},
+	}); err == nil {
+		t.Fatal("双传不归属该 sync_path 的 rule_id 应返回错误")
+	} else if _, ok := errors.AsType[validation.Error](err); !ok {
+		t.Fatalf("双传不归属该 sync_path 的 rule_id 应返回 400，got=%v", err)
+	}
+
+	// 6. 双传匹配的 sync_path_id + 归属 rule_id -> 202 并透传 rule_id。
+	bothRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:            sp115.ID,
+		DirectoryUploadRuleID: models.UintPtr(bound115Rule.ID),
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/remote/dual.mkv"},
+	})
+	if err != nil || len(bothRes.TaskIDs) != 1 {
+		t.Fatalf("双传匹配 sync_path_id + rule_id 应成功：res=%+v err=%v", bothRes, err)
+	}
+	bothTask, err := models.GetStrmGenerationTaskByID(bothRes.TaskIDs[0])
+	if err != nil || bothTask.SyncPathId != sp115.ID || bothTask.DirectoryUploadRuleId == nil || *bothTask.DirectoryUploadRuleId != bound115Rule.ID {
+		t.Fatalf("双传未正确透传 directory_upload_rule_id：task=%+v err=%v", bothTask, err)
+	}
+}
+
+func TestWebhookServiceRejectsUnboundFileIDOnlyDeleteWithZeroSideEffects(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	ctx := context.Background()
+	sp115 := paths[models.SourceType115]
+
+	unbound115Rule := &models.DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      sp115.AccountId,
+		Name:           "未绑定115删除校验规则",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/unbound-115-del",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(unbound115Rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var tasksBefore, reqsBefore int64
+	db.Db.Model(&models.StrmGenerationTask{}).Count(&tasksBefore)
+	db.Db.Model(&models.StrmWebhookRequest{}).Count(&reqsBefore)
+
+	// 仅传 115 file_id 删除未绑定规则 -> 立即返 400 且不创建任务或幂等记录。
+	if _, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unbound115Rule.ID),
+		IdempotencyKey:        "unbound-del-fileid-only",
+		WebhookFileItem:       WebhookFileItem{Action: WebhookFileActionDelete, FileID: "115-only-id"},
+	}); err == nil {
+		t.Fatal("独立规则仅传 file_id 删除应立即返回 400")
+	} else if _, ok := errors.AsType[validation.Error](err); !ok {
+		t.Fatalf("独立规则仅传 file_id 删除应立即返回 400 validation error，got=%v", err)
+	}
+
+	var tasksAfter, reqsAfter int64
+	db.Db.Model(&models.StrmGenerationTask{}).Count(&tasksAfter)
+	db.Db.Model(&models.StrmWebhookRequest{}).Count(&reqsAfter)
+	if tasksAfter != tasksBefore || reqsAfter != reqsBefore {
+		t.Fatalf("被拒请求不应创建任务或幂等记录：tasks=%d->%d reqs=%d->%d", tasksBefore, tasksAfter, reqsBefore, reqsAfter)
+	}
+
+	// 同规则提供 remote_path 删除应正常受理。
+	okRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unbound115Rule.ID),
+		WebhookFileItem:       WebhookFileItem{Action: WebhookFileActionDelete, FileID: "115-only-id", RemotePath: "/unbound-115-del/ep01.mkv"},
+	})
+	if err != nil || len(okRes.TaskIDs) != 1 {
+		t.Fatalf("独立规则提供 remote_path 删除应正常受理：res=%+v err=%v", okRes, err)
+	}
+}
+
+func TestWebhookServiceAutoMatchesLocalPathWhenSourceTypeOmitted(t *testing.T) {
+	_, svc := setupWebhookServiceTestDB(t)
+	ctx := context.Background()
+
+	localRoot := filepath.Join(t.TempDir(), "LocalMedia")
+	if runtime.GOOS == "windows" {
+		localRoot = `D:\WebhookLocalMedia`
+	}
+	spLocal := &models.SyncPath{
+		SourceType: models.SourceTypeLocal,
+		RemotePath: localRoot,
+		LocalPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(spLocal).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sampleFile := filepath.Join(localRoot, "Movies", "film.mkv")
+	// 省略 source_type 与 sync_path_id，单文件自动匹配必须命中 local 同步目录。
+	fileRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		WebhookFileItem: WebhookFileItem{RemotePath: sampleFile},
+	})
+	if err != nil || len(fileRes.TaskIDs) != 1 {
+		t.Fatalf("省略 source_type 自动匹配 local 单文件失败：res=%+v err=%v", fileRes, err)
+	}
+	task, err := models.GetStrmGenerationTaskByID(fileRes.TaskIDs[0])
+	if err != nil || task.SyncPathId != spLocal.ID {
+		t.Fatalf("单文件未匹配到 local 同步目录：task=%+v wantSyncPath=%d err=%v", task, spLocal.ID, err)
+	}
+
+	// 批量提交省略 source_type 与 sync_path_id 同样必须命中 local 同步目录。
+	batchRes, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		Items: []WebhookFileItem{
+			{RemotePath: filepath.Join(localRoot, "Movies", "ep01.mkv")},
+			{RemotePath: filepath.Join(localRoot, "Movies", "ep02.mkv")},
+		},
+	})
+	if err != nil || batchRes.AcceptedCount != 2 {
+		t.Fatalf("省略 source_type 自动匹配 local 批量失败：res=%+v err=%v", batchRes, err)
+	}
+	parentTask, err := models.GetStrmGenerationTaskByID(batchRes.ParentTaskID)
+	if err != nil || parentTask.SyncPathId != spLocal.ID {
+		t.Fatalf("批量未匹配到 local 同步目录：task=%+v wantSyncPath=%d err=%v", parentTask, spLocal.ID, err)
+	}
+}
+
+func TestComputeStrmRefreshStatusRequiresActualSubmission(t *testing.T) {
+	// 1. 已完成但 RefreshSubmitted=false 的独立任务绝不误报 "submitted"。
+	standaloneNotSubmitted := &models.StrmGenerationTask{
+		Status:           models.StrmGenerationStatusCompleted,
+		RefreshEmby:      true,
+		RefreshSubmitted: false,
+		ChangedItems:     1,
+	}
+	if got := computeStrmRefreshStatus(standaloneNotSubmitted); got == "submitted" || got != "skipped" {
+		t.Fatalf("独立任务 RefreshSubmitted=false 误报 refresh_status=%q，期望 skipped", got)
+	}
+
+	// 2. 已完成但 RefreshSubmitted=false 的批量子任务（等父任务汇总）应报 "pending" 而非 "submitted"。
+	childNotSubmitted := &models.StrmGenerationTask{
+		ParentTaskId:     42,
+		Status:           models.StrmGenerationStatusCompleted,
+		RefreshEmby:      true,
+		RefreshSubmitted: false,
+		ChangedItems:     1,
+	}
+	if got := computeStrmRefreshStatus(childNotSubmitted); got != "pending" {
+		t.Fatalf("未汇总批量子任务 refresh_status=%q，期望 pending", got)
+	}
+
+	// 3. RefreshSubmitted=true 时准确报 "submitted"。
+	submitted := &models.StrmGenerationTask{
+		Status:           models.StrmGenerationStatusCompleted,
+		RefreshEmby:      true,
+		RefreshSubmitted: true,
+		ChangedItems:     1,
+	}
+	if got := computeStrmRefreshStatus(submitted); got != "submitted" {
+		t.Fatalf("RefreshSubmitted=true refresh_status=%q，期望 submitted", got)
+	}
+
+	// 4. 虚拟批次聚合在关联任务均未实际提交刷新时绝不误报 "submitted"。
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+	ctx := context.Background()
+	t1, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:      models.StrmGenerationSourceWebhook,
+		TaskType:    models.StrmGenerationTaskTypeFile,
+		SyncPathId:  sp.ID,
+		AccountId:   sp.AccountId,
+		RefreshEmby: true,
+		FileId:      "rs-1",
+		Path:        "/remote",
+		FileName:    "rs1.mkv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(t1).Updates(map[string]any{
+		"status":            models.StrmGenerationStatusCompleted,
+		"changed_items":     1,
+		"refresh_submitted": false,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := &models.StrmWebhookRequest{
+		RequestId:   "strm_virtual_no_submit",
+		Scope:       "batch",
+		SyncPathId:  sp.ID,
+		AccountId:   sp.AccountId,
+		RefreshEmby: true,
+	}
+	rec.SetTaskIDs([]uint{t1.ID})
+	if err := db.Db.Create(rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	detail, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{RequestID: rec.RequestId})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.RefreshStatus == "submitted" || detail.RefreshStatus != "skipped" {
+		t.Fatalf("虚拟批次未提交刷新时误报 refresh_status=%q，期望 skipped", detail.RefreshStatus)
+	}
+
+	// 5. 父子任务详情：父任务在 waiting_children 时已完成子项报 pending；父任务刷新提交后子项同步报 submitted。
+	parent, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:      models.StrmGenerationSourceWebhook,
+		TaskType:    models.StrmGenerationTaskTypeBatchFiles,
+		SyncPathId:  sp.ID,
+		AccountId:   sp.AccountId,
+		RefreshEmby: true,
+		TotalItems:  2,
+		Status:      models.StrmGenerationStatusWaitingChildren,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childDone, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:       models.StrmGenerationSourceWebhook,
+		TaskType:     models.StrmGenerationTaskTypeFile,
+		ParentTaskId: parent.ID,
+		SyncPathId:   sp.ID,
+		AccountId:    sp.AccountId,
+		RefreshEmby:  true,
+		FileId:       "rs-child-1",
+		Path:         "/remote",
+		FileName:     "c1.mkv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(childDone).Updates(map[string]any{
+		"status":            models.StrmGenerationStatusCompleted,
+		"changed_items":     1,
+		"refresh_submitted": false,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	parentWaitingDetail, err := svc.GetStrmTaskDetail(ctx, parent.ID, StrmTaskDetailOptions{IncludeChildren: true})
+	if err != nil || len(parentWaitingDetail.Children) != 1 || parentWaitingDetail.Children[0].RefreshStatus != "pending" {
+		t.Fatalf("父任务等待子项期间，已完成子项应报 pending：detail=%+v err=%v", parentWaitingDetail, err)
+	}
+	if err := db.Db.Model(parent).Updates(map[string]any{
+		"status":            models.StrmGenerationStatusCompleted,
+		"changed_items":     1,
+		"refresh_submitted": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	parentSubmittedDetail, err := svc.GetStrmTaskDetail(ctx, parent.ID, StrmTaskDetailOptions{IncludeChildren: true})
+	if err != nil || len(parentSubmittedDetail.Children) != 1 || parentSubmittedDetail.Children[0].RefreshStatus != "submitted" {
+		t.Fatalf("父任务刷新已提交后，已完成子项应同步报 submitted：detail=%+v err=%v", parentSubmittedDetail, err)
 	}
 }

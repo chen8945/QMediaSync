@@ -7,7 +7,10 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -18,6 +21,7 @@ import (
 
 func setupDirectoryUploadRuleTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -25,7 +29,16 @@ func setupDirectoryUploadRuleTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+	})
 	if err := db.Db.AutoMigrate(&SyncPath{}, &SyncFile{}, &EmbyLibrarySyncPath{}, &EmbyMediaSyncFile{}, &DirectoryUploadRule{}, &DirectoryUploadProcessedFile{}, &DbUploadTask{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
@@ -1795,5 +1808,282 @@ func TestDirectoryUploadRuleMinVideoSizeBytes64BitNormalizeAndUnbindSnapshot(t *
 	}
 	if !unbound.CustomStrmConfig {
 		t.Fatal("解绑拷贝同步目录自定义字节阈值后应置 custom_strm_config=true")
+	}
+}
+
+func TestDirectoryUploadRuleMutationsNotifyStrmOriginsChanged(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	oldHook := strmOriginsChanged.Load()
+	var notifyCount atomic.Int32
+	SetStrmOriginsChangeHook(func() {
+		// Verify cleanup lock is already released before NotifyStrmOriginsChanged runs.
+		release := RLockDirectoryUploadCleanup()
+		release()
+		release() // idempotent unlock check
+		notifyCount.Add(1)
+	})
+	t.Cleanup(func() {
+		strmOriginsChanged.Store(oldHook)
+	})
+
+	if err := db.Db.AutoMigrate(&Account{}); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Name: "acct-notify", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncPath := &SyncPath{
+		AccountId:  account.ID,
+		SourceType: SourceType115,
+		LocalPath:  filepath.Join(t.TempDir(), "strm-root"),
+		RemotePath: "/remote",
+		BaseCid:    "cid-root",
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	expectDelta := func(step string, want int32, fn func()) {
+		t.Helper()
+		before := notifyCount.Load()
+		fn()
+		if got := notifyCount.Load() - before; got != want {
+			t.Fatalf("%s: NotifyStrmOriginsChanged delta = %d, want %d", step, got, want)
+		}
+	}
+
+	// 1. CreateDirectoryUploadRule
+	rule := &DirectoryUploadRule{
+		Name:           "rule-create",
+		Enabled:        true,
+		AccountId:      account.ID,
+		SourceType:     SourceType115,
+		MonitorPath:    filepath.Join(t.TempDir(), "watch-1"),
+		LocalStrmPath:  filepath.Join(t.TempDir(), "strm-1"),
+		RemoteRootPath: "/remote/dir1",
+		RemoteRootId:   "cid-dir1",
+		StrmEnabled:    true,
+	}
+	expectDelta("CreateDirectoryUploadRule", 1, func() {
+		if err := CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 2. UpdateDirectoryUploadRule
+	rule.Name = "rule-updated"
+	expectDelta("UpdateDirectoryUploadRule", 1, func() {
+		if err := UpdateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 3. BindDirectoryUploadRuleSyncPath
+	expectDelta("BindDirectoryUploadRuleSyncPath", 1, func() {
+		if _, err := BindDirectoryUploadRuleSyncPath(rule.ID, syncPath.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 4. UnbindDirectoryUploadRuleSyncPath
+	expectDelta("UnbindDirectoryUploadRuleSyncPath", 1, func() {
+		if _, err := UnbindDirectoryUploadRuleSyncPath(rule.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 5. SaveDirectoryUploadRule (update existing)
+	rule.Name = "rule-saved"
+	expectDelta("SaveDirectoryUploadRule", 1, func() {
+		if err := SaveDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 6. SaveDirectoryUploadRulesForSyncPath
+	expectDelta("SaveDirectoryUploadRulesForSyncPath", 1, func() {
+		batchRule := &DirectoryUploadRule{
+			SyncPathId:     UintPtr(syncPath.ID),
+			AccountId:      account.ID,
+			SourceType:     SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch-2"),
+			RemoteRootPath: "/remote/dir2",
+			RemoteRootId:   "cid-dir2",
+		}
+		if _, err := SaveDirectoryUploadRulesForSyncPath(syncPath.ID, true, []*DirectoryUploadRule{batchRule}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 7. DeleteDirectoryUploadRule
+	expectDelta("DeleteDirectoryUploadRule", 1, func() {
+		if err := DeleteDirectoryUploadRule(rule.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// 8. Failed mutation must NOT notify
+	expectDelta("DeleteDirectoryUploadRule(not found)", 0, func() {
+		if err := DeleteDirectoryUploadRule(999999); err == nil {
+			t.Fatal("expected error deleting nonexistent rule")
+		}
+	})
+}
+
+func TestDirectoryUploadCleanupLockOrderingAndExclusion(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Name: "acct-lock", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncPath := &SyncPath{
+		AccountId:  account.ID,
+		SourceType: SourceType115,
+		LocalPath:  filepath.Join(t.TempDir(), "strm-root"),
+		RemotePath: "/remote",
+		BaseCid:    "cid-lock-root",
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(syncPath.ID),
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-lock"),
+		RemoteRootPath:           "/remote/lock",
+		RemoteRootId:             "cid-lock",
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatal(err)
+	}
+
+	assertBlockedByRLock := func(name string, op func() error) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			releaseRead := RLockDirectoryUploadCleanup()
+			done := make(chan error, 1)
+			go func() {
+				done <- op()
+			}()
+			select {
+			case err := <-done:
+				releaseRead()
+				t.Fatalf("%s completed while RLockDirectoryUploadCleanup was held (err=%v)", name, err)
+			case <-time.After(40 * time.Millisecond):
+			}
+			releaseRead()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%s failed after RLock release: %v", name, err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s deadlocked after RLock release", name)
+			}
+		})
+	}
+
+	assertBlockedByRLock("UpdateDirectoryUploadRule", func() error {
+		rule.Name = "updated-under-lock"
+		return UpdateDirectoryUploadRule(rule)
+	})
+	assertBlockedByRLock("SaveDirectoryUploadRule", func() error {
+		rule.Name = "saved-under-lock"
+		return SaveDirectoryUploadRule(rule)
+	})
+	assertBlockedByRLock("SaveDirectoryUploadRulesForSyncPath", func() error {
+		reloaded, err := GetDirectoryUploadRuleByID(rule.ID)
+		if err != nil {
+			return err
+		}
+		_, err = SaveDirectoryUploadRulesForSyncPath(syncPath.ID, true, []*DirectoryUploadRule{reloaded})
+		return err
+	})
+	assertBlockedByRLock("DeleteDirectoryUploadRule", func() error {
+		return DeleteDirectoryUploadRule(rule.ID)
+	})
+
+	// Also verify DeleteSyncPathWithDirectoryUploadActionWithDB acquires CleanupMutationLock before tx.
+	rule2 := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(syncPath.ID),
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-lock-2"),
+		RemoteRootPath:           "/remote/lock2",
+		RemoteRootId:             "cid-lock2",
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := CreateDirectoryUploadRule(rule2); err != nil {
+		t.Fatal(err)
+	}
+	assertBlockedByRLock("DeleteSyncPathWithDirectoryUploadActionWithDB", func() error {
+		return DeleteSyncPathWithDirectoryUploadActionWithDB(context.Background(), db.Db, syncPath.ID, DirectoryUploadDeleteActionDelete, nil)
+	})
+
+	// Stress test concurrent cleanup read-then-update vs rule mutations on single-writer SQLite (no AB-BA deadlock).
+	rule3 := &DirectoryUploadRule{
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-stress"),
+		LocalStrmPath:            filepath.Join(t.TempDir(), "strm-stress"),
+		RemoteRootPath:           "/remote/stress",
+		RemoteRootId:             "cid-stress",
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := CreateDirectoryUploadRule(rule3); err != nil {
+		t.Fatal(err)
+	}
+	task := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             account.ID,
+		DirectoryUploadRuleId: UintPtr(rule3.ID),
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			unlock := RLockDirectoryUploadCleanup()
+			var current DirectoryUploadRule
+			_ = db.Db.First(&current, rule3.ID).Error
+			unlock()
+			_ = db.Db.Model(&DbUploadTask{}).
+				Where("id = ? AND source_cleanup_status = ?", task.ID, UploadSourceCleanupStatusPending).
+				Update("source_cleanup_error", "").Error
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 25 {
+			next := *rule3
+			next.DeleteSourceAfterSuccess = i%2 == 0
+			_ = UpdateDirectoryUploadRule(&next)
+		}
+	}()
+	finished := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("concurrent cleanup RLock and rule mutation deadlocked")
 	}
 }

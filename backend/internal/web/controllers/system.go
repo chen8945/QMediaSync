@@ -47,7 +47,7 @@ func RepairDB(c *gin.Context) {
 
 func GetAnnounce(c *gin.Context) {
 	// 从 https://api.mqfamily.top/desc.json 获取公告
-	bytes, err := helpers.ReadFromUrl("https://api.mqfamily.top/desc.json", cloudtypes.DefaultUserAgent)
+	bytes, err := helpers.ReadFromUrlContext(c.Request.Context(), "https://api.mqfamily.top/desc.json", cloudtypes.DefaultUserAgent)
 	if err != nil {
 		httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "ANNOUNCEMENT_FETCH_FAILED", Message: "获取公告失败", Cause: err})
 		return

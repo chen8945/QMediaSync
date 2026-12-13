@@ -191,6 +191,9 @@ func (service *Service) WaitResult(ctx context.Context, operation *models.Direct
 	service.mu.Lock()
 	runContext, database := service.ctx, service.database
 	service.mu.Unlock()
+	if runContext == nil || database == nil {
+		return fmt.Errorf("目录操作服务尚未准备就绪")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	stopCancel := context.AfterFunc(runContext, cancel)
 	defer func() { stopCancel(); cancel() }()
@@ -323,7 +326,8 @@ func (service *Service) execute(operation models.DirectoryOperation) {
 	encoded, encodeErr := json.Marshal(result)
 	if encodeErr != nil {
 		helpers.AppLogger.Errorf("保存目录操作 %d 结果失败：%v", operation.ID, encodeErr)
-		return
+		status = "failed"
+		encoded, _ = json.Marshal(Result{Message: "目录操作结果编码失败，请查看运行日志", ErrorCode: "INTERNAL_ERROR"})
 	}
 	for {
 		if err := service.database.Model(&operation).Updates(map[string]any{"status": status, "result_json": string(encoded)}).Error; err == nil {

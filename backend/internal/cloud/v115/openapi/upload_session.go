@@ -346,7 +346,7 @@ func WaitForRapidUpload(
 	sleep RapidUploadSleepFunc,
 ) (RapidUploadWaitOutcome, error) {
 	outcome := RapidUploadWaitOutcome{Result: firstResult}
-	if !shouldWaitForRapidUpload(firstResult, policy, fileSize) {
+	if !ShouldWaitForRapidUpload(firstResult, policy, fileSize) {
 		return outcome, nil
 	}
 	if sleep == nil {
@@ -364,7 +364,17 @@ func WaitForRapidUpload(
 		}
 		outcome.Result = result
 		outcome.Attempts++
-		if result.Status == UploadInitStatusRapidUploaded {
+		if result == nil {
+			return outcome, errors.New("115 上传初始化返回空结果")
+		}
+		switch result.Status {
+		case UploadInitStatusRapidUploaded:
+			return outcome, nil
+		case UploadInitStatusNeedUpload:
+			continue
+		case UploadInitStatusSignFailed, UploadInitStatusNeedSign, UploadInitStatusSignRejected:
+			return outcome, nil
+		default:
 			return outcome, nil
 		}
 	}
@@ -373,7 +383,8 @@ func WaitForRapidUpload(
 	return outcome, nil
 }
 
-func shouldWaitForRapidUpload(result *UploadInitResult, policy RapidUploadWaitPolicy, fileSize int64) bool {
+// ShouldWaitForRapidUpload 判断初始化结果在当前策略与文件大小下是否应进入秒传等待。
+func ShouldWaitForRapidUpload(result *UploadInitResult, policy RapidUploadWaitPolicy, fileSize int64) bool {
 	if result == nil || result.Status != UploadInitStatusNeedUpload {
 		return false
 	}

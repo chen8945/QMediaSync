@@ -213,14 +213,6 @@ func PublishConfigRuntimeSnapshot(conn *gorm.DB) configruntime.AppSettingsSnapsh
 	return configruntime.Publish(snap)
 }
 
-// PublishEmby302ProxyOptions 将 Emby 302 代理选项发布到 configruntime 播放快照。
-func PublishEmby302ProxyOptions(insecureSkipVerify, imagesOriginal bool) configruntime.AppSettingsSnapshot {
-	next := configruntime.Current()
-	next.Playback.Emby302InsecureSkipVerify = insecureSkipVerify
-	next.Playback.Emby302ImagesOriginal = imagesOriginal
-	return configruntime.Publish(next)
-}
-
 func publishCurrentConfigRuntimeSnapshotLocked() {
 	if SettingsGlobal == nil {
 		return

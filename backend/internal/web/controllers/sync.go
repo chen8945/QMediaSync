@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	pathpkg "path"
@@ -173,7 +174,7 @@ func DelSyncRecords(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	result := deleteSyncRecordsByIDs(req.NormalizedIDs())
+	result := deleteSyncRecordsByIDs(c.Request.Context(), req.NormalizedIDs())
 	if len(result.Failures) > 0 {
 		message := "部分同步记录删除失败"
 		if len(result.DeletedIDs) == 0 {
@@ -197,12 +198,21 @@ type deleteSyncRecordsResult struct {
 	cause      error
 }
 
-func deleteSyncRecordsByIDs(ids []uint) deleteSyncRecordsResult {
+func deleteSyncRecordsByIDs(ctx context.Context, ids []uint) deleteSyncRecordsResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	result := deleteSyncRecordsResult{
 		DeletedIDs: make([]uint, 0, len(ids)),
 		Failures:   make([]deleteSyncRecordFailure, 0),
 	}
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			result.status = max(result.status, http.StatusInternalServerError)
+			result.cause = errors.Join(result.cause, err)
+			result.Failures = append(result.Failures, deleteSyncRecordFailure{ID: id, Reason: "请求已取消"})
+			break
+		}
 		if err := models.DeleteSyncRecordById(id); err != nil {
 			status, reason := http.StatusInternalServerError, "删除同步记录失败"
 			if errors.Is(err, models.ErrSyncRecordNotFound) {

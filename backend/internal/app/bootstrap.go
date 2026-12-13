@@ -133,7 +133,7 @@ func registerCrossLayerHooks() {
 	transfer.RegisterHooks()
 	scrape.RegisterHooks()
 	models.SetOnAccountSourceChangedHook(playback.InvalidateAccountSourceCache)
-	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupPureUploadSourceTask)
+	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupSourceAfterPureUploadSuccess)
 	models.SetStrmGenerationEnqueueHook(syncstrm.NotifyStrmGenerationQueue)
 	models.SetOnDownloadTaskStatusChangedHook(emby.HandleDownloadTaskStatusChanged)
 	v115open.SetTokenInvalidCallback(clients.HandleV115TokenInvalid)
@@ -148,17 +148,7 @@ func registerCrossLayerHooks() {
 				helpers.AppLogger.Errorf("获取刮削目录失败：%v", scrapePathID)
 				continue
 			}
-			taskObj := &synccron.NewSyncTask{
-				ID:           scrapePathID,
-				SourcePath:   "",
-				SourcePathId: "",
-				TargetPath:   "",
-				AccountId:    scrapePath.AccountId,
-				SourceType:   scrapePath.SourceType,
-				IsFile:       false,
-				TaskType:     synccron.SyncTaskTypeScrape,
-			}
-			if err := synccron.AddNewSyncTask(taskObj); err != nil {
+			if err := taskcontrol.EnqueueScrape(scrapePath, nil); err != nil {
 				helpers.AppLogger.Errorf("添加刮削任务失败：%v", err)
 			} else {
 				helpers.AppLogger.Infof("已创建刮削任务并加入队列，刮削目录 ID：%d", scrapePathID)
@@ -181,14 +171,8 @@ func initOthers() error {
 			helpers.AppLogger.Warnf(format, args...)
 		}
 	})
-	// 初始化 GitHub 访问管理器与云盘客户端代理
+	// 初始化 GitHub 访问管理器（115 / 百度网盘 / OpenList 始终直连，不绑定出站代理）
 	github.InitManagerWithMirror(httpProxy, snap.Advanced.GitHubMirrorURL)
-	if err := baidupan.SetHTTPProxy(httpProxy); err != nil {
-		helpers.AppLogger.Warnf("初始化百度网盘出站代理失败：%v", err)
-	}
-	if err := openlist.SetHTTPProxy(httpProxy); err != nil {
-		helpers.AppLogger.Warnf("初始化 OpenList 出站代理失败：%v", err)
-	}
 	baidupan.SetAPIRateLimit(snap.Transfer.BaiduPanAPIQPS)
 	threadSettings := configsettings.GetThreadSettingsSnapshot()
 	helpers.AppLogger.Debugf("已加载配置，准备初始化 115 请求队列，线程数：%d", threadSettings.FileDetailThreads)
@@ -234,7 +218,6 @@ func initOthers() error {
 	// 设置 115 请求队列的非阻塞统计写入回调。
 	requestStatWriter = NewRequestStatWriter()
 	v115open.SetGlobalExecutorStatSaver(requestStatWriter.Enqueue)
-	synccron.RefreshOAuthAccessToken() // 启动时刷新一次 115 的访问凭证，避免过期 Token 导致同步失败
 
 	// 启动同步任务队列管理器
 	synccron.InitNewSyncQueueManager()
@@ -249,7 +232,8 @@ func initOthers() error {
 	if err := synccron.InitScrapeCronWithError(); err != nil {
 		return fmt.Errorf("初始化刮削定时任务失败：%w", err)
 	}
-	synccron.InitTokenCron() // 初始化定时刷新 115 的访问凭证
+	synccron.InitTokenCron()              // 初始化定时刷新 115 的访问凭证
+	synccron.TriggerInitialOAuthRefresh() // 启动后异步执行首轮访问凭证刷新，不阻塞服务监听与退出信号
 	// 初始化备份服务
 	models.InitBackupService()
 	// 将所有刮削中和整理中的记录改为未执行

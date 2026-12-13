@@ -63,7 +63,11 @@ func UpdateMediaLibraryConfig(kind MediaServerType, updates map[string]any) erro
 	if err := kind.Validate(); err != nil {
 		return err
 	}
-	return db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", kind).Updates(updates).Error
+	if err := db.Db.Model(&MediaServerConfig{}).Where("media_server_type = ?", kind).Updates(updates).Error; err != nil {
+		return err
+	}
+	InvalidateMediaLibraryDownloadEnabledCache()
+	return nil
 }
 
 func StartMediaLibrarySyncRun(kind MediaServerType, mode string, startedAt int64) (bool, error) {
@@ -126,8 +130,12 @@ func ResetStaleMediaLibrarySyncRunOnStartup() error {
 	if db.Db == nil {
 		return nil
 	}
-	return db.Db.Model(&MediaServerConfig{}).Where("is_running = ?", true).
-		Updates(map[string]any{"is_running": false, "sync_mode": EmbySyncModeIdle, "started_at": 0, "last_error": "程序启动时清理上次未完成的媒体库同步运行状态"}).Error
+	if err := db.Db.Model(&MediaServerConfig{}).Where("is_running = ?", true).
+		Updates(map[string]any{"is_running": false, "sync_mode": EmbySyncModeIdle, "started_at": 0, "last_error": "程序启动时清理上次未完成的媒体库同步运行状态"}).Error; err != nil {
+		return err
+	}
+	InvalidateMediaLibraryDownloadEnabledCache()
+	return nil
 }
 
 // InitEmbyConfig 为新库初始化默认 Emby 媒体服务器配置记录。
@@ -156,7 +164,7 @@ func InitMediaServerConfig(conn *gorm.DB, kind MediaServerType) error {
 		return nil
 	}
 	now := helpers.NowUnixMilli()
-	return conn.Model(&MediaServerConfig{}).Create(map[string]any{
+	if err := conn.Model(&MediaServerConfig{}).Create(map[string]any{
 		"created_at":                    now,
 		"updated_at":                    now,
 		"media_server_type":             kind,
@@ -180,5 +188,9 @@ func InitMediaServerConfig(conn *gorm.DB, kind MediaServerType) error {
 		"path_mappings_json":            "[]",
 		"proxy_options_json":            "",
 		"custom_assets_json":            "",
-	}).Error
+	}).Error; err != nil {
+		return err
+	}
+	InvalidateMediaLibraryDownloadEnabledCache()
+	return nil
 }

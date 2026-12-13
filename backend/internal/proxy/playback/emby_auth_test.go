@@ -19,6 +19,7 @@ func TestEmbyAuthAttributes(t *testing.T) {
 		{"bearer", "Bearer native-session==", "", "", "", true},
 		{"unclosed", `Emby DeviceId="unfinished`, "", "", "", false},
 		{"quoted-suffix", `Emby DeviceId="id"trailing`, "", "", "", false},
+		{"empty-quoted-device", `Emby DeviceId=""`, "", "", "", true},
 		{"controls", "Emby DeviceId=bad\x01id", "", "", "", false},
 		{"oversized", `Emby DeviceId="` + strings.Repeat("x", 8192) + `"`, "", "", "", false},
 	} {
@@ -29,8 +30,8 @@ func TestEmbyAuthAttributes(t *testing.T) {
 			}
 		})
 	}
-	attributes, valid := EmbyAuthAttributes(`Emby DeviceId=A, deviceid=B`)
-	if !valid || len(attributes["deviceid"]) != 2 {
+	attributes, valid := EmbyAuthAttributes(`Emby DeviceId=A, deviceid=B, Client=C1, client=C2`)
+	if !valid || len(attributes["deviceid"]) != 2 || len(attributes["client"]) != 2 {
 		t.Fatal("重复属性被隐藏，调用方无法核对冲突")
 	}
 }

@@ -913,3 +913,37 @@ func TestOpenAPIExplicitStateFalseErrnoAndUnmarshalErrors(t *testing.T) {
 		}
 	})
 }
+
+type idleCloseTrackingTransport struct {
+	closed atomic.Int32
+}
+
+func (tr *idleCloseTrackingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected round trip")
+}
+
+func (tr *idleCloseTrackingTransport) CloseIdleConnections() {
+	tr.closed.Add(1)
+}
+
+func TestEvictClientRemovesCachedInstanceAndClosesIdleConnections(t *testing.T) {
+	const accountID uint = 987651
+	t.Cleanup(func() { EvictClient(accountID) })
+
+	first := GetClient(accountID, "app-1", "tok-1", "ref-1")
+	tracker := &idleCloseTrackingTransport{}
+	first.SetTransport(tracker)
+
+	EvictClient(accountID)
+	if tracker.closed.Load() != 1 {
+		t.Fatalf("EvictClient 应关闭旧客户端空闲连接，实际调用次数 = %d", tracker.closed.Load())
+	}
+	if _, ok := cachedClients.Get(accountID); ok {
+		t.Fatal("EvictClient 后缓存中不应仍存在该账号客户端")
+	}
+
+	second := GetCachedClient(accountID, "app-1", "tok-2", "ref-2")
+	if second == first {
+		t.Fatal("EvictClient 后再次获取应创建新客户端实例")
+	}
+}

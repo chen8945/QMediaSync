@@ -529,3 +529,30 @@ func assertCompleteParts(t *testing.T, got []oss.UploadPart, want []int32) {
 		}
 	}
 }
+
+func TestOSSMultipartUploaderResumesZeroByteFileWithExplicitPartSize(t *testing.T) {
+	filePath := writeMultipartTestFile(t, "")
+	fakeClient := &fakeOSSMultipartClient{}
+	uploader := &OSSMultipartUploader{client: fakeClient}
+
+	got, err := uploader.UploadFileWithResult(t.Context(), OSSMultipartUploadInput{
+		Bucket:      "bucket-0",
+		Object:      "empty.bin",
+		Callback:    "{}",
+		CallbackVar: "{}",
+		FilePath:    filePath,
+		FileSize:    0,
+		UploadId:    "resume-empty-1",
+		PartSize:    defaultMultipartPartSize,
+	})
+	if err != nil {
+		t.Fatalf("0 字节续传失败：%v", err)
+	}
+	if got.TotalParts != 1 || got.UploadedParts != 1 || got.UploadedBytes != 0 {
+		t.Fatalf("0 字节续传结果异常：%+v", got)
+	}
+	if len(fakeClient.uploadPartNumbers) != 1 || fakeClient.uploadPartNumbers[0] != 1 {
+		t.Fatalf("0 字节续传应上传 part 1，实际 %+v", fakeClient.uploadPartNumbers)
+	}
+	assertCompleteParts(t, fakeClient.completeParts, []int32{1})
+}

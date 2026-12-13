@@ -41,13 +41,13 @@ const (
 )
 
 type directoryUploadPureUploadCleanupHookBox struct {
-	fn func(task *DbUploadTask, rule *DirectoryUploadRule) error
+	fn func(uploadTaskID uint) error
 }
 
 var directoryUploadPureUploadCleanupHook atomic.Pointer[directoryUploadPureUploadCleanupHookBox]
 
 // SetDirectoryUploadPureUploadCleanupHook 注册纯上传模式（strm_enabled=false）完成后的源文件清理钩子。
-func SetDirectoryUploadPureUploadCleanupHook(fn func(task *DbUploadTask, rule *DirectoryUploadRule) error) {
+func SetDirectoryUploadPureUploadCleanupHook(fn func(uploadTaskID uint) error) {
 	if fn == nil {
 		directoryUploadPureUploadCleanupHook.Store(nil)
 		return
@@ -56,9 +56,9 @@ func SetDirectoryUploadPureUploadCleanupHook(fn func(task *DbUploadTask, rule *D
 }
 
 // InvokeDirectoryUploadPureUploadCleanupHook 尝试调用已注册的纯上传源文件清理钩子。
-func InvokeDirectoryUploadPureUploadCleanupHook(task *DbUploadTask, rule *DirectoryUploadRule) (handled bool, err error) {
+func InvokeDirectoryUploadPureUploadCleanupHook(uploadTaskID uint) (handled bool, err error) {
 	if box := directoryUploadPureUploadCleanupHook.Load(); box != nil && box.fn != nil {
-		return true, box.fn(task, rule)
+		return true, box.fn(uploadTaskID)
 	}
 	return false, nil
 }

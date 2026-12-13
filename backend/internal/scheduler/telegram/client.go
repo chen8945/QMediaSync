@@ -39,7 +39,7 @@ func newClient(token, proxy, endpoint string, options ...bot.Option) (*client, e
 		return nil, err
 	}
 	if proxy == "" {
-		transport.Proxy = http.ProxyFromEnvironment
+		transport.Proxy = nil
 	}
 	transport.ResponseHeaderTimeout = 0
 	httpClient := &http.Client{Transport: transport, Timeout: 120 * time.Second}
@@ -311,6 +311,8 @@ func (c *client) getUpdates(ctx context.Context, offset int64) ([]json.RawMessag
 	return updates, err
 }
 
+const maxTelegramResponseBytes = 8 << 20
+
 func decodeResponse(response *http.Response, destination any) error {
 	defer response.Body.Close()
 	var result struct {
@@ -322,7 +324,14 @@ func decodeResponse(response *http.Response, destination any) error {
 			RetryAfter int `json:"retry_after"`
 		} `json:"parameters"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxTelegramResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("读取 Telegram 响应失败：%w", err)
+	}
+	if len(body) > maxTelegramResponseBytes {
+		return fmt.Errorf("读取 Telegram 响应失败：响应体超过 %d 字节上限", maxTelegramResponseBytes)
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
 		return fmt.Errorf("读取 Telegram 响应失败：%w", err)
 	}
 	if result.OK {

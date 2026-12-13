@@ -1,7 +1,9 @@
 package scrape
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -12,6 +14,28 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
+
+type noopTemplateLoader struct{}
+
+func (noopTemplateLoader) Abs(_, name string) string {
+	return name
+}
+
+func (noopTemplateLoader) Get(string) (io.Reader, error) {
+	return nil, errors.New("命名模板禁止加载外部文件")
+}
+
+// scrapeTemplateSet 为刮削命名模板隔离专用 pongo2.TemplateSet：
+// 绑定始终拒绝读盘的 noopTemplateLoader 并禁用文件加载与宏标签，彻底阻断 SSTI 任意文件读取。
+var scrapeTemplateSet = func() *pongo2.TemplateSet {
+	set := pongo2.NewSet("scrape-naming", noopTemplateLoader{})
+	for _, tag := range []string{"ssi", "include", "extends", "import", "macro"} {
+		if err := set.BanTag(tag); err != nil {
+			panic(fmt.Sprintf("禁用刮削模板标签 %s 失败：%v", tag, err))
+		}
+	}
+	return set
+}()
 
 // 单花括号的变量占位符，只匹配纯字母和下划线，避免误伤 {tmdbid-157336} 这类输出。
 var templateVarPattern = regexp.MustCompile(`\{[A-Za-z_]+\}`)
@@ -95,7 +119,7 @@ func buildTemplateContext(sm *models.ScrapeMediaFile) pongo2.Context {
 
 func renderNewTemplate(sm *models.ScrapeMediaFile, template string) string {
 	ctx := buildTemplateContext(sm)
-	tpl, err := pongo2.FromString(template)
+	tpl, err := scrapeTemplateSet.FromString(template)
 	if err != nil {
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Errorf("新模板解析失败：%v", err)

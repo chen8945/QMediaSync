@@ -59,13 +59,14 @@ func (t statusObserverTransport) CloseIdleConnections() {
 func newDirectPooledTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 		cloned := dt.Clone()
+		cloned.Proxy = nil
 		cloned.ResponseHeaderTimeout = cloudkit.DefaultResponseHeaderTimeout
 		cloned.IdleConnTimeout = cloudkit.DefaultIdleConnTimeout
 		cloned.MaxIdleConnsPerHost = cloudkit.DefaultMaxIdleConnsPerHost
 		return cloned
 	}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   cloudkit.DefaultMaxIdleConnsPerHost,
@@ -151,6 +152,13 @@ func GetCachedClient(accountId uint, url, username, password, accessToken string
 		client.AccountId = accountId
 		return client
 	})
+}
+
+// EvictClient 从共享缓存移除指定账号的 OpenList 客户端，并在锁外关闭其空闲 HTTP 连接。
+func EvictClient(accountID uint) {
+	if evicted, ok := cachedClients.Evict(accountID); ok && evicted != nil {
+		_ = evicted.Close()
+	}
 }
 
 // NewTemporaryClient 创建不进入共享缓存、不发布账号保存事件的临时验证客户端。

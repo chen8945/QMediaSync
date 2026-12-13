@@ -439,3 +439,36 @@ func TestBatchCacheResetClearsEntriesAndMetadata(t *testing.T) {
 		t.Fatalf("Reset 未清空顺序链表或代次元数据：order=%d meta=%d", orderLen, metaCount)
 	}
 }
+
+func TestBatchCacheGetPromotesTrueLRU(t *testing.T) {
+	cache := NewBatchCache(2, time.Minute)
+	now := time.Now()
+	k1 := CacheKey{SourceType: "openlist", AccountID: 1, Path: "/1"}
+	k2 := CacheKey{SourceType: "openlist", AccountID: 1, Path: "/2"}
+	k3 := CacheKey{SourceType: "openlist", AccountID: 1, Path: "/3"}
+
+	cache.Set(k1, Batch{Total: 1}, now)
+	cache.Set(k2, Batch{Total: 2}, now)
+	// 访问 k1 应将其提升为最近使用，随后插入 k3 必须淘汰 k2 而保留 k1。
+	if _, ok := cache.Get(k1, now); !ok {
+		t.Fatal("k1 应命中缓存")
+	}
+	cache.Set(k3, Batch{Total: 3}, now)
+	if _, ok := cache.Get(k2, now); ok {
+		t.Fatal("Get(k1) 提升 LRU 后插入 k3 应淘汰 k2")
+	}
+	if b1, ok := cache.Get(k1, now); !ok || b1.Total != 1 {
+		t.Fatalf("k1 应被保留：ok=%v batch=%+v", ok, b1)
+	}
+}
+
+func TestBatchCache115EmptyPathGenerationNoDoubleCount(t *testing.T) {
+	cache := NewBatchCache(10, time.Minute)
+	emptyKey := CacheKey{SourceType: "115", AccountID: 7, Path: ""}
+	before := cache.Generation(emptyKey)
+	cache.InvalidatePathTree("115", 7, "12345")
+	after := cache.Generation(emptyKey)
+	if delta := after - before; delta != 1 {
+		t.Fatalf("115 空路径代次增量 = %d，期望 1（不应双计数）", delta)
+	}
+}

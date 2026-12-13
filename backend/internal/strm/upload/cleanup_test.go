@@ -12,6 +12,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestCleanupSourceAfterStrmSuccessConcurrentTriggersConverge(t *testing.T) {
@@ -27,18 +28,18 @@ func TestCleanupSourceAfterStrmSuccessConcurrentTriggersConverge(t *testing.T) {
 	uploadTask := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
 	createCleanupStrmTask(t, uploadTask.ID, models.StrmGenerationStatusCompleted)
 
-	oldRemove := removeSourceFile
+	oldRemove := removeSourceFileInRoot
 	var entered atomic.Int32
 	bothEntered := make(chan struct{})
 	release := make(chan struct{})
-	removeSourceFile = func(path string) error {
+	removeSourceFileInRoot = func(root *os.Root, relPath string) error {
 		if entered.Add(1) == 2 {
 			close(bothEntered)
 		}
 		<-release
-		return os.Remove(path)
+		return root.Remove(relPath)
 	}
-	t.Cleanup(func() { removeSourceFile = oldRemove })
+	t.Cleanup(func() { removeSourceFileInRoot = oldRemove })
 
 	errorsCh := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -79,9 +80,9 @@ func TestCleanupCompletedStrmDependenciesRetriesTransientDeleteFailure(t *testin
 	uploadTask := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
 	createCleanupStrmTask(t, uploadTask.ID, models.StrmGenerationStatusCompleted)
 
-	oldRemove := removeSourceFile
-	removeSourceFile = func(string) error { return os.ErrPermission }
-	t.Cleanup(func() { removeSourceFile = oldRemove })
+	oldRemove := removeSourceFileInRoot
+	removeSourceFileInRoot = func(*os.Root, string) error { return os.ErrPermission }
+	t.Cleanup(func() { removeSourceFileInRoot = oldRemove })
 	if _, err := CleanupCompletedStrmDependencies(100); err == nil {
 		t.Fatal("首次临时删除失败应返回错误")
 	}
@@ -94,7 +95,7 @@ func TestCleanupCompletedStrmDependenciesRetriesTransientDeleteFailure(t *testin
 		t.Fatalf("临时删除失败后状态 = %s，期望 pending 以便补偿重试", afterFailure.SourceCleanupStatus)
 	}
 
-	removeSourceFile = oldRemove
+	removeSourceFileInRoot = oldRemove
 	cleaned, err := CleanupCompletedStrmDependencies(100)
 	if err != nil {
 		t.Fatalf("补偿重试失败: %v", err)
@@ -734,13 +735,17 @@ func TestCleanupAllowsPathBasedLocatorForBaiduAndOpenList(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := CleanupPureUploadSourceTask(task, rule); err != nil {
+			if err := CleanupSourceAfterPureUploadSuccess(task.ID); err != nil {
 				t.Fatalf("路径型来源纯上传清理失败: %v", err)
 			}
 			assertPathMissing(t, filePath)
 			assertPathExists(t, monitorPath)
-			if task.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted {
-				t.Fatalf("清理状态 = %s，期望 completed", task.SourceCleanupStatus)
+			var reloaded models.DbUploadTask
+			if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+				t.Fatalf("重读上传任务失败: %v", err)
+			}
+			if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted || reloaded.Status != models.UploadStatusCompleted {
+				t.Fatalf("清理状态 = %s / task_status=%d，期望 completed", reloaded.SourceCleanupStatus, reloaded.Status)
 			}
 		})
 	}
@@ -760,4 +765,287 @@ func TestCleanupAllowsPathBasedLocatorForBaiduAndOpenList(t *testing.T) {
 			t.Fatal("115 缺少 RemoteFileId 与 RemotePickCode 时不应允许清理")
 		}
 	})
+}
+
+func TestCleanupRejectsFinalizingStatusAndOnlyCleansCompletedTasks(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	monitorPath := t.TempDir()
+	filePath := filepath.Join(monitorPath, "movie.mkv")
+	writeFileWithMtime(t, filePath, []byte("pure-upload-video"), time.Now())
+	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+	rule.StrmEnabled = false
+	rule.DeleteSourceAfterSuccess = true
+	if err := db.Db.Save(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+	task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+	task.Status = models.UploadStatusRemoteCompletedFinalizing
+	if err := db.Db.Save(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CleanupSourceAfterPureUploadSuccess(task.ID); err != nil {
+		t.Fatalf("非 completed 状态调用清理不应报错：%v", err)
+	}
+	assertPathExists(t, filePath)
+}
+
+func TestCleanupRejectsSymlinkEscapeAndIntermediateDirSwap(t *testing.T) {
+	t.Run("leaf_symlink_outside_root", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "secret.mkv")
+		writeFileWithMtime(t, outsideFile, []byte("outside-secret"), time.Now())
+		linkPath := filepath.Join(monitorPath, "escape.mkv")
+		testfs.Symlink(t, outsideFile, linkPath)
+
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.StrmEnabled = false
+		rule.DeleteSourceAfterSuccess = true
+		if err := db.Db.Save(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+		task := createCleanupUploadTask(t, rule, linkPath, models.UploadResultMultipartUploaded)
+		task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+		if err := db.Db.Save(task).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CleanupSourceAfterPureUploadSuccess(task.ID); err == nil {
+			t.Fatal("指向监控根外符号链接必须拒绝删除")
+		}
+		assertPathExists(t, outsideFile)
+		if _, err := os.Lstat(linkPath); err != nil {
+			t.Fatalf("逃逸符号链接本身不应被误删：%v", err)
+		}
+		var reloaded models.DbUploadTask
+		if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusFailed || reloaded.Status != models.UploadStatusCompleted {
+			t.Fatalf("清理失败不应回滚已完成上传任务：status=%d cleanup=%s", reloaded.Status, reloaded.SourceCleanupStatus)
+		}
+	})
+
+	t.Run("intermediate_dir_swapped_to_symlink", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "movie.mkv")
+		writeFileWithMtime(t, outsideFile, []byte("outside-movie"), time.Now())
+		subDir := filepath.Join(monitorPath, "sub")
+		testfs.Symlink(t, outsideDir, subDir)
+		targetViaSymlinkDir := filepath.Join(subDir, "movie.mkv")
+
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.StrmEnabled = false
+		rule.DeleteSourceAfterSuccess = true
+		if err := db.Db.Save(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+		task := createCleanupUploadTask(t, rule, targetViaSymlinkDir, models.UploadResultMultipartUploaded)
+		task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+		if err := db.Db.Save(task).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CleanupSourceAfterPureUploadSuccess(task.ID); err == nil {
+			t.Fatal("中间目录被替换为符号链接时必须拒绝删除")
+		}
+		assertPathExists(t, outsideFile)
+		var reloaded models.DbUploadTask
+		if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusFailed || reloaded.Status != models.UploadStatusCompleted {
+			t.Fatalf("期望 failed 且保留 completed 上传态：status=%d cleanup=%s", reloaded.Status, reloaded.SourceCleanupStatus)
+		}
+	})
+
+	t.Run("regular_file_swapped_with_directory", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "swapped.mkv")
+		writeFileWithMtime(t, filePath, []byte("original"), time.Now())
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.StrmEnabled = false
+		rule.DeleteSourceAfterSuccess = true
+		if err := db.Db.Save(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+		task := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+		task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+		if err := db.Db.Save(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filePath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CleanupSourceAfterPureUploadSuccess(task.ID); err == nil {
+			t.Fatal("源文件被替换为目录时必须拒绝删除")
+		}
+		assertPathExists(t, filePath)
+		var reloaded models.DbUploadTask
+		if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusFailed || reloaded.Status != models.UploadStatusCompleted {
+			t.Fatalf("目录替换失败后状态异常：status=%d cleanup=%s", reloaded.Status, reloaded.SourceCleanupStatus)
+		}
+	})
+}
+
+func TestCleanupRemovesLegitimateSymlinkInsideRootWithoutRemovingTarget(t *testing.T) {
+	for _, absolute := range []bool{false, true} {
+		name := "relative_symlink"
+		if absolute {
+			name = "absolute_symlink"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			monitorPath := t.TempDir()
+			realDir := filepath.Join(monitorPath, "real")
+			linkDir := filepath.Join(monitorPath, "links")
+			if err := ensureDir(realDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureDir(linkDir); err != nil {
+				t.Fatal(err)
+			}
+			targetFile := filepath.Join(realDir, "movie.mkv")
+			writeFileWithMtime(t, targetFile, []byte("inside-root-movie"), time.Now())
+			linkPath := filepath.Join(linkDir, "movie.mkv")
+			linkTarget := filepath.Join("..", "real", "movie.mkv")
+			if absolute {
+				linkTarget = targetFile
+			}
+			testfs.Symlink(t, linkTarget, linkPath)
+
+			_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+			rule.StrmEnabled = false
+			rule.DeleteSourceAfterSuccess = true
+			if err := db.Db.Save(rule).Error; err != nil {
+				t.Fatal(err)
+			}
+			task := createCleanupUploadTask(t, rule, linkPath, models.UploadResultMultipartUploaded)
+			task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+			if err := db.Db.Save(task).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if err := CleanupSourceAfterPureUploadSuccess(task.ID); err != nil {
+				t.Fatalf("监控根内合法符号链接应删除链接本身：%v", err)
+			}
+			if _, err := os.Lstat(linkPath); !os.IsNotExist(err) {
+				t.Fatalf("符号链接应已删除，lstat err=%v", err)
+			}
+			assertPathMissing(t, linkDir)
+			assertPathExists(t, targetFile)
+			assertPathExists(t, monitorPath)
+		})
+	}
+}
+
+func TestCleanupConcurrentRuleMutationBlocksOrPreventsDeletion(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, rule *models.DirectoryUploadRule)
+	}{
+		{
+			name: "disable_delete_flag",
+			mutate: func(t *testing.T, rule *models.DirectoryUploadRule) {
+				t.Helper()
+				updated := *rule
+				updated.DeleteSourceAfterSuccess = false
+				if err := models.UpdateDirectoryUploadRule(&updated); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "change_remote_root",
+			mutate: func(t *testing.T, rule *models.DirectoryUploadRule) {
+				t.Helper()
+				updated := *rule
+				updated.RemoteRootPath = "/remote/changed"
+				updated.RemoteRootId = "remote-changed"
+				if err := models.UpdateDirectoryUploadRule(&updated); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "delete_rule",
+			mutate: func(t *testing.T, rule *models.DirectoryUploadRule) {
+				t.Helper()
+				if err := models.DeleteDirectoryUploadRule(rule.ID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			monitorPath := t.TempDir()
+			filePath := filepath.Join(monitorPath, "movie.mkv")
+			writeFileWithMtime(t, filePath, []byte("guarded-movie"), time.Now())
+			_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+			rule.StrmEnabled = false
+			rule.DeleteSourceAfterSuccess = true
+			if err := db.Db.Save(rule).Error; err != nil {
+				t.Fatal(err)
+			}
+			task := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+			task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+			if err := db.Db.Save(task).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// 模拟并发规则变更先拿到写锁并提交：清理必须等待锁释放后重读 DB 看到清理已取消并保留源文件。
+			unlockMutation := models.LockDirectoryUploadCleanupMutation()
+			cleanupDone := make(chan error, 1)
+			go func() {
+				cleanupDone <- CleanupSourceAfterPureUploadSuccess(task.ID)
+			}()
+			select {
+			case err := <-cleanupDone:
+				unlockMutation()
+				t.Fatalf("清理在写锁释放前提前结束：err=%v", err)
+			case <-time.After(60 * time.Millisecond):
+			}
+			unlockMutation()
+
+			// 串行规则变更立即撤销清理授权，随后再触发清理也绝不能删除源文件。
+			if err := <-cleanupDone; err != nil {
+				t.Fatalf("首个清理失败：%v", err)
+			}
+			// 重建文件与任务，验证规则变更后调用清理立即跳过并保留文件。
+			writeFileWithMtime(t, filePath, []byte("guarded-movie-2"), time.Now())
+			task2 := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+			task2.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+			if err := db.Db.Save(task2).Error; err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(t, rule)
+			if err := CleanupSourceAfterPureUploadSuccess(task2.ID); err != nil {
+				t.Fatalf("规则变更后调用清理不应报错：%v", err)
+			}
+			assertPathExists(t, filePath)
+			var reloaded models.DbUploadTask
+			if err := db.Db.First(&reloaded, task2.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+				t.Fatalf("规则变更后清理状态 = %s，期望 none", reloaded.SourceCleanupStatus)
+			}
+		})
+	}
 }

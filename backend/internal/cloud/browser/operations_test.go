@@ -1,11 +1,13 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,4 +102,164 @@ func TestFileOperationsDomainErrorsAndOpenListTransfers(t *testing.T) {
 	if _, ok := cache.Get(dstKey, time.Now()); ok {
 		t.Fatal("MoveFiles 后目标目录缓存应失效")
 	}
+}
+
+func TestOpenListOperationsPropagateContextAndDeleteNoRetry(t *testing.T) {
+	t.Run("all_6_openlist_write_operations_cancel_with_ctx", func(t *testing.T) {
+		ops := []struct {
+			name string
+			run  func(ctx context.Context, account *models.Account) error
+		}{
+			{
+				name: "CreateDir",
+				run: func(ctx context.Context, account *models.Account) error {
+					_, err := CreateDir(ctx, CreateDirInput{
+						SourceType: models.SourceTypeOpenList,
+						Account:    account,
+						ParentID:   "/root",
+						ParentPath: "/root",
+						Name:       "sub",
+					})
+					return err
+				},
+			},
+			{
+				name: "DeleteDir",
+				run: func(ctx context.Context, account *models.Account) error {
+					return DeleteDir(ctx, DeleteDirInput{
+						Account:  account,
+						ParentID: "/root",
+						FileID:   "/root/a",
+					})
+				},
+			},
+			{
+				name: "DeleteFiles",
+				run: func(ctx context.Context, account *models.Account) error {
+					return DeleteFiles(ctx, BatchDeleteInput{
+						Account:  account,
+						ParentID: "/root",
+						FileIDs:  []string{"/root/a.mkv"},
+					})
+				},
+			},
+			{
+				name: "MoveFiles",
+				run: func(ctx context.Context, account *models.Account) error {
+					_, err := MoveFiles(ctx, BatchTransferInput{
+						Account:        account,
+						ParentID:       "/root",
+						TargetParentID: "/dest",
+						FileIDs:        []string{"/root/a.mkv"},
+					})
+					return err
+				},
+			},
+			{
+				name: "CopyFiles",
+				run: func(ctx context.Context, account *models.Account) error {
+					_, err := CopyFiles(ctx, BatchTransferInput{
+						Account:        account,
+						ParentID:       "/root",
+						TargetParentID: "/dest",
+						FileIDs:        []string{"/root/a.mkv"},
+					})
+					return err
+				},
+			},
+			{
+				name: "RenameFile",
+				run: func(ctx context.Context, account *models.Account) error {
+					return RenameFile(ctx, RenameInput{
+						Account:  account,
+						ParentID: "/root",
+						FileID:   "/root/a.mkv",
+						NewName:  "b.mkv",
+					})
+				},
+			},
+		}
+
+		for _, op := range ops {
+			t.Run(op.name, func(t *testing.T) {
+				started := make(chan struct{})
+				account := setupOpenListBrowseTestAccount(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					select {
+					case <-started:
+					default:
+						close(started)
+					}
+					select {
+					case <-r.Context().Done():
+					case <-time.After(3 * time.Second):
+					}
+				})
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				errCh := make(chan error, 1)
+				go func() { errCh <- op.run(ctx, account) }()
+
+				select {
+				case <-started:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s 未发起上游请求", op.name)
+				}
+				cancel()
+				select {
+				case err := <-errCh:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("%s 取消后期望 context.Canceled，实际 %v", op.name, err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s 未随 ctx 取消及时返回", op.name)
+				}
+			})
+		}
+	})
+
+	t.Run("DeleteDir_and_DeleteFiles_do_not_retry_and_DeleteDir_invalidates_on_error", func(t *testing.T) {
+		var calls atomic.Int32
+		account := setupOpenListBrowseTestAccount(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"code":500,"message":"partial delete failure"}`)
+		})
+
+		cache := DefaultCache()
+		parentKey := CacheKey{SourceType: "openlist", AccountID: account.ID, Path: "/root", BatchSize: 500}
+		childKey := CacheKey{SourceType: "openlist", AccountID: account.ID, Path: "/root/sub", BatchSize: 500}
+		cache.Set(parentKey, Batch{}, time.Now())
+		cache.Set(childKey, Batch{}, time.Now())
+
+		if err := DeleteDir(t.Context(), DeleteDirInput{
+			Account:  account,
+			ParentID: "/root",
+			FileID:   "/root/sub",
+		}); err == nil {
+			t.Fatal("DeleteDir 上游 500 应返回错误")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("DeleteDir 不应重试，实际请求 %d 次", got)
+		}
+		if _, ok := cache.Get(parentKey, time.Now()); ok {
+			t.Fatal("DeleteDir 报错后仍应失效父目录缓存")
+		}
+		if _, ok := cache.Get(childKey, time.Now()); ok {
+			t.Fatal("DeleteDir 报错后仍应失效目标子树缓存")
+		}
+
+		calls.Store(0)
+		if err := DeleteFiles(t.Context(), BatchDeleteInput{
+			Account:  account,
+			ParentID: "/root",
+			FileIDs:  []string{"/root/a.mkv"},
+		}); err == nil {
+			t.Fatal("DeleteFiles 上游 500 应返回错误")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("DeleteFiles 不应重试，实际请求 %d 次", got)
+		}
+	})
 }

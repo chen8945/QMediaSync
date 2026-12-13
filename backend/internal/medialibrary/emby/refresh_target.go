@@ -18,20 +18,29 @@ import (
 	"qmediasync/internal/models"
 )
 
-const embyRemoteLibraryResolutionCacheTTL = 30 * time.Second
+const (
+	embyRemoteLibraryResolutionCacheTTL        = 30 * time.Second
+	embyRemoteLibraryResolutionCacheMaxEntries = 1024
+)
 
 type embyRemoteLibraryResolutionCacheEntry struct {
 	resolution models.EmbyLibraryResolution
 	expiresAt  time.Time
 }
 
+type embyRemoteLibraryResolutionCall struct {
+	done       chan struct{}
+	resolution models.EmbyLibraryResolution
+	canceled   bool
+}
+
 var embyRemoteLibraryResolutionCache = struct {
 	sync.Mutex
 	entries  map[string]embyRemoteLibraryResolutionCacheEntry
-	inFlight map[string]chan struct{}
+	inFlight map[string]*embyRemoteLibraryResolutionCall
 }{
 	entries:  make(map[string]embyRemoteLibraryResolutionCacheEntry),
-	inFlight: make(map[string]chan struct{}),
+	inFlight: make(map[string]*embyRemoteLibraryResolutionCall),
 }
 
 // ResolveEmbyRefreshTarget 解析 SyncFile 对应的 Emby 刷新目标。
@@ -352,56 +361,85 @@ func ResolveTargetLibraryRemoteContext(ctx context.Context, target models.EmbyRe
 		return models.EmbyLibraryResolution{}
 	}
 	cacheKey := string(config.MediaServerType) + "\x00" + config.ServerURL + "\x00" + config.APIKey + "\x00" + target.ServerID + "\x00" + target.ItemID
-	if resolution, ok := getCachedEmbyRemoteLibraryResolution(cacheKey); ok {
-		return resolution
-	}
-
-	embyRemoteLibraryResolutionCache.Lock()
-	if entry, ok := embyRemoteLibraryResolutionCache.entries[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
-		embyRemoteLibraryResolutionCache.Unlock()
-		return entry.resolution
-	}
-	if done, ok := embyRemoteLibraryResolutionCache.inFlight[cacheKey]; ok {
-		embyRemoteLibraryResolutionCache.Unlock()
-		select {
-		case <-ctx.Done():
+	for {
+		if ctx.Err() != nil {
 			return models.EmbyLibraryResolution{}
-		case <-done:
 		}
-		if resolution, ok := getCachedEmbyRemoteLibraryResolution(cacheKey); ok {
-			return resolution
-		}
-		return models.EmbyLibraryResolution{}
-	}
-	done := make(chan struct{})
-	embyRemoteLibraryResolutionCache.inFlight[cacheKey] = done
-	embyRemoteLibraryResolutionCache.Unlock()
-
-	resolution := resolveEmbyTargetLibraryRemoteUncachedContext(ctx, target, config)
-	embyRemoteLibraryResolutionCache.Lock()
-	delete(embyRemoteLibraryResolutionCache.inFlight, cacheKey)
-	if resolution.Resolved || len(resolution.Candidates) > 0 {
-		embyRemoteLibraryResolutionCache.entries[cacheKey] = embyRemoteLibraryResolutionCacheEntry{
-			resolution: resolution,
-			expiresAt:  time.Now().Add(embyRemoteLibraryResolutionCacheTTL),
-		}
-	}
-	close(done)
-	embyRemoteLibraryResolutionCache.Unlock()
-	return resolution
-}
-
-func getCachedEmbyRemoteLibraryResolution(cacheKey string) (models.EmbyLibraryResolution, bool) {
-	embyRemoteLibraryResolutionCache.Lock()
-	defer embyRemoteLibraryResolutionCache.Unlock()
-	entry, ok := embyRemoteLibraryResolutionCache.entries[cacheKey]
-	if !ok || !time.Now().Before(entry.expiresAt) {
-		if ok {
+		now := time.Now()
+		embyRemoteLibraryResolutionCache.Lock()
+		if entry, ok := embyRemoteLibraryResolutionCache.entries[cacheKey]; ok {
+			if now.Before(entry.expiresAt) {
+				embyRemoteLibraryResolutionCache.Unlock()
+				return entry.resolution
+			}
 			delete(embyRemoteLibraryResolutionCache.entries, cacheKey)
 		}
-		return models.EmbyLibraryResolution{}, false
+		if call, ok := embyRemoteLibraryResolutionCache.inFlight[cacheKey]; ok {
+			embyRemoteLibraryResolutionCache.Unlock()
+			select {
+			case <-ctx.Done():
+				return models.EmbyLibraryResolution{}
+			case <-call.done:
+			}
+			if call.canceled {
+				continue
+			}
+			return call.resolution
+		}
+		call := &embyRemoteLibraryResolutionCall{done: make(chan struct{})}
+		if embyRemoteLibraryResolutionCache.inFlight == nil {
+			embyRemoteLibraryResolutionCache.inFlight = make(map[string]*embyRemoteLibraryResolutionCall)
+		}
+		embyRemoteLibraryResolutionCache.inFlight[cacheKey] = call
+		embyRemoteLibraryResolutionCache.Unlock()
+
+		resolution := resolveEmbyTargetLibraryRemoteUncachedContext(ctx, target, config)
+		canceled := ctx.Err() != nil && !resolution.Resolved && len(resolution.Candidates) == 0
+
+		embyRemoteLibraryResolutionCache.Lock()
+		delete(embyRemoteLibraryResolutionCache.inFlight, cacheKey)
+		call.resolution = resolution
+		call.canceled = canceled
+		if resolution.Resolved || len(resolution.Candidates) > 0 {
+			storeEmbyRemoteLibraryResolutionLocked(cacheKey, resolution, time.Now())
+		}
+		close(call.done)
+		embyRemoteLibraryResolutionCache.Unlock()
+		return resolution
 	}
-	return entry.resolution, true
+}
+
+func storeEmbyRemoteLibraryResolutionLocked(cacheKey string, resolution models.EmbyLibraryResolution, now time.Time) {
+	if embyRemoteLibraryResolutionCache.entries == nil {
+		embyRemoteLibraryResolutionCache.entries = make(map[string]embyRemoteLibraryResolutionCacheEntry)
+	}
+	if _, exists := embyRemoteLibraryResolutionCache.entries[cacheKey]; !exists && len(embyRemoteLibraryResolutionCache.entries) >= embyRemoteLibraryResolutionCacheMaxEntries {
+		for key, entry := range embyRemoteLibraryResolutionCache.entries {
+			if !now.Before(entry.expiresAt) {
+				delete(embyRemoteLibraryResolutionCache.entries, key)
+			}
+		}
+		for len(embyRemoteLibraryResolutionCache.entries) >= embyRemoteLibraryResolutionCacheMaxEntries {
+			var oldestKey string
+			var oldestExpiry time.Time
+			hasOldest := false
+			for key, entry := range embyRemoteLibraryResolutionCache.entries {
+				if !hasOldest || entry.expiresAt.Before(oldestExpiry) {
+					oldestKey = key
+					oldestExpiry = entry.expiresAt
+					hasOldest = true
+				}
+			}
+			if !hasOldest {
+				break
+			}
+			delete(embyRemoteLibraryResolutionCache.entries, oldestKey)
+		}
+	}
+	embyRemoteLibraryResolutionCache.entries[cacheKey] = embyRemoteLibraryResolutionCacheEntry{
+		resolution: resolution,
+		expiresAt:  now.Add(embyRemoteLibraryResolutionCacheTTL),
+	}
 }
 
 func resolveEmbyTargetLibraryRemoteUncachedContext(ctx context.Context, target models.EmbyRefreshTarget, configs ...*models.MediaServerConfig) models.EmbyLibraryResolution {

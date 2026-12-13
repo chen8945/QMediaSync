@@ -339,6 +339,12 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network/test"},
+		{http.MethodPost, "/api/setting/log"},
+		{http.MethodPost, "/api/115/oauth-confirm"},
+		{http.MethodPost, "/api/baidupan/oauth-confirm"},
+		{http.MethodPost, "/api/account/authorization/prepare"},
+		{http.MethodPost, "/api/account/delete"},
+		{http.MethodPost, "/api/account/openlist"},
 		{http.MethodPost, "/api/setting/notification/channels/telegram"},
 		{http.MethodGet, "/api/setting/notification/channels/telegram/1"},
 		{http.MethodPut, "/api/setting/notification/channels/telegram"},
@@ -383,8 +389,8 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/update/progress"},
 		{http.MethodPost, "/api/update/cancel"},
 	}
-	if len(sessionOnlyRoutes) != 66 {
-		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 66", len(sessionOnlyRoutes))
+	if len(sessionOnlyRoutes) != 72 {
+		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 72", len(sessionOnlyRoutes))
 	}
 	for _, tc := range sessionOnlyRoutes {
 		t.Run("api-key forbidden on "+tc.method+" "+tc.path, func(t *testing.T) {
@@ -438,6 +444,12 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("api-key remains allowed on POST /api/sync/manual", func(t *testing.T) {
+		rec := doAPIKey(http.MethodPost, "/api/sync/manual")
+		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+			t.Fatalf("API Key 访问 POST /api/sync/manual 不应被鉴权拦截: %d %s", rec.Code, rec.Body)
+		}
+	})
 }
 
 func TestAllAppRoutersDisableGinTrustedProxies(t *testing.T) {

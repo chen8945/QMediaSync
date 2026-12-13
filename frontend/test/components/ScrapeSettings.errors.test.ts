@@ -34,7 +34,6 @@ const settings = {
   fanart_api_key: 'fanart-secret',
   tmdb_language: 'zh-CN',
   tmdb_image_language: 'en-US',
-  local_max_threads: 8,
 }
 
 const mountSettings = async (
@@ -799,7 +798,7 @@ describe('TMDB 刮削设置', () => {
     expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
-  it('保留隐藏凭据、语言和 fanart 配置，无 TMDB Key 时仍保存默认线程数', async () => {
+  it('保留隐藏凭据、语言和 fanart 配置，且不再提交废弃的 local_max_threads 字段', async () => {
     const { wrapper, adapter, act } = await mountSettings(AppTmdbSettings)
     await fieldInput(wrapper, 'TMDB 密钥').setValue('')
     await act('保存设置')
@@ -819,7 +818,6 @@ describe('TMDB 刮削设置', () => {
     expect(JSON.parse(requests[0].data)).toEqual({
       ...connection,
       fanart_api_key: 'fanart-secret',
-      local_max_threads: 5,
     })
     expect(JSON.parse(requests[1].data)).toEqual(connection)
     expect(requests[1].timeout).toBe(20000)

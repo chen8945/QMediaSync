@@ -524,6 +524,7 @@ func TestContextMethodsPropagateCancellation(t *testing.T) {
 		{name: "CopyContext", call: func(ctx context.Context, c *Client) error { return c.CopyContext(ctx, "/a", "/b", []string{"f"}) }},
 		{name: "RenameContext", call: func(ctx context.Context, c *Client) error { return c.RenameContext(ctx, "/a", "old", "new") }},
 		{name: "DelContext", call: func(ctx context.Context, c *Client) error { return c.DelContext(ctx, "/a", []string{"f"}) }},
+		{name: "DelNoRetryContext", call: func(ctx context.Context, c *Client) error { return c.DelNoRetryContext(ctx, "/a", []string{"f"}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			started := make(chan struct{})
@@ -561,4 +562,60 @@ func TestContextMethodsPropagateCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDelNoRetryContextDoesNotRetry500ButAllowsSingle401Recovery(t *testing.T) {
+	previousLogger := helpers.OpenListLog
+	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
+
+	t.Run("no_retry_on_500", func(t *testing.T) {
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"code":500,"message":"boom"}`)
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "user", "pass", "tok")
+		defer c.Close()
+		if err := c.DelNoRetryContext(t.Context(), "/dir", []string{"a.mkv"}); err == nil {
+			t.Fatal("HTTP 500 应返回错误")
+		}
+		if calls != 1 {
+			t.Fatalf("DelNoRetryContext 不应对 500 重试，实际请求 %d 次", calls)
+		}
+	})
+
+	t.Run("single_401_auth_recovery_preserved", func(t *testing.T) {
+		var removeCalls, loginCalls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/auth/login":
+				loginCalls++
+				_, _ = io.WriteString(w, `{"code":200,"data":{"token":"fresh-tok"}}`)
+			case "/api/fs/remove":
+				removeCalls++
+				if r.Header.Get("Authorization") == "expired-tok" {
+					_, _ = io.WriteString(w, `{"code":401,"message":"expired"}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":null}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "user", "pass", "expired-tok")
+		defer c.Close()
+		if err := c.DelNoRetryContext(t.Context(), "/dir", []string{"a.mkv"}); err != nil {
+			t.Fatalf("DelNoRetryContext 单次 401 恢复应成功，实际错误：%v", err)
+		}
+		if loginCalls != 1 || removeCalls != 2 {
+			t.Fatalf("loginCalls=%d removeCalls=%d, want 1 and 2", loginCalls, removeCalls)
+		}
+	})
 }

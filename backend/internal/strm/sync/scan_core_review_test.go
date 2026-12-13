@@ -197,7 +197,7 @@ func TestBaiduPositiveMoveDoesNotReturnFromOldLedgerNextIncrement(t *testing.T) 
 				if first {
 					return baidupan.FileListAllResponse{List: []*baidupan.FileListAllItem{{FsId: 1, Path: "/media/new.mkv", Size: 2048, ServerMtime: 200}}}
 				}
-				return baidupan.FileListAllResponse{}
+				return baidupan.FileListAllResponse{List: []*baidupan.FileListAllItem{}}
 			})
 			old := models.SyncFile{SyncPathId: s.SyncPathId, SourceType: models.SourceTypeBaiduPan, FileId: "/media/old.mkv", RemoteObjectId: "1", RemoteDirPath: "/media", ParentId: "/media", FileName: "old.mkv", FileType: v115open.TypeFile, IsVideo: true}
 			if err := db.Db.Create(&old).Error; err != nil {

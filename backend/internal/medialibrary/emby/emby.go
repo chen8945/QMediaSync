@@ -454,9 +454,14 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	var processed int64
 	token := EmbyIndexToken{MediaServerType: kind}
 	completed := false
+	selectedLibrariesComplete := true
 	defer func() {
 		defer mediaSyncRunning(kind).Store(0)
-		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeIncremental, processed, helpers.NowUnixMilli(), scanStartedAt, err); ferr != nil {
+		var cursorAt int64
+		if completed && selectedLibrariesComplete {
+			cursorAt = scanStartedAt
+		}
+		if ferr := FinishEmbyIndexSyncRun(token, models.EmbySyncModeIncremental, processed, helpers.NowUnixMilli(), cursorAt, err); ferr != nil {
 			helpers.AppLogger.Warnf("更新媒体服务器增量同步状态失败：%v", ferr)
 			if err == nil {
 				err = ferr
@@ -489,6 +494,8 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 			for _, id := range selectedLibIds {
 				if lib, ok := libMap[id]; ok {
 					filteredLibs = append(filteredLibs, lib)
+				} else {
+					selectedLibrariesComplete = false
 				}
 			}
 			libs = filteredLibs
@@ -501,6 +508,10 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 	token, recoveredSurvivors, err = prepareEmbyIndexForSync(ctx, client, config)
 	if err != nil {
 		return 0, err
+	}
+	if len(libs) == 0 {
+		helpers.AppLogger.Info("没有选中任何媒体库，跳过增量同步")
+		return 0, nil
 	}
 	minDateLastSaved := buildMinDateLastSaved(config.LastSavedCursorAt, embyIncrementalCursorOverlapMs)
 	if recoveredSurvivors {

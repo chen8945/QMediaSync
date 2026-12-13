@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -104,5 +105,77 @@ func TestOpenListDriverDirectoryAuthenticationStopsLocalComparison(t *testing.T)
 				requireScopeFile(t, filepath.Join(s.TargetPath, "media/extras", name), true)
 			}
 		})
+	}
+}
+
+func TestOpenListDriverUsesPosixRemotePaths(t *testing.T) {
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	oldLogger := helpers.OpenListLog
+	helpers.OpenListLog = logger
+	t.Cleanup(func() { helpers.OpenListLog = oldLogger })
+
+	var getPaths, mkdirPaths []string
+	var delDir string
+	var delNames []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		switch r.URL.Path {
+		case "/api/fs/get":
+			p, _ := payload["path"].(string)
+			getPaths = append(getPaths, p)
+			if p == "media" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"name": "media", "is_dir": true}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "message": "not found"})
+		case "/api/fs/mkdir":
+			p, _ := payload["path"].(string)
+			mkdirPaths = append(mkdirPaths, p)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": nil})
+		case "/api/fs/remove":
+			delDir, _ = payload["dir"].(string)
+			if raw, ok := payload["names"].([]any); ok {
+				for _, item := range raw {
+					if name, ok := item.(string); ok {
+						delNames = append(delNames, name)
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": nil})
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := openlist.NewTemporaryClient(server.URL, "", "", "fixture-token")
+	t.Cleanup(func() { _ = client.Close() })
+	target := t.TempDir()
+	driver := NewOpenListDriver(client)
+	driver.SetSyncStrm(&SyncStrm{
+		TargetPath:   target,
+		SourcePath:   "/media",
+		Sync:         &models.Sync{},
+		Logger:       logger,
+		memSyncCache: NewMemorySyncCache(1),
+	})
+
+	_, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "media", "extras"))
+	if err != nil || remotePath != "/media/extras" {
+		t.Fatalf("CreateDirRecursively failed: remote=%q err=%v", remotePath, err)
+	}
+	for _, p := range append(getPaths, mkdirPaths...) {
+		if strings.Contains(p, `\`) {
+			t.Fatalf("OpenList remote path contained backslash: %q", p)
+		}
+	}
+	if err := driver.DeleteFile(t.Context(), "/media/extras", []string{"/media/extras/poster.jpg"}); err != nil {
+		t.Fatalf("DeleteFile failed: %v", err)
+	}
+	if delDir != "/media/extras" || len(delNames) != 1 || delNames[0] != "poster.jpg" {
+		t.Fatalf("DeleteFile sent dir=%q names=%v", delDir, delNames)
 	}
 }

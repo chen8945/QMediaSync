@@ -464,6 +464,7 @@ func DeleteAccount(c *gin.Context) {
 		writeAccountPersistenceError(c, err, "删除开放平台账号失败")
 		return
 	}
+	clients.EvictAccountClient(account.SourceType, account.ID)
 	httpapi.Success(c, http.StatusOK, nil, "删除开放平台账号成功")
 }
 
@@ -485,7 +486,7 @@ func CreateOpenListAccount(c *gin.Context) {
 			return
 		}
 		if err := clients.UpdateOpenList(account, req.BaseURL, req.Username, req.Password, req.Token, req.AuthType); err != nil {
-			writeAccountPersistenceError(c, err, "更新 OpenList 账号失败", req.Password, req.Token, account.Password, account.Token)
+			writeAccountPersistenceError(c, err, "更新 OpenList 账号失败", req.Username, req.Password, req.Token, account.Username, account.Password, account.Token)
 			return
 		}
 		httpapi.Success(c, http.StatusOK, nil, "OpenList 账号已更新")
@@ -494,7 +495,7 @@ func CreateOpenListAccount(c *gin.Context) {
 	// 创建 OpenList 账号
 	_, err := clients.CreateOpenListAccount(req.BaseURL, req.Username, req.Password, req.Token)
 	if err != nil {
-		writeAccountPersistenceError(c, err, "创建 OpenList 账号失败", req.Password, req.Token)
+		writeAccountPersistenceError(c, err, "创建 OpenList 账号失败", req.Username, req.Password, req.Token)
 		return
 	}
 	httpapi.Success(c, http.StatusCreated, nil, "OpenList 账号已创建")

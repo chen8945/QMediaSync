@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/database/migration"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -312,5 +313,275 @@ func testRestoreLegacyRootEvidenceDependencies(t *testing.T, setup func(*testing
 				}
 			})
 		}
+	}
+}
+
+func TestRestoreHistoricalFieldCompatibility(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"preload_schema", func(t *testing.T) { runPreloadSchemaCompatibility(t, setupBackupTest) }},
+		{"preload_unknown_shapes", runPreloadCompatibilityRejectsUnknownShapes},
+		{"sync_duration", func(t *testing.T) { runSyncDurationBackupCompatibility(t, setupBackupTest) }},
+		{"strm_remote_paths", runStrmRemotePathsBackupCompatibility},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func seedMergedPreloadCompatibilityDatabase(t *testing.T, conn *gorm.DB) {
+	t.Helper()
+	models.AllTables = []any{&models.Settings{}, &models.Migrator{}}
+	if err := conn.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&models.Settings{BaseModel: models.BaseModel{ID: 1}, StrmPreloadEnabled: 1, LocalProxy: 1, MultiPlaybackEnabled: 1, StrmBaseUrl: "http://source.invalid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mergedPreloadCompatibilityBackupDirectory(t *testing.T, conn *gorm.DB, version int) (string, *logicalManifest) {
+	t.Helper()
+	return writeHistoricalV74LogicalDir(t, conn, version, map[string][]map[string]any{
+		"settings": {{
+			"id":                     int64(1),
+			"strm_preload_enabled":   int64(1),
+			"local_proxy":            int64(1),
+			"multi_playback_enabled": int64(1),
+			"strm_base_url":          "http://source.invalid",
+			"exclude_name_regex":     "[]",
+		}},
+	})
+}
+
+func runPreloadSchemaCompatibility(t *testing.T, setup func(*testing.T) *gorm.DB) {
+	t.Helper()
+	for _, format := range []string{"logical67", "logical68", "logical69", "logical70", "legacy66", "legacy67", "legacy68", "legacy69", "legacy70"} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/rollback_%t", format, fail), func(t *testing.T) {
+				conn := setup(t)
+				seedMergedPreloadCompatibilityDatabase(t, conn)
+				var version int
+				if _, err := fmt.Sscanf(strings.TrimPrefix(strings.TrimPrefix(format, "logical"), "legacy"), "%d", &version); err != nil {
+					t.Fatal(err)
+				}
+				want := 0
+				if version == 70 {
+					want = 1
+				}
+				var archive string
+				if strings.HasPrefix(format, "logical") {
+					dir, _ := mergedPreloadCompatibilityBackupDirectory(t, conn, version)
+					archive = filepath.Join(t.TempDir(), "preload.zip")
+					if err := helpers.ZipDir(dir, archive); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					field := ""
+					if version == 70 {
+						field = `,"strm_preload_enabled":1`
+					}
+					archive = writeBackupArchive(t, map[string]string{
+						"Migrator.json": fmt.Sprintf("{\"id\":1,\"version_code\":%d}\n", version),
+						"Settings.json": `{"id":1,"local_proxy":1,"multi_playback_enabled":1,"strm_base_url":"http://source.invalid"` + field + "}\n",
+					}, zip.Deflate)
+				}
+				target := 1 - want
+				if err := conn.Model(&models.Settings{}).Where("id = ?", 1).Updates(map[string]any{"strm_preload_enabled": target, "local_proxy_enabled": 0, "strm_base_url": "http://target.invalid"}).Error; err != nil {
+					t.Fatal(err)
+				}
+				failure := errors.New("test preload restore failure")
+				if fail {
+					if err := conn.Callback().Create().Before("gorm:create").Register("test:preload_restore", func(tx *gorm.DB) {
+						if tx.Statement.Table == "settings" {
+							tx.AddError(failure)
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := Restore(archive)
+				var stored models.Settings
+				if readErr := conn.First(&stored).Error; readErr != nil {
+					t.Fatal(readErr)
+				}
+				if fail {
+					if !errors.Is(err, failure) || GetRunningResult().RestoreOutcome != "rolled_back" || stored.StrmPreloadEnabled != target || stored.StrmBaseUrl != "http://target.invalid" || stored.LocalProxy != 0 {
+						t.Fatalf("失败恢复没有完整回滚：settings=%+v err=%v result=%+v", stored, err, GetRunningResult())
+					}
+				} else if err != nil || stored.StrmPreloadEnabled != want || stored.StrmBaseUrl != "http://source.invalid" || stored.LocalProxy != 1 || stored.MultiPlaybackEnabled != 1 {
+					t.Fatalf("旧备份默认值 / 新备份往返不符：settings=%+v err=%v", stored, err)
+				}
+				var gotVersion models.Migrator
+				if err := conn.First(&gotVersion).Error; err != nil || gotVersion.SchemaVersion != models.MaxVersionCode {
+					t.Fatalf("恢复版本不符：%+v %v", gotVersion, err)
+				}
+			})
+		}
+	}
+}
+
+func runPreloadCompatibilityRejectsUnknownShapes(t *testing.T) {
+	t.Helper()
+	for _, scenario := range []string{"unknown_version", "future_column", "missing_old_column", "new_schema_old_shape"} {
+		t.Run(scenario, func(t *testing.T) {
+			conn := setupBackupTest(t)
+			seedMergedPreloadCompatibilityDatabase(t, conn)
+			dir, manifest := mergedPreloadCompatibilityBackupDirectory(t, conn, 69)
+			switch scenario {
+			case "unknown_version":
+				manifest.SchemaVersion = models.MaxVersionCode + 1
+			case "new_schema_old_shape":
+				manifest.SchemaVersion = 70
+			default:
+				for i := range manifest.Tables {
+					if manifest.Tables[i].Name == "settings" {
+						if scenario == "future_column" {
+							manifest.Tables[i].Columns = append(manifest.Tables[i].Columns, logicalColumn{Name: "strm_preload_enabled", Type: "integer", Bits: 64})
+						} else {
+							manifest.Tables[i].Columns = manifest.Tables[i].Columns[1:]
+						}
+					}
+				}
+			}
+			writeCompatibilityManifest(t, dir, manifest)
+			if _, err := prepareRestorePlan(dir, conn); !errors.Is(err, ErrArchiveInvalid) && !errors.Is(err, ErrArchiveUnsupported) {
+				t.Fatalf("未知清单被接受：%v", err)
+			}
+		})
+	}
+}
+
+func runSyncDurationBackupCompatibility(t *testing.T, setup func(*testing.T) *gorm.DB) {
+	t.Helper()
+	for _, format := range []string{"legacy71", "logical71", "logical72"} {
+		t.Run(format, func(t *testing.T) {
+			conn := setup(t)
+			models.AllTables = []any{&models.Migrator{}, &models.Sync{}}
+			if err := conn.AutoMigrate(models.AllTables...); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+				t.Fatal(err)
+			}
+			net, local, generation, total := int64(123), int64(0), int64(234), int64(345)
+			if err := conn.Create(&models.Sync{BaseModel: models.BaseModel{ID: 1, CreatedAt: 100}, Status: models.SyncStatusCompleted, FinishAt: 101,
+				NetFileDurationMs: &net, LocalFileDurationMs: &local, GenerationDurationMs: &generation, TotalDurationMs: &total}).Error; err != nil {
+				t.Fatal(err)
+			}
+			var archive string
+			if format == "legacy71" {
+				archive = writeBackupArchive(t, map[string]string{
+					"Migrator.json": "{\"id\":1,\"version_code\":71}\n",
+					"Sync.json":     "{\"id\":1,\"created_at\":100,\"finish_at\":101,\"status\":2}\n",
+				}, zip.Deflate)
+			} else {
+				var dir string
+				if format == "logical71" {
+					dir, _ = writeHistoricalV74LogicalDir(t, conn, 71, map[string][]map[string]any{
+						"syncs": {{
+							"id": int64(1), "created_at": int64(100), "finish_at": int64(101),
+							"status":        int64(models.SyncStatusCompleted),
+							"ledger_status": nil, "ledger_finished_at": nil, "scan_result": nil,
+						}},
+					})
+				} else {
+					dir = t.TempDir()
+					if err := writeLogicalBackup(conn, dir, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				archive = filepath.Join(t.TempDir(), "sync.zip")
+				if err := helpers.ZipDir(dir, archive); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Restore(archive); err != nil {
+				t.Fatal(err)
+			}
+			var got models.Sync
+			if err := conn.First(&got, 1).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantCreatedAt, wantFinishAt := int64(100), int64(101)
+			if format != "logical72" {
+				wantCreatedAt, wantFinishAt = 100000, 101000
+			}
+			if got.CreatedAt != wantCreatedAt || got.FinishAt != wantFinishAt || got.Status != models.SyncStatusCompleted {
+				t.Fatalf("恢复改写任务时间或结果：%+v", got)
+			}
+			if format == "logical72" {
+				if got.NetFileDurationMs == nil || *got.NetFileDurationMs != 123 || got.LocalFileDurationMs == nil || *got.LocalFileDurationMs != 0 || got.GenerationDurationMs == nil || *got.GenerationDurationMs != 234 || got.TotalDurationMs == nil || *got.TotalDurationMs != 345 {
+					t.Fatalf("备份丢失毫秒精度或零值：%+v", got)
+				}
+			} else if got.NetFileDurationMs != nil || got.LocalFileDurationMs != nil || got.GenerationDurationMs != nil || got.TotalDurationMs != nil {
+				t.Fatalf("旧备份补造了毫秒精度：%+v", got)
+			}
+			var version models.Migrator
+			if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
+				t.Fatalf("恢复版本未更新：%+v %v", version, err)
+			}
+		})
+	}
+}
+
+func runStrmRemotePathsBackupCompatibility(t *testing.T) {
+	t.Helper()
+	conn := setupBackupTest(t)
+	models.AllTables = []any{&models.Migrator{}, &models.StrmGenerationTask{}, &models.SyncPath{}}
+	if err := conn.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+	archive := writeBackupArchive(t, map[string]string{
+		"Migrator.json":           `{"id":1,"version_code":72}`,
+		"StrmGenerationTask.json": `{"id":1,"file_id":"original","status":"pending"}`,
+		"SyncPath.json":           `{"id":1,"source_type":"115","base_cid":"root","remote_path":"Media/Movies"}`,
+	}, zip.Deflate)
+	if err := Restore(archive); err != nil {
+		t.Fatal(err)
+	}
+	var task models.StrmGenerationTask
+	if err := conn.First(&task, 1).Error; err != nil || task.RemotePathsStr != "" {
+		t.Fatalf("旧任务恢复失败：%+v %v", task, err)
+	}
+	var root models.SyncPath
+	if err := conn.First(&root, 1).Error; err != nil || root.RootPathsStr != "" {
+		t.Fatalf("旧根配置恢复失败：%+v %v", root, err)
+	}
+	parts := []cloudtypes.PathSegment{{FileId: "root", Name: "Media/Movies"}}
+	if err := root.Set115RootPaths(parts); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Save(&root).Error; err != nil {
+		t.Fatal(err)
+	}
+	const paths = `[{"file_id":"parent","name":"A/B"}]`
+	if err := conn.Model(&task).UpdateColumn("remote_paths_json", paths).Error; err != nil {
+		t.Fatal(err)
+	}
+	archive = logicalArchiveForRestore(t, conn)
+	if err := Restore(archive); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.First(&task, 1).Error; err != nil || task.RemotePathsStr != paths || task.FileId != "original" {
+		t.Fatalf("新备份丢失原始组件：%+v %v", task, err)
+	}
+	if err := conn.First(&root, 1).Error; err != nil || !models.Same115RootNames(root.RootPathParts, parts) || root.RootLocalPath != "Media／Movies" {
+		t.Fatalf("新备份丢失根组件：%+v %v", root, err)
+	}
+	var version models.Migrator
+	if err := conn.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
+		t.Fatalf("恢复版本未推进：%+v %v", version, err)
 	}
 }

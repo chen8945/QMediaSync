@@ -15,20 +15,36 @@ import (
 	"qmediasync/internal/models"
 )
 
-func TestPendingDownloadFileIDsIncludesFinalPage(t *testing.T) {
-	if helpers.AppLogger == nil {
-		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+func setupDownloadTaskTestDB(t *testing.T, migrateModels ...any) *gorm.DB {
+	t.Helper()
+	prevDB, prevLogger := db.Db, helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
+	db.Db = testDB
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = prevDB
+		helpers.AppLogger = prevLogger
+	})
+	if len(migrateModels) > 0 {
+		if err := testDB.AutoMigrate(migrateModels...); err != nil {
+			t.Fatalf("迁移测试表失败: %v", err)
+		}
+	}
+	return testDB
+}
+
+func TestPendingDownloadFileIDsIncludesFinalPage(t *testing.T) {
 	for _, count := range []int{1, 1000, 1001} {
-		t.Run(fmt.Sprintf("%d 条任务", count), func(t *testing.T) {
-			testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-			if err != nil {
-				t.Fatalf("打开测试数据库失败: %v", err)
-			}
-			db.Db = testDb
-			if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
-				t.Fatalf("迁移下载任务表失败: %v", err)
-			}
+		t.Run(fmt.Sprintf("%d_tasks", count), func(t *testing.T) {
+			setupDownloadTaskTestDB(t, &models.DbDownloadTask{})
 
 			tasks := make([]models.DbDownloadTask, 0, count)
 			for index := range count {
@@ -63,17 +79,7 @@ func TestPendingDownloadFileIDsIncludesFinalPage(t *testing.T) {
 }
 
 func TestPendingDownloadFileIDsUsesSourceSpecificLocator(t *testing.T) {
-	if helpers.AppLogger == nil {
-		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
-		t.Fatalf("迁移下载任务表失败: %v", err)
-	}
+	setupDownloadTaskTestDB(t, &models.DbDownloadTask{})
 	if err := db.Db.Create(&models.DbDownloadTask{
 		Source:       models.DownloadSourceStrm,
 		AccountId:    1,
@@ -100,17 +106,7 @@ func TestPendingDownloadFileIDsUsesSourceSpecificLocator(t *testing.T) {
 }
 
 func TestPendingDownloadFileIDsIsolatesAccountAndSyncPath(t *testing.T) {
-	if helpers.AppLogger == nil {
-		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
-		t.Fatalf("迁移下载任务表失败: %v", err)
-	}
+	setupDownloadTaskTestDB(t, &models.DbDownloadTask{})
 
 	tasks := []models.DbDownloadTask{
 		{
@@ -157,18 +153,12 @@ func TestPendingDownloadFileIDsIsolatesAccountAndSyncPath(t *testing.T) {
 }
 
 func TestAddMetaDownloadTaskCountsNewMeta(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(
+	setupDownloadTaskTestDB(
+		t,
 		&models.DbDownloadTask{},
 		&models.EmbyMediaSyncFile{},
 		&models.EmbyLibrarySyncPath{},
-	); err != nil {
-		t.Fatalf("迁移测试表失败: %v", err)
-	}
+	)
 
 	s := &SyncStrm{}
 	file := &models.SyncFile{
@@ -200,5 +190,61 @@ func TestAddMetaDownloadTaskCountsNewMeta(t *testing.T) {
 	}
 	if task.SyncPathId != 10 {
 		t.Fatalf("下载任务 sync_path_id = %d，期望 10", task.SyncPathId)
+	}
+}
+
+func TestTmpSyncPathSkipsPendingDownloadQueryAndUsesZeroSyncPathID(t *testing.T) {
+	testDB := setupDownloadTaskTestDB(
+		t,
+		&models.DbDownloadTask{},
+		&models.EmbyMediaSyncFile{},
+		&models.EmbyLibrarySyncPath{},
+	)
+	var queries atomic.Int32
+	if err := testDB.Callback().Query().Before("gorm:query").Register("count_tmp_sync_queries", func(*gorm.DB) {
+		queries.Add(1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncer := &SyncStrm{
+		Account:     &models.Account{ID: 7, SourceType: models.SourceType115},
+		SyncPathId:  9876543210, // 模拟临时同步生成的 UnixNano 假 ID
+		TmpSyncPath: true,
+		TargetPath:  t.TempDir(),
+		SourcePath:  "/Media",
+		Sync:        &models.Sync{},
+		Logger:      helpers.AppLogger,
+	}
+	existing, err := syncer.pendingDownloadFileIDs()
+	if err != nil {
+		t.Fatalf("pendingDownloadFileIDs failed: %v", err)
+	}
+	if len(existing) != 0 || queries.Load() != 0 {
+		t.Fatalf("TmpSyncPath 不应执行 DB 查询：len=%d queries=%d", len(existing), queries.Load())
+	}
+
+	cacheItem := &SyncFileCache{
+		SourceType: models.SourceType115,
+		FileId:     "f-tmp",
+		ParentId:   "root",
+		Path:       "/Media",
+		FileName:   "movie.nfo",
+		PickCode:   "p-tmp",
+		IsMeta:     true,
+	}
+	sf := cacheItem.GetSyncFile(syncer, "")
+	if err := syncer.addMetaDownloadTask(sf); err != nil {
+		t.Fatalf("addMetaDownloadTask failed: %v", err)
+	}
+	var saved models.DbDownloadTask
+	if err := db.Db.Where("remote_pick_code = ?", "p-tmp").First(&saved).Error; err != nil {
+		t.Fatalf("查询临时同步下载任务失败: %v", err)
+	}
+	if saved.SyncPathId != 0 {
+		t.Fatalf("TmpSyncPath DbDownloadTask.SyncPathId = %d，期望 0", saved.SyncPathId)
+	}
+	if scope := syncer.transferSuspendScope(); scope.SyncPathID != 0 {
+		t.Fatalf("TmpSyncPath transferSuspendScope.SyncPathID = %d，期望 0", scope.SyncPathID)
 	}
 }

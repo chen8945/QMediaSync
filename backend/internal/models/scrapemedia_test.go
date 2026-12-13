@@ -23,14 +23,20 @@ func setupScrapeMediaModelTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	oldDB, oldLogger := db.Db, helpers.AppLogger
 	db.Db = conn
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
+		_ = sqlDB.Close()
 		db.Db = oldDB
 		helpers.AppLogger = oldLogger
 	})
-	if err := conn.AutoMigrate(&ScrapeMediaFile{}, &Media{}, &MediaSeason{}, &MediaEpisode{}); err != nil {
+	if err := conn.AutoMigrate(&ScrapeMediaFile{}, &Media{}, &MediaSeason{}, &MediaEpisode{}, &DbUploadTask{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -696,5 +702,123 @@ func TestScrapeMediaMovieTmpDirPerKeyConcurrencyAndZeroLeak(t *testing.T) {
 			t.Fatal("父路径为普通文件时 EnsureMovieTmpDir 应返回错误")
 		}
 		assertEntriesEmpty(t)
+	})
+}
+
+func TestScrapeMediaRemoveTvShowTmpFileGuards(t *testing.T) {
+	t.Run("never_removes_scrape_root", func(t *testing.T) {
+		setupScrapeMediaModelTestDB(t)
+		scrapeRoot := filepath.Join(t.TempDir(), "scrape-root")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sm := &ScrapeMediaFile{
+			ScrapePathId:   1,
+			MediaType:      MediaTypeTvShow,
+			ScrapeType:     ScrapeTypeScrapeAndRename,
+			TmdbId:         1001,
+			BatchNo:        "batch-root",
+			Name:           "RootShow",
+			NewPathName:    "", // makes GetTmpFullTvshowPath() == ScrapeRootPath
+			Status:         ScrapeMediaStatusRenamed,
+			ScrapeRootPath: scrapeRoot,
+		}
+		if err := db.Db.Create(sm).Error; err != nil {
+			t.Fatal(err)
+		}
+		sm.RemoveTvShowTmpFile(&ScrapePath{BaseModel: BaseModel{ID: 1}}, nil)
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("RemoveTvShowTmpFile must never remove ScrapeRootPath: %v", err)
+		}
+	})
+
+	t.Run("does_not_delete_on_readdir_error", func(t *testing.T) {
+		setupScrapeMediaModelTestDB(t)
+		scrapeRoot := filepath.Join(t.TempDir(), "scrape-root")
+		if err := os.MkdirAll(scrapeRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		regularFilePath := filepath.Join(scrapeRoot, "not-a-dir")
+		if err := os.WriteFile(regularFilePath, []byte("keep-me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sm := &ScrapeMediaFile{
+			ScrapePathId:   1,
+			MediaType:      MediaTypeTvShow,
+			ScrapeType:     ScrapeTypeScrapeAndRename,
+			TmdbId:         1002,
+			BatchNo:        "batch-file",
+			Name:           "NotADirShow",
+			NewPathName:    "not-a-dir",
+			Status:         ScrapeMediaStatusRenamed,
+			ScrapeRootPath: scrapeRoot,
+		}
+		if err := db.Db.Create(sm).Error; err != nil {
+			t.Fatal(err)
+		}
+		sm.RemoveTvShowTmpFile(&ScrapePath{BaseModel: BaseModel{ID: 1}}, nil)
+		if _, err := os.Stat(regularFilePath); err != nil {
+			t.Fatalf("RemoveTvShowTmpFile deleted target when os.ReadDir returned an error: %v", err)
+		}
+	})
+
+	t.Run("removes_empty_tvshow_subdir_and_keeps_non_empty", func(t *testing.T) {
+		setupScrapeMediaModelTestDB(t)
+		scrapeRoot := filepath.Join(t.TempDir(), "scrape-root")
+		emptyDir := filepath.Join(scrapeRoot, "EmptyShow")
+		nonEmptyDir := filepath.Join(scrapeRoot, "NonEmptyShow")
+		if err := os.MkdirAll(emptyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(nonEmptyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		remainingFile := filepath.Join(nonEmptyDir, "tvshow.nfo")
+		if err := os.WriteFile(remainingFile, []byte("<tvshow/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		emptySM := &ScrapeMediaFile{
+			ScrapePathId:   1,
+			MediaType:      MediaTypeTvShow,
+			ScrapeType:     ScrapeTypeScrapeAndRename,
+			TmdbId:         1003,
+			BatchNo:        "batch-empty",
+			Name:           "EmptyShow",
+			NewPathName:    "EmptyShow",
+			Status:         ScrapeMediaStatusRenamed,
+			ScrapeRootPath: scrapeRoot,
+		}
+		nonEmptySM := &ScrapeMediaFile{
+			ScrapePathId:   1,
+			MediaType:      MediaTypeTvShow,
+			ScrapeType:     ScrapeTypeScrapeAndRename,
+			TmdbId:         1004,
+			BatchNo:        "batch-non-empty",
+			Name:           "NonEmptyShow",
+			NewPathName:    "NonEmptyShow",
+			Status:         ScrapeMediaStatusRenamed,
+			ScrapeRootPath: scrapeRoot,
+		}
+		if err := db.Db.Create(emptySM).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(nonEmptySM).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		sp := &ScrapePath{BaseModel: BaseModel{ID: 1}}
+		emptySM.RemoveTvShowTmpFile(sp, nil)
+		nonEmptySM.RemoveTvShowTmpFile(sp, nil)
+
+		if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
+			t.Fatalf("expected empty tvshow subdir to be removed, got err=%v", err)
+		}
+		if _, err := os.Stat(remainingFile); err != nil {
+			t.Fatalf("expected non-empty tvshow subdir and file to be preserved: %v", err)
+		}
+		if _, err := os.Stat(scrapeRoot); err != nil {
+			t.Fatalf("expected scrapeRoot to remain intact: %v", err)
+		}
 	})
 }

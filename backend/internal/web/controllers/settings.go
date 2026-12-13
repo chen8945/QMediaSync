@@ -76,6 +76,9 @@ func UpdateLogSetting(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存日志设置失败", Cause: err})
 		return
 	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：日志设置已更新，level=%s max_size_bytes=%d max_backups=%d max_age_days=%d ip=%s", saved.Level, saved.MaxSizeBytes, saved.MaxBackups, saved.MaxAgeDays, httpapi.ClientIP(c))
+	}
 
 	httpapi.Success(c, http.StatusOK, logSettingResponse(saved), "日志设置已更新")
 }
@@ -304,6 +307,9 @@ func UpdateAccessSecuritySettings(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存访问安全设置失败", Cause: err})
 		return
 	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：访问安全设置已更新，trusted_origins=%d trusted_proxies=%d ip=%s", len(saved.TrustedOrigins), len(saved.TrustedProxies), httpapi.ClientIP(c))
+	}
 	httpapi.Success(c, http.StatusOK, accessSecuritySettingsResponse(saved), "访问安全设置已更新")
 }
 
@@ -367,7 +373,11 @@ func UpdateNetworkSettings(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新网络设置失败", Cause: err, Secrets: secrets})
 		return
 	}
-	httpapi.Success(c, http.StatusOK, currentNetworkSettingsResponse(), "网络设置已更新", warnings...)
+	resp := currentNetworkSettingsResponse()
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：网络设置已更新，outbound_proxy=%q github_mirror=%q ip=%s", resp.OutboundProxyURL, github.SanitizeMirrorURLForDisplay(resp.GitHubMirrorURL), httpapi.ClientIP(c))
+	}
+	httpapi.Success(c, http.StatusOK, resp, "网络设置已更新", warnings...)
 }
 
 // NetworkProxyTestResult 出站代理连通性测试摘要。

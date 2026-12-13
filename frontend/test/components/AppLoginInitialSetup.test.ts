@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { CanceledError } from 'axios'
 import { ElMessage } from 'element-plus'
 
@@ -23,6 +23,10 @@ const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undef
 const messageSuccess = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
 const messageWarning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => undefined as never)
 vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+afterAll(() => {
+  vi.restoreAllMocks()
+})
 
 vi.mock('vue-router', () => ({
   useRouter: () => router,

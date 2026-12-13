@@ -27,6 +27,23 @@ func checkProxyScheme(scheme string) error {
 	return fmt.Errorf("不支持的代理协议：%s，%s", scheme, validation.ProxySchemeHint)
 }
 
+// proxyLogSecrets 提取代理地址及其中可能存在的用户名和密码，供错误与日志脱敏使用。
+func proxyLogSecrets(rawProxyURL string, parsed *url.URL) []string {
+	secrets := make([]string, 0, 3)
+	if rawProxyURL != "" {
+		secrets = append(secrets, rawProxyURL)
+	}
+	if parsed != nil && parsed.User != nil {
+		if user := parsed.User.Username(); user != "" {
+			secrets = append(secrets, user)
+		}
+		if pass, ok := parsed.User.Password(); ok && pass != "" {
+			secrets = append(secrets, pass)
+		}
+	}
+	return secrets
+}
+
 // TestHttpProxyWithContext 测试代理连接，探测请求跟随 ctx 取消。
 func TestHttpProxyWithContext(ctx context.Context, proxyURL string) (bool, error) {
 	if proxyURL == "" {
@@ -53,6 +70,7 @@ func TestHttpProxyWithContext(ctx context.Context, proxyURL string) (bool, error
 
 	// 日志和回显都使用脱敏地址：url.URL.Redacted() 只遮蔽密码，用户名仍是明文
 	redactedProxy := validation.RedactParsedProxyURL(parsedProxy)
+	proxySecrets := proxyLogSecrets(proxyURL, parsedProxy)
 
 	testURLs := []string{
 		"http://connectivitycheck.gstatic.com/generate_204", // 轻量 204 连通性检测
@@ -72,11 +90,13 @@ func TestHttpProxyWithContext(ctx context.Context, proxyURL string) (bool, error
 			break
 		}
 
-		AppLogger.Infof("使用代理 %s 测试连接到 %s", redactedProxy, testURL)
+		if AppLogger != nil {
+			AppLogger.Infof("使用代理 %s 测试连接到 %s", redactedProxy, testURL)
+		}
 
 		req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
 		if err != nil {
-			lastError = fmt.Errorf("创建请求失败：%v", err)
+			lastError = fmt.Errorf("创建请求失败：%s", SafeLogError(err, proxySecrets...))
 			continue
 		}
 
@@ -88,22 +108,29 @@ func TestHttpProxyWithContext(ctx context.Context, proxyURL string) (bool, error
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastError = fmt.Errorf("请求失败 [%s]：%v", testURL, err)
-			AppLogger.Warnf("代理测试失败 [%s]：%v", testURL, err)
+			safeErr := SafeLogError(err, proxySecrets...)
+			lastError = fmt.Errorf("请求失败 [%s]：%s", testURL, safeErr)
+			if AppLogger != nil {
+				AppLogger.Warnf("代理测试失败 [%s]：%s", testURL, safeErr)
+			}
 			continue
 		}
 
-		statusCode, status := resp.StatusCode, resp.Status
+		statusCode, status := resp.StatusCode, SafeLogText(resp.Status, proxySecrets...)
 		// 就地读掉并关闭 body：defer 会把每个响应体持有到函数返回；
 		// 读到 EOF 才能让连接回到连接池，供后续探测复用，函数返回时统一 CloseIdleConnections 释放
 		drainAndCloseProxyTestBody(resp)
 
 		if statusCode >= 200 && statusCode < 400 {
-			AppLogger.Infof("代理连接测试成功 [%s]：HTTP %d", testURL, statusCode)
+			if AppLogger != nil {
+				AppLogger.Infof("代理连接测试成功 [%s]：HTTP %d", testURL, statusCode)
+			}
 			return true, nil
 		}
 		lastError = fmt.Errorf("HTTP 响应异常 [%s]：%d %s", testURL, statusCode, status)
-		AppLogger.Warnf("代理测试响应异常 [%s]：%d", testURL, statusCode)
+		if AppLogger != nil {
+			AppLogger.Warnf("代理测试响应异常 [%s]：%d", testURL, statusCode)
+		}
 	}
 
 	if lastError != nil {
@@ -160,6 +187,7 @@ func TestHttpProxyAdvancedWithContext(ctx context.Context, proxyURL string) (*Pr
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 	defer transport.CloseIdleConnections()
+	proxySecrets := proxyLogSecrets(proxyURL, parsedProxy)
 
 	testURLs := []TestURL{
 		{URL: "http://connectivitycheck.gstatic.com/generate_204", Description: "连通性检测 (204)"},
@@ -186,7 +214,7 @@ func TestHttpProxyAdvancedWithContext(ctx context.Context, proxyURL string) (*Pr
 		req, err := http.NewRequestWithContext(ctx, "GET", testURL.URL, nil)
 		if err != nil {
 			testResult.Success = false
-			testResult.ErrorMessage = fmt.Sprintf("创建请求失败：%v", err)
+			testResult.ErrorMessage = fmt.Sprintf("创建请求失败：%s", SafeLogError(err, proxySecrets...))
 			testResult.Duration = time.Since(testResult.StartTime)
 			result.TestResults = append(result.TestResults, testResult)
 			continue
@@ -200,10 +228,10 @@ func TestHttpProxyAdvancedWithContext(ctx context.Context, proxyURL string) (*Pr
 
 		if err != nil {
 			testResult.Success = false
-			testResult.ErrorMessage = fmt.Sprintf("请求失败：%v", err)
+			testResult.ErrorMessage = fmt.Sprintf("请求失败：%s", SafeLogError(err, proxySecrets...))
 		} else {
 			testResult.StatusCode = resp.StatusCode
-			testResult.StatusText = resp.Status
+			testResult.StatusText = SafeLogText(resp.Status, proxySecrets...)
 			// 就地读掉并关闭 body，避免 defer 把每个响应体持有到函数返回
 			drainAndCloseProxyTestBody(resp)
 
@@ -255,6 +283,7 @@ func drainAndCloseProxyTestBody(resp *http.Response) {
 func createProxyTransport(proxyURL string) (*http.Transport, error) {
 	if proxyURL == "" {
 		return &http.Transport{
+			Proxy:                 nil,
 			TLSHandshakeTimeout:   30 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,

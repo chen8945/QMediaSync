@@ -844,3 +844,75 @@ func TestSetHTTPProxyClosesIdleConnectionsOnOldTransport(t *testing.T) {
 		t.Fatal("SetHTTPProxy 清空代理后未关闭旧代理空闲连接")
 	}
 }
+
+func TestDirectTransportIgnoresEnvProxy(t *testing.T) {
+	setupConcurrentClientTest(t)
+
+	tr := newDirectPooledTransport()
+	if tr.Proxy != nil {
+		t.Fatal("default direct transport must explicitly set Proxy to nil")
+	}
+
+	var envProxyHits atomic.Int32
+	envProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envProxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(envProxy.Close)
+
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":200,"data":[]}`)
+	}))
+	t.Cleanup(target.Close)
+
+	t.Setenv("HTTP_PROXY", envProxy.URL)
+	t.Setenv("HTTPS_PROXY", envProxy.URL)
+	t.Setenv("NO_PROXY", "")
+
+	client := NewTemporaryClient(target.URL, "", "", "token")
+	defer client.Close()
+
+	if _, err := client.DirList(t.Context(), "/", false); err != nil {
+		t.Fatalf("direct request should ignore env proxy, got err: %v", err)
+	}
+	if targetHits.Load() != 1 || envProxyHits.Load() != 0 {
+		t.Fatalf("targetHits=%d envProxyHits=%d, want 1 and 0", targetHits.Load(), envProxyHits.Load())
+	}
+}
+
+type openlistIdleCloseTracker struct {
+	closed atomic.Int32
+}
+
+func (tr *openlistIdleCloseTracker) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected round trip")
+}
+
+func (tr *openlistIdleCloseTracker) CloseIdleConnections() {
+	tr.closed.Add(1)
+}
+
+func TestEvictClientRemovesCachedInstanceAndClosesIdleConnections(t *testing.T) {
+	const accountID uint = 987653
+	t.Cleanup(func() { EvictClient(accountID) })
+
+	first := NewClient(accountID, "http://openlist.invalid", "u", "p", "tok-1")
+	tracker := &openlistIdleCloseTracker{}
+	first.SetTransport(tracker)
+
+	EvictClient(accountID)
+	if tracker.closed.Load() != 1 {
+		t.Fatalf("EvictClient 应关闭空闲连接，实际调用次数 = %d", tracker.closed.Load())
+	}
+	if _, ok := cachedClients.Get(accountID); ok {
+		t.Fatal("EvictClient 后缓存中不应仍存在该账号客户端")
+	}
+
+	second := GetCachedClient(accountID, "http://openlist.invalid", "u", "p", "tok-2")
+	if second == first {
+		t.Fatal("EvictClient 后再次获取应创建新客户端实例")
+	}
+}

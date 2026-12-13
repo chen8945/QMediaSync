@@ -347,60 +347,111 @@ func (r *RenameBaiduPan) CheckAndMkDir(destFullPath string, rootPath, rootPathId
 	return destFullPath, nil
 }
 
-func (r *RenameBaiduPan) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
-	sourcePath := mediaFile.PathId
-	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
-		sourcePath = mediaFile.TvshowPathId
+func isBaiduProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) bool {
+	if p == "" || p == "/" {
+		return true
 	}
-	fsList, err := r.client.GetFileList(r.ctx, sourcePath, 1, 1, 0, 1000)
-	if err != nil {
-		helpers.AppLogger.Errorf("百度网盘获取文件列表失败：ID=%s，%v", mediaFile.PathId, err)
-		return err
+	candidates := make([]string, 0, 4)
+	if sp != nil {
+		candidates = append(candidates, sp.SourcePath, sp.SourcePathId)
 	}
-	if len(fsList) > 0 {
+	if mediaFile != nil {
+		candidates = append(candidates, mediaFile.SourcePath, mediaFile.SourcePathId)
+	}
+	for _, raw := range candidates {
+		if normalized := normalizeBaiduRemotePath(raw); normalized != "" && p == normalized {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+	const pageSize int32 = 1000
+	var start int32
+	for {
+		fsList, listErr := r.client.GetFileList(r.ctx, dirPath, 0, 1, start, pageSize)
+		if listErr != nil {
+			return 0, false, false, listErr
+		}
+		totalCount += len(fsList)
 		for _, file := range fsList {
-			if sp.IsVideoFile(file.ServerFilename) {
-				helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", mediaFile.PathId)
-				return nil
+			if file == nil {
+				continue
+			}
+			if file.IsDir == 1 {
+				hasOtherDir = true
+				continue
+			}
+			if sp != nil && sp.IsVideoFile(file.ServerFilename) {
+				hasVideo = true
 			}
 		}
-	}
-	if len(fsList) == 0 || sp.ForceDeleteSourcePath {
-		if sourcePath == sp.SourcePath {
-			helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
-			return nil
+		if int32(len(fsList)) < pageSize {
+			break
 		}
+		start += pageSize
+	}
+	return totalCount, hasVideo, hasOtherDir, nil
+}
+
+func (r *RenameBaiduPan) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
+	sourcePath := normalizeBaiduRemotePath(mediaFile.PathId)
+	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
+		sourcePath = normalizeBaiduRemotePath(mediaFile.TvshowPathId)
+	}
+	if sourcePath == "" {
+		return nil
+	}
+	if isBaiduProtectedSourceRoot(sourcePath, mediaFile, sp) {
+		helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
+		return nil
+	}
+	totalCount, hasVideo, hasOtherDir, err := r.inspectDirEntries(sourcePath, sp)
+	if err != nil {
+		helpers.AppLogger.Errorf("百度网盘获取文件列表失败：ID=%s，%s", sourcePath, helpers.SafeLogError(err))
+		return err
+	}
+	if hasVideo {
+		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
+		return nil
+	}
+	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId == "" && hasOtherDir {
+		helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+		return nil
+	}
+	if totalCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
 		// 删除目录
-		err := r.client.Del(r.ctx, []string{sourcePath})
-		if err != nil {
-			helpers.AppLogger.Errorf("百度网盘删除文件夹失败：%s，%v", sourcePath, err)
+		if err := r.client.Del(r.ctx, []string{sourcePath}); err != nil {
+			helpers.AppLogger.Errorf("百度网盘删除文件夹失败：%s，%s", sourcePath, helpers.SafeLogError(err))
 			return err
 		}
 		helpers.AppLogger.Debugf("刮削完成，已尝试删除百度网盘文件夹，路径：%s", sourcePath)
 	}
 	// 再删除电视剧文件夹
-	if mediaFile.PathId != "" {
-		// 检查电视剧文件夹的父目录是否是来源根路径
-		tvshowParentId := mediaFile.TvshowPathId
-		if tvshowParentId == sp.SourcePath {
+	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId != "" && mediaFile.TvshowPathId != "" {
+		tvshowPathId := normalizeBaiduRemotePath(mediaFile.TvshowPathId)
+		if tvshowPathId == sourcePath || isBaiduProtectedSourceRoot(tvshowPathId, mediaFile, sp) {
 			helpers.AppLogger.Debug("电视剧的父目录是来源根路径，不删除")
 			return nil
 		}
-		fsList, err := r.client.GetFileList(r.ctx, tvshowParentId, 1, 1, 0, 1000)
+		tvTotalCount, tvHasVideo, tvHasOtherDir, err := r.inspectDirEntries(tvshowPathId, sp)
 		if err != nil {
-			helpers.AppLogger.Errorf("删除百度网盘文件失败：%s，%v", mediaFile.PathId, err)
+			helpers.AppLogger.Errorf("百度网盘获取电视剧目录列表失败：%s，%s", tvshowPathId, helpers.SafeLogError(err))
 			return err
 		}
-		if len(fsList) == 0 || sp.ForceDeleteSourcePath {
+		if tvHasOtherDir || tvHasVideo {
+			helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录或视频文件，不删除", tvshowPathId)
+			return nil
+		}
+		if tvTotalCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
 			// 删除目录
-			err := r.client.Del(r.ctx, []string{tvshowParentId})
-			if err != nil {
-				helpers.AppLogger.Errorf("删除百度网盘电视剧文件夹失败：%s，%v", mediaFile.TvshowPathId, err)
+			if err := r.client.Del(r.ctx, []string{tvshowPathId}); err != nil {
+				helpers.AppLogger.Errorf("删除百度网盘电视剧文件夹失败：%s，%s", tvshowPathId, helpers.SafeLogError(err))
 				return err
 			}
-			helpers.AppLogger.Debugf("刮削完成，已尝试删除百度网盘电视剧文件夹，路径：%s", mediaFile.TvshowPathId)
+			helpers.AppLogger.Debugf("刮削完成，已尝试删除百度网盘电视剧文件夹，路径：%s", tvshowPathId)
 		}
-
 	}
 	return nil
 }
@@ -412,9 +463,9 @@ func (r *RenameBaiduPan) ReadFileContent(fileId string) ([]byte, error) {
 		return nil, errors.New("获取百度网盘文件下载链接失败，URL 为空")
 	}
 	// 读取 URL 的内容
-	content, err := helpers.ReadFromUrl(fsDetail.Dlink, "pan.baidu.com")
+	content, err := helpers.ReadFromUrlContext(r.ctx, fsDetail.Dlink, "pan.baidu.com")
 	if err != nil {
-		helpers.AppLogger.Errorf("百度网盘读取文件下载链接内容失败：fileId=%s，URL=%s，%v", fileId, fsDetail.Dlink, err)
+		helpers.AppLogger.Errorf("百度网盘读取文件下载链接内容失败：fileId=%s，原因=%q", fileId, helpers.SafeLogError(err, fsDetail.Dlink))
 		return nil, err
 	}
 	return content, nil

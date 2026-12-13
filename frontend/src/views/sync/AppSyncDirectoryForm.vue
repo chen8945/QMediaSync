@@ -623,6 +623,10 @@ import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
+import {
+  createDirectoryOperationIdempotencyKey,
+  shouldRotateDirectoryOperationIdempotencyKey,
+} from '@/api/directoryOperations'
 import { fetchSyncPath, syncPathPublicMessages, type SaveSyncPathPayload } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
@@ -669,7 +673,10 @@ const directoryLoadFailed = ref(false)
 const directoryLoadError = shallowRef('')
 const directoryLoading = shallowRef(false)
 const formDisabled = computed(() => loading.value || (isEditMode.value && !directoryLoaded.value))
-const createIdempotencyKey = ref(generateCreateIdempotencyKey())
+const createIdempotencyKey = ref(createDirectoryOperationIdempotencyKey())
+const rotateIdempotencyKey = () => {
+  createIdempotencyKey.value = createDirectoryOperationIdempotencyKey()
+}
 
 const formRef = useTemplateRef<FormInstance>('formRef')
 const form = reactive({
@@ -705,10 +712,6 @@ const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBa
 const handleMinVideoSizeChange = () => {
   minVideoSizeBaseline.edited = true
   clearSyncPathFieldError('min_video_size_mib')
-}
-
-function generateCreateIdempotencyKey() {
-  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
 }
 
 const formRules: FormRules = {
@@ -1306,6 +1309,7 @@ const handleSubmit = async () => {
       buildSaveSyncPathPayload(),
       createIdempotencyKey.value,
       (saved) => {
+        rotateIdempotencyKey()
         if (!directoryRequestGate.isActive()) return
         for (const warning of saved.warnings) {
           ElMessage.warning(warning)
@@ -1320,6 +1324,9 @@ const handleSubmit = async () => {
         returnToDirectoryList()
       },
     )
+    if (!result && syncDirectorySave.shouldRotateIdempotencyKey.value) {
+      rotateIdempotencyKey()
+    }
     if (!directoryRequestGate.isActive()) return
     if (!result) {
       syncPathFieldErrors.value = {}
@@ -1333,6 +1340,9 @@ const handleSubmit = async () => {
       return
     }
   } catch (error) {
+    if (shouldRotateDirectoryOperationIdempotencyKey(parseHttpError(error))) {
+      rotateIdempotencyKey()
+    }
     if (!directoryRequestGate.isActive()) return
     reportRequestError(error, isEditMode.value ? '编辑同步目录失败' : '添加同步目录失败')
   } finally {
@@ -1341,6 +1351,14 @@ const handleSubmit = async () => {
     }
   }
 }
+
+watch(
+  [form, selectedDirPath, () => minVideoSizeBaseline.edited],
+  () => {
+    rotateIdempotencyKey()
+  },
+  { deep: true, flush: 'sync' },
+)
 
 watch(
   () => form.local_path,

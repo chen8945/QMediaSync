@@ -680,15 +680,11 @@ func (service *StrmGenerationService) generateUnbound(ctx context.Context, task 
 		return &StrmGenerationResult{SkipReason: reason}, nil
 	}
 
-	shouldRefresh := task.RefreshEmby || rule.RefreshMediaServers
-	collector := NewRefreshCollector(
-		WithRefreshTargetResolver(service.resolveRefreshTargets),
-		WithRefreshTargetSubmitter(service.requestEmbyRefreshTargets),
-	)
+	shouldRefresh := task.RefreshEmby
 	var refreshTargets []models.EmbyRefreshTarget
 	var refreshResolutionErr error
 	if shouldRefresh && file.IsVideo {
-		refreshTargets, refreshResolutionErr = collector.RecordUnboundLocalPath(localPath, sourceType, account.ID, file.GetPath(), file.FileName)
+		refreshTargets, refreshResolutionErr = service.resolveUnboundRefreshTargets(localPath, sourceType, account.ID, file.GetPath(), file.FileName)
 	}
 
 	builder := NewStrmContentBuilder(sourceType, cfg.StrmBaseUrl, cfg.StrmUrlNeedPath, account)
@@ -742,22 +738,35 @@ func (service *StrmGenerationService) generateUnbound(ctx context.Context, task 
 		SyncFile: nil,
 		Changed:  changed,
 	}
-	if changed && shouldRefresh {
-		result.RefreshTargets = refreshTargets
-		if task.ParentTaskId == 0 {
-			remaining, err := service.submitEmbyRefreshTargets(ctx, 0, result.RefreshTargets)
-			if err != nil {
-				result.RefreshTargets = remaining
-				if task.ID > 0 {
-					applyStrmGenerationResultToTask(task, result, true)
-					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
-						return result, errors.Join(err, saveErr)
-					}
+	return service.finalizeUnboundRefresh(ctx, task, result, refreshTargets)
+}
+
+func (service *StrmGenerationService) resolveUnboundRefreshTargets(localPath string, sourceType models.SourceType, accountID uint, remoteDir, fileName string) ([]models.EmbyRefreshTarget, error) {
+	collector := NewRefreshCollector(
+		WithRefreshTargetResolver(service.resolveRefreshTargets),
+		WithRefreshTargetSubmitter(service.requestEmbyRefreshTargets),
+	)
+	return collector.RecordUnboundLocalPath(localPath, sourceType, accountID, remoteDir, fileName)
+}
+
+func (service *StrmGenerationService) finalizeUnboundRefresh(ctx context.Context, task *models.StrmGenerationTask, result *StrmGenerationResult, refreshTargets []models.EmbyRefreshTarget) (*StrmGenerationResult, error) {
+	if result == nil || !result.Changed || !task.RefreshEmby {
+		return result, nil
+	}
+	result.RefreshTargets = refreshTargets
+	if task.ParentTaskId == 0 {
+		remaining, err := service.submitEmbyRefreshTargets(ctx, 0, result.RefreshTargets)
+		if err != nil {
+			result.RefreshTargets = remaining
+			if task.ID > 0 {
+				applyStrmGenerationResultToTask(task, result, true)
+				if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
+					return result, errors.Join(err, saveErr)
 				}
-				return result, fmt.Errorf("提交媒体库刷新任务失败：%w", err)
 			}
-			result.RefreshSubmitted = true
+			return result, fmt.Errorf("提交媒体库刷新任务失败：%w", err)
 		}
+		result.RefreshSubmitted = true
 	}
 	return result, nil
 }
@@ -1051,6 +1060,13 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 		}
 	}
 
+	// 锁外按任务刷新快照预解析媒体库刷新目标，绝不跨文件路径锁执行外部 I/O。
+	var refreshTargets []models.EmbyRefreshTarget
+	var refreshResolutionErr error
+	if task.RefreshEmby {
+		refreshTargets, refreshResolutionErr = service.resolveUnboundRefreshTargets(targetLocalPath, sourceType, accountID, task.Path, task.FileName)
+	}
+
 	unlock := lockStrmTarget(targetLocalPath)
 	defer func() {
 		if unlock != nil {
@@ -1072,10 +1088,15 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 		if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), sourceType, task.FileId, task.PickCode, task.FileName, task.Path, openlistBaseURL); other {
 			helpers.AppLogger.Infof("未绑定 STRM 指向其他同名文件，跳过删除：path=%s file=%s reason=%s", targetLocalPath, task.FileName, reason)
 			skipReason = fmt.Sprintf("现有 STRM 指向其他同名版本（%s），已保留", reason)
-		} else if err := os.Remove(targetLocalPath); err == nil {
-			changed = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+		} else {
+			if refreshResolutionErr != nil {
+				return nil, refreshResolutionErr
+			}
+			if err := os.Remove(targetLocalPath); err == nil {
+				changed = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+			}
 		}
 	}
 
@@ -1084,32 +1105,7 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 	unlock = nil
 
 	result := &StrmGenerationResult{Changed: changed, SkipReason: skipReason}
-	if changed && (task.RefreshEmby || rule.RefreshMediaServers) {
-		collector := NewRefreshCollector(
-			WithRefreshTargetResolver(service.resolveRefreshTargets),
-			WithRefreshTargetSubmitter(service.requestEmbyRefreshTargets),
-		)
-		targets, err := collector.RecordUnboundLocalPath(targetLocalPath, sourceType, accountID, task.Path, task.FileName)
-		if err != nil {
-			return nil, err
-		}
-		result.RefreshTargets = targets
-		if task.ParentTaskId == 0 {
-			remaining, err := service.submitEmbyRefreshTargets(ctx, 0, result.RefreshTargets)
-			if err != nil {
-				result.RefreshTargets = remaining
-				if task.ID > 0 {
-					applyStrmGenerationResultToTask(task, result, true)
-					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
-						return result, errors.Join(err, saveErr)
-					}
-				}
-				return result, fmt.Errorf("提交媒体库刷新任务失败：%w", err)
-			}
-			result.RefreshSubmitted = true
-		}
-	}
-	return result, nil
+	return service.finalizeUnboundRefresh(ctx, task, result, refreshTargets)
 }
 
 func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, targetLocalPath string, sourceType models.SourceType, existing *models.SyncFile, task *models.StrmGenerationTask) ([]models.SyncFile, error) {

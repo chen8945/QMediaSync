@@ -282,6 +282,8 @@ func TestPathRequestValidate(t *testing.T) {
 }
 
 func TestLogRequestValidate(t *testing.T) {
+	oldSyncLogDir := helpers.GlobalConfig.Log.SyncLogDir
+	t.Cleanup(func() { helpers.GlobalConfig.Log.SyncLogDir = oldSyncLogDir })
 	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
 
 	t.Run("旧日志请求通过", func(t *testing.T) {
@@ -476,4 +478,72 @@ func TestFileBatchRequestValidate(t *testing.T) {
 			t.Fatal("Validate() error = nil, want error")
 		}
 	})
+}
+
+func TestConnectionDTOsValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		validate func() error
+		wantErr  bool
+	}{
+		{
+			name:     "account_id_valid",
+			validate: func() error { return AccountIDRequest{AccountID: 1}.Validate() },
+		},
+		{
+			name:     "account_id_zero_invalid",
+			validate: func() error { return AccountIDRequest{AccountID: 0}.Validate() },
+			wantErr:  true,
+		},
+		{
+			name: "oauth_url_valid",
+			validate: func() error {
+				return OAuthURLRequest{AccountID: 1, RedirectURL: "https://example.com/callback"}.Validate()
+			},
+		},
+		{
+			name:     "oauth_url_invalid_scheme",
+			validate: func() error { return OAuthURLRequest{AccountID: 1, RedirectURL: "ftp://example.com"}.Validate() },
+			wantErr:  true,
+		},
+		{
+			name:     "oauth_confirm_missing_data_and_payload",
+			validate: func() error { return OAuthConfirmRequest{AccountID: 1}.Validate() },
+			wantErr:  true,
+		},
+		{
+			name:     "oauth_confirm_valid_data",
+			validate: func() error { return OAuthConfirmRequest{AccountID: 1, Data: "opaque"}.Validate() },
+		},
+		{
+			name:     "oauth_status_valid",
+			validate: func() error { return OAuthStatusRequest{AccountID: 1, State: "state"}.Validate() },
+		},
+		{
+			name:     "oauth_status_empty_state_invalid",
+			validate: func() error { return OAuthStatusRequest{AccountID: 1, State: " "}.Validate() },
+			wantErr:  true,
+		},
+		{
+			name:     "clean_request_stats_valid",
+			validate: func() error { return CleanRequestStatsRequest{Days: 30}.Validate() },
+		},
+		{
+			name:     "clean_request_stats_zero_invalid",
+			validate: func() error { return CleanRequestStatsRequest{Days: 0}.Validate() },
+			wantErr:  true,
+		},
+		{
+			name:     "clean_request_stats_over_limit_invalid",
+			validate: func() error { return CleanRequestStatsRequest{Days: 366}.Validate() },
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
 }

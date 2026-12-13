@@ -102,6 +102,68 @@ func (s *scanBaseImpl) CheckIsRunning() bool {
 	}
 }
 
+func (s *scanBaseImpl) runWorkerLoop(workerID int, processDirTask func(workerID int, pathID string) bool) {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case pathId, ok := <-s.pathTasks:
+			if !ok {
+				return
+			}
+			if !processDirTask(workerID, pathId) {
+				return
+			}
+		}
+	}
+}
+
+func (s *scanBaseImpl) runWorkers(threadCount int, rootPathID string, processDirTask func(workerID int, pathID string) bool) error {
+	if s.ctx == nil {
+		s.ctx = context.Background()
+	}
+	if threadCount <= 0 {
+		threadCount = 2
+	}
+	s.pathTasks = make(chan string, threadCount)
+	// 使用独立 context 控制 bufferMonitor，确保 s.ctx 取消时先排空 pathBuffer 并回退 WaitGroup 计数再退出。
+	bufferCtx, cancelBuffer := context.WithCancel(context.Background())
+	bufferDone := make(chan struct{})
+	go func() {
+		defer close(bufferDone)
+		s.bufferMonitor(bufferCtx)
+	}()
+	s.wg = sync.WaitGroup{}
+	s.addPathToTasks(rootPathID)
+	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
+	var workers sync.WaitGroup
+	for i := range threadCount {
+		workers.Go(func() { s.runWorkerLoop(i, processDirTask) })
+	}
+	tasks := s.pathTasks
+	scanDone := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		select {
+		case <-scanDone:
+			return
+		case <-s.ctx.Done():
+			for range tasks {
+				s.wg.Done()
+			}
+		}
+	}()
+	s.wg.Wait()    // 等待最后一个目录处理完
+	cancelBuffer() // 先停止 bufferMonitor，再关闭任务通道
+	<-bufferDone
+	close(tasks) // 关闭 pathTasks，释放资源
+	close(scanDone)
+	workers.Wait()
+	<-drainDone
+	return s.scanError()
+}
+
 func (s *scanBaseImpl) addPathToTasks(path string) {
 	s.wg.Add(1)
 	select {

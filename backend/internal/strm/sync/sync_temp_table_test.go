@@ -90,12 +90,22 @@ func TestHandleTempTableDiffPreservesPartialDeleteOnFailure(t *testing.T) {
 }
 
 func TestHandleTempTableDiffRefreshesOpenListRemoteIdentity(t *testing.T) {
+	prevDB, prevLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
 	db.Db = testDB
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = prevDB
+		helpers.AppLogger = prevLogger
+	})
 	if err := db.Db.AutoMigrate(&models.SyncFile{}); err != nil {
 		t.Fatalf("迁移同步文件表失败: %v", err)
 	}
@@ -147,12 +157,22 @@ func TestHandleTempTableDiffRefreshesOpenListRemoteIdentity(t *testing.T) {
 }
 
 func TestHandleTempTableDiffKeepsBaiduPathShapedSyncFile(t *testing.T) {
+	prevDB, prevLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
 	db.Db = testDB
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = prevDB
+		helpers.AppLogger = prevLogger
+	})
 	if err := db.Db.AutoMigrate(&models.SyncFile{}); err != nil {
 		t.Fatalf("迁移同步文件表失败: %v", err)
 	}

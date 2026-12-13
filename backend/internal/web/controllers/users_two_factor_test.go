@@ -189,10 +189,14 @@ func setupTwoFactorControllerTest(t *testing.T) *twoFactorTestFixture {
 	oldConfigDir := helpers.ConfigDir
 	helpers.ConfigDir = t.TempDir()
 	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+	oldGlobalConfig := helpers.GlobalConfig
+	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
+	t.Cleanup(func() { helpers.GlobalConfig = oldGlobalConfig })
 	oldLimiter := defaultLoginRateLimiter
 	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
 	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
-	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
+	helpers.ResetTOTPReplayCacheForTest()
+	t.Cleanup(helpers.ResetTOTPReplayCacheForTest)
 	setupConcurrentControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
 
 	passwordHash, err := models.HashUserPassword("password123")
@@ -522,8 +526,8 @@ func TestTwoFactorSetupEnableAndDisableFlow(t *testing.T) {
 		t.Fatalf("错误密码关闭 2FA 响应异常：HTTP=%d body=%s", badPassW.Code, badPassW.Body.String())
 	}
 
-	// 4. 正确密码 + TOTP 码关闭 2FA
-	disableCode, err := helpers.GenerateTOTPCodeForTest(setupResp.Data.Secret, time.Now())
+	// 4. 正确密码 + 下一个有效时间步（±1 skew）TOTP 码关闭 2FA（同时间步码已被启用流程消费）
+	disableCode, err := helpers.GenerateTOTPCodeForTest(setupResp.Data.Secret, time.Now().Add(30*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,4 +871,102 @@ func TestTwoFactorRateLimitsTOTPFailuresAndEnablePasswordBruteForce(t *testing.T
 			t.Fatalf("DisableTwoFactor 连续错误 TOTP 后应触发 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
 		}
 	})
+}
+
+func TestTwoFactorRejectsReplayedTOTPCode(t *testing.T) {
+	fixture := setupTwoFactorControllerTest(t)
+	loginRouter := gin.New()
+	loginRouter.POST("/login", LoginAction)
+
+	setupW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(setupW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/setup", fixture.current, fixture.currentCSRF, nil))
+	if setupW.Code != http.StatusOK {
+		t.Fatalf("SetupTwoFactor failed: HTTP=%d body=%s", setupW.Code, setupW.Body.String())
+	}
+	var setupResp httpapi.APIResponse[struct {
+		Secret string `json:"secret"`
+	}]
+	if err := json.Unmarshal(setupW.Body.Bytes(), &setupResp); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	enableCode, err := helpers.GenerateTOTPCodeForTest(setupResp.Data.Secret, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enableW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(enableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/enable", fixture.current, fixture.currentCSRF, map[string]string{
+		"current_password": "password123",
+		"totp_code":        enableCode,
+	}))
+	if enableW.Code != http.StatusOK {
+		t.Fatalf("EnableTwoFactor failed: HTTP=%d body=%s", enableW.Code, enableW.Body.String())
+	}
+
+	// Replaying the consumed enable code on LoginAction must be rejected.
+	replayPayload, err := json.Marshal(map[string]string{
+		"username":  "admin",
+		"password":  "password123",
+		"totp_code": enableCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayLoginReq := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(replayPayload))
+	replayLoginReq.Header.Set("Content-Type", "application/json")
+	replayLoginW := httptest.NewRecorder()
+	loginRouter.ServeHTTP(replayLoginW, replayLoginReq)
+	if replayLoginW.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed TOTP code on LoginAction should return 401, got %d body=%s", replayLoginW.Code, replayLoginW.Body.String())
+	}
+
+	// Next valid ±1 skew step succeeds on LoginAction, then replay on Login/ChangePassword/DisableTwoFactor is rejected.
+	nextStepCode, err := helpers.GenerateTOTPCodeForTest(setupResp.Data.Secret, now.Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginPayload, err := json.Marshal(map[string]string{
+		"username":  "admin",
+		"password":  "password123",
+		"totp_code": nextStepCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(loginPayload))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginW := httptest.NewRecorder()
+	loginRouter.ServeHTTP(loginW, loginReq)
+	if loginW.Code != http.StatusOK {
+		t.Fatalf("LoginAction with fresh skew step should succeed, got %d body=%s", loginW.Code, loginW.Body.String())
+	}
+
+	replayLoginReq2 := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(loginPayload))
+	replayLoginReq2.Header.Set("Content-Type", "application/json")
+	replayLoginW2 := httptest.NewRecorder()
+	loginRouter.ServeHTTP(replayLoginW2, replayLoginReq2)
+	if replayLoginW2.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed login TOTP code should return 401, got %d body=%s", replayLoginW2.Code, replayLoginW2.Body.String())
+	}
+
+	replayChangeW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(replayChangeW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/change", fixture.current, fixture.currentCSRF, map[string]string{
+		"username":         "admin",
+		"current_password": "password123",
+		"new_password":     "new-password123",
+		"totp_code":        nextStepCode,
+	}))
+	if replayChangeW.Code != http.StatusBadRequest {
+		t.Fatalf("replayed TOTP code on ChangePassword should return 400, got %d body=%s", replayChangeW.Code, replayChangeW.Body.String())
+	}
+
+	replayDisableW := httptest.NewRecorder()
+	fixture.router.ServeHTTP(replayDisableW, newTwoFactorAuthedRequest(t, http.MethodPost, "/user/two-factor/disable", fixture.current, fixture.currentCSRF, map[string]string{
+		"password":  "password123",
+		"totp_code": nextStepCode,
+	}))
+	if replayDisableW.Code != http.StatusBadRequest {
+		t.Fatalf("replayed TOTP code on DisableTwoFactor should return 400, got %d body=%s", replayDisableW.Code, replayDisableW.Body.String())
+	}
 }

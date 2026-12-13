@@ -309,6 +309,38 @@ func (task *DbUploadTask) PrepareUploadRetry(maxRetry int) {
 	task.LastRetryTime = helpers.NowUnixMilli()
 }
 
+func (task *DbUploadTask) accountSecrets() []string {
+	if task == nil || task.Account == nil {
+		return nil
+	}
+	return []string{task.Account.Token, task.Account.RefreshToken, task.Account.Password}
+}
+
+// executionUpdateFields 返回上传执行与远端结果列集合，绝不覆盖 source_cleanup_* 清理状态列。
+func (task *DbUploadTask) executionUpdateFields() map[string]any {
+	return map[string]any{
+		"status":                  task.Status,
+		"ended_at":                task.EndTime,
+		"upload_result":           task.UploadResult,
+		"resume_state":            task.ResumeState,
+		"uploaded_bytes":          task.UploadedBytes,
+		"remote_file_id":          task.RemoteFileId,
+		"remote_pick_code":        task.RemotePickCode,
+		"remote_sha1":             task.RemoteSha1,
+		"remote_md5":              task.RemoteMd5,
+		"remote_full_path":        task.RemoteFullPath,
+		"remote_parent_id":        task.RemotePathId,
+		"replaced_remote_file_id": task.ReplacedRemoteFileId,
+		"file_size":               task.FileSize,
+		"file_name":               task.FileName,
+		"local_mtime":             task.LocalMtime,
+		"local_mtime_ns":          task.LocalMtimeNs,
+		"rapid_wait_attempts":     task.RapidWaitAttempts,
+		"rapid_wait_until":        task.RapidWaitUntil,
+		"error_message":           task.Error,
+	}
+}
+
 func (task *DbUploadTask) Complete() {
 	if err := task.complete(); err != nil {
 		helpers.AppLogger.Warnf("[上传] 标记为已完成失败：%s", err.Error())
@@ -316,10 +348,15 @@ func (task *DbUploadTask) Complete() {
 }
 
 func (task *DbUploadTask) complete() error {
+	if task == nil || task.ID == 0 {
+		return errors.New("上传任务为空")
+	}
 	// 标记为已完成
 	task.Status = UploadStatusCompleted
 	task.EndTime = helpers.NowUnixMilli()
-	err := db.Db.Save(task).Error
+	err := db.Db.Model(&DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(task.executionUpdateFields()).Error
 	if err != nil {
 		return err
 	}
@@ -330,12 +367,14 @@ func (task *DbUploadTask) complete() error {
 }
 
 func (task *DbUploadTask) MarkRemoteCompletedPendingFinalize() error {
-	if task == nil {
+	if task == nil || task.ID == 0 {
 		return errors.New("上传任务为空")
 	}
 	task.Status = UploadStatusRemoteCompletedPendingFinalize
 	task.EndTime = helpers.NowUnixMilli()
-	if err := db.Db.Save(task).Error; err != nil {
+	if err := db.Db.Model(&DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(task.executionUpdateFields()).Error; err != nil {
 		helpers.AppLogger.Warnf("[上传] 持久化远端完成待收尾状态失败：%s", err.Error())
 		return err
 	}
@@ -369,11 +408,13 @@ func (task *DbUploadTask) revertRemoteCompletedFinalizing(err error) error {
 	if task == nil {
 		return errors.New("上传任务为空")
 	}
+	safeErr := ""
 	updateData := map[string]any{
 		"status": UploadStatusRemoteCompletedPendingFinalize,
 	}
 	if err != nil {
-		updateData["error_message"] = err.Error()
+		safeErr = helpers.SafeLogError(err, task.accountSecrets()...)
+		updateData["error_message"] = safeErr
 	}
 	result := db.Db.Model(&DbUploadTask{}).
 		Where("id = ? AND status = ?", task.ID, UploadStatusRemoteCompletedFinalizing).
@@ -386,31 +427,32 @@ func (task *DbUploadTask) revertRemoteCompletedFinalizing(err error) error {
 	}
 	task.Status = UploadStatusRemoteCompletedPendingFinalize
 	if err != nil {
-		task.Error = err.Error()
+		task.Error = safeErr
 	}
 	publishUploadQueueChanged(task, "status_changed")
 	return nil
 }
 
 func (task *DbUploadTask) Fail(err error) {
-	var secrets []string
-	if task.Account != nil {
-		secrets = []string{task.Account.Token, task.Account.RefreshToken, task.Account.Password}
+	if task == nil {
+		return
 	}
+	safeErr := helpers.SafeLogError(err, task.accountSecrets()...)
 	logf := helpers.AppLogger.Errorf
 	result := "失败"
 	if errors.Is(err, context.Canceled) {
 		logf = helpers.AppLogger.Debugf
 		result = "已取消"
 	}
-	logf("[上传] 本次上传%s：task_id=%d，账号=%d，文件=%q，原因=%q，错误类型=%T", result, task.ID, task.AccountId, task.FileName, helpers.SafeLogError(err, secrets...), err)
+	logf("[上传] 本次上传%s：task_id=%d，账号=%d，文件=%q，原因=%q，错误类型=%T", result, task.ID, task.AccountId, task.FileName, safeErr, err)
 	// 标记为失败
 	task.Status = UploadStatusFailed
 	task.EndTime = helpers.NowUnixMilli()
-	task.Error = err.Error()
-	err = db.Db.Save(task).Error
-	if err != nil {
-		helpers.AppLogger.Warnf("[上传] 标记为失败失败：%s", err.Error())
+	task.Error = safeErr
+	if saveErr := db.Db.Model(&DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(task.executionUpdateFields()).Error; saveErr != nil {
+		helpers.AppLogger.Warnf("[上传] 标记为失败失败：%s", saveErr.Error())
 		return
 	}
 	clearUploadProgressThrottle(task.ID)
@@ -418,11 +460,18 @@ func (task *DbUploadTask) Fail(err error) {
 }
 
 func (task *DbUploadTask) Cancel() {
+	if task == nil {
+		return
+	}
 	// 标记为已取消
 	task.Status = UploadStatusCancelled
 	task.EndTime = helpers.NowUnixMilli()
-	err := db.Db.Save(task).Error
-	if err != nil {
+	if err := db.Db.Model(&DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(map[string]any{
+			"status":   task.Status,
+			"ended_at": task.EndTime,
+		}).Error; err != nil {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", err.Error())
 		return
 	}
@@ -432,14 +481,23 @@ func (task *DbUploadTask) Cancel() {
 }
 
 func (task *DbUploadTask) cancelWithError(err error) {
+	if task == nil {
+		return
+	}
 	if err == nil {
 		task.Cancel()
 		return
 	}
 	task.Status = UploadStatusCancelled
 	task.EndTime = helpers.NowUnixMilli()
-	task.Error = err.Error()
-	if saveErr := db.Db.Save(task).Error; saveErr != nil {
+	task.Error = helpers.SafeLogError(err, task.accountSecrets()...)
+	if saveErr := db.Db.Model(&DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(map[string]any{
+			"status":        task.Status,
+			"ended_at":      task.EndTime,
+			"error_message": task.Error,
+		}).Error; saveErr != nil {
 		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", saveErr.Error())
 		return
 	}

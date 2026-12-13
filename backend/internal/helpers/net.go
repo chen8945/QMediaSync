@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,8 +14,40 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
 
-	"qmediasync/internal/validation"
+const (
+	// MaxDownloadFileBytes 是未知文件大小时元数据与图片流式下载的默认字节上限（100 MiB）。
+	MaxDownloadFileBytes int64 = 100 * 1024 * 1024
+	// MaxReadFromURLBytes 是 ReadFromUrl / ReadFromUrlContext 读入内存的默认字节上限（16 MiB）。
+	MaxReadFromURLBytes int64 = 16 * 1024 * 1024
+
+	maxHTTPDownloadRedirects     = 10
+	defaultReadFromURLTimeout    = 60 * time.Second
+	defaultDownloadStreamTimeout = 300 * time.Second
+)
+
+var (
+	maxDownloadFileBytes = MaxDownloadFileBytes // 元数据与图片下载上限（100 MiB，允许测试覆写）
+	maxReadFromURLBytes  = MaxReadFromURLBytes  // ReadFromUrl 内存读取上限（16 MiB，允许测试覆写）
+
+	// directHTTPTransport 是模块级共享直连传输池：
+	// 显式置 Proxy: nil 隔离进程 HTTP_PROXY/HTTPS_PROXY，确保网盘与元数据直连下载不被环境代理劫持，
+	// 同时在直连读取与流式下载之间复用连接池并使用一致的 ResponseHeaderTimeout。
+	directHTTPTransport = &http.Transport{
+		Proxy:                 nil,
+		TLSHandshakeTimeout:   30 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+		ForceAttemptHTTP2:     true,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+	}
 )
 
 // URLFileName 提取 URL 最后一个路径段的文件名，仅用于展示，不修改原链接。
@@ -42,6 +75,169 @@ func URLRequestErrorForLog(err error) error {
 	return err
 }
 
+// sanitizeURLForLog 去掉 URL 中的凭据、查询参数与片段，仅保留 scheme://host/path。
+func sanitizeURLForLog(u *url.URL) string {
+	if u == nil || u.Scheme == "" || u.Host == "" {
+		return "<url>"
+	}
+	clean := &url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   u.Path,
+	}
+	return RedactSensitiveLog(clean.String())
+}
+
+func sanitizeRawURLForLog(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "<url>"
+	}
+	return sanitizeURLForLog(parsed)
+}
+
+func sanitizeNetError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	return SafeLogError(URLRequestErrorForLog(err), secrets...)
+}
+
+func downloadLogSecrets(proxyURL, targetURL string) []string {
+	var parsedProxy *url.URL
+	if proxyURL != "" {
+		parsedProxy, _ = url.Parse(proxyURL)
+	}
+	secrets := proxyLogSecrets(proxyURL, parsedProxy)
+	if targetURL != "" {
+		secrets = append(secrets, targetURL)
+	}
+	return secrets
+}
+
+func boundedReadLimit(limit int64) int64 {
+	if limit == math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return limit + 1
+}
+
+type boundedStreamReader struct {
+	limited   io.Reader
+	limit     int64
+	readBytes int64
+	exceeded  bool
+	safeURL   string
+}
+
+func (r *boundedStreamReader) exceedErr() error {
+	return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %d 字节）", r.safeURL, r.limit)
+}
+
+func (r *boundedStreamReader) Read(p []byte) (int, error) {
+	if r.exceeded {
+		return 0, r.exceedErr()
+	}
+	n, err := r.limited.Read(p)
+	if n > 0 {
+		r.readBytes += int64(n)
+		if r.readBytes > r.limit {
+			r.exceeded = true
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", r.safeURL, r.limit)
+			}
+			return 0, r.exceedErr()
+		}
+	}
+	return n, err
+}
+
+func doDownloadRequest(ctx context.Context, proxyURL, targetURL, userAgent string, timeout time.Duration) (*http.Response, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	safeURL := sanitizeRawURLForLog(targetURL)
+	secrets := downloadLogSecrets(proxyURL, targetURL)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		safeErr := sanitizeNetError(err, secrets...)
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] 创建 %s 的 HTTP 请求失败：%s", safeURL, safeErr)
+		}
+		return nil, nil, fmt.Errorf("创建 %s 的 HTTP 请求失败：%s", safeURL, safeErr)
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	transport := directHTTPTransport
+	cleanup := func() {}
+	if proxyURL != "" {
+		// 若配置了代理且无效，GetProxyTransport 会拒绝退化为直连。
+		privateTransport, terr := GetProxyTransport(proxyURL)
+		if terr != nil {
+			return nil, nil, fmt.Errorf("创建 %s 的代理传输失败：%w", safeURL, terr)
+		}
+		transport = privateTransport
+		cleanup = privateTransport.CloseIdleConnections
+	}
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(redirectReq *http.Request, via []*http.Request) error {
+			if len(via) >= maxHTTPDownloadRedirects {
+				return fmt.Errorf("重定向次数超过上限（%d 次）", maxHTTPDownloadRedirects)
+			}
+			if redirectReq.Response != nil {
+				switch redirectReq.Response.StatusCode {
+				case http.StatusMovedPermanently,
+					http.StatusFound,
+					http.StatusSeeOther,
+					http.StatusTemporaryRedirect,
+					http.StatusPermanentRedirect:
+				default:
+					return fmt.Errorf("不支持的重定向状态码：%d", redirectReq.Response.StatusCode)
+				}
+			}
+			redirectReq.Header.Set("User-Agent", userAgent)
+			if AppLogger != nil && len(via) > 0 {
+				statusCode := 0
+				if redirectReq.Response != nil {
+					statusCode = redirectReq.Response.StatusCode
+				}
+				AppLogger.Debugf("[下载] 跟随 %d 重定向：%s -> %s", statusCode, sanitizeURLForLog(via[len(via)-1].URL), sanitizeURLForLog(redirectReq.URL))
+			}
+			return nil
+		},
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		cleanup()
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			if AppLogger != nil {
+				AppLogger.Debugf("[下载] 发送 %s 的 HTTP 请求已取消：%v", safeURL, ctxErr)
+			}
+			return nil, nil, fmt.Errorf("发送 %s 的 HTTP 请求失败：%w", safeURL, ctxErr)
+		}
+		safeErr := sanitizeNetError(err, secrets...)
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] 发送 %s 的 HTTP 请求失败：%s", safeURL, safeErr)
+		}
+		return nil, nil, fmt.Errorf("发送 %s 的 HTTP 请求失败：%s", safeURL, safeErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cleanup()
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] 下载 %s 失败，HTTP 状态码：%d", safeURL, resp.StatusCode)
+		}
+		return nil, nil, fmt.Errorf("下载 %s 失败，HTTP 状态码：%d", safeURL, resp.StatusCode)
+	}
+
+	return resp, cleanup, nil
+}
+
 // 获取本机网卡 IP
 func GetLocalIP() (ipv4 string, err error) {
 	addrs, err := net.InterfaceAddrs()
@@ -61,128 +257,57 @@ func GetLocalIP() (ipv4 string, err error) {
 	return
 }
 
-// 打开 URL 并读取内容
-func ReadFromUrl(targetUrl string, userAgent string) (content []byte, err error) {
-	// 创建请求并设置 User-Agent
-	req, err := http.NewRequest("GET", targetUrl, nil)
+// ReadFromUrlContext 通过共享直连传输（Proxy: nil）打开 URL 并有界读取响应内容（默认上限 16 MiB）。
+func ReadFromUrlContext(ctx context.Context, targetURL string, userAgent string) ([]byte, error) {
+	safeURL := sanitizeRawURLForLog(targetURL)
+	resp, cleanup, err := doDownloadRequest(ctx, "", targetURL, userAgent, defaultReadFromURLTimeout)
 	if err != nil {
-		AppLogger.Errorf("[下载] 创建 %s 的 HTTP 请求失败：%v", targetUrl, err)
-		return nil, fmt.Errorf("创建 %s 的 HTTP 请求失败：%v", targetUrl, err)
+		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
-
-	// 创建传输对象并配置代理
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-
-	// // 设置代理
-	// proxyURL := "http://127.0.0.1:10808"
-	// proxy, perr := url.Parse(proxyURL)
-	// if perr != nil {
-	// 	AppLogger.Warnf("[下载] 解析代理 URL 失败：%v", perr)
-	// } else {
-	// 	transport.Proxy = http.ProxyURL(proxy)
-	// 	AppLogger.Infof("[下载] 使用代理：%s", proxyURL)
-	// }
-
-	// 发送请求 - 禁用自动重定向，改为手动处理
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   60 * time.Second,
-		// 禁用自动重定向，返回最后一个响应
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		// AppLogger.Errorf("[下载] 发送 %s 的 HTTP 请求失败：%v", targetURL, err)
-		return nil, fmt.Errorf("发送 %s 的 HTTP 请求失败：%v", targetUrl, err)
-	}
-
-	// 手动处理 302 重定向
-	if resp.StatusCode == http.StatusFound {
-		// 获取 Location 头
-		location := resp.Header.Get("Location")
-		if location != "" {
-			AppLogger.Infof("[下载] 手动处理 302 重定向：%s -> %s", targetUrl, location)
-			resp.Body.Close()
-
-			// 为新请求创建传输对象
-			redirectTransport := &http.Transport{}
-			defer redirectTransport.CloseIdleConnections()
-			// // 设置代理（与原始请求相同）
-			// proxyURL := "http://127.0.0.1:10808"
-			// proxy, perr := url.Parse(proxyURL)
-			// if perr != nil {
-			// 	AppLogger.Warnf("[下载] 解析代理 URL 失败：%v", perr)
-			// } else {
-			// 	redirectTransport.Proxy = http.ProxyURL(proxy)
-			// 	AppLogger.Infof("[下载] 使用代理：%s", proxyURL)
-			// }
-
-			// 创建新请求
-			redirectReq, err := http.NewRequest("GET", location, nil)
-			if err != nil {
-				AppLogger.Errorf("[下载] 创建重定向请求失败：%v", err)
-				return nil, fmt.Errorf("创建重定向请求失败：%v", err)
-			}
-			redirectReq.Header.Set("User-Agent", userAgent)
-
-			// 设置与原始请求相同的头信息
-			// for k, v := range req.Header {
-			// 	redirectReq.Header[k] = v
-			// }
-
-			// 设置 Referer 头
-			// redirectReq.Header.Set("Referer", targetURL)
-
-			// 发送重定向请求
-			redirectClient := &http.Client{
-				Transport: redirectTransport,
-				Timeout:   60 * time.Second,
-			}
-			resp, err = redirectClient.Do(redirectReq)
-			if err != nil {
-				AppLogger.Errorf("[下载] 发送重定向请求失败：%v", err)
-				return nil, fmt.Errorf("发送重定向请求失败：%v", err)
-			}
-			// 检查重定向后的状态码
-			if resp.StatusCode != http.StatusOK {
-				resp.Body.Close()
-				AppLogger.Errorf("[下载] 重定向后请求失败，HTTP 状态码：%d", resp.StatusCode)
-				return nil, fmt.Errorf("重定向后请求失败，HTTP 状态码：%d", resp.StatusCode)
-			}
-		} else {
-			resp.Body.Close()
-			AppLogger.Errorf("[下载] 302 重定向但没有 Location 头")
-			return nil, fmt.Errorf("302 重定向但没有 Location 头")
-		}
-	} else if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		AppLogger.Errorf("[下载] 请求失败，HTTP 状态码：%d", resp.StatusCode)
-		return nil, fmt.Errorf("请求失败，HTTP 状态码：%d", resp.StatusCode)
-	}
+	defer cleanup()
 	defer resp.Body.Close()
 
-	// 读取响应内容
-	content, err = io.ReadAll(resp.Body)
+	limit := maxReadFromURLBytes
+	if resp.ContentLength > limit {
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d > %d 字节）", safeURL, resp.ContentLength, limit)
+		}
+		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
+	}
+
+	content, err := io.ReadAll(io.LimitReader(resp.Body, boundedReadLimit(limit)))
 	if err != nil {
-		AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%v", targetUrl, err)
-		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：%v", targetUrl, err)
+		safeErr := sanitizeNetError(err, targetURL)
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%s", safeURL, safeErr)
+		}
+		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：%s", safeURL, safeErr)
+	}
+	if int64(len(content)) > limit {
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", safeURL, limit)
+		}
+		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
 	}
 	return content, nil
 }
 
-var maxDownloadFileBytes int64 = 100 * 1024 * 1024 // 元数据与图片下载上限（100 MiB）
+// ReadFromUrl 打开 URL 并读取内容，委托给 ReadFromUrlContext(context.Background(), ...)。
+func ReadFromUrl(targetUrl string, userAgent string) (content []byte, err error) {
+	return ReadFromUrlContext(context.Background(), targetUrl, userAgent)
+}
 
 // DownloadFileWithProxy 通过可选出站代理以流式缓冲写入文件，保留媒体目录/文件 0777 权限。
 func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, userAgent string) error {
-	return downloadFileResponseWithProxy(ctx, proxyURL, targetUrl, userAgent, func(reader io.Reader) error {
+	safeURL := sanitizeRawURLForLog(targetUrl)
+	secrets := downloadLogSecrets(proxyURL, targetUrl)
+	return downloadFileResponseWithProxy(ctx, proxyURL, targetUrl, userAgent, -1, func(reader io.Reader) error {
 		dir := filepath.Dir(filePath)
 		if dir != "." && dir != "" {
 			if err := CreateDirWithPerm(dir, 0777); err != nil {
-				AppLogger.Errorf("[下载] 创建目录 %s 失败：%v", dir, err)
+				if AppLogger != nil {
+					AppLogger.Errorf("[下载] 创建目录 %s 失败：%v", dir, err)
+				}
 				return fmt.Errorf("创建目录失败：%v", err)
 			}
 		} else {
@@ -190,7 +315,9 @@ func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, u
 		}
 		tmpFile, err := os.CreateTemp(dir, ".qms-download-*")
 		if err != nil {
-			AppLogger.Errorf("[下载] 创建临时文件失败：%v", err)
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] 创建临时文件失败：%v", err)
+			}
 			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
 		}
 		tmpPath := tmpFile.Name()
@@ -202,360 +329,92 @@ func DownloadFileWithProxy(ctx context.Context, proxyURL, targetUrl, filePath, u
 		}()
 
 		buf := make([]byte, 32*1024)
-		written, copyErr := io.CopyBuffer(tmpFile, io.LimitReader(reader, maxDownloadFileBytes+1), buf)
-		if copyErr != nil {
+		if _, copyErr := io.CopyBuffer(tmpFile, reader, buf); copyErr != nil {
 			_ = tmpFile.Close()
-			AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%v", targetUrl, copyErr)
-			return fmt.Errorf("读取 %s 的 HTTP 响应失败：%v", targetUrl, copyErr)
-		}
-		if written > maxDownloadFileBytes {
-			_ = tmpFile.Close()
-			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", targetUrl, maxDownloadFileBytes)
-			return fmt.Errorf("下载 %s 失败：文件大小超出限制", targetUrl)
+			if bounded, ok := reader.(*boundedStreamReader); ok && bounded.exceeded {
+				return copyErr
+			}
+			safeErr := sanitizeNetError(copyErr, secrets...)
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] 读取 %s 的 HTTP 响应失败：%s", safeURL, safeErr)
+			}
+			return fmt.Errorf("读取 %s 的 HTTP 响应失败：%s", safeURL, safeErr)
 		}
 		if err := tmpFile.Chmod(0777); err != nil {
 			_ = tmpFile.Close()
-			AppLogger.Errorf("[下载] 设置临时文件权限失败：%v", err)
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] 设置临时文件权限失败：%v", err)
+			}
 			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
 		}
 		if err := tmpFile.Close(); err != nil {
-			AppLogger.Errorf("[下载] 关闭临时文件失败：%v", err)
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] 关闭临时文件失败：%v", err)
+			}
 			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
 		}
 		if err := os.Rename(tmpPath, filePath); err != nil {
-			AppLogger.Errorf("[下载] 写入 %s 失败：%v", filePath, err)
+			if AppLogger != nil {
+				AppLogger.Errorf("[下载] 写入 %s 失败：%v", filePath, err)
+			}
 			return fmt.Errorf("写入 %s 失败：%v", filePath, err)
 		}
 		cleanupTemp = false
-		os.Chmod(filepath.Dir(filePath), 0777)
-		os.Chmod(filePath, 0777)
-		AppLogger.Infof("[下载] %s => %s 成功", targetUrl, filePath)
+		_ = os.Chmod(filepath.Dir(filePath), 0777)
+		_ = os.Chmod(filePath, 0777)
+		if AppLogger != nil {
+			AppLogger.Infof("[下载] %s => %s 成功", safeURL, filePath)
+		}
 		return nil
 	})
 }
 
-// DownloadFileStreamContext 保留下载请求与重定向规则，将响应流交给 consume 处理。
+// DownloadFileStreamWithLimitContext 通过共享直连传输（Proxy: nil）下载响应流，
+// 并以 maxBytes 约束读取上限后交给 consume 处理：
+// maxBytes >= 0 时最多读取 maxBytes+1 字节，超限即中止并报错；
+// maxBytes < 0 时回退使用默认上限（MaxDownloadFileBytes）。
+func DownloadFileStreamWithLimitContext(ctx context.Context, targetURL, userAgent string, maxBytes int64, consume func(io.Reader) error) error {
+	return downloadFileResponseWithProxy(ctx, "", targetURL, userAgent, maxBytes, consume)
+}
+
+// DownloadFileStreamContext 保留下载请求与重定向规则，按默认上限将响应流交给 consume 处理。
 func DownloadFileStreamContext(ctx context.Context, targetURL, userAgent string, consume func(io.Reader) error) error {
-	return downloadFileResponse(ctx, targetURL, userAgent, consume)
+	return DownloadFileStreamWithLimitContext(ctx, targetURL, userAgent, -1, consume)
 }
 
-func downloadFileResponse(ctx context.Context, targetUrl, userAgent string, consume func(io.Reader) error) error {
-	return downloadFileResponseWithProxy(ctx, "", targetUrl, userAgent, consume)
-}
-
-func downloadFileResponseWithProxy(ctx context.Context, proxyURL, targetUrl, userAgent string, consume func(io.Reader) error) error {
-	// 创建请求并设置 User-Agent
-	req, err := http.NewRequestWithContext(ctx, "GET", targetUrl, nil)
+func downloadFileResponseWithProxy(ctx context.Context, proxyURL, targetUrl, userAgent string, maxBytes int64, consume func(io.Reader) error) error {
+	if consume == nil {
+		return errors.New("下载流消费函数不能为空")
+	}
+	safeURL := sanitizeRawURLForLog(targetUrl)
+	resp, cleanup, err := doDownloadRequest(ctx, proxyURL, targetUrl, userAgent, defaultDownloadStreamTimeout)
 	if err != nil {
-		AppLogger.Errorf("[下载] 创建 %s 的 HTTP 请求失败：%v", targetUrl, err)
-		return fmt.Errorf("创建 %s 的 HTTP 请求失败：%v", targetUrl, err)
+		return err
 	}
-	req.Header.Set("User-Agent", userAgent)
-
-	// 创建传输对象并配置代理（若配置了代理且无效，GetProxyTransport 会拒绝退化为直连）
-	transport, err := GetProxyTransport(proxyURL)
-	if err != nil {
-		return fmt.Errorf("创建 %s 的代理传输失败：%w", targetUrl, err)
-	}
-	defer transport.CloseIdleConnections()
-
-	// 发送请求 - 配置客户端支持重定向
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   300 * time.Second,
-		// 自定义重定向策略，确保正确传递请求头
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	// 发送请求
-	resp, err := client.Do(req)
-	if err != nil {
-		AppLogger.Errorf("[下载] 发送 %s 的 HTTP 请求失败：%v", targetUrl, err)
-		return fmt.Errorf("发送 %s 的 HTTP 请求失败：%v", targetUrl, err)
-	}
-
-	// 手动处理 302 重定向
-	if resp.StatusCode == http.StatusFound {
-		// 获取 Location 头
-		location := resp.Header.Get("Location")
-		if location != "" {
-			AppLogger.Infof("[下载] 手动处理 302 重定向：%s -> %s", targetUrl, location)
-			resp.Body.Close()
-
-			// 为新请求创建传输对象并沿用相同出站代理配置
-			redirectTransport, terr := GetProxyTransport(proxyURL)
-			if terr != nil {
-				return fmt.Errorf("创建重定向代理传输失败：%w", terr)
-			}
-			defer redirectTransport.CloseIdleConnections()
-
-			// 创建新请求
-			redirectReq, err := http.NewRequestWithContext(ctx, "GET", location, nil)
-			if err != nil {
-				AppLogger.Errorf("[下载] 创建重定向请求失败：%v", err)
-				return fmt.Errorf("创建重定向请求失败：%v", err)
-			}
-			redirectReq.Header.Set("User-Agent", userAgent)
-			// 发送重定向请求
-			redirectClient := &http.Client{
-				Transport: redirectTransport,
-				Timeout:   60 * time.Second,
-			}
-			resp, err = redirectClient.Do(redirectReq)
-			if err != nil {
-				AppLogger.Errorf("[下载] 发送重定向请求失败：%v", err)
-				return fmt.Errorf("发送重定向请求失败：%v", err)
-			}
-			// 检查重定向后的状态码
-			if resp.StatusCode != http.StatusOK {
-				resp.Body.Close()
-				AppLogger.Errorf("[下载] 重定向后下载失败，HTTP 状态码：%d", resp.StatusCode)
-				return fmt.Errorf("重定向后下载失败，HTTP 状态码：%d", resp.StatusCode)
-			}
-		} else {
-			resp.Body.Close()
-			AppLogger.Errorf("[下载] 302 重定向但没有 Location 头")
-			return fmt.Errorf("302 重定向但没有 Location 头")
-		}
-	} else if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		AppLogger.Errorf("[下载] 下载 %s 失败，HTTP 状态码：%d", targetUrl, resp.StatusCode)
-		return fmt.Errorf("下载 %s 失败，HTTP 状态码：%d", targetUrl, resp.StatusCode)
-	}
+	defer cleanup()
 	defer resp.Body.Close()
 
-	return consume(resp.Body)
-}
+	limit := maxBytes
+	if limit < 0 {
+		limit = maxDownloadFileBytes
+	}
+	if resp.ContentLength > limit {
+		if AppLogger != nil {
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d > %d 字节）", safeURL, resp.ContentLength, limit)
+		}
+		return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
+	}
 
-// 给一个 URL 发 POST 请求，不处理返回值
-func PostUrl(targetUrl string) error {
-	// 创建请求并设置 User-Agent
-	req, err := http.NewRequest("POST", targetUrl, nil)
-	if err != nil {
-		AppLogger.Errorf("创建 %s 的 HTTP POST 请求失败：%v", targetUrl, err)
-		return fmt.Errorf("创建 %s 的 HTTP POST 请求失败：%v", targetUrl, err)
+	reader := &boundedStreamReader{
+		limited: io.LimitReader(resp.Body, boundedReadLimit(limit)),
+		limit:   limit,
+		safeURL: safeURL,
 	}
-	// 创建传输对象并配置代理
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	// 发送请求 - 禁用自动重定向，改为手动处理
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   60 * time.Second,
-		// 禁用自动重定向，返回最后一个响应
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	if err := consume(reader); err != nil {
+		return err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("发送 %s 的 HTTP POST 请求失败：%v", targetUrl, err)
+	if reader.exceeded {
+		return reader.exceedErr()
 	}
-	resp.Body.Close()
 	return nil
-}
-
-// DownloadProgressCallback 下载进度回调函数类型
-type DownloadProgressCallback func(bytesRead int64, totalBytes int64)
-
-// DownloadFileWithProgress 带进度的文件下载方法
-// ctx - 上下文，可用于取消下载
-func DownloadFileWithProgress(ctx context.Context, proxyUrl, downloadUrl string, fileName string, userAgent string, callback DownloadProgressCallback) (err error) {
-	// 创建请求并设置 User-Agent 和上下文
-	req, err := http.NewRequestWithContext(ctx, "GET", downloadUrl, nil)
-	if err != nil {
-		AppLogger.Errorf("[下载] 创建 %s 的 HTTP 请求失败：%v", downloadUrl, err)
-		return fmt.Errorf("创建 %s 的 HTTP 请求失败：%v", downloadUrl, err)
-	}
-	req.Header.Set("User-Agent", userAgent)
-
-	// 创建传输对象
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-
-	// 如果提供了代理 URL，则配置代理
-	if proxyUrl != "" {
-		proxy, perr := url.Parse(proxyUrl)
-		if perr != nil {
-			AppLogger.Warnf("[下载] 解析代理 URL 失败：%v，将不使用代理", validation.ProxyParseError(perr))
-		} else {
-			transport.Proxy = http.ProxyURL(proxy)
-			// url.URL.Redacted() 只遮蔽密码，用户名仍是明文，这里统一用代理专用脱敏
-			AppLogger.Infof("[下载] 使用代理：%s", validation.RedactParsedProxyURL(proxy))
-		}
-	}
-
-	// 发送请求 - 注意：使用 context 控制超时，这里不设置客户端超时
-	client := &http.Client{
-		Transport: transport,
-		// 不设置 Timeout，使用 context 控制超时和取消
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		AppLogger.Errorf("[下载] 发送 %s 的 HTTP 请求失败：%v", downloadUrl, err)
-		return fmt.Errorf("发送 %s 的 HTTP 请求失败：%v", downloadUrl, err)
-	}
-	// 检查 HTTP 响应状态码
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		AppLogger.Errorf("[下载] 下载 %s 失败，HTTP 状态码：%d", downloadUrl, resp.StatusCode)
-		return fmt.Errorf("下载 %s 失败，HTTP 状态码：%d", downloadUrl, resp.StatusCode)
-	}
-	defer resp.Body.Close()
-
-	// 确保目录存在
-	err = os.MkdirAll(filepath.Dir(fileName), 0700)
-	if err != nil {
-		AppLogger.Errorf("[下载] 创建目录失败：%v", err)
-		return fmt.Errorf("创建目录失败：%v", err)
-	}
-
-	// 创建文件
-	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		AppLogger.Errorf("[下载] 创建文件 %s 失败：%v", fileName, err)
-		return fmt.Errorf("创建文件 %s 失败：%v", fileName, err)
-	}
-	defer file.Close()
-
-	// 获取文件总大小
-	totalBytes := resp.ContentLength
-	var bytesRead int64 = 0
-
-	// 分块下载
-	buffer := make([]byte, 32*1024) // 32 KB 缓冲
-	lastProgressUpdate := time.Now()
-
-	for {
-		// 检查上下文是否被取消
-		select {
-		case <-ctx.Done():
-			AppLogger.Infof("[下载] %s 下载被取消", downloadUrl)
-			return ctx.Err()
-		default:
-			// 继续下载
-		}
-
-		// 读取数据块
-		n, rerr := resp.Body.Read(buffer)
-		if rerr != nil && rerr != io.EOF {
-			AppLogger.Errorf("[下载] 读取 %s 的数据失败：%v", downloadUrl, rerr)
-			return fmt.Errorf("读取 %s 的数据失败：%v", downloadUrl, rerr)
-		}
-
-		if n == 0 {
-			break // 下载完成
-		}
-
-		// 写入文件
-		_, err = file.Write(buffer[:n])
-		if err != nil {
-			AppLogger.Errorf("[下载] 写入 %s 的数据失败：%v", fileName, err)
-			return fmt.Errorf("写入 %s 的数据失败：%v", fileName, err)
-		}
-
-		// 更新已读取字节数
-		bytesRead += int64(n)
-
-		// 每隔一定时间或每读取一定量数据就回调一次进度
-		now := time.Now()
-		if callback != nil && (now.Sub(lastProgressUpdate) > 500*time.Millisecond || bytesRead == totalBytes) {
-			callback(bytesRead, totalBytes)
-			lastProgressUpdate = now
-		}
-	}
-
-	// 确保文件权限
-	err = os.Chmod(fileName, 0600)
-	if err != nil {
-		AppLogger.Warnf("[下载] 设置文件权限失败：%v", err)
-		// 不返回错误，因为下载本身成功了
-	}
-
-	// 检查目标文件是否存在
-	if !PathExists(fileName) {
-		AppLogger.Errorf("[下载] 写入完成，但是文件不存在：%s", fileName)
-		return fmt.Errorf("写入完成，但是文件不存在：%s", fileName)
-	}
-
-	AppLogger.Infof("[下载] %s => %s 成功，文件大小：%d 字节", downloadUrl, fileName, bytesRead)
-	return nil
-}
-
-// TestURLConnection 测试 URL 是否可以连接
-// proxyURL - 代理 URL，如果为空则不使用代理
-// testURL - 要测试的 URL
-// timeout - 连接超时时间（秒）
-func TestURLConnection(proxyUrl, testUrl string, timeout int) (bool, error) {
-	// 验证 URL 格式
-	_, err := url.Parse(testUrl)
-	if err != nil {
-		AppLogger.Errorf("[网络测试] 无效的 URL 格式：%s，错误：%v", testUrl, err)
-		return false, fmt.Errorf("无效的 URL 格式：%v", err)
-	}
-
-	// 创建传输对象
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-
-	// 如果提供了代理 URL，则配置代理
-	if proxyUrl != "" {
-		proxy, perr := url.Parse(proxyUrl)
-		if perr != nil {
-			AppLogger.Warnf("[网络测试] 解析代理 URL 失败：%v，将不使用代理", validation.ProxyParseError(perr))
-		} else {
-			transport.Proxy = http.ProxyURL(proxy)
-			// url.URL.Redacted() 只遮蔽密码，用户名仍是明文，这里统一用代理专用脱敏
-			AppLogger.Infof("[网络测试] 使用代理：%s", validation.RedactParsedProxyURL(proxy))
-		}
-	}
-
-	// 创建 HTTP 客户端
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   time.Duration(timeout) * time.Second,
-	}
-
-	AppLogger.Infof("[网络测试] 开始测试连接：%s，超时设置：%d 秒", testUrl, timeout)
-
-	// 发送 HEAD 请求以测试连接性（HEAD 请求只获取头信息，不下载内容）
-	startTime := time.Now()
-	req, err := http.NewRequest("HEAD", testUrl, nil)
-	if err != nil {
-		AppLogger.Errorf("[网络测试] 创建请求失败：%v", err)
-		return false, fmt.Errorf("创建请求失败：%v", err)
-	}
-
-	// 设置合理的 User-Agent
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-
-	// 发送请求
-	resp, err := client.Do(req)
-	elapsed := time.Since(startTime)
-
-	if err != nil {
-		AppLogger.Errorf("[网络测试] 连接失败，准备启用网络代理：%s，错误：%v，耗时：%v", testUrl, err, elapsed)
-		return false, fmt.Errorf("连接失败：%v", err)
-	}
-	defer resp.Body.Close()
-
-	// 检查 HTTP 状态码
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		AppLogger.Warnf("[网络测试] 连接成功但状态码异常：%s，状态码：%d，耗时：%v", testUrl, resp.StatusCode, elapsed)
-		return false, fmt.Errorf("连接成功但状态码异常：%d", resp.StatusCode)
-	}
-
-	AppLogger.Infof("[网络测试] 连接成功：%s，状态码：%d，耗时：%v", testUrl, resp.StatusCode, elapsed)
-	return true, nil
-}
-
-// TestURLConnectionWithDefaultTimeout 使用默认超时时间（5 秒）测试 URL 连接
-func TestURLConnectionWithDefaultTimeout(proxyUrl, testUrl string) (bool, error) {
-	return TestURLConnection(proxyUrl, testUrl, 5)
-}
-
-// 便捷函数：不使用 context 的下载方法，用于向后兼容
-func DownloadFileWithProgressWithoutContext(proxyUrl, downloadUrl string, fileName string, userAgent string, callback DownloadProgressCallback) error {
-	return DownloadFileWithProgress(context.Background(), proxyUrl, downloadUrl, fileName, userAgent, callback)
 }

@@ -20,8 +20,11 @@ import (
 	"gorm.io/gorm"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/realtime"
 )
 
 // writeHistoricalV74LogicalDir 按指定历史版本（67..74）构建符合逻辑格式 2 校验规范的备份目录与清单。
@@ -2398,5 +2401,881 @@ func testRestoreV74UploadSubsecondMtimeRecovery(t *testing.T, setup func(*testin
 	var sess3 models.UploadSession
 	if err := conn.First(&sess3, 3).Error; err != nil || sess3.LocalMtime != baseMtimeSec*1000 || sess3.LocalSignature != "1024:1700000800000:diff1122:prediff" {
 		t.Fatalf("upload_sessions #3 跨秒不应误改：%+v err=%v", sess3, err)
+	}
+}
+
+func TestRestoreStrmWebhookRequestsCompatibility(t *testing.T) {
+	testRestoreStrmWebhookRequestsCompatibility(t, setupBackupTest)
+}
+
+func testRestoreStrmWebhookRequestsCompatibility(t *testing.T, setup func(*testing.T) *gorm.DB) {
+	t.Helper()
+
+	assertPartialUniqueIndexBehavior := func(t *testing.T, conn *gorm.DB) {
+		t.Helper()
+		if !conn.Migrator().HasTable(&models.StrmWebhookRequest{}) {
+			t.Fatal("strm_webhook_requests 表不存在")
+		}
+		if !conn.Migrator().HasIndex(&models.StrmWebhookRequest{}, "idx_strm_webhook_requests_idem_hash") {
+			t.Fatal("strm_webhook_requests 缺少部分唯一索引 idx_strm_webhook_requests_idem_hash")
+		}
+		// 两条空 idempotency_hash 记录必须允许并存（部分唯一索引 WHERE idempotency_hash <> ''）。
+		for i := range 2 {
+			rec := models.StrmWebhookRequest{
+				RequestId:       fmt.Sprintf("empty-idem-%d", i+1),
+				IdempotencyHash: "",
+				Scope:           "single",
+				TaskIdsJson:     "[]",
+			}
+			if err := conn.Create(&rec).Error; err != nil {
+				t.Fatalf("空 idempotency_hash 记录 #%d 应允许插入：%v", i+1, err)
+			}
+		}
+		// 两条相同非空 idempotency_hash 记录必须被唯一索引拒绝。
+		first := models.StrmWebhookRequest{
+			RequestId:       "dup-idem-1",
+			IdempotencyHash: "unique-idem-hash-check",
+			Scope:           "single",
+			TaskIdsJson:     "[]",
+		}
+		if err := conn.Create(&first).Error; err != nil {
+			t.Fatalf("首条非空 idempotency_hash 插入失败：%v", err)
+		}
+		second := models.StrmWebhookRequest{
+			RequestId:       "dup-idem-2",
+			IdempotencyHash: "unique-idem-hash-check",
+			Scope:           "single",
+			TaskIdsJson:     "[]",
+		}
+		if err := conn.Create(&second).Error; err == nil {
+			t.Fatal("重复非空 idempotency_hash 应被 idx_strm_webhook_requests_idem_hash 拒绝")
+		}
+	}
+
+	t.Run("v74_full_restore_clears_stale_receipts_and_prevents_collision", func(t *testing.T) {
+		registered := models.AllTables
+		conn := setup(t)
+		models.AllTables = registered
+		if err := conn.AutoMigrate(registered...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.StrmGenerationTask{
+			BaseModel:   models.BaseModel{ID: 1},
+			SyncPathId:  1,
+			AccountId:   1,
+			Status:      models.StrmGenerationStatusPending,
+			RequestHash: "target-stale-task",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		staleReceipt := models.StrmWebhookRequest{
+			RequestId:       "stale-req-1",
+			IdempotencyHash: "idem-collision-hash",
+			Scope:           "single",
+			SyncPathId:      1,
+			AccountId:       1,
+			ParentTaskId:    1,
+			TaskIdsJson:     "[1]",
+		}
+		if err := conn.Create(&staleReceipt).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		dir, _ := writeHistoricalV74LogicalDir(t, conn, 74, map[string][]map[string]any{
+			"strm_generation_tasks": {{
+				"id": int64(1), "sync_path_id": int64(1), "account_id": int64(1),
+				"status": string(models.StrmGenerationStatusPending), "request_hash": "restored-v74-task",
+			}},
+		})
+		archive := filepath.Join(t.TempDir(), "v74-full-webhook-clear.zip")
+		if err := helpers.ZipDir(dir, archive); err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(archive); err != nil {
+			t.Fatalf("v74 全量恢复失败：%v", err)
+		}
+
+		var count int64
+		if err := conn.Model(&models.StrmWebhookRequest{}).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("v74 全量恢复后旧 strm_webhook_requests 脏回执未清空：count=%d err=%v", count, err)
+		}
+		// 恢复后的新任务 ID=1 不应与旧幂等键发生碰撞，且后续同幂等键绑定应正常复用。
+		bound, reused, err := models.BindStrmWebhookRequest(conn, &models.StrmWebhookRequest{
+			RequestId:       "fresh-req-1",
+			IdempotencyHash: "idem-collision-hash",
+			Scope:           "single",
+			SyncPathId:      1,
+			AccountId:       1,
+			ParentTaskId:    1,
+			TaskIdsJson:     "[1]",
+		})
+		if err != nil || reused || bound == nil || bound.RequestId != "fresh-req-1" {
+			t.Fatalf("恢复后首次绑定旧幂等键不应碰撞：bound=%+v reused=%t err=%v", bound, reused, err)
+		}
+		dup, reused, err := models.BindStrmWebhookRequest(conn, &models.StrmWebhookRequest{
+			RequestId:       "fresh-req-2",
+			IdempotencyHash: "idem-collision-hash",
+			Scope:           "single",
+			SyncPathId:      1,
+			AccountId:       1,
+			ParentTaskId:    1,
+			TaskIdsJson:     "[1]",
+		})
+		if err != nil || !reused || dup == nil || dup.RequestId != "fresh-req-1" {
+			t.Fatalf("部分唯一索引未按预期复用活跃幂等键：dup=%+v reused=%t err=%v", dup, reused, err)
+		}
+		assertPartialUniqueIndexBehavior(t, conn)
+	})
+
+	for _, archiveKind := range []string{"v74_full_logical", "v74_partial_settings"} {
+		t.Run("empty_db_"+archiveKind, func(t *testing.T) {
+			registered := models.AllTables
+			conn := setup(t)
+			models.AllTables = registered
+			// 清理 setupBackupTest 预建的辅助表，模拟未执行 InitDB 的全新空库。
+			for _, tbl := range []any{&backupTestItem{}, &backupOtherTestItem{}, &models.BackupRecord{}, &models.BackupConfig{}, &models.Migrator{}, &models.StrmWebhookRequest{}} {
+				if conn.Migrator().HasTable(tbl) {
+					if err := conn.Migrator().DropTable(tbl); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if conn.Migrator().HasTable(&models.StrmWebhookRequest{}) {
+				t.Fatal("前置条件失败：空库不应存在 strm_webhook_requests")
+			}
+
+			var archive string
+			if archiveKind == "v74_full_logical" {
+				dir, _ := writeHistoricalV74LogicalDir(t, conn, 74, map[string][]map[string]any{})
+				archive = filepath.Join(t.TempDir(), "v74-empty-db.zip")
+				if err := helpers.ZipDir(dir, archive); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				models.AllTables = []any{&models.Migrator{}, &models.Settings{}, &models.StrmWebhookRequest{}}
+				archive = writeBackupArchive(t, map[string]string{
+					"Migrator.json": `{"id":1,"version_code":74}` + "\n",
+					"Settings.json": `{"id":1,"strm_base_url":"http://empty.invalid"}` + "\n",
+				}, zip.Deflate)
+			}
+
+			if err := Restore(archive); err != nil {
+				t.Fatalf("向空库恢复 %s 失败：%v", archiveKind, err)
+			}
+			var mig models.Migrator
+			if err := conn.First(&mig).Error; err != nil || mig.SchemaVersion != models.MaxVersionCode {
+				t.Fatalf("空库恢复后版本未推进到 %d：%+v err=%v", models.MaxVersionCode, mig, err)
+			}
+			assertPartialUniqueIndexBehavior(t, conn)
+		})
+	}
+
+	t.Run("v74_unrelated_partial_restore_preserves_existing_receipts", func(t *testing.T) {
+		registered := models.AllTables
+		conn := setup(t)
+		models.AllTables = registered
+		if err := conn.AutoMigrate(registered...); err != nil {
+			t.Fatal(err)
+		}
+		validReceipt := models.StrmWebhookRequest{
+			RequestId:       "keep-valid-req",
+			IdempotencyHash: "keep-valid-idem",
+			Scope:           "single",
+			SyncPathId:      9,
+			AccountId:       3,
+			ParentTaskId:    88,
+			TaskIdsJson:     "[88]",
+			SnapshotJson:    `{"ok":true}`,
+		}
+		if err := conn.Create(&validReceipt).Error; err != nil {
+			t.Fatal(err)
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json": `{"id":1,"version_code":74}` + "\n",
+			"Settings.json": `{"id":1,"strm_base_url":"http://settings-only.invalid"}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("无关局部 v74 恢复失败：%v", err)
+		}
+		var got models.StrmWebhookRequest
+		if err := conn.Where("request_id = ?", "keep-valid-req").First(&got).Error; err != nil {
+			t.Fatalf("无关局部 v74 恢复不应清空既有合法回执：%v", err)
+		}
+		if got.IdempotencyHash != validReceipt.IdempotencyHash || got.ParentTaskId != 88 || got.SnapshotJson != `{"ok":true}` {
+			t.Fatalf("既有合法回执被意外修改：%+v", got)
+		}
+	})
+
+	for _, dep := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "strm_generation_tasks",
+			files: map[string]string{
+				"Migrator.json":           `{"id":1,"version_code":74}` + "\n",
+				"StrmGenerationTask.json": `{"id":1,"status":"pending","request_hash":"r1"}` + "\n",
+			},
+		},
+		{
+			name: "sync_paths",
+			files: map[string]string{
+				"Migrator.json":         `{"id":1,"version_code":74}` + "\n",
+				"SyncPath.json":         `{"id":1,"account_id":1,"source_type":"115","base_cid":"root"}` + "\n",
+				"SyncRootEvidence.json": "",
+			},
+		},
+		{
+			name: "directory_upload_rules",
+			files: map[string]string{
+				"Migrator.json":            `{"id":1,"version_code":74}` + "\n",
+				"DirectoryUploadRule.json": `{"id":1,"sync_path_id":0,"account_id":1,"monitor_path":"/watch","remote_root_path":"/media"}` + "\n",
+			},
+		},
+		{
+			name: "accounts",
+			files: map[string]string{
+				"Migrator.json":         `{"id":1,"version_code":74}` + "\n",
+				"Account.json":          `{"id":1,"name":"acc-1","source_type":"115","user_id":"u-1"}` + "\n",
+				"SyncRootEvidence.json": "",
+			},
+		},
+	} {
+		t.Run("v74_partial_replacing_"+dep.name+"_clears_stale_receipts", func(t *testing.T) {
+			registered := models.AllTables
+			conn := setup(t)
+			models.AllTables = registered
+			if err := conn.AutoMigrate(registered...); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Create(&models.StrmWebhookRequest{
+				RequestId:       "stale-" + dep.name,
+				IdempotencyHash: "stale-idem-" + dep.name,
+				Scope:           "single",
+				TaskIdsJson:     "[1]",
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			archive := writeBackupArchive(t, dep.files, zip.Deflate)
+			if err := Restore(archive); err != nil {
+				t.Fatalf("v74 局部替换 %s 恢复失败：%v", dep.name, err)
+			}
+			var count int64
+			if err := conn.Model(&models.StrmWebhookRequest{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("v74 局部替换 %s 后未清空旧回执：count=%d err=%v", dep.name, count, err)
+			}
+			if !conn.Migrator().HasIndex(&models.StrmWebhookRequest{}, "idx_strm_webhook_requests_idem_hash") {
+				t.Fatalf("v74 局部替换 %s 后缺少部分唯一索引", dep.name)
+			}
+		})
+	}
+
+	for _, dep := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "strm_generation_tasks",
+			files: map[string]string{
+				"Migrator.json":           `{"id":1,"schema_version":75}` + "\n",
+				"StrmGenerationTask.json": `{"id":1,"status":"pending","request_hash":"v75-r1"}` + "\n",
+			},
+		},
+		{
+			name: "sync_paths",
+			files: map[string]string{
+				"Migrator.json":         `{"id":1,"schema_version":75}` + "\n",
+				"SyncPath.json":         `{"id":1,"account_id":1,"source_type":"115","remote_root_id":"root"}` + "\n",
+				"SyncRootEvidence.json": "",
+			},
+		},
+		{
+			name: "directory_upload_rules",
+			files: map[string]string{
+				"Migrator.json":            `{"id":1,"schema_version":75}` + "\n",
+				"DirectoryUploadRule.json": `{"id":1,"account_id":1,"source_type":"115","monitor_path":"/watch","remote_root_path":"/media"}` + "\n",
+			},
+		},
+		{
+			name: "accounts",
+			files: map[string]string{
+				"Migrator.json":         `{"id":1,"schema_version":75}` + "\n",
+				"Account.json":          `{"id":1,"name":"acc-v75","source_type":"115","provider_user_id":"u-v75"}` + "\n",
+				"SyncRootEvidence.json": "",
+			},
+		},
+	} {
+		for _, stage := range []string{"preflight", "after_maintenance"} {
+			t.Run("legacy_v75_missing_webhook_requests_"+dep.name+"_"+stage, func(t *testing.T) {
+				registered := models.AllTables
+				conn := setup(t)
+				models.AllTables = registered
+				if err := conn.AutoMigrate(registered...); err != nil {
+					t.Fatal(err)
+				}
+				existingReceipt := models.StrmWebhookRequest{
+					RequestId:       "v75-existing-req",
+					IdempotencyHash: "v75-existing-idem",
+					Scope:           "single",
+					ParentTaskId:    99,
+					TaskIdsJson:     "[99]",
+				}
+				if stage == "preflight" {
+					if err := conn.Create(&existingReceipt).Error; err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := conn.Migrator().DropTable(&models.StrmWebhookRequest{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				entered := false
+				beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) {
+					entered = true
+					if stage == "after_maintenance" {
+						if err := conn.AutoMigrate(&models.StrmWebhookRequest{}); err != nil {
+							return nil, err
+						}
+						if err := conn.Create(&existingReceipt).Error; err != nil {
+							return nil, err
+						}
+					}
+					return &restoreMaintenance{database: conn}, nil
+				}
+
+				archive := writeBackupArchive(t, dep.files, zip.Deflate)
+				err := Restore(archive)
+				if !errors.Is(err, ErrArchiveUnsupported) || !strings.Contains(err.Error(), "strm_webhook_requests") {
+					t.Fatalf("v75 无清单局部归档缺少 StrmWebhookRequest.json 应报 ErrArchiveUnsupported，实际：%v", err)
+				}
+				wantOutcome := "not_started"
+				if stage == "after_maintenance" {
+					wantOutcome = "rolled_back"
+				}
+				if entered != (stage == "after_maintenance") || GetRunningResult().RestoreOutcome != wantOutcome {
+					t.Fatalf("依赖检查触发边界错误：entered=%t result=%+v", entered, GetRunningResult())
+				}
+				var kept models.StrmWebhookRequest
+				if err := conn.Where("request_id = ?", "v75-existing-req").First(&kept).Error; err != nil {
+					t.Fatalf("拒绝恢复后目标回执应完好保留：%v", err)
+				}
+			})
+		}
+	}
+
+	t.Run("legacy_v75_with_webhook_requests_restores_intact", func(t *testing.T) {
+		registered := models.AllTables
+		conn := setup(t)
+		models.AllTables = registered
+		if err := conn.AutoMigrate(registered...); err != nil {
+			t.Fatal(err)
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":           `{"id":1,"schema_version":75}` + "\n",
+			"StrmGenerationTask.json": `{"id":5,"status":"pending","request_hash":"v75-ok"}` + "\n",
+			"StrmWebhookRequest.json": `{"id":8,"request_id":"v75-legacy-req","idempotency_hash":"v75-legacy-idem","scope":"single","parent_task_id":5,"task_ids_json":"[5]"}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("携带 StrmWebhookRequest.json 的 v75 无清单归档应恢复成功：%v", err)
+		}
+		var got models.StrmWebhookRequest
+		if err := conn.First(&got, 8).Error; err != nil || got.RequestId != "v75-legacy-req" || got.ParentTaskId != 5 {
+			t.Fatalf("v75 无清单恢复回执不符：%+v err=%v", got, err)
+		}
+	})
+
+	t.Run("legacy_v75_unrelated_partial_preserves_existing_receipts", func(t *testing.T) {
+		registered := models.AllTables
+		conn := setup(t)
+		models.AllTables = registered
+		if err := conn.AutoMigrate(registered...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.StrmWebhookRequest{
+			RequestId:       "v75-keep-unrelated",
+			IdempotencyHash: "v75-keep-unrelated-idem",
+			Scope:           "single",
+			ParentTaskId:    77,
+			TaskIdsJson:     "[77]",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json": `{"id":1,"schema_version":75}` + "\n",
+			"Settings.json": `{"id":1,"strm_base_url":"http://v75-settings.invalid"}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("v75 无清单无关局部恢复失败：%v", err)
+		}
+		var kept models.StrmWebhookRequest
+		if err := conn.Where("request_id = ?", "v75-keep-unrelated").First(&kept).Error; err != nil || kept.ParentTaskId != 77 {
+			t.Fatalf("v75 无清单无关局部恢复不应破坏既有回执：%+v err=%v", kept, err)
+		}
+	})
+
+	t.Run("v75_native_backup_restores_webhook_requests_intact", func(t *testing.T) {
+		registered := models.AllTables
+		conn := setup(t)
+		models.AllTables = registered
+		if err := conn.AutoMigrate(registered...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+			t.Fatal(err)
+		}
+		ruleID := uint(7)
+		rec1 := models.StrmWebhookRequest{
+			BaseModel:             models.BaseModel{ID: 11, CreatedAt: 1700001000123, UpdatedAt: 1700002000456},
+			RequestId:             "native-req-1",
+			IdempotencyHash:       "native-idem-hash-1",
+			Scope:                 "batch",
+			SyncPathId:            3,
+			DirectoryUploadRuleId: &ruleID,
+			AccountId:             5,
+			DownloadMeta:          true,
+			RefreshEmby:           true,
+			ContentHash:           "content-sha-1",
+			ParentTaskId:          101,
+			TaskIdsJson:           "[101,102]",
+			SnapshotJson:          `{"accepted":2}`,
+		}
+		rec2 := models.StrmWebhookRequest{
+			BaseModel:       models.BaseModel{ID: 12, CreatedAt: 1700003000123, UpdatedAt: 1700004000456},
+			RequestId:       "native-req-2",
+			IdempotencyHash: "",
+			Scope:           "single",
+			ParentTaskId:    103,
+			TaskIdsJson:     "[103]",
+			SnapshotJson:    `{"accepted":1}`,
+		}
+		if err := conn.Create(&rec1).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&rec2).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		archive := logicalArchiveForRestore(t, conn)
+		if err := conn.Where("1 = 1").Delete(&models.StrmWebhookRequest{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(archive); err != nil {
+			t.Fatalf("v75 原生清单备份恢复失败：%v", err)
+		}
+		var rows []models.StrmWebhookRequest
+		if err := conn.Order("id ASC").Find(&rows).Error; err != nil || len(rows) != 2 {
+			t.Fatalf("v75 原生备份恢复后 strm_webhook_requests 行数不符：len=%d err=%v", len(rows), err)
+		}
+		if rows[0].ID != 11 || rows[0].RequestId != "native-req-1" || rows[0].IdempotencyHash != "native-idem-hash-1" ||
+			rows[0].DirectoryUploadRuleId == nil || *rows[0].DirectoryUploadRuleId != ruleID ||
+			!rows[0].DownloadMeta || !rows[0].RefreshEmby || rows[0].ContentHash != "content-sha-1" ||
+			rows[0].ParentTaskId != 101 || rows[0].TaskIdsJson != "[101,102]" || rows[0].SnapshotJson != `{"accepted":2}` ||
+			rows[0].CreatedAt != 1700001000123 || rows[0].UpdatedAt != 1700002000456 {
+			t.Fatalf("v75 原生备份恢复首条回执字段不符：%+v", rows[0])
+		}
+		if rows[1].ID != 12 || rows[1].RequestId != "native-req-2" || rows[1].IdempotencyHash != "" || rows[1].ParentTaskId != 103 {
+			t.Fatalf("v75 原生备份恢复次条回执字段不符：%+v", rows[1])
+		}
+		assertPartialUniqueIndexBehavior(t, conn)
+	})
+}
+
+func TestRestoreV74PartialMediaServerConfigConcurrentMutation(t *testing.T) {
+	testRestoreV74PartialMediaServerConfigConcurrentMutation(t, setupBackupTest)
+}
+
+func testRestoreV74PartialMediaServerConfigConcurrentMutation(t *testing.T, setup func(*testing.T) *gorm.DB) {
+	t.Helper()
+
+	setupTarget := func(t *testing.T) *gorm.DB {
+		t.Helper()
+		conn := setup(t)
+		models.AllTables = []any{
+			&models.Migrator{},
+			&models.MediaServerConfig{},
+			&models.EmbyIndexState{},
+			&models.EmbyItemEvidence{},
+			&models.EmbyWebhookRecord{},
+			&models.EmbyWebhookTarget{},
+		}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&[]models.MediaServerConfig{
+			{
+				BaseModel:       models.BaseModel{ID: 1, CreatedAt: 1700000100000, UpdatedAt: 1700000100000},
+				MediaServerType: models.MediaServerJellyfin,
+				ServerURL:       "http://jf.before.invalid",
+				APIKey:          "jf-before-key",
+				Enabled:         false,
+				SyncEnabled:     false,
+			},
+			{
+				BaseModel:       models.BaseModel{ID: 2, CreatedAt: 1700000200000, UpdatedAt: 1700000200000},
+				MediaServerType: models.MediaServerEmby,
+				ServerURL:       "http://emby.before.invalid",
+				APIKey:          "emby-before-key",
+				Enabled:         true,
+				SyncEnabled:     true,
+			},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+
+	t.Run("emby_only_recomputes_id_avoidance_and_key_rewrites_after_concurrent_jellyfin_update", func(t *testing.T) {
+		conn := setupTarget(t)
+		const (
+			embyURL       = "http://emby.archive.invalid:8096"
+			embyKey       = "emby-archive-key"
+			jfNewCreated  = int64(1700001111222)
+			jfNewUpdated  = int64(1700002222333)
+			jfNewLastSync = int64(1700003333444)
+		)
+		oldEmbyServerKey := models.LegacyV74EmbyServerConfigIdentity(3, embyURL, embyKey)
+		oldEmbyConfigKey := models.LegacyV74EmbyConfigIdentity(3, embyURL, embyKey, 1, 1, "[]", nil)
+		embyInputJSON := fmt.Sprintf(`{"server_config_key":%q,"config_key":%q}`, oldEmbyServerKey, oldEmbyConfigKey)
+		embyPlanJSON := fmt.Sprintf(`{"input":{"server_config_key":%q,"config_key":%q}}`, oldEmbyServerKey, oldEmbyConfigKey)
+
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json": `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json": fmt.Sprintf(
+				`{"id":3,"created_at":1700000500,"updated_at":1700000600,"enabled":true,"emby_url":%q,"emby_api_key":%q,"sync_enabled":1,"sync_all_libraries":1,"selected_libraries":"[]","path_mappings_json":"[]"}`+"\n",
+				embyURL, embyKey,
+			),
+			"EmbyIndexState.json": fmt.Sprintf(
+				`{"id":1,"media_server_type":"emby","server_id":"srv-e","server_config_key":%q,"config_key":%q,"revision":5}`+"\n",
+				oldEmbyServerKey, oldEmbyConfigKey,
+			),
+			"EmbyItemEvidence.json": fmt.Sprintf(
+				`{"id":10,"media_server_type":"emby","server_id":"srv-e","server_config_key":%q,"config_key":%q,"item_id":"item-1","generation":1,"identity_key":"id-k1","evidence_key":"ev-k1","item_json":"{}","sources_json":"[]","files_json":"[]","sidecars_json":"[]"}`+"\n",
+				oldEmbyServerKey, oldEmbyConfigKey,
+			),
+			"EmbyWebhookRecord.json": fmt.Sprintf(
+				`{"id":20,"media_server_type":"emby","event":"library.deleted","server_id":"srv-e","server_config_key":%q,"item_id":"item-1","item_type":"Movie","authorized":true,"input_json":%q,"plan_json":%q,"observation_json":"[]","status":"done"}`+"\n",
+				oldEmbyServerKey, embyInputJSON, embyPlanJSON,
+			),
+			"EmbyWebhookTarget.json": fmt.Sprintf(
+				`{"id":30,"record_id":20,"target_key":"tk-e1","server_id":"srv-e","server_config_key":%q,"target_json":"{}","outcome":"deleted"}`+"\n",
+				oldEmbyServerKey,
+			),
+		}, zip.Deflate)
+
+		// 模拟预检通过后、进入维护门禁前并发写入：Jellyfin 被更新并换用新 ID=3（与归档 Emby id=3 冲突）。
+		beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) {
+			if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).Delete(&models.MediaServerConfig{}).Error; err != nil {
+				return nil, err
+			}
+			if err := conn.Create(&models.MediaServerConfig{
+				BaseModel:       models.BaseModel{ID: 3, CreatedAt: jfNewCreated, UpdatedAt: jfNewUpdated},
+				MediaServerType: models.MediaServerJellyfin,
+				ServerURL:       "http://jf.concurrent.invalid:8096",
+				APIKey:          "jf-concurrent-key",
+				Enabled:         true,
+				SyncEnabled:     true,
+				LastSyncedAt:    jfNewLastSync,
+			}).Error; err != nil {
+				return nil, err
+			}
+			return &restoreMaintenance{database: conn}, nil
+		}
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("并发修改另一侧配置后的单侧 Emby 恢复失败：%v", err)
+		}
+
+		var jfCfg, embyCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatalf("并发提交的 Jellyfin 配置丢失：%v", err)
+		}
+		if jfCfg.ID != 3 || jfCfg.ServerURL != "http://jf.concurrent.invalid:8096" || jfCfg.APIKey != "jf-concurrent-key" ||
+			!jfCfg.Enabled || !jfCfg.SyncEnabled || jfCfg.CreatedAt != jfNewCreated || jfCfg.UpdatedAt != jfNewUpdated || jfCfg.LastSyncedAt != jfNewLastSync {
+			t.Fatalf("恢复覆盖了预检后并发提交的 Jellyfin 配置：%+v", jfCfg)
+		}
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+			t.Fatalf("归档 Emby 配置丢失：%v", err)
+		}
+		if embyCfg.ID != 4 || embyCfg.ServerURL != embyURL || embyCfg.APIKey != embyKey {
+			t.Fatalf("Emby 未避让并发更新后的 Jellyfin ID=3：%+v", embyCfg)
+		}
+
+		wantEmbyServerKey := models.EmbyServerConfigIdentity(&embyCfg)
+		wantEmbyConfigKey := models.EmbyConfigIdentity(&embyCfg)
+		if wantEmbyServerKey == oldEmbyServerKey || wantEmbyConfigKey == oldEmbyConfigKey {
+			t.Fatal("预期 Emby ID 3 -> 4 后配置键发生变化")
+		}
+		var idx models.EmbyIndexState
+		if err := conn.First(&idx, 1).Error; err != nil || idx.ServerConfigKey != wantEmbyServerKey || idx.ConfigKey != wantEmbyConfigKey {
+			t.Fatalf("media_server_index_states 键未按重算结果重写：%+v err=%v", idx, err)
+		}
+		var ev models.EmbyItemEvidence
+		if err := conn.First(&ev, 10).Error; err != nil || ev.ServerConfigKey != wantEmbyServerKey || ev.ConfigKey != wantEmbyConfigKey {
+			t.Fatalf("media_server_item_evidences 键未按重算结果重写：%+v err=%v", ev, err)
+		}
+		var rec models.EmbyWebhookRecord
+		if err := conn.First(&rec, 20).Error; err != nil || rec.ServerConfigKey != wantEmbyServerKey ||
+			!strings.Contains(rec.InputJSON, wantEmbyServerKey) || !strings.Contains(rec.InputJSON, wantEmbyConfigKey) ||
+			!strings.Contains(rec.PlanJSON, wantEmbyServerKey) || !strings.Contains(rec.PlanJSON, wantEmbyConfigKey) {
+			t.Fatalf("media_server_webhook_records 键未按重算结果重写：%+v err=%v", rec, err)
+		}
+		var target models.EmbyWebhookTarget
+		if err := conn.First(&target, 30).Error; err != nil || target.ServerConfigKey != wantEmbyServerKey {
+			t.Fatalf("media_server_webhook_targets 键未按重算结果重写：%+v err=%v", target, err)
+		}
+	})
+
+	t.Run("jellyfin_only_refreshes_concurrently_modified_emby", func(t *testing.T) {
+		conn := setupTarget(t)
+		const (
+			jfURL = "http://jf.archive.invalid:8096"
+			jfKey = "jf-archive-key"
+		)
+		oldJFServerKey := models.LegacyV74EmbyServerConfigIdentity(5, jfURL, jfKey)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json": `{"id":1,"version_code":74}` + "\n",
+			"JellyfinConfig.json": fmt.Sprintf(
+				`{"id":5,"created_at":1700000700,"updated_at":1700000800,"enabled":true,"jellyfin_url":%q,"jellyfin_api_key":%q,"sync_enabled":1}`+"\n",
+				jfURL, jfKey,
+			),
+			"EmbyIndexState.json": fmt.Sprintf(
+				`{"id":2,"media_server_type":"jellyfin","server_id":"srv-jf","server_config_key":%q,"revision":3}`+"\n",
+				oldJFServerKey,
+			),
+		}, zip.Deflate)
+
+		beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) {
+			if err := conn.Where("media_server_type = ?", models.MediaServerEmby).Delete(&models.MediaServerConfig{}).Error; err != nil {
+				return nil, err
+			}
+			if err := conn.Create(&models.MediaServerConfig{
+				BaseModel:       models.BaseModel{ID: 5, CreatedAt: 1700005555000, UpdatedAt: 1700006666000},
+				MediaServerType: models.MediaServerEmby,
+				ServerURL:       "http://emby.concurrent.invalid:8096",
+				APIKey:          "emby-concurrent-key",
+				Enabled:         true,
+			}).Error; err != nil {
+				return nil, err
+			}
+			return &restoreMaintenance{database: conn}, nil
+		}
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("单侧 Jellyfin 恢复失败：%v", err)
+		}
+		var embyCfg, jfCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+			t.Fatal(err)
+		}
+		if embyCfg.ID != 5 || embyCfg.ServerURL != "http://emby.concurrent.invalid:8096" || embyCfg.APIKey != "emby-concurrent-key" {
+			t.Fatalf("并发修改的 Emby 配置被覆盖：%+v", embyCfg)
+		}
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatal(err)
+		}
+		if jfCfg.ID != 6 || jfCfg.ServerURL != jfURL {
+			t.Fatalf("Jellyfin 未避让并发更新后的 Emby ID=5：%+v", jfCfg)
+		}
+		var idx models.EmbyIndexState
+		if err := conn.First(&idx, 2).Error; err != nil || idx.ServerConfigKey != models.EmbyServerConfigIdentity(&jfCfg) {
+			t.Fatalf("Jellyfin 索引状态配置键未同步重写：%+v err=%v", idx, err)
+		}
+	})
+
+	t.Run("empty_single_side_config_preserves_concurrently_updated_other_side", func(t *testing.T) {
+		conn := setupTarget(t)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":   `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json": "",
+		}, zip.Deflate)
+
+		beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) {
+			if err := conn.Model(&models.MediaServerConfig{}).
+				Where("media_server_type = ?", models.MediaServerJellyfin).
+				Updates(map[string]any{
+					"server_url": "http://jf.empty-side-concurrent.invalid",
+					"api_key":    "jf-empty-side-key",
+					"enabled":    true,
+				}).Error; err != nil {
+				return nil, err
+			}
+			return &restoreMaintenance{database: conn}, nil
+		}
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("空 Emby 配置单侧恢复失败：%v", err)
+		}
+		var embyCount int64
+		if err := conn.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Count(&embyCount).Error; err != nil || embyCount != 0 {
+			t.Fatalf("空 Emby 配置应清空 Emby，count=%d err=%v", embyCount, err)
+		}
+		var jfCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatal(err)
+		}
+		if jfCfg.ServerURL != "http://jf.empty-side-concurrent.invalid" || jfCfg.APIKey != "jf-empty-side-key" || !jfCfg.Enabled {
+			t.Fatalf("空单侧恢复覆盖了并发修改的 Jellyfin 配置：%+v", jfCfg)
+		}
+	})
+
+	t.Run("rolls_back_cleanly_preserving_concurrently_committed_config_on_tx_failure", func(t *testing.T) {
+		conn := setupTarget(t)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":       `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json":     `{"id":3,"enabled":true,"emby_url":"http://emby.fail.invalid","emby_api_key":"emby-fail-key"}` + "\n",
+			"EmbyIndexState.json": `{"id":1,"media_server_type":"emby","server_id":"srv-e","revision":1}` + "\n",
+		}, zip.Deflate)
+
+		injected := errors.New("injected single-side restore tx failure")
+		beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) {
+			if err := conn.Model(&models.MediaServerConfig{}).
+				Where("media_server_type = ?", models.MediaServerJellyfin).
+				Updates(map[string]any{
+					"server_url": "http://jf.rollback-keep.invalid",
+					"api_key":    "jf-rollback-key",
+				}).Error; err != nil {
+				return nil, err
+			}
+			if err := conn.Callback().Create().Before("gorm:create").Register("test:single_side_tx_fail", func(tx *gorm.DB) {
+				if tx.Statement.Table == "media_server_index_states" {
+					tx.AddError(injected)
+				}
+			}); err != nil {
+				return nil, err
+			}
+			return &restoreMaintenance{database: conn}, nil
+		}
+
+		err := Restore(archive)
+		if !errors.Is(err, injected) || GetRunningResult().RestoreOutcome != "rolled_back" {
+			t.Fatalf("预期事务失败完整回滚：err=%v result=%+v", err, GetRunningResult())
+		}
+		var jfCfg, embyCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil || jfCfg.ServerURL != "http://jf.rollback-keep.invalid" {
+			t.Fatalf("回滚后并发提交的 Jellyfin 配置被破坏：%+v err=%v", jfCfg, err)
+		}
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil || embyCfg.ServerURL != "http://emby.before.invalid" {
+			t.Fatalf("回滚后原 Emby 配置被破坏：%+v err=%v", embyCfg, err)
+		}
+	})
+}
+
+func TestRestoreV74PartialMediaServerConfigRefreshUnderRealMaintenanceGate(t *testing.T) {
+	setupBackupTest(t)
+	file := filepath.Join(t.TempDir(), "media-refresh-maint.db")
+	database := db.InitSqlite3(file)
+	db.Db = database
+	models.AllTables = []any{
+		&models.Migrator{},
+		&models.MediaServerConfig{},
+		&models.EmbyIndexState{},
+		&models.UserSession{},
+	}
+	if err := database.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Create(&models.MediaServerConfig{
+		BaseModel:       models.BaseModel{ID: 1, CreatedAt: 1700000100000, UpdatedAt: 1700000100000},
+		MediaServerType: models.MediaServerJellyfin,
+		ServerURL:       "http://jf.initial.invalid",
+		APIKey:          "jf-initial-key",
+		Enabled:         false,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	observer, err := gorm.Open(sqlite.Open(file), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLifecycle := realtime.GlobalLifecycle
+	realtime.GlobalLifecycle = realtime.NewLifecycle()
+	oldStop := stopWebhookWorker
+	stopWebhookWorker = func(context.Context) error { return nil }
+	pauseTasks = func(ctx context.Context) error { return stopWebhookWorker(ctx) }
+	beginRestoreMaintenance = beginRestoreMaintenanceRuntime
+	t.Cleanup(func() {
+		if pool, err := database.DB(); err == nil {
+			_ = pool.Close()
+		}
+		if pool, err := observer.DB(); err == nil {
+			_ = pool.Close()
+		}
+		realtime.GlobalLifecycle = oldLifecycle
+		stopWebhookWorker = oldStop
+		db.ResetRuntimeRequestsForTest()
+	})
+
+	const (
+		embyURL = "http://emby.archive-maint.invalid"
+		embyKey = "emby-archive-maint-key"
+	)
+	oldEmbyServerKey := models.LegacyV74EmbyServerConfigIdentity(2, embyURL, embyKey)
+	archive := writeBackupArchive(t, map[string]string{
+		"Migrator.json":       `{"id":1,"version_code":74}` + "\n",
+		"EmbyConfig.json":     fmt.Sprintf(`{"id":2,"enabled":true,"emby_url":%q,"emby_api_key":%q}`+"\n", embyURL, embyKey),
+		"EmbyIndexState.json": fmt.Sprintf(`{"id":1,"media_server_type":"emby","server_id":"srv-e","server_config_key":%q,"revision":1}`+"\n", oldEmbyServerKey),
+	}, zip.Deflate)
+
+	// 在真实维护门禁激活前，通过已准入 HTTP 租约与独立事务模拟预检后的在途写入（Jellyfin 迁移为 ID=2）。
+	releaseReq, admitted := db.AcquireRuntimeRequest()
+	if !admitted {
+		t.Fatal("AcquireRuntimeRequest() 失败")
+	}
+	origBeginMaint := beginRestoreMaintenance
+	beginRestoreMaintenance = func(ctx context.Context) (*restoreMaintenance, error) {
+		if err := database.Where("media_server_type = ?", models.MediaServerJellyfin).Delete(&models.MediaServerConfig{}).Error; err != nil {
+			releaseReq()
+			return nil, err
+		}
+		if err := database.Create(&models.MediaServerConfig{
+			BaseModel:       models.BaseModel{ID: 2, CreatedAt: 1700009000111, UpdatedAt: 1700009000222},
+			MediaServerType: models.MediaServerJellyfin,
+			ServerURL:       "http://jf.inflight.invalid",
+			APIKey:          "jf-inflight-key",
+			Enabled:         true,
+		}).Error; err != nil {
+			releaseReq()
+			return nil, err
+		}
+		releaseReq()
+		return origBeginMaint(ctx)
+	}
+
+	if err := Restore(archive); err != nil {
+		t.Fatalf("真实维护门禁下的单侧媒体配置刷新恢复失败：%v", err)
+	}
+	if !db.IsMaintenance(database) {
+		t.Fatal("恢复后应保持真实维护门禁")
+	}
+	var jfCfg, embyCfg models.MediaServerConfig
+	if err := observer.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+		t.Fatal(err)
+	}
+	if jfCfg.ID != 2 || jfCfg.ServerURL != "http://jf.inflight.invalid" || !jfCfg.Enabled {
+		t.Fatalf("真实维护门禁下未保留在途提交的 Jellyfin 配置：%+v", jfCfg)
+	}
+	if err := observer.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+		t.Fatal(err)
+	}
+	if embyCfg.ID != 3 || embyCfg.ServerURL != embyURL {
+		t.Fatalf("真实维护门禁下 Emby 未避让 ID=2：%+v", embyCfg)
+	}
+	var idx models.EmbyIndexState
+	if err := observer.First(&idx, 1).Error; err != nil || idx.ServerConfigKey != models.EmbyServerConfigIdentity(&embyCfg) {
+		t.Fatalf("真实维护门禁下 Emby 键未重写：%+v err=%v", idx, err)
 	}
 }

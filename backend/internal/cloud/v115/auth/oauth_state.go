@@ -7,6 +7,8 @@ import (
 
 const OAuthStateTTLSeconds int64 = 600
 
+var maxOAuthStates = 256
+
 type OAuthState struct {
 	State           string
 	AccountID       uint
@@ -36,8 +38,16 @@ func SaveOAuthState(state OAuthState) {
 		state.ExpiresAt = state.CreatedAt + OAuthStateTTLSeconds
 	}
 	oauthStates.Lock()
+	if oauthStates.items == nil {
+		oauthStates.items = map[string]OAuthState{}
+	}
+	if oauthStates.inFlight == nil {
+		oauthStates.inFlight = map[string]bool{}
+	}
+	cleanupExpiredOAuthStatesLocked(now)
 	oauthStates.items[state.State] = state
 	delete(oauthStates.inFlight, state.State)
+	evictOverflowOAuthStatesLocked(state.State)
 	oauthStates.Unlock()
 }
 
@@ -135,13 +145,53 @@ func DeleteOAuthState(state string) {
 
 func CleanupExpiredOAuthStates(now int64) {
 	oauthStates.Lock()
+	cleanupExpiredOAuthStatesLocked(now)
+	oauthStates.Unlock()
+}
+
+func cleanupExpiredOAuthStatesLocked(now int64) {
 	for state, item := range oauthStates.items {
 		if item.ExpiresAt <= now {
 			delete(oauthStates.items, state)
 			delete(oauthStates.inFlight, state)
 		}
 	}
-	oauthStates.Unlock()
+}
+
+func evictOverflowOAuthStatesLocked(keepState string) {
+	limit := max(maxOAuthStates, 1)
+	for len(oauthStates.items) > limit {
+		var (
+			victimKey  string
+			victimItem OAuthState
+			found      bool
+		)
+		pickVictim := func(skipInFlight bool) bool {
+			found = false
+			for state, item := range oauthStates.items {
+				if state == keepState {
+					continue
+				}
+				if skipInFlight && oauthStates.inFlight[state] {
+					continue
+				}
+				if !found ||
+					item.CreatedAt < victimItem.CreatedAt ||
+					(item.CreatedAt == victimItem.CreatedAt && item.ExpiresAt < victimItem.ExpiresAt) ||
+					(item.CreatedAt == victimItem.CreatedAt && item.ExpiresAt == victimItem.ExpiresAt && state < victimKey) {
+					victimKey = state
+					victimItem = item
+					found = true
+				}
+			}
+			return found
+		}
+		if !pickVictim(true) && !pickVictim(false) {
+			break
+		}
+		delete(oauthStates.items, victimKey)
+		delete(oauthStates.inFlight, victimKey)
+	}
 }
 
 func ResetOAuthStatesForTest() {

@@ -32,13 +32,14 @@
 
 ### ESLint 分目录架构门禁（全仓唯一出处）
 
-`frontend/eslint.config.js` 通过 Flat Config 规则同时拦截静态 `import` 与动态 `import()`（含字符串字面量与无插值模板字面量），在 `pnpm lint` 中强制执行以下 **5 条架构门禁**：
+`frontend/eslint.config.js` 通过 Flat Config 规则同时拦截静态 `import`、动态 `import()`（含字符串字面量与无插值模板字面量）及 Vue 模板 AST，在 `pnpm lint` 中强制执行以下 **6 条架构门禁**：
 
 1. **禁止直接导入 `axios`**：除 `src/http/client.ts`、`src/http/errors.ts` 与 `src/**/*.d.ts` 外，禁止在 `src/` 值导入或动态导入 `axios`（仅允许 `import type`）；`isAxiosError` 由 `src/http/errors.ts` 统一再导出。
 2. **禁止绕过 `useDeviceType` 导入设备监听**：除 `src/composables/useDeviceType.ts` 外，禁止通过 `@/utils/` 或任意相对路径静态导入 `deviceUtils` 的 `onDeviceTypeChange` 或动态导入 `deviceUtils`。
 3. **`src/api/` 禁止反向依赖上层**：禁止静态或动态依赖 `components/`、`views/`、`stores/` 及非总线 `composables/`（仅放行零 DOM/Vue 的 `@/composables/useDirectoryOperationsBus`）。
 4. **`src/components/common/` 禁止依赖业务/状态层**：共享 UI 原语禁止静态或动态依赖 `api/`、`http/`、`stores/` 或 `views/`。
 5. **全仓禁止字符串事件总线**：禁止通过 `new CustomEvent(...)`、`new window.CustomEvent(...)` 或属性中转构造字符串事件总线；跨模块协调统一使用类型化模块或 composable（如 `useDirectoryOperationsBus`、`useBackupDialogSignal`）。
+6. **`el-button` 动作图标统一使用 `:icon`（`app/arch-el-button-action-icons` / `qms/no-el-button-child-icon`）**：基于 `vue-eslint-parser` 模板 AST 规则，禁止在 `src/**/*.vue`（除 `src/components/common/ResponsiveIconButton.vue`）的 `<el-button>` 内手写非右置（未带 `el-icon--right` 类名）的 `<el-icon>` 子节点。
 
 ### 组件与组合式函数准则
 

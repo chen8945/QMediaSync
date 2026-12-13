@@ -196,13 +196,20 @@ func (s *SyncStrm) ensureRefreshCollector() *RefreshCollector {
 	return s.refreshCollector
 }
 
+func (s *SyncStrm) persistedSyncPathID() uint {
+	if s == nil || s.TmpSyncPath {
+		return 0
+	}
+	return s.SyncPathId
+}
+
 func (s *SyncStrm) transferSuspendScope() models.TransferSuspendScope {
 	var scope models.TransferSuspendScope
 	if s.Account != nil && s.Account.ID > 0 {
 		scope.AccountID = s.Account.ID
 	}
-	if s.SyncPathId > 0 {
-		scope.SyncPathID = s.SyncPathId
+	if syncPathID := s.persistedSyncPathID(); syncPathID > 0 {
+		scope.SyncPathID = syncPathID
 	}
 	if scope.AccountID == 0 && scope.SyncPathID == 0 && s.Account != nil && s.Account.SourceType != "" {
 		scope.SourceType = s.Account.SourceType
@@ -698,6 +705,9 @@ func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string,
 			StrmBaseUrl:           defaults.StrmBaseUrl,
 		}
 	}
+	if account != nil && account.SourceType == models.SourceTypeOpenList {
+		config.StrmBaseUrl = ""
+	}
 	return NewSyncStrm(account, 0, sourcePath, sourcePathId, targetPath, config, false, 0, isFile)
 }
 
@@ -728,7 +738,7 @@ func (s *SyncStrm) Start() (resultErr error) {
 		s.Cancel()
 	}()
 	defer func() {
-		if resultErr != nil {
+		if resultErr != nil && !s.generationSaved {
 			resultErr = s.failSync(resultErr)
 		}
 	}()
@@ -948,6 +958,11 @@ func (s *SyncStrm) AddDownloadTaskTemp(file *SyncFileCache) {
 }
 
 func (s *SyncStrm) addMetaDownloadTask(file *models.SyncFile, baseline ...string) error {
+	if s != nil && s.TmpSyncPath && file != nil {
+		copied := *file
+		copied.SyncPathId = 0
+		file = &copied
+	}
 	if err := models.AddDownloadTaskFromSyncFile(file, baseline...); err != nil {
 		if errors.Is(err, models.ErrActiveDownloadTaskExists) {
 			return nil
@@ -996,7 +1011,7 @@ func (s *SyncStrm) AddDownloadTaskFromMemCache() error {
 
 func (s *SyncStrm) pendingDownloadFileIDs() (map[string]bool, error) {
 	existingDownloads := make(map[string]bool)
-	if s == nil || s.Account == nil || s.SyncPathId == 0 {
+	if s == nil || s.Account == nil || s.TmpSyncPath || s.SyncPathId == 0 {
 		// 临时同步需要按每个文件的本地目标去重，由 AddDownloadTaskFromSyncFile 处理。
 		return existingDownloads, nil
 	}
@@ -1304,7 +1319,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						}
 						db115File := &models.SyncFile{
 							AccountId:     s.Account.ID,
-							SyncPathId:    s.SyncPathId,
+							SyncPathId:    s.persistedSyncPathID(),
 							SourceType:    s.Account.SourceType,
 							FileType:      cloudtypes.TypeFile,
 							FileId:        "", // 上传前 FileId 为空
@@ -1377,7 +1392,9 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 								return nil
 							}
 							// 2. 添加上传任务
-							if err := models.AddUploadTaskFromSyncFile(existsFile.GetSyncFile(s, s.Account.BaseUrl)); err != nil {
+							uploadFile := existsFile.GetSyncFile(s, s.Account.BaseUrl)
+							uploadFile.SyncPathId = s.persistedSyncPathID()
+							if err := models.AddUploadTaskFromSyncFile(uploadFile); err != nil {
 								s.Logger.Warnf("添加元数据上传任务失败：local_path=%s，file_id=%s，错误=%v", path, existsFile.GetFileId(), err)
 								s.recordLocalFileFailure(path, err)
 								return fatalSyncError(err)

@@ -153,3 +153,35 @@ func TestValidateIdempotencyKey(t *testing.T) {
 		t.Fatal("含换行符的 Idempotency-Key 应被拒绝")
 	}
 }
+
+func TestStrmResultsRequestValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		req          StrmResultsRequest
+		wantErr      bool
+		wantPage     int
+		wantPageSize int
+	}{
+		{name: "defaults", req: StrmResultsRequest{}, wantPage: 1, wantPageSize: 20},
+		{name: "valid_max_page_size", req: StrmResultsRequest{Page: 1, PageSize: 100}, wantPage: 1, wantPageSize: 100},
+		{name: "negative_page", req: StrmResultsRequest{Page: -1, PageSize: 20}, wantErr: true},
+		{name: "negative_page_size", req: StrmResultsRequest{Page: 1, PageSize: -1}, wantErr: true},
+		{name: "page_size_over_cap", req: StrmResultsRequest{Page: 1, PageSize: 101}, wantErr: true},
+		{name: "page_over_cap", req: StrmResultsRequest{Page: 1000001, PageSize: 1}, wantErr: true},
+		{name: "valid_status_waiting_children", req: StrmResultsRequest{Status: "waiting_children"}, wantPage: 1, wantPageSize: 20},
+		{name: "invalid_status", req: StrmResultsRequest{Status: "unknown_status"}, wantErr: true},
+		{name: "valid_source_manual", req: StrmResultsRequest{Source: "manual"}, wantPage: 1, wantPageSize: 20},
+		{name: "invalid_source", req: StrmResultsRequest{Source: "unknown_source"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			err := req.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && (req.Page != tc.wantPage || req.PageSize != tc.wantPageSize) {
+				t.Fatalf("normalized pagination = (%d, %d), want (%d, %d)", req.Page, req.PageSize, tc.wantPage, tc.wantPageSize)
+			}
+		})
+	}
+}

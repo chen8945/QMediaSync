@@ -79,7 +79,7 @@ func (p *embyDeleteProvider) DeleteBatch(ctx context.Context, files []models.Emb
 			if err != nil {
 				return false, err
 			}
-			if observed != current {
+			if !embyRemoteFileMatchesObservation(observed, current) {
 				return false, models.ErrEmbyDeleteUnverified
 			}
 		}

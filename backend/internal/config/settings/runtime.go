@@ -833,16 +833,6 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		switch command.kind {
 		case settingsSaveNetwork:
 			github.UpdateNetworkConfig(next.HTTPProxy, next.GitHubMirrorURL)
-			if command.network.OutboundProxyURL != nil {
-				if err := baidupan.SetHTTPProxy(next.HTTPProxy); err != nil {
-					helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
-					warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
-				}
-				if err := openlist.SetHTTPProxy(next.HTTPProxy); err != nil {
-					helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
-					warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
-				}
-			}
 		case settingsSaveThreads:
 			models.UpdateGlobalDownloadQueueConcurrency(next.Threads.DownloadThreads)
 			models.UpdateGlobalUploadQueueConcurrency(next.Threads.UploadThreads)

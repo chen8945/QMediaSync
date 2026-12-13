@@ -987,3 +987,95 @@ func TestRollbackMovieGuardsEmptyMediaPathIDAndChecksDBDeleteErrors(t *testing.T
 		}
 	})
 }
+
+func TestRollbackMovieSanitizesPathSegments(t *testing.T) {
+	setupRollbackTestDB(t)
+
+	root := t.TempDir()
+	srcRoot := filepath.Join(root, "src")
+	groupDir := filepath.Join(srcRoot, "group")
+	oldDir := filepath.Join(groupDir, "Old Name")
+	destRoot := filepath.Join(root, "dest")
+	destMovieDir := filepath.Join(destRoot, "Movie")
+	for _, dir := range []string{oldDir, destMovieDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	videoPath := filepath.Join(destMovieDir, "movie.mkv")
+	if err := os.WriteFile(videoPath, []byte("movie-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	media := &models.Media{
+		Name:          "../../Evil/Demo Movie",
+		Year:          2024,
+		TmdbId:        99,
+		MediaType:     models.MediaTypeMovie,
+		Path:          destMovieDir,
+		PathId:        destMovieDir,
+		VideoFileName: "movie.mkv",
+		VideoFileId:   videoPath,
+	}
+	if err := db.Db.Create(media).Error; err != nil {
+		t.Fatal(err)
+	}
+	mediaFile := &models.ScrapeMediaFile{
+		SourceType:    models.SourceTypeLocal,
+		MediaType:     models.MediaTypeMovie,
+		ScrapeType:    models.ScrapeTypeScrapeAndRename,
+		RenameType:    models.RenameTypeMove,
+		Name:          "../../Evil/Demo Movie",
+		Year:          2024,
+		TmdbId:        99,
+		SourcePath:    srcRoot,
+		SourcePathId:  srcRoot,
+		DestPath:      destRoot,
+		DestPathId:    destRoot,
+		Path:          oldDir,
+		PathId:        oldDir,
+		VideoFilename: "movie.mkv",
+		VideoExt:      ".mkv",
+		MediaId:       media.ID,
+		Media:         media,
+	}
+	if err := db.Db.Create(mediaFile).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var createdDirs []string
+	var renamedTo []string
+	stub := &rollbackStubRename{
+		checkAndMkDirFn: func(destFullPath, _, _ string) (string, error) {
+			createdDirs = append(createdDirs, destFullPath)
+			return destFullPath, nil
+		},
+		renameFn: func(_, newName string) error {
+			renamedTo = append(renamedTo, newName)
+			return nil
+		},
+	}
+
+	impl := &movieScrapeImpl{ScrapeBase: ScrapeBase{
+		ctx:        t.Context(),
+		renameImpl: stub,
+	}}
+	if err := impl.Rollback(mediaFile); err != nil {
+		t.Fatalf("Rollback failed: %v", err)
+	}
+
+	if len(createdDirs) != 1 {
+		t.Fatalf("应调用 CheckAndMkDir 1 次，实际 %v", createdDirs)
+	}
+	if err := helpers.EnsureWithinDir(groupDir, createdDirs[0]); err != nil {
+		t.Fatalf("电影回滚目录路径发生穿越：dir=%q，err=%v", createdDirs[0], err)
+	}
+	wantSanitizedBase := "Evil/Demo Movie (2024) {tmdbid-99}"
+	wantDir := filepath.Join(groupDir, filepath.FromSlash(wantSanitizedBase))
+	if filepath.Clean(createdDirs[0]) != filepath.Clean(wantDir) {
+		t.Fatalf("createdDir = %q, want %q", createdDirs[0], wantDir)
+	}
+	if len(renamedTo) != 1 || renamedTo[0] != wantSanitizedBase+".mkv" {
+		t.Fatalf("renamedTo = %v, want [%q]", renamedTo, wantSanitizedBase+".mkv")
+	}
+}

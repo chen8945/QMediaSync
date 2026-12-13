@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -720,4 +721,134 @@ func SafeJoin(baseDir, userInput string) (string, error) {
 	}
 
 	return fullPath, nil
+}
+
+var (
+	// ErrPathOutsideRoot 表示目标路径不合法、尝试越出根目录或包含符号链接。
+	ErrPathOutsideRoot = errors.New("路径超出允许目录边界或包含符号链接")
+	// ErrNotRegularFile 表示目标存在但不是普通文件（例如目录或特殊文件）。
+	ErrNotRegularFile = errors.New("目标不是普通文件")
+)
+
+// OpenRegularFileInRoot 以 os.OpenRoot 约束在 rootDir 内打开普通文件。
+// 函数会先规范化 rootDir，拒绝根目录本身、路径穿越、叶子及任意中间目录符号链接，
+// 校验目标为普通文件并核对打开前后文件身份一致，最后关闭 os.Root 后返回已打开的文件与元信息。
+func OpenRegularFileInRoot(rootDir, targetPath string) (*os.File, os.FileInfo, error) {
+	rootDir = strings.TrimSpace(rootDir)
+	targetPath = strings.TrimSpace(targetPath)
+	if rootDir == "" {
+		return nil, nil, fmt.Errorf("%w：根目录不能为空", ErrPathOutsideRoot)
+	}
+	if targetPath == "" || strings.ContainsRune(targetPath, 0) {
+		return nil, nil, fmt.Errorf("%w：目标路径无效", ErrPathOutsideRoot)
+	}
+
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	rootStat, err := os.Lstat(realRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !rootStat.IsDir() || rootStat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, nil, fmt.Errorf("%w：根目录不是有效目录", ErrPathOutsideRoot)
+	}
+
+	rel, err := resolveRelativePathInRoot(absRoot, realRoot, targetPath)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+
+	parts := strings.Split(rel, string(filepath.Separator))
+	current := ""
+	var leafInfo os.FileInfo
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, nil, fmt.Errorf("%w：目标路径片段无效", ErrPathOutsideRoot)
+		}
+		if i == 0 {
+			current = part
+		} else {
+			current = filepath.Join(current, part)
+		}
+		info, lerr := root.Lstat(current)
+		if lerr != nil {
+			return nil, nil, lerr
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, nil, fmt.Errorf("%w：禁止通过符号链接访问", ErrPathOutsideRoot)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return nil, nil, fmt.Errorf("%w：中间路径不是目录", ErrPathOutsideRoot)
+		}
+		leafInfo = info
+	}
+	if leafInfo == nil || !leafInfo.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w：仅允许打开普通文件", ErrNotRegularFile)
+	}
+
+	file, err := root.Open(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	openedInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if !openedInfo.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("%w：仅允许打开普通文件", ErrNotRegularFile)
+	}
+	if !os.SameFile(leafInfo, openedInfo) {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("%w：文件在打开期间发生替换", ErrPathOutsideRoot)
+	}
+	return file, openedInfo, nil
+}
+
+func resolveRelativePathInRoot(absRoot, realRoot, targetPath string) (string, error) {
+	// 拒绝任何显式 ".." 片段，防止借助符号链接或混合分隔符绕过词法折叠。
+	for part := range strings.FieldsFuncSeq(targetPath, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return "", fmt.Errorf("%w：目标路径不能包含上级目录引用", ErrPathOutsideRoot)
+		}
+	}
+
+	var rel string
+	if filepath.IsAbs(targetPath) {
+		cleanTarget := filepath.Clean(targetPath)
+		var err error
+		rel, err = filepath.Rel(absRoot, cleanTarget)
+		if err != nil || !filepath.IsLocal(rel) {
+			rel, err = filepath.Rel(realRoot, cleanTarget)
+			if err != nil || !filepath.IsLocal(rel) {
+				return "", fmt.Errorf("%w：目标路径不在根目录内", ErrPathOutsideRoot)
+			}
+		}
+	} else {
+		if strings.HasPrefix(targetPath, "/") || strings.HasPrefix(targetPath, `\`) {
+			return "", fmt.Errorf("%w：目标路径不能以路径分隔符开头", ErrPathOutsideRoot)
+		}
+		rel = filepath.Clean(filepath.FromSlash(targetPath))
+		if !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("%w：目标路径超出根目录边界", ErrPathOutsideRoot)
+		}
+	}
+
+	if rel == "" || rel == "." {
+		return "", fmt.Errorf("%w：不允许直接访问根目录本身", ErrPathOutsideRoot)
+	}
+	return rel, nil
 }

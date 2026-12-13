@@ -61,7 +61,7 @@ const selectTab = (tab: string | number | boolean) => {
         v-show="activeTab === 'security'"
         class="settings-tab-panel"
       >
-        <AppUserSettings :embedded="true" />
+        <AppUserSettings :embedded="true" :active="activeTab === 'security'" />
       </div>
       <div
         v-if="visited.has('sessions')"
@@ -78,7 +78,7 @@ const selectTab = (tab: string | number | boolean) => {
         <AppApiKeys :embedded="true" />
       </div>
       <div v-if="visited.has('access')" v-show="activeTab === 'access'" class="settings-tab-panel">
-        <AppAccessSecuritySettings :embedded="true" />
+        <AppAccessSecuritySettings :embedded="true" :active="activeTab === 'access'" />
       </div>
     </div>
   </div>

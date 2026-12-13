@@ -37,7 +37,7 @@ func CreateDir(ctx context.Context, input CreateDirInput) (DirEntry, error) {
 	case models.SourceTypeLocal:
 		pathID, err = makeLocalDir(input.ParentID, input.Name)
 	case models.SourceTypeOpenList:
-		pathID, err = makeOpenListDir(input.ParentID, input.Name, input.Account)
+		pathID, err = makeOpenListDir(ctx, input.ParentID, input.Name, input.Account)
 	case models.SourceType115:
 		pathID, rootParts, err = make115Dir(ctx, input.ParentID, input.ParentPath, input.Name, input.Account)
 	case models.SourceTypeBaiduPan:
@@ -51,10 +51,14 @@ func CreateDir(ctx context.Context, input CreateDirInput) (DirEntry, error) {
 	if input.SourceType != models.SourceTypeLocal {
 		InvalidatePath(input.SourceType, input.Account.ID, input.ParentID)
 	}
+	entryPath := pathpkg.Join(input.ParentPath, input.Name)
+	if input.SourceType == models.SourceTypeLocal {
+		entryPath = filepath.ToSlash(filepath.Join(input.ParentPath, input.Name))
+	}
 	dirEntry := DirEntry{
 		Id:   pathID,
 		Name: input.Name,
-		Path: filepath.ToSlash(filepath.Join(input.ParentPath, input.Name)),
+		Path: entryPath,
 	}
 	if len(rootParts) > 0 {
 		if err := set115DirectoryParts(&dirEntry, rootParts); err != nil {
@@ -64,16 +68,16 @@ func CreateDir(ctx context.Context, input CreateDirInput) (DirEntry, error) {
 	return dirEntry, nil
 }
 
-func makeOpenListDir(parentID string, folderName string, account *models.Account) (string, error) {
+func makeOpenListDir(ctx context.Context, parentID string, folderName string, account *models.Account) (string, error) {
 	if parentID == "" {
 		parentID = "/"
 	}
 	client := clients.GetOpenListClient(account)
-	if _, err := client.FileDetail(parentID); err != nil {
+	if _, err := client.FileDetailContext(ctx, parentID); err != nil {
 		return "", fmt.Errorf("获取 OpenList 目录详情失败，目录可能不存在：%w", err)
 	}
-	newDir := filepath.ToSlash(filepath.Join(parentID, folderName))
-	if err := client.Mkdir(newDir); err != nil {
+	newDir := pathpkg.Join(parentID, folderName)
+	if err := client.MkdirContext(ctx, newDir); err != nil {
 		return "", fmt.Errorf("创建 OpenList 目录失败：%s，错误：%w", newDir, err)
 	}
 	return newDir, nil
@@ -92,7 +96,7 @@ func make115Dir(ctx context.Context, parentID, parentPath, folderName string, ac
 		}
 		parts = append(detail.Paths, cloudtypes.PathSegment{FileId: detail.FileId, Name: detail.FileName})
 	}
-	newDir := filepath.ToSlash(filepath.Join(parentPath, folderName))
+	newDir := pathpkg.Join(parentPath, folderName)
 	newPathID, err := client.MkDir(ctx, parentID, folderName)
 	if err != nil {
 		return "", nil, fmt.Errorf("创建 115 目录失败：%s，错误：%w", newDir, err)
@@ -112,7 +116,7 @@ func makeBaiduPanDir(ctx context.Context, parentID string, folderName string, ac
 	if !exists {
 		return "", fmt.Errorf("父目录 %s 不存在：%w", parentID, os.ErrNotExist)
 	}
-	newDir := filepath.ToSlash(filepath.Join(parentID, folderName))
+	newDir := pathpkg.Join(parentID, folderName)
 	if err := client.Mkdir(ctx, newDir); err != nil {
 		return "", fmt.Errorf("创建百度网盘目录失败：%s，错误：%w", newDir, err)
 	}
@@ -143,15 +147,13 @@ func DeleteDir(ctx context.Context, input DeleteDirInput) error {
 		if err != nil {
 			return validation.New("file_id", err.Error())
 		}
-		err = client.Del(invalidateParentID, names)
+		err = client.DelNoRetryContext(ctx, invalidateParentID, names)
 	default:
 		return ErrUnsupportedFileSystem
 	}
-	if err != nil {
-		return err
-	}
+	// 上游可能已部分删除目标，即使返回错误也应失效受影响缓存。
 	InvalidateDeletedPath(input.Account.SourceType, input.Account.ID, invalidateParentID, input.FileID)
-	return nil
+	return err
 }
 
 // DeleteFiles 批量删除网盘文件或目录，并在上游调用后无条件失效受影响缓存。
@@ -179,7 +181,7 @@ func DeleteFiles(ctx context.Context, input BatchDeleteInput) error {
 		if err != nil {
 			return validation.New("file_ids", err.Error())
 		}
-		err = client.Del(invalidateParentID, names)
+		err = client.DelNoRetryContext(ctx, invalidateParentID, names)
 	default:
 		return ErrUnsupportedFileSystem
 	}
@@ -220,7 +222,7 @@ func MoveFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 		if splitErr != nil {
 			return TransferResult{}, validation.New("file_ids", splitErr.Error())
 		}
-		taskIDs, err = client.MoveWithTasks(srcDir, NormalizeOpenListPath(input.TargetParentID), names)
+		taskIDs, err = client.MoveWithTasksContext(ctx, srcDir, NormalizeOpenListPath(input.TargetParentID), names)
 	default:
 		return TransferResult{}, ErrUnsupportedFileSystem
 	}
@@ -262,7 +264,7 @@ func CopyFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 		if splitErr != nil {
 			return TransferResult{}, validation.New("file_ids", splitErr.Error())
 		}
-		taskIDs, err = client.CopyWithTasks(srcDir, NormalizeOpenListPath(input.TargetParentID), names)
+		taskIDs, err = client.CopyWithTasksContext(ctx, srcDir, NormalizeOpenListPath(input.TargetParentID), names)
 	default:
 		return TransferResult{}, ErrUnsupportedFileSystem
 	}
@@ -305,7 +307,7 @@ func RenameFile(ctx context.Context, input RenameInput) error {
 		if splitErr != nil {
 			return validation.New("file_id", splitErr.Error())
 		}
-		err = client.RenameNoReplace(JoinOpenListPath(srcDir, names[0]), newName)
+		err = client.RenameNoReplaceContext(ctx, JoinOpenListPath(srcDir, names[0]), newName)
 	default:
 		return ErrUnsupportedFileSystem
 	}

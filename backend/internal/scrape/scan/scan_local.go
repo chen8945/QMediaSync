@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	configsettings "qmediasync/internal/config/settings"
@@ -62,68 +61,11 @@ func (s *ScanLocalImpl) GetNetFileFiles() error {
 	}
 	// 初始化路径队列，容量为接口线程数
 	threadCount := configsettings.GetThreadSettingsSnapshot().FileDetailThreads
-	if threadCount <= 0 {
-		threadCount = 2
-	}
-	s.pathTasks = make(chan string, threadCount)
-	// 使用独立 context 控制 bufferMonitor，确保 s.ctx 取消时先排空 pathBuffer 并回退 WaitGroup 计数再退出。
-	bufferCtx, cancel := context.WithCancel(context.Background())
-	bufferDone := make(chan struct{})
-	// 启动 buffer 到任务队列的转移协程
-	go func() {
-		defer close(bufferDone)
-		s.bufferMonitor(bufferCtx)
-	}()
-	// 加入根目录
-	s.wg = sync.WaitGroup{}
-	s.addPathToTasks(s.scrapePath.SourcePathId)
-	// 启动协程处理目录
-	threads := threadCount
-	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threads)
-	var workers sync.WaitGroup
-	for i := range threads {
-		// 在限速器控制下执行 startPathWork
-		workers.Go(func() { s.startPathWorkWithLimiter(i) })
-	}
-	tasks := s.pathTasks
-	scanDone := make(chan struct{})
-	drainDone := make(chan struct{})
-	go func() {
-		defer close(drainDone)
-		select {
-		case <-scanDone:
-			return
-		case <-s.ctx.Done():
-			for range tasks {
-				s.wg.Done()
-			}
-		}
-	}()
-	s.wg.Wait() // 等待最后一个目录处理完
-	cancel()    // 先停止 bufferMonitor，再关闭任务通道
-	<-bufferDone
-	close(tasks) // 关闭 pathTasks，释放资源
-	close(scanDone)
-	workers.Wait()
-	<-drainDone
-	return s.scanError()
+	return s.runWorkers(threadCount, s.scrapePath.SourcePathId, s.processDirTask)
 }
 
 func (s *ScanLocalImpl) startPathWorkWithLimiter(workerID int) {
-	// 从 channel 获取路径任务
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case pathId, ok := <-s.pathTasks:
-			if !ok {
-				return
-			}
-			if !s.processDirTask(workerID, pathId) {
-				return
-			}
-		}
-	}
+	s.runWorkerLoop(workerID, s.processDirTask)
 }
 
 func (s *ScanLocalImpl) processDirTask(workerID int, pathId string) bool {

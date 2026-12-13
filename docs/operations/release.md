@@ -121,3 +121,13 @@ unset RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE
 ## Wiki 发布
 
 `.github/workflows/wiki.yaml` 仅在 `main` 分支的 `wiki/**` 或自身工作流变更（及 `main` 手动触发）时串行执行：检出最新 `main`、运行与 CI 相同的离线 Lychee 检查后镜像同步至 GitHub Wiki（提交标题取最近一次修改 `wiki/` 的提交标题并附主仓库 SHA），边界见 [Wiki 用户手册维护](../engineering/wiki-maintenance.md#同步与自动发布契约)。
+
+## 不变量
+
+- 正式发布（`release.yaml`）与 Beta 构建（`beta.yaml`）均强制要求 `RELEASE_SIGNING_PRIVATE_KEY` 非空、编译期通过 `-X` 注入派生的 64 位 Hex 公钥并产出经自检的 `checksums.txt.sig`；签名私钥与口令绝不经命令行参数或日志输出。
+- `packaging/fnos/qmediasync-{amd64,arm64}/manifest` 在正式发布由发版脚本随 tag 同步提交，CI 仅校验不覆写；Beta 构建仅修改临时副本并通过 `git diff --exit-code` 保证源码树洁净；Dockerfile `TARGETOS`/`TARGETARCH` 不设平台默认值以防跨架构混包。
+- `ci.yaml` 对 `docs`、`frontend`、`backend`、`release-scripts` 与 `windows-restart` 按路径分流且保持本地门禁等价；`perf` 压测代码始终通过 `//go:build perf` 隔离并执行编译防腐烂检查。
+
+## 验证方式
+
+- 发布脚本与 FPK 打包流程变更按 [验证说明](../engineering/verification.md) 运行 `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` 与相关脚本 `bash -n` 语法检查；签名工具变更运行 `(cd backend && go vet ./tools/release-sign/... && go test -race ./tools/release-sign/...)`；本地发版前可使用 `scripts/release/release.sh --dry-run` 或 `--simulate` 在隔离沙箱演练。

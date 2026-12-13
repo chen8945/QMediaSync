@@ -51,6 +51,9 @@ func RevokeUserSessionAction(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "撤销登录设备失败", Cause: err})
 		return
 	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：已撤销指定登录会话，user_id=%d username=%s ip=%s", user.ID, user.Username, httpapi.ClientIP(c))
+	}
 	httpapi.Success(c, http.StatusOK, nil, "登录设备已撤销")
 }
 
@@ -69,6 +72,9 @@ func RevokeOtherUserSessionsAction(c *gin.Context) {
 	if err := models.RevokeOtherUserSessions(user.ID, currentSessionID, "device_revoked_all"); err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "撤销其他登录设备失败", Cause: err})
 		return
+	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：已撤销其他登录会话，user_id=%d username=%s ip=%s", user.ID, user.Username, httpapi.ClientIP(c))
 	}
 	httpapi.Success(c, http.StatusOK, nil, "其他登录设备已撤销")
 }

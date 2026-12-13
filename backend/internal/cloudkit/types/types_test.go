@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 )
 
@@ -70,5 +71,75 @@ func TestDirectoryReadVersion(t *testing.T) {
 	after, idle := DirectoryReadVersion(99001, "dir-1")
 	if !idle || after <= during {
 		t.Fatalf("写入结束后版本应再次递增且空闲：during=%d after=%d idle=%v", during, after, idle)
+	}
+}
+
+func TestDirectoryWritesBoundedAndPreservesMonotonicity(t *testing.T) {
+	directoryWrites.Lock()
+	oldStates := directoryWrites.states
+	oldSeq := directoryWrites.sequence
+	oldCap := maxDirectoryWriteEntries
+	directoryWrites.states = make(map[directoryWriteKey]directoryWriteState)
+	directoryWrites.sequence = 0
+	maxDirectoryWriteEntries = 4
+	directoryWrites.Unlock()
+	t.Cleanup(func() {
+		directoryWrites.Lock()
+		directoryWrites.states = oldStates
+		directoryWrites.sequence = oldSeq
+		maxDirectoryWriteEntries = oldCap
+		directoryWrites.Unlock()
+	})
+
+	// 保持一个活动目录，验证淘汰期间不会丢弃 active > 0 的条目。
+	finishActive := BeginDirectoryWrite(1, "active-dir")
+	activeVersion, activeIdle := DirectoryReadVersion(1, "active-dir")
+	if activeIdle || activeVersion == 0 {
+		t.Fatalf("活动目录应为非空闲且版本大于 0：version=%d idle=%v", activeVersion, activeIdle)
+	}
+
+	seenVersions := make(map[string]uint64)
+	for i := range 10 {
+		dirID := fmt.Sprintf("dir-%d", i)
+		done := BeginDirectoryWrite(1, dirID)
+		done()
+		ver, idle := DirectoryReadVersion(1, dirID)
+		if !idle {
+			t.Fatalf("写入结束后 %s 应为空闲", dirID)
+		}
+		seenVersions[dirID] = ver
+	}
+
+	directoryWrites.Lock()
+	mapSize := len(directoryWrites.states)
+	_, activeStillTracked := directoryWrites.states[directoryWriteKey{accountID: 1, directoryID: "active-dir"}]
+	accVersion := directoryWrites.states[directoryWriteKey{accountID: 1, directoryID: ""}].version
+	directoryWrites.Unlock()
+
+	if mapSize > 4 {
+		t.Fatalf("directoryWrites 大小 = %d，超过上限 4", mapSize)
+	}
+	if !activeStillTracked {
+		t.Fatal("active > 0 的目录条目不应被淘汰")
+	}
+	if accVersion == 0 {
+		t.Fatal("被淘汰的目录代次应折叠到账号级 {accountID, \"\"} 条目")
+	}
+	for dirID, prevVer := range seenVersions {
+		curVer, idle := DirectoryReadVersion(1, dirID)
+		if !idle {
+			t.Fatalf("已结束目录 %s 应为空闲", dirID)
+		}
+		if curVer < prevVer {
+			t.Fatalf("目录 %s 淘汰后版本回退：got=%d < prev=%d", dirID, curVer, prevVer)
+		}
+	}
+
+	if curActiveVer, idle := DirectoryReadVersion(1, "active-dir"); idle || curActiveVer < activeVersion {
+		t.Fatalf("活动目录状态异常：ver=%d idle=%v", curActiveVer, idle)
+	}
+	finishActive()
+	if finalVer, idle := DirectoryReadVersion(1, "active-dir"); !idle || finalVer <= activeVersion {
+		t.Fatalf("活动目录结束后状态异常：ver=%d idle=%v", finalVer, idle)
 	}
 }

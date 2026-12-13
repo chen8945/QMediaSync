@@ -47,25 +47,28 @@ func UpdateMediaLibraryCron(kind models.MediaServerType) error {
 	if err := kind.Validate(); err != nil {
 		return err
 	}
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用定时同步")
+	}
+	config, err := models.ReadMediaLibraryConfigSnapshot(kind)
 	globalCronMu.Lock()
 	defer globalCronMu.Unlock()
 	if db.IsMaintenance(db.Db) {
 		return errors.New("数据库维护期间无法应用定时同步")
 	}
-	return updateMediaLibraryCronLocked(kind)
+	return updateMediaLibraryCronLocked(kind, config, err)
 }
 
-func updateMediaLibraryCronLocked(kind models.MediaServerType) error {
-	config, err := models.ReadMediaLibraryConfigSnapshot(kind)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+func updateMediaLibraryCronLocked(kind models.MediaServerType, config *models.MediaServerConfig, readErr error) error {
+	if errors.Is(readErr, gorm.ErrRecordNotFound) {
 		if GlobalCron != nil {
 			GlobalCron.Remove(mediaLibraryCronEntries[kind])
 		}
 		delete(mediaLibraryCronEntries, kind)
 		return nil
 	}
-	if err != nil {
-		return err
+	if readErr != nil {
+		return readErr
 	}
 	enabled := config.Enabled && config.SyncEnabled && config.ServerURL != "" && config.APIKey != ""
 	if enabled {

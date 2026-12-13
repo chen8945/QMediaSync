@@ -335,7 +335,7 @@ func (r *Runtime) command(ctx context.Context, cmd string, args []string) ([]res
 					body = "共 0 个目录\n\n当前来源没有刮削目录，可查看全部目录。"
 					rows = append([][]models.InlineKeyboardButton{{button("查看全部目录", cmd)}}, rows...)
 				}
-			} else {
+			} else if kind == synccron.SyncTaskTypeStrm {
 				rows[0] = append(rows[0], button("返回首页", fmt.Sprintf("%s #1 #%d", cmd, size)))
 			}
 			replies = append(replies, response{value: heading("📋 "+displayScope(kind), body)})

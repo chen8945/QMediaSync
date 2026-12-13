@@ -583,10 +583,17 @@ func isEmbyTempImageName(name string) bool {
 }
 
 func parseEmbyNotificationTime(value string, fallback time.Time) time.Time {
-	if parsed, err := time.Parse(time.RFC3339, value); err == nil && !parsed.IsZero() {
-		return parsed.In(time.Local)
+	return parseEmbyNotificationTimeIn(value, fallback, time.Local)
+}
+
+func parseEmbyNotificationTimeIn(value string, fallback time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.Local
 	}
-	return fallback.In(time.Local)
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil && !parsed.IsZero() {
+		return parsed.In(loc)
+	}
+	return fallback.In(loc)
 }
 
 func newSeriesAddedTime(ctx context.Context, client *embyclientrestgo.Client, episodes map[string]time.Time) time.Time {

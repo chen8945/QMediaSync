@@ -176,7 +176,7 @@ func UpdateOpenList(account *models.Account, baseUrl string, username string, pa
 	}
 	client := openlist.NewTemporaryClient(candidate.BaseUrl, candidate.Username, candidate.Password, candidate.Token)
 	defer client.Close()
-	secrets := []string{candidate.Password, candidate.Token}
+	secrets := []string{candidate.Username, candidate.Password, candidate.Token}
 	if needsNewToken {
 		if _, err := client.GetToken(); err != nil {
 			return &OpenListVerificationError{Cause: err, Secrets: append(secrets, client.GetAuthToken())}
@@ -236,7 +236,7 @@ func CreateOpenListAccount(baseUrl string, username string, password string, tok
 
 	client := openlist.NewTemporaryClient(baseUrl, username, password, token)
 	defer client.Close()
-	secrets := []string{password, token}
+	secrets := []string{username, password, token}
 	// 如果提供了 Token，优先使用 Token，否则使用用户名密码获取 Token
 	if token == "" {
 		if _, err := client.GetToken(); err != nil {

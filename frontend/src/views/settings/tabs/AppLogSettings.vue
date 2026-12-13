@@ -28,16 +28,20 @@ import {
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     embedded?: boolean
+    active?: boolean
   }>(),
   {
     embedded: false,
+    active: true,
   },
 )
 
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['log-settings'])
+const { isMounted, close, notify } = useScopedSettingsFeedback(['log-settings'], {
+  isActive: () => props.active,
+})
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
@@ -144,7 +148,7 @@ async function fetchLogSetting() {
   try {
     loading.value = true
     const settings = await fetchLogSettings(http)
-    if (!isActive()) return
+    if (!isMounted()) return
     formData.level = normalizeLevel(settings.level)
     Object.assign(
       maxSizeBaseline,
@@ -158,7 +162,7 @@ async function fetchLogSetting() {
     configLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取日志设置失败，请稍后重试',
@@ -200,7 +204,7 @@ async function saveLogSetting() {
       max_backups: formData.maxBackups,
       max_age_days: formData.maxAgeDays,
     })
-    if (!isActive()) return
+    if (!isMounted()) return
     formData.level = normalizeLevel(settings.level)
     Object.assign(
       maxSizeBaseline,
@@ -217,7 +221,7 @@ async function saveLogSetting() {
       }),
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存日志设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,
@@ -301,6 +305,7 @@ onMounted(() => {
               :min="LOG_ROTATION_LIMITS.maxBackups.min"
               :max="LOG_ROTATION_LIMITS.maxBackups.max"
               :step="1"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />
@@ -320,6 +325,7 @@ onMounted(() => {
               :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
               :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
               :step="1"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />

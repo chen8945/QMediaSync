@@ -1055,7 +1055,24 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 			t.Fatalf("失败响应泄露了镜像查询令牌：%s", failRec.Body)
 		}
 
-		// 保存网络配置热更新 github.Manager 与 configruntime，并脱敏回显代理凭据。
+		// 保存网络配置热更新 github.Manager 与 configruntime，并脱敏回显代理凭据及审计日志中的镜像令牌。
+		var auditLogs bytes.Buffer
+		prevAuditLogger := helpers.AppLogger
+		helpers.AppLogger = &helpers.QLogger{Logger: log.New(&auditLogs, "", 0)}
+		t.Cleanup(func() { helpers.AppLogger = prevAuditLogger })
+
+		tokenSaveMirror := mirrorServer.URL + "/fetch?token=savesecret789&url={url}"
+		saveTokenRec := doJSON(http.MethodPost, "/setting/network", fmt.Sprintf(`{"outbound_proxy_url":"http://alice:topsecret@127.0.0.1:7890","github_mirror_url":%q}`, tokenSaveMirror))
+		if saveTokenRec.Code != http.StatusOK {
+			t.Fatalf("POST /setting/network (token mirror) failed: %d %s", saveTokenRec.Code, saveTokenRec.Body)
+		}
+		if strings.Contains(auditLogs.String(), "topsecret") || strings.Contains(auditLogs.String(), "alice") || strings.Contains(auditLogs.String(), "savesecret789") {
+			t.Fatalf("POST /setting/network audit log leaked secret: %s", auditLogs.String())
+		}
+		if !strings.Contains(auditLogs.String(), mirrorServer.URL+"/fetch") {
+			t.Fatalf("POST /setting/network audit log missing sanitized mirror endpoint: %s", auditLogs.String())
+		}
+
 		saveRec := doJSON(http.MethodPost, "/setting/network", fmt.Sprintf(`{"outbound_proxy_url":"http://alice:topsecret@127.0.0.1:7890","github_mirror_url":%q}`, mirrorServer.URL+"/"))
 		if saveRec.Code != http.StatusOK {
 			t.Fatalf("POST /setting/network failed: %d %s", saveRec.Code, saveRec.Body)
@@ -1111,7 +1128,7 @@ func setupCronControllerTest() *gin.Engine {
 	return r
 }
 
-func TestValidateCron使用规范化表达式生成描述(t *testing.T) {
+func TestValidateCronUsesNormalizedExpression(t *testing.T) {
 	r := setupCronControllerTest()
 	req := httptest.NewRequest(http.MethodPost, "/cron/validate", strings.NewReader(`{"cron_expression":" 0 2 * * * "}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -1134,7 +1151,7 @@ func TestValidateCron使用规范化表达式生成描述(t *testing.T) {
 	}
 }
 
-func TestGetCronNextTime使用规范化表达式(t *testing.T) {
+func TestGetCronNextTimeUsesNormalizedExpression(t *testing.T) {
 	r := setupCronControllerTest()
 	req := httptest.NewRequest(http.MethodGet, "/setting/cron?cron=+0+2+*+*+*+", nil)
 	w := httptest.NewRecorder()

@@ -156,39 +156,71 @@ func TestSaveConfigFailsWhenConfigDirMissing(t *testing.T) {
 	}
 }
 
-func TestMakeDefaultConfigDisablesEmby302InsecureSkipVerify(t *testing.T) {
+func TestMakeDefaultConfigDefaults(t *testing.T) {
 	cfg := MakeDefaultConfig()
-	if cfg.Emby302.InsecureSkipVerify {
-		t.Fatal("Emby302.InsecureSkipVerify = true, want false")
-	}
-}
 
-func TestMakeDefaultConfigLogLevelDefaultsInfo(t *testing.T) {
-	cfg := MakeDefaultConfig()
-	if cfg.Log.Level != "info" {
-		t.Fatalf("Log.Level = %q, want info", cfg.Log.Level)
+	tests := []struct {
+		name  string
+		check func(t *testing.T, cfg *Config)
+	}{
+		{
+			name: "emby302_disables_insecure_skip_verify",
+			check: func(t *testing.T, cfg *Config) {
+				if cfg.Emby302.InsecureSkipVerify {
+					t.Fatal("Emby302.InsecureSkipVerify = true, want false")
+				}
+			},
+		},
+		{
+			name: "log_level_and_rotation_defaults",
+			check: func(t *testing.T, cfg *Config) {
+				if cfg.Log.Level != "info" {
+					t.Fatalf("Log.Level = %q, want info", cfg.Log.Level)
+				}
+				if cfg.Log.App != "logs/app.log" {
+					t.Fatalf("Log.App = %q, want logs/app.log", cfg.Log.App)
+				}
+				if cfg.Log.MaxSizeBytes != logging.DefaultMaxSizeBytes {
+					t.Fatalf("Log.MaxSizeBytes = %d, want %d", cfg.Log.MaxSizeBytes, logging.DefaultMaxSizeBytes)
+				}
+				if cfg.Log.MaxSizeMB != 0 {
+					t.Fatalf("Log.MaxSizeMB = %d, want 0", cfg.Log.MaxSizeMB)
+				}
+				if cfg.Log.MaxBackups != 15 {
+					t.Fatalf("Log.MaxBackups = %d, want 15", cfg.Log.MaxBackups)
+				}
+				if cfg.Log.MaxAgeDays != 7 {
+					t.Fatalf("Log.MaxAgeDays = %d, want 7", cfg.Log.MaxAgeDays)
+				}
+				if cfg.Strm.MinVideoSize != DefaultStrmMinVideoSizeBytes {
+					t.Fatalf("Strm.MinVideoSize = %d, want %d", cfg.Strm.MinVideoSize, DefaultStrmMinVideoSizeBytes)
+				}
+			},
+		},
+		{
+			name: "database_defaults_to_postgres",
+			check: func(t *testing.T, cfg *Config) {
+				if cfg.Db.Engine != DbEnginePostgres || cfg.Db.SqliteFile == "" || cfg.Db.PostgresType != "" {
+					t.Fatalf("default database config = %+v", cfg.Db)
+				}
+				want := PostgresConfig{
+					Host: "localhost", Port: 5432, User: "qms", Password: "qms123456", Database: "qms",
+					MaxOpenConns: 25, MaxIdleConns: 25,
+				}
+				if cfg.Db.PostgresConfig != want {
+					t.Fatal("default PostgreSQL connection settings changed")
+				}
+				if err := cfg.Db.Validate(); err != nil {
+					t.Fatalf("default database config is invalid: %v", err)
+				}
+			},
+		},
 	}
-}
 
-func TestMakeDefaultConfigLogRotationDefaults(t *testing.T) {
-	cfg := MakeDefaultConfig()
-	if cfg.Log.App != "logs/app.log" {
-		t.Fatalf("Log.App = %q, want logs/app.log", cfg.Log.App)
-	}
-	if cfg.Log.MaxSizeBytes != logging.DefaultMaxSizeBytes {
-		t.Fatalf("Log.MaxSizeBytes = %d, want %d", cfg.Log.MaxSizeBytes, logging.DefaultMaxSizeBytes)
-	}
-	if cfg.Log.MaxSizeMB != 0 {
-		t.Fatalf("Log.MaxSizeMB = %d, want 0", cfg.Log.MaxSizeMB)
-	}
-	if cfg.Log.MaxBackups != 15 {
-		t.Fatalf("Log.MaxBackups = %d, want 15", cfg.Log.MaxBackups)
-	}
-	if cfg.Log.MaxAgeDays != 7 {
-		t.Fatalf("Log.MaxAgeDays = %d, want 7", cfg.Log.MaxAgeDays)
-	}
-	if cfg.Strm.MinVideoSize != DefaultStrmMinVideoSizeBytes {
-		t.Fatalf("Strm.MinVideoSize = %d, want %d", cfg.Strm.MinVideoSize, DefaultStrmMinVideoSizeBytes)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, cfg)
+		})
 	}
 }
 
@@ -381,7 +413,7 @@ func TestNormalizeLogConfigLegacyMaxSizeMBAndOverflow(t *testing.T) {
 	}
 }
 
-func TestSaveLogSetting保存配置并更新运行时设置(t *testing.T) {
+func TestSaveLogSettingPersistsConfigAndUpdatesRuntime(t *testing.T) {
 	withTempConfigDir(t, func(configDir string) {
 		GlobalConfig = *MakeDefaultConfig()
 		SetGlobalLogLevel(LogLevelInfo)
@@ -633,23 +665,6 @@ func TestDatabaseConfigCompatibility(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestDefaultDatabaseConfigUsesPostgres(t *testing.T) {
-	cfg := MakeDefaultConfig()
-	if cfg.Db.Engine != DbEnginePostgres || cfg.Db.SqliteFile == "" || cfg.Db.PostgresType != "" {
-		t.Fatalf("default database config = %+v", cfg.Db)
-	}
-	want := PostgresConfig{
-		Host: "localhost", Port: 5432, User: "qms", Password: "qms123456", Database: "qms",
-		MaxOpenConns: 25, MaxIdleConns: 25,
-	}
-	if cfg.Db.PostgresConfig != want {
-		t.Fatal("default PostgreSQL connection settings changed")
-	}
-	if err := cfg.Db.Validate(); err != nil {
-		t.Fatalf("default database config is invalid: %v", err)
 	}
 }
 

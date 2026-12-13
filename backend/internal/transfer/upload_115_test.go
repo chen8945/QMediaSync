@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -252,36 +251,6 @@ func TestBuild115RapidUploadCompleteResult(t *testing.T) {
 	})
 }
 
-func TestRemoveEmptyParentDirsWithinRootHandlesCaseInsensitiveRoot(t *testing.T) {
-	root := t.TempDir()
-	nested := filepath.Join(root, "Show", "Season01")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	rootForCheck := root
-	if runtime.GOOS == "windows" {
-		if strings.ToLower(root) == root {
-			rootForCheck = strings.ToUpper(root)
-		} else {
-			rootForCheck = strings.ToLower(root)
-		}
-	}
-
-	if err := removeEmptyParentDirsWithinRoot(nested, rootForCheck); err != nil {
-		t.Fatalf("removeEmptyParentDirsWithinRoot 失败: %v", err)
-	}
-	if _, err := os.Stat(nested); !os.IsNotExist(err) {
-		t.Fatalf("空子目录应已删除，stat err=%v", err)
-	}
-	if _, err := os.Stat(root); err != nil {
-		t.Fatalf("根目录必须保留，stat err=%v", err)
-	}
-	if err := removeEmptyParentDirsWithinRoot(root, rootForCheck); err != nil {
-		t.Fatalf("从根目录调用 removeEmptyParentDirsWithinRoot 应直接返回 nil，实际: %v", err)
-	}
-}
-
 type staticUpload115Runner struct {
 	result Upload115TaskResult
 	err    error
@@ -374,6 +343,19 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 			UploadedBytes:         info.Size(),
 		}})
 
+		var hookCalled []uint
+		var statusAtHook models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			hookCalled = append(hookCalled, uploadTaskID)
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtHook = stored.Status
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
 		ExecuteUploadTask(t.Context(), task)
 
 		var strmCount int64
@@ -390,11 +372,11 @@ func TestExecuteUploadTaskPureUploadAndUnboundStrm(t *testing.T) {
 		if gotProcessed.Result != models.DirectoryUploadProcessedResultUploaded {
 			t.Fatalf("processed.result=%s，期望 %s", gotProcessed.Result, models.DirectoryUploadProcessedResultUploaded)
 		}
-		if _, err := os.Stat(sourceFile); !os.IsNotExist(err) {
-			t.Fatalf("纯上传完成后源文件应已删除：%v", err)
+		if len(hookCalled) != 1 || hookCalled[0] != task.ID {
+			t.Fatalf("纯上传清理钩子调用异常：calls=%v want=[%d]", hookCalled, task.ID)
 		}
-		if _, err := os.Stat(watchRoot); err != nil {
-			t.Fatalf("监控根目录必须保留：%v", err)
+		if statusAtHook != models.UploadStatusCompleted {
+			t.Fatalf("纯上传清理钩子触发时任务尚未持久化完成：status=%s", statusAtHook.String())
 		}
 	})
 

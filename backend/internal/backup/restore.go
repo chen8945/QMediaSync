@@ -45,8 +45,9 @@ type restoreTable struct {
 }
 
 type restorePlan struct {
-	tables []restoreTable
-	legacy bool
+	tables                  []restoreTable
+	legacy                  bool
+	needsMediaConfigRefresh bool
 }
 
 // 数据库错误可能含约束冲突的完整字段值；公开及服务日志只保留恢复位置。
@@ -104,6 +105,16 @@ func restoreArchive(filePath string, publishUpload bool) (err error) {
 	}
 	outcome := "not_started"
 	defer func() { err = errors.Join(err, maintenance.Finish(outcome == "committed", outcome == "uncertain")) }()
+	if plan.needsMediaConfigRefresh {
+		// 维护门禁已排空并发请求与后台任务，按最新实时库状态原子重算单侧媒体配置合并与依赖表键重写闭包。
+		plan, err = prepareRestorePlan(inputDir, maintenance.Database())
+		if err != nil {
+			progressMu.Lock()
+			restoreOutcome = outcome
+			progressMu.Unlock()
+			return err
+		}
+	}
 	finishPosition := models.BeginSyncPositionMutation()
 	defer finishPosition()
 	// 即使驱动在提交或回滚本身 panic，也不能把未知结果误报成未修改数据库。
@@ -343,8 +354,10 @@ func executeRestorePlan(database *gorm.DB, plan *restorePlan) (outcome string, e
 		return "rolled_back", err
 	}
 	if err := tx.Commit().Error; err != nil {
+		models.InvalidateMediaLibraryDownloadEnabledCache()
 		return "uncertain", restoreDBError("提交恢复事务失败", err)
 	}
+	models.InvalidateMediaLibraryDownloadEnabledCache()
 	return "committed", nil
 }
 
@@ -520,6 +533,14 @@ func checkLegacyRestoreDependencies(database *gorm.DB, plan *restorePlan) error 
 		if table.schema.Table == "sync_root_evidences" {
 			// 根链没有外键，但必须与同一份账号、同步目录及根下账本一起恢复。
 			for _, dependency := range []string{"accounts", "sync_paths", "sync_files"} {
+				if replaced[dependency] {
+					return fmt.Errorf("%w：旧备份缺少关联表 %s，不能单独替换其引用的 %s", ErrArchiveUnsupported, table.schema.Table, dependency)
+				}
+			}
+		}
+		if table.schema.Table == "strm_webhook_requests" {
+			// Webhook 幂等键与回执映射无外键，但引用任务、同步目录、目录监控规则与账号 ID。
+			for _, dependency := range []string{"strm_generation_tasks", "sync_paths", "directory_upload_rules", "accounts"} {
 				if replaced[dependency] {
 					return fmt.Errorf("%w：旧备份缺少关联表 %s，不能单独替换其引用的 %s", ErrArchiveUnsupported, table.schema.Table, dependency)
 				}

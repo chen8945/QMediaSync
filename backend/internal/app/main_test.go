@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -28,12 +29,19 @@ import (
 func setupInitialAdminLogTest(t *testing.T) *bytes.Buffer {
 	t.Helper()
 
+	oldDB := db.Db
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
 	db.Db = testDb
 	if err := db.Db.AutoMigrate(&models.User{}); err != nil {
+		_ = sqlDB.Close()
+		db.Db = oldDB
 		t.Fatalf("迁移用户表失败: %v", err)
 	}
 
@@ -46,6 +54,8 @@ func setupInitialAdminLogTest(t *testing.T) *bytes.Buffer {
 		controllers.DisableInitialSetup()
 		helpers.AppLogger = oldLogger
 		helpers.SetGlobalLogLevel(oldLevel)
+		db.Db = oldDB
+		_ = sqlDB.Close()
 	})
 
 	return &buf
@@ -300,17 +310,26 @@ func TestBackupFileRoutesRequireAuthentication(t *testing.T) {
 	}
 	router := gin.New()
 	setRouter(router, controllers.NewMediaLibraryConfigController(nil))
-	for _, scenario := range []struct{ method, path, body string }{
-		{http.MethodGet, "/api/backup/files", ""},
-		{http.MethodPost, "/api/backup/restore", `{"file_name":"backup.zip"}`},
-		{http.MethodPost, "/api/backup/upload-restore", ""},
+	for _, scenario := range []struct {
+		method, path, body, wantAllow string
+		wantStatus                    int
+		wantCode                      string
+	}{
+		{method: http.MethodGet, path: "/api/backup/files", wantStatus: http.StatusUnauthorized, wantCode: "AUTHENTICATION_REQUIRED"},
+		{method: http.MethodPost, path: "/api/backup/restore", body: `{"file_name":"backup.zip"}`, wantStatus: http.StatusUnauthorized, wantCode: "AUTHENTICATION_REQUIRED"},
+		{method: http.MethodPost, path: "/api/backup/upload-restore", wantStatus: http.StatusUnauthorized, wantCode: "AUTHENTICATION_REQUIRED"},
+		{method: http.MethodPost, path: "/api/database/cleanup", body: `{"clean_sessions_and_temp":true}`, wantStatus: http.StatusUnauthorized, wantCode: "AUTHENTICATION_REQUIRED"},
+		{method: http.MethodGet, path: "/api/database/cleanup", wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodPost, wantCode: "METHOD_NOT_ALLOWED"},
 	} {
 		t.Run(scenario.method+" "+scenario.path, func(t *testing.T) {
 			request := httptest.NewRequest(scenario.method, scenario.path, strings.NewReader(scenario.body))
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
-			if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "AUTHENTICATION_REQUIRED") {
-				t.Fatalf("backup route bypassed authentication: HTTP %d %s", response.Code, response.Body)
+			if response.Code != scenario.wantStatus || !strings.Contains(response.Body.String(), scenario.wantCode) {
+				t.Fatalf("route guard mismatch: HTTP %d %s (want %d %s)", response.Code, response.Body, scenario.wantStatus, scenario.wantCode)
+			}
+			if scenario.wantAllow != "" && response.Header().Get("Allow") != scenario.wantAllow {
+				t.Fatalf("Allow header = %q, want %q", response.Header().Get("Allow"), scenario.wantAllow)
 			}
 		})
 	}
@@ -358,7 +377,7 @@ func TestMediaLibraryRoutesRequireAuthentication(t *testing.T) {
 	}
 }
 
-func TestConfigureInitialAdminSetup在Error日志等级仍输出初始化码(t *testing.T) {
+func TestConfigureInitialAdminSetupLogsValidInitCodeAtErrorLevel(t *testing.T) {
 	buf := setupInitialAdminLogTest(t)
 
 	if err := configureInitialAdminSetup(); err != nil {
@@ -366,18 +385,43 @@ func TestConfigureInitialAdminSetup在Error日志等级仍输出初始化码(t *
 	}
 
 	got := buf.String()
-	linePrefix := "[WARN] 检测到系统尚未创建管理员，请使用以下初始化码完成首次管理员创建："
-	idx := strings.Index(got, linePrefix)
-	if idx < 0 {
-		t.Fatalf("Error 日志等级下应仍输出初始化码 Warn 日志: %s", got)
+	tokenPattern := regexp.MustCompile(`[A-Za-z0-9_-]{32,}`)
+	var initToken string
+	for _, line := range strings.Split(got, "\n") {
+		if !strings.Contains(line, "[WARN]") {
+			continue
+		}
+		if candidate := tokenPattern.FindString(line); candidate != "" {
+			initToken = candidate
+			break
+		}
 	}
-	tokenLine := got[idx+len(linePrefix):]
-	token := strings.TrimSpace(strings.SplitN(tokenLine, "\n", 2)[0])
-	if token == "" {
-		t.Fatalf("初始化码日志缺少 token: %s", got)
+	if initToken == "" {
+		t.Fatalf("LogLevelError 下未在 [WARN] 日志中找到有效初始化码：%s", got)
 	}
-	if !strings.Contains(got, "[WARN] 初始化码只会在本次启动日志中显示，创建管理员成功后立即失效") {
-		t.Fatalf("初始化码失效提示应随初始化码一起输出: %s", got)
+
+	router := testMainRouter(t)
+	payload, err := json.Marshal(map[string]string{
+		"setup_token": initToken,
+		"username":    "initadmin",
+		"password":    "StrongPassword123!",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/setup/admin", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("日志中提取的初始化码未被首次创建管理员接口接受：HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	statusRec := httptest.NewRecorder()
+	router.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/api/setup/status", nil))
+	statusBody := readHTTPResponse[map[string]bool](t, statusRec)
+	if statusRec.Code != http.StatusOK || statusBody.Data["required"] {
+		t.Fatalf("创建首个管理员后初始化状态未关闭：HTTP=%d body=%s", statusRec.Code, statusRec.Body.String())
 	}
 }
 

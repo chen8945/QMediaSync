@@ -33,20 +33,22 @@ const FALLBACK_DEFAULT_TRUSTED_PROXIES = [
   'fc00::/7',
 ] as const
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     embedded?: boolean
+    active?: boolean
   }>(),
   {
     embedded: false,
+    active: true,
   },
 )
 
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
-  'access-security-settings',
-])
+const { isMounted, close, notify } = useScopedSettingsFeedback(['access-security-settings'], {
+  isActive: () => props.active,
+})
 const loadRequestGate = useActiveRequestGate()
 
 const loading = shallowRef(false)
@@ -240,7 +242,7 @@ const loadSettings = async () => {
   loadError.value = null
   try {
     const data = await fetchAccessSecuritySettings(http)
-    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!loadRequestGate.isCurrent(requestId) || !isMounted()) return
     defaultTrustedProxies.value =
       data.default_trusted_proxies.length > 0
         ? [...data.default_trusted_proxies]
@@ -251,7 +253,7 @@ const loadSettings = async () => {
     configLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!loadRequestGate.isCurrent(requestId) || !isMounted()) return
     if (!configLoaded.value) resetDirty()
     const failure = parseHttpError(error, {
       fallbackMessage: '加载访问与代理安全设置失败，请稍后重试',
@@ -290,7 +292,7 @@ const saveSettings = async () => {
       trusted_origins: validated.origins,
       trusted_proxies: validated.proxies,
     })
-    if (!isActive()) return
+    if (!isMounted()) return
     defaultTrustedProxies.value =
       result.data.default_trusted_proxies.length > 0
         ? [...result.data.default_trusted_proxies]
@@ -307,7 +309,7 @@ const saveSettings = async () => {
       }),
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const failure = parseHttpError(error, {
       fallbackMessage: '保存访问与代理安全设置失败，请稍后重试',
       publicMessages: systemSettingsPublicMessages,

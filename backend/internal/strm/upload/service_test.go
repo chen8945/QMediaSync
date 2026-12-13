@@ -3,9 +3,12 @@ package directoryupload
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +20,7 @@ import (
 
 	"gorm.io/gorm"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
@@ -2100,4 +2104,158 @@ func TestRemoteDirCachePrunesExpiredInMemoryCleanupAndEnforcesMaxEntries(t *test
 	if id, ok := service.dirCache.Get(1, "/d"); !ok || id != "id-d" {
 		t.Fatalf("未过期项 /d 不应被清理：id=%q ok=%v", id, ok)
 	}
+}
+
+func TestRemoteExistsWritesPreciseInitialProcessedResult(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		strmEnabled bool
+		wantResult  models.DirectoryUploadProcessedResult
+	}{
+		{name: "strm_enabled", strmEnabled: true, wantResult: models.DirectoryUploadProcessedResultRemoteExistsPendingStrm},
+		{name: "pure_upload", strmEnabled: false, wantResult: models.DirectoryUploadProcessedResultRemoteExists},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			monitorPath := t.TempDir()
+			filePath := filepath.Join(monitorPath, "movie.mkv")
+			writeFileWithMtime(t, filePath, []byte("same-content"), time.Now())
+			info, err := os.Stat(filePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+			rule.StrmEnabled = tc.strmEnabled
+			if err := db.Db.Save(rule).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			service := NewService(ServiceOptions{})
+			state := buildProcessedSourceState(rule, "movie.mkv", info)
+			task := &models.DbUploadTask{
+				Source:                models.UploadSourceDirectoryMonitor,
+				AccountId:             rule.AccountId,
+				SyncPathId:            rule.SyncPathIDValue(),
+				DirectoryUploadRuleId: models.UintPtr(rule.ID),
+				SourceType:            models.SourceType115,
+				LocalFullPath:         filePath,
+				RelativePath:          "movie.mkv",
+				SourceFingerprint:     state.sourceFingerprint,
+				RemoteFullPath:        "/remote/movie.mkv",
+				RemotePathId:          rule.RemoteRootId,
+				FileName:              "movie.mkv",
+				Status:                models.UploadStatusCompleted,
+				FileSize:              info.Size(),
+				UploadResult:          models.UploadResultRemoteExists,
+				RemoteFileId:          "remote-existing-1",
+				RemotePickCode:        "pick-existing-1",
+				SourceCleanupStatus:   models.UploadSourceCleanupStatusNone,
+			}
+			created, err := service.createDirectoryUploadTaskWithProcessedClaim(task, rule, "movie.mkv", filePath, state)
+			if err != nil || !created {
+				t.Fatalf("createDirectoryUploadTaskWithProcessedClaim 失败：created=%v err=%v", created, err)
+			}
+
+			var processed models.DirectoryUploadProcessedFile
+			if err := db.Db.Where("upload_task_id = ?", task.ID).First(&processed).Error; err != nil {
+				t.Fatalf("读取目录监控账本失败：%v", err)
+			}
+			if processed.Result != tc.wantResult {
+				t.Fatalf("remote_exists 初始账本状态 = %s，期望 %s（绝不能为 queued）", processed.Result, tc.wantResult)
+			}
+		})
+	}
+}
+
+type stub115RoundTripper func(*http.Request) (any, error)
+
+func (fn stub115RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := fn(req)
+	if err != nil {
+		return nil, err
+	}
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(rec).Encode(body); err != nil {
+		return nil, err
+	}
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
+}
+
+func TestOpen115RemoteClientEnsureDirChecksCategoryAndRecoversConcurrentMkdir(t *testing.T) {
+	t.Run("rejects_existing_regular_file_at_dir_path", func(t *testing.T) {
+		logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+		oldLogger := helpers.V115Log
+		helpers.V115Log = logger
+		t.Cleanup(func() { helpers.V115Log = oldLogger })
+
+		client := v115open.NewClient(7001, "fixture", "fixture-token", "")
+		client.SetTransport(stub115RoundTripper(func(req *http.Request) (any, error) {
+			if req.URL.Path == "/open/folder/get_info" {
+				return map[string]any{
+					"state": true,
+					"data": map[string]any{
+						"file_id":       "file-conflict-1",
+						"file_name":     "Show",
+						"file_category": string(v115open.TypeFile),
+					},
+				}, nil
+			}
+			t.Errorf("同名文件冲突时不应调用 %s", req.URL.Path)
+			return map[string]any{"state": false}, nil
+		}))
+		rc := &open115RemoteClient{client: client, cache: newRemoteDirCache(time.Now, time.Minute)}
+		rule := &models.DirectoryUploadRule{AccountId: 7001, RemoteRootPath: "/Media", RemoteRootId: "cid-root"}
+
+		_, err := rc.EnsureDir(t.Context(), rule, "Show")
+		if err == nil || !strings.Contains(err.Error(), "已存在同名文件") {
+			t.Fatalf("同名文件占位应报错拒绝：err=%v", err)
+		}
+	})
+
+	t.Run("recovers_from_concurrent_mkdir_conflict_via_requery", func(t *testing.T) {
+		logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+		oldLogger := helpers.V115Log
+		helpers.V115Log = logger
+		t.Cleanup(func() { helpers.V115Log = oldLogger })
+
+		getInfoCalls := 0
+		mkdirCalls := 0
+		client := v115open.NewClient(7002, "fixture", "fixture-token", "")
+		client.SetTransport(stub115RoundTripper(func(req *http.Request) (any, error) {
+			switch req.URL.Path {
+			case "/open/folder/get_info":
+				getInfoCalls++
+				if getInfoCalls == 1 {
+					return map[string]any{"state": false, "code": 430004, "message": "not found"}, nil
+				}
+				return map[string]any{
+					"state": true,
+					"data": map[string]any{
+						"file_id":       "cid-concurrent-dir",
+						"file_name":     "Season 01",
+						"file_category": string(v115open.TypeDir),
+					},
+				}, nil
+			case "/open/folder/add":
+				mkdirCalls++
+				return map[string]any{"state": false, "code": 20004, "message": "目录已存在"}, nil
+			default:
+				t.Errorf("unexpected request: %s", req.URL.Path)
+				return map[string]any{"state": false}, nil
+			}
+		}))
+		rc := &open115RemoteClient{client: client, cache: newRemoteDirCache(time.Now, time.Minute)}
+		rule := &models.DirectoryUploadRule{AccountId: 7002, RemoteRootPath: "/Media", RemoteRootId: "cid-root"}
+
+		dir, err := rc.EnsureDir(t.Context(), rule, "Season 01")
+		if err != nil {
+			t.Fatalf("并发 MkDir 冲突重查应成功恢复：%v", err)
+		}
+		if dir.ID != "cid-concurrent-dir" || dir.Path != "/Media/Season 01" || getInfoCalls != 2 || mkdirCalls != 1 {
+			t.Fatalf("EnsureDir 结果异常：dir=%+v getInfoCalls=%d mkdirCalls=%d", dir, getInfoCalls, mkdirCalls)
+		}
+	})
 }

@@ -2012,3 +2012,75 @@ func TestPreloadExtendedMetadataBudgetSurvivesPreparationCancellation(t *testing
 		})
 	}
 }
+
+func TestPreloadCancelScopeCancelsQueuedAndSigning(t *testing.T) {
+	for _, phase := range []string{"queued", "signing"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newTestPreloader(t)
+				blockerRelease := make(chan struct{})
+				blockerEntered := make(chan struct{})
+				if phase == "queued" {
+					for i := range preloadWorkers {
+						id := fmt.Sprintf("blocker-%d", i)
+						p.Submit(PreloadCandidate{
+							Key: id, Scope: id, Source: id,
+							Account: PreloadAccount{Provider: "115", AccountID: uint(i + 10), UserID: id},
+							Kind:    PreloadNext,
+							Run: func(ctx context.Context, _ *PreloadTask) PreloadResult {
+								blockerEntered <- struct{}{}
+								select {
+								case <-blockerRelease:
+								case <-ctx.Done():
+								}
+								return PreloadResult{Outcome: PreloadCached}
+							},
+						})
+					}
+					for range preloadWorkers {
+						<-blockerEntered
+					}
+				}
+				signingEntered := make(chan struct{})
+				signingRelease := make(chan struct{})
+				var started, published int
+				candidate := preloadCandidate("cancel-scope-next", PreloadNext, func(ctx context.Context, task *PreloadTask) PreloadResult {
+					started++
+					if !task.BeginSignature(preloadTestAccount, "cancel-scope-next") {
+						return PreloadResult{Outcome: PreloadSkipped}
+					}
+					if phase == "signing" {
+						close(signingEntered)
+						select {
+						case <-signingRelease:
+						case <-ctx.Done():
+						}
+					}
+					if task.Publish(func() bool {
+						published++
+						return true
+					}) {
+						return PreloadResult{Outcome: PreloadPublished}
+					}
+					return PreloadResult{Outcome: PreloadSkipped}
+				})
+				if !p.Submit(candidate) {
+					t.Fatal("目标后继候选未被接纳")
+				}
+				if phase == "signing" {
+					<-signingEntered
+				}
+				p.CancelScope(candidate.Scope)
+				close(blockerRelease)
+				close(signingRelease)
+				synctest.Wait()
+				if published != 0 {
+					t.Fatalf("CancelScope(%s) 后仍发布了后继：published=%d", phase, published)
+				}
+				if phase == "queued" && started != 0 {
+					t.Fatalf("queued 阶段 CancelScope 后仍执行了作业：started=%d", started)
+				}
+			})
+		})
+	}
+}

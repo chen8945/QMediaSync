@@ -1,10 +1,14 @@
-import { onActivated, onBeforeUnmount, onDeactivated } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, watch } from 'vue'
 import {
   closeSettingsNotification,
   notifySettingsFeedback,
   type SettingsFeedback,
   type SettingsNotificationOptions,
 } from '@/utils/settingsFeedback'
+
+export interface ScopedSettingsFeedbackOptions {
+  isActive?: () => boolean
+}
 
 export interface ScopedSettingsNotificationOptions<TScope extends string> extends Omit<
   SettingsNotificationOptions,
@@ -21,15 +25,23 @@ export interface ScopedSettingsNotificationOptions<TScope extends string> extend
  */
 export function useScopedSettingsFeedback<TScope extends string>(
   scopes: readonly [TScope, ...TScope[]],
+  options?: ScopedSettingsFeedbackOptions,
 ) {
   let mounted = true
   let activated = true
+  const pendingByScope = new Map<
+    TScope,
+    {
+      feedback: SettingsFeedback
+      notifyOptions?: ScopedSettingsNotificationOptions<TScope>
+    }
+  >()
 
   const isMounted = () => mounted
 
-  const isActive = () => mounted && activated
+  const isActive = () => mounted && activated && (options?.isActive ? options.isActive() : true)
 
-  const close = (scope?: TScope) => {
+  const closeVisible = (scope?: TScope) => {
     if (scope !== undefined) {
       closeSettingsNotification(scope)
       return
@@ -39,16 +51,54 @@ export function useScopedSettingsFeedback<TScope extends string>(
     }
   }
 
+  const close = (scope?: TScope) => {
+    if (scope !== undefined) {
+      pendingByScope.delete(scope)
+      closeVisible(scope)
+      return
+    }
+    pendingByScope.clear()
+    closeVisible()
+  }
+
   const notify = (
     feedback: SettingsFeedback,
     notifyOptions?: ScopedSettingsNotificationOptions<TScope>,
   ) => {
+    const scope = notifyOptions?.scope ?? scopes[0]
     if (!isActive()) {
+      if (mounted && activated && options?.isActive && !options.isActive()) {
+        if (feedback.type === 'warning' || feedback.type === 'error') {
+          pendingByScope.set(scope, { feedback, notifyOptions })
+        } else {
+          pendingByScope.delete(scope)
+        }
+      }
       return null
     }
+    pendingByScope.delete(scope)
     return notifySettingsFeedback(feedback, {
       ...notifyOptions,
-      scope: notifyOptions?.scope ?? scopes[0],
+      scope,
+    })
+  }
+
+  if (options?.isActive) {
+    watch(options.isActive, (active) => {
+      if (!active) {
+        closeVisible()
+        return
+      }
+      if (mounted && activated && pendingByScope.size > 0) {
+        const queued = [...pendingByScope.entries()]
+        pendingByScope.clear()
+        for (const [scope, item] of queued) {
+          notifySettingsFeedback(item.feedback, {
+            ...item.notifyOptions,
+            scope,
+          })
+        }
+      }
     })
   }
 

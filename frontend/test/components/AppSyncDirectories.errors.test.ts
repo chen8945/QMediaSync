@@ -10,6 +10,7 @@ import EntityCard from '@/components/common/EntityCard.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { formatDateTime } from '@/utils/timeUtils'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
 
@@ -1472,5 +1473,50 @@ describe('同步目录关联窗口请求归属', () => {
     await dialogButton(wrapper, '取消').trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('未同步目录的最后同步时间展示从未同步，已同步目录展示格式化时间', async () => {
+    const syncedAt = Date.UTC(2026, 2, 15, 12, 0, 0)
+    const { wrapper } = await mountDirectories(0, [], {
+      customDirectories: [
+        {
+          id: 101,
+          base_cid: 'root-a',
+          local_path: '/strm-a',
+          remote_path: '/remote-a',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'my-account',
+          enable_cron: false,
+          directory_upload_enabled: false,
+          is_running: 0,
+          created_at: syncedAt,
+          last_sync_at: 0,
+        },
+        {
+          id: 102,
+          base_cid: 'root-b',
+          local_path: '/strm-b',
+          remote_path: '/remote-b',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'my-account',
+          enable_cron: false,
+          directory_upload_enabled: false,
+          is_running: 0,
+          created_at: syncedAt,
+          last_sync_at: syncedAt,
+        },
+      ],
+      customRules: [],
+    })
+
+    const cards = wrapper.findAllComponents(EntityCard)
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.text()).toContain('最后同步')
+    expect(cards[0]!.text()).toContain('从未同步')
+    expect(cards[1]!.text()).toContain('最后同步')
+    expect(cards[1]!.text()).not.toContain('从未同步')
+    expect(cards[1]!.text()).toContain(formatDateTime(syncedAt))
   })
 })

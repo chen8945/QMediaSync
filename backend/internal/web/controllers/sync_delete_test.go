@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,7 +40,7 @@ func setupSyncDeleteControllerTestDB(t *testing.T) {
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 }
 
-func TestDeleteSyncRecordsByIDs汇总删除结果(t *testing.T) {
+func TestDeleteSyncRecordsByIDsAggregatesResults(t *testing.T) {
 	setupSyncDeleteControllerTestDB(t)
 	completed := &models.Sync{SyncPathId: 1, Status: models.SyncStatusCompleted, LocalPath: "/local", RemotePath: "/remote"}
 	running := &models.Sync{SyncPathId: 1, Status: models.SyncStatusInProgress, LocalPath: "/local", RemotePath: "/remote"}
@@ -50,7 +51,7 @@ func TestDeleteSyncRecordsByIDs汇总删除结果(t *testing.T) {
 		t.Fatalf("创建进行中同步记录失败: %v", err)
 	}
 
-	result := deleteSyncRecordsByIDs([]uint{completed.ID, running.ID, 404})
+	result := deleteSyncRecordsByIDs(context.Background(), []uint{completed.ID, running.ID, 404})
 
 	if len(result.DeletedIDs) != 1 || result.DeletedIDs[0] != completed.ID {
 		t.Fatalf("DeletedIDs = %+v，期望只包含 %d", result.DeletedIDs, completed.ID)
@@ -63,6 +64,25 @@ func TestDeleteSyncRecordsByIDs汇总删除结果(t *testing.T) {
 	}
 	if result.Failures[1].ID != 404 || result.Failures[1].Reason == "" {
 		t.Fatalf("第二条失败 = %+v，期望缺失记录失败且有原因", result.Failures[1])
+	}
+}
+
+func TestDeleteSyncRecordsByIDsStopsWhenContextCanceled(t *testing.T) {
+	setupSyncDeleteControllerTestDB(t)
+	completed := &models.Sync{SyncPathId: 1, Status: models.SyncStatusCompleted, LocalPath: "/local", RemotePath: "/remote"}
+	if err := db.Db.Create(completed).Error; err != nil {
+		t.Fatalf("创建已完成同步记录失败: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result := deleteSyncRecordsByIDs(ctx, []uint{completed.ID})
+	if len(result.DeletedIDs) != 0 || len(result.Failures) != 1 || !errors.Is(result.cause, context.Canceled) {
+		t.Fatalf("取消上下文后应停止删除：result=%+v", result)
+	}
+	if _, err := models.GetSyncByID(completed.ID); err != nil {
+		t.Fatalf("取消上下文后记录不应被删除: %v", err)
 	}
 }
 

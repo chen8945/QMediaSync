@@ -47,6 +47,10 @@ func Get115Status(c *gin.Context) {
 		writeAccountLookupError(c, err)
 		return
 	}
+	if account.SourceType != models.SourceType115 {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "当前账号不是 115 网盘账号"})
+		return
+	}
 	client := clients.Get115Client(account)
 	var resp v115StatusResp
 	// 获取用户信息
@@ -67,29 +71,6 @@ func Get115Status(c *gin.Context) {
 	}
 	// 返回状态信息
 	httpapi.Success(c, http.StatusOK, resp, "获取 115 状态成功")
-}
-
-func GetFileDetail(c *gin.Context) {
-	type fileDetailReq struct {
-		AccountId uint   `json:"account_id" form:"account_id"`
-		FileId    string `json:"file_id" form:"file_id"`
-	}
-	var req fileDetailReq
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "参数错误", Cause: err})
-		return
-	}
-	account, err := models.ReadAccount(c.Request.Context(), req.AccountId)
-	if err != nil {
-		writeAccountLookupError(c, err)
-		return
-	}
-	fullPath, err := clients.GetPathByPathFileIDContext(c.Request.Context(), account, req.FileId)
-	if err != nil {
-		writeCloudUpstreamError(c, err, "查询文件详情失败")
-		return
-	}
-	httpapi.Success(c, http.StatusOK, fullPath, "获取文件详情成功")
 }
 
 const (
@@ -144,10 +125,7 @@ func Get115UrlByPickCode(c *gin.Context) {
 	}
 
 	originURL := *c.Request.URL
-	originURL.Scheme, originURL.Host = "http", c.Request.Host
-	if c.Request.TLS != nil {
-		originURL.Scheme = "https"
-	}
+	originURL.Scheme, originURL.Host = httpapi.RequestScheme(c), c.Request.Host
 	directReq := playback.DirectLinkRequest{
 		SourceType:  models.SourceType115,
 		UserID:      req.UserID,

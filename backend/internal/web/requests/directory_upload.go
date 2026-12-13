@@ -269,7 +269,12 @@ func validateOptionalJSONStringArray(field, raw string) error {
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return validation.New(field, "必须是合法的 JSON 字符串数组")
 	}
-	if field == "exclude_name_regexes_json" {
+	switch field {
+	case "video_exts_json", "meta_exts_json":
+		if err := validation.ExtList(field, parsed, true); err != nil {
+			return err
+		}
+	case "exclude_name_regexes_json":
 		if err := validation.RegexList(field, parsed); err != nil {
 			return err
 		}

@@ -33,6 +33,8 @@ const (
 	DefaultRetryDelay = 1 * time.Second
 	// DefaultMaxResponseBytes 是响应体读取默认上限（32 MiB）。
 	DefaultMaxResponseBytes int64 = 32 << 20
+	// DefaultMaxRetryAfter 是 HTTP 429 Retry-After 退避等待的封顶时长。
+	DefaultMaxRetryAfter = 60 * time.Second
 )
 
 var (
@@ -151,10 +153,12 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 func cloneDefaultTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		return dt.Clone()
+		cloned := dt.Clone()
+		cloned.Proxy = nil
+		return cloned
 	}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -534,8 +538,14 @@ func (c *Client) Do(ctx context.Context, spec RequestSpec, opts *RequestOptions)
 			return resp, nil
 		}
 
-		if retryDelay > 0 {
-			timer := time.NewTimer(retryDelay)
+		wait := retryDelay
+		if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+			if retryAfter := ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); retryAfter > 0 {
+				wait = min(retryAfter, DefaultMaxRetryAfter)
+			}
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

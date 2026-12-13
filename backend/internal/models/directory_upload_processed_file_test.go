@@ -20,6 +20,7 @@ import (
 
 func setupDirectoryUploadProcessedFileTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -27,7 +28,16 @@ func setupDirectoryUploadProcessedFileTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+	})
 	if err := db.Db.AutoMigrate(&DirectoryUploadProcessedFile{}, &DbUploadTask{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
@@ -1036,5 +1046,112 @@ func TestFindDirectoryUploadProcessedForRuleDoesNotMatchChangedScopeV1(t *testin
 	_, err := FindDirectoryUploadProcessedForRule(&changedRule, rel)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("修改远端目录后不应误命中旧 v1 记录：err=%v", err)
+	}
+}
+
+func TestCleanupDirectoryUploadProcessedFilesGuardsConcurrentTransitions(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	oldTS := now.Add(-48 * time.Hour).UnixMilli()
+	freshTS := now.UnixMilli()
+
+	cases := []struct {
+		name              string
+		initialResult     DirectoryUploadProcessedResult
+		concurrentUpdates map[string]any
+		wantResult        DirectoryUploadProcessedResult
+	}{
+		{
+			name:          "failed_concurrently_transitions_to_uploaded",
+			initialResult: DirectoryUploadProcessedResultFailed,
+			concurrentUpdates: map[string]any{
+				"result":       DirectoryUploadProcessedResultUploaded,
+				"processed_at": freshTS,
+				"last_seen_at": freshTS,
+			},
+			wantResult: DirectoryUploadProcessedResultUploaded,
+		},
+		{
+			name:          "queued_concurrently_transitions_to_remote_exists",
+			initialResult: DirectoryUploadProcessedResultQueued,
+			concurrentUpdates: map[string]any{
+				"result":       DirectoryUploadProcessedResultRemoteExists,
+				"processed_at": freshTS,
+				"last_seen_at": freshTS,
+			},
+			wantResult: DirectoryUploadProcessedResultRemoteExists,
+		},
+		{
+			name:          "awaiting_strm_concurrently_transitions_to_uploaded",
+			initialResult: DirectoryUploadProcessedResultUploadedPendingStrm,
+			concurrentUpdates: map[string]any{
+				"result":       DirectoryUploadProcessedResultUploaded,
+				"processed_at": freshTS,
+				"last_seen_at": freshTS,
+			},
+			wantResult: DirectoryUploadProcessedResultUploaded,
+		},
+		{
+			name:          "successful_concurrently_refreshes_last_seen_at",
+			initialResult: DirectoryUploadProcessedResultUploaded,
+			concurrentUpdates: map[string]any{
+				"last_seen_at": freshTS,
+			},
+			wantResult: DirectoryUploadProcessedResultUploaded,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDirectoryUploadProcessedFileTestDB(t)
+			record := &DirectoryUploadProcessedFile{
+				SourceKey:         "toctou-" + tc.name,
+				LocalFullPath:     filepath.Join(t.TempDir(), "missing.mkv"),
+				SourceFingerprint: "v1:100:200",
+				Result:            tc.initialResult,
+				UploadTaskId:      0, // makes queued/awaiting_strm immediately eligible for cleanup
+				ProcessedAt:       oldTS,
+				LastSeenAt:        oldTS,
+			}
+			if err := db.Db.Create(record).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate a concurrent transition right after cleanup SELECTs the row and before DELETE executes.
+			const cbName = "test:simulate_concurrent_processed_transition"
+			var injected bool
+			if err := db.Db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
+				if tx.Statement.Table != "directory_upload_processed_files" || tx.RowsAffected == 0 || injected {
+					return
+				}
+				injected = true
+				if err := db.Db.Session(&gorm.Session{NewDB: true}).
+					Model(&DirectoryUploadProcessedFile{}).
+					Where("id = ?", record.ID).
+					Updates(tc.concurrentUpdates).Error; err != nil {
+					tx.AddError(err)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cbName) })
+
+			deleted, err := CleanupDirectoryUploadProcessedFiles(now, 24*time.Hour)
+			if err != nil {
+				t.Fatalf("CleanupDirectoryUploadProcessedFiles failed: %v", err)
+			}
+			if !injected {
+				t.Fatal("cleanup did not reach SELECT callback for test record")
+			}
+			if deleted != 0 {
+				t.Fatalf("cleanup deleted %d rows, want 0 (concurrently transitioned record must survive)", deleted)
+			}
+			var surviving DirectoryUploadProcessedFile
+			if err := db.Db.First(&surviving, record.ID).Error; err != nil {
+				t.Fatalf("concurrently transitioned record was erroneously deleted: %v", err)
+			}
+			if surviving.Result != tc.wantResult {
+				t.Fatalf("surviving.Result = %q, want %q", surviving.Result, tc.wantResult)
+			}
+		})
 	}
 }

@@ -285,3 +285,30 @@ func TestMetadataPublishDifferentTargetsDoNotBlock(t *testing.T) {
 		t.Fatal("independent target blocked by another publisher")
 	}
 }
+
+func TestWriteMetadataFileRejectsOversizeBeforeExhaustingStream(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "subtitle.srt")
+	writes := 0
+	err := WriteMetadataFile(target, "", 4, "", "", 0, func(w io.Writer) error {
+		for range 10 {
+			writes++
+			if _, werr := w.Write([]byte("abcd")); werr != nil {
+				return werr
+			}
+		}
+		return nil
+	}, nil)
+	if err == nil {
+		t.Fatal("期望超限写入报错")
+	}
+	if writes != 2 {
+		t.Fatalf("超限时应在第二次写入立即中止，实际写入次数=%d", writes)
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("超限失败不应发布目标文件，stat err=%v", statErr)
+	}
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".qms-metadata-*"))
+	if len(files) != 0 {
+		t.Fatalf("超限失败后不应遗留临时文件：%v", files)
+	}
+}

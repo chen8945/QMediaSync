@@ -332,12 +332,22 @@ func TestSaveSyncPathPreservesConfigWhenDirectoryCreationFails(t *testing.T) {
 
 func setupSyncConfigServiceTest(t *testing.T) *gorm.DB {
 	t.Helper()
+	prevDB, prevLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取底层数据库连接失败: %v", err)
+	}
 	db.Db = testDB
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = prevDB
+		helpers.AppLogger = prevLogger
+	})
 	if err := testDB.AutoMigrate(
 		&models.Account{},
 		&models.SyncPath{},
@@ -1311,4 +1321,184 @@ func TestBoundRuleSourceTypeBackfillAndRemoteRootIDValidation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestSaveSyncPathNon115EmptyDirectoryUploadPreservesBoundRulesAndLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sourceType models.SourceType
+		baseCid    string
+		remotePath string
+		remoteRoot string
+	}{
+		{
+			name:       "baidupan",
+			sourceType: models.SourceTypeBaiduPan,
+			baseCid:    "/apps/media",
+			remotePath: "apps/media",
+			remoteRoot: "/apps/media/uploads",
+		},
+		{
+			name:       "openlist",
+			sourceType: models.SourceTypeOpenList,
+			baseCid:    "/alist/media",
+			remotePath: "alist/media",
+			remoteRoot: "/alist/media/uploads",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := setupSyncConfigServiceTest(t)
+			account := &models.Account{SourceType: tc.sourceType, Name: tc.name}
+			if err := database.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+			localDir := t.TempDir()
+			syncPath := &models.SyncPath{
+				SourceType: tc.sourceType,
+				AccountId:  account.ID,
+				BaseCid:    tc.baseCid,
+				LocalPath:  localDir,
+				RemotePath: tc.remotePath,
+			}
+			if err := database.Create(syncPath).Error; err != nil {
+				t.Fatal(err)
+			}
+			rule := &models.DirectoryUploadRule{
+				SyncPathId:     models.UintPtr(syncPath.ID),
+				AccountId:      account.ID,
+				SourceType:     tc.sourceType,
+				Enabled:        true,
+				MonitorPath:    t.TempDir(),
+				RemoteRootPath: tc.remoteRoot,
+				LocalStrmPath:  localDir,
+				StrmEnabled:    true,
+			}
+			if err := database.Select("*").Create(rule).Error; err != nil {
+				t.Fatal(err)
+			}
+			ledger := &models.DirectoryUploadProcessedFile{
+				RuleId:        rule.ID,
+				ScopeHash:     "scope-" + tc.name,
+				RelativePath:  "movie.mkv",
+				LocalFullPath: filepath.Join(rule.MonitorPath, "movie.mkv"),
+				Result:        models.DirectoryUploadProcessedResultUploaded,
+			}
+			if err := database.Create(ledger).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			service := NewService(ServiceOptions{DB: database})
+			res, err := service.Save(t.Context(), SaveSyncPathCommand{
+				ID: syncPath.ID,
+				SyncPath: SyncPathInput{
+					SourceType: tc.sourceType,
+					AccountID:  account.ID,
+					BaseCid:    tc.baseCid,
+					LocalPath:  localDir,
+					RemotePath: tc.remotePath,
+					EnableCron: true,
+				},
+				DirectoryUpload: &DirectoryUploadInput{Enabled: false, Rules: []DirectoryUploadRuleInput{}},
+			})
+			if err != nil {
+				t.Fatalf("非 115 传空 directory_upload 更新同步目录失败：%v", err)
+			}
+			if !res.DirectoryUpload.Enabled || len(res.DirectoryUpload.Rules) != 1 || res.DirectoryUpload.Rules[0].ID != rule.ID {
+				t.Fatalf("非 115 空 directory_upload 不应清空既有绑定规则：%+v", res.DirectoryUpload)
+			}
+			var ruleCount, ledgerCount int64
+			database.Model(&models.DirectoryUploadRule{}).Where("id = ?", rule.ID).Count(&ruleCount)
+			database.Model(&models.DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&ledgerCount)
+			if ruleCount != 1 || ledgerCount != 1 {
+				t.Fatalf("既有绑定规则与账本必须完整保留：rules=%d ledger=%d", ruleCount, ledgerCount)
+			}
+		})
+	}
+}
+
+func TestSaveSyncPathAcquiresCleanupMutationLockBeforeTransaction(t *testing.T) {
+	database := setupSyncConfigServiceTest(t)
+	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
+	if err := database.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	localDir := t.TempDir()
+	syncPath := &models.SyncPath{
+		SourceType: models.SourceType115,
+		AccountId:  account.ID,
+		BaseCid:    "root",
+		LocalPath:  localDir,
+		RemotePath: "media",
+	}
+	if err := database.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &models.DirectoryUploadRule{
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                account.ID,
+		SourceType:               models.SourceType115,
+		Enabled:                  true,
+		MonitorPath:              t.TempDir(),
+		RemoteRootPath:           "/media/uploads",
+		RemoteRootId:             "up-1",
+		LocalStrmPath:            localDir,
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := database.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 先持有清理读锁：Save 必须在开启 DB 事务前被阻塞，直到读锁释放后才能进入事务。
+	releaseRLock := models.RLockDirectoryUploadCleanup()
+	txEntered := make(chan struct{})
+	service := NewService(ServiceOptions{
+		DB: database,
+		RunTransaction: func(ctx context.Context, handle *gorm.DB, fn func(*gorm.DB) error) error {
+			close(txEntered)
+			return handle.WithContext(ctx).Transaction(fn)
+		},
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.Save(t.Context(), SaveSyncPathCommand{
+			ID: syncPath.ID,
+			SyncPath: SyncPathInput{
+				SourceType: models.SourceType115,
+				AccountID:  account.ID,
+				BaseCid:    "root",
+				LocalPath:  localDir,
+				RemotePath: "media",
+			},
+			DirectoryUpload: &DirectoryUploadInput{
+				Enabled: true,
+				Rules: []DirectoryUploadRuleInput{{
+					ID:                       rule.ID,
+					Enabled:                  true,
+					MonitorPath:              rule.MonitorPath,
+					RemoteRootPath:           rule.RemoteRootPath,
+					RemoteRootID:             rule.RemoteRootId,
+					DeleteSourceAfterSuccess: false,
+				}},
+			},
+		})
+		done <- err
+	}()
+
+	select {
+	case <-txEntered:
+		releaseRLock()
+		t.Fatal("Save 在清理读锁释放前进入了 DB 事务，违反 CleanupMutationLock -> Transaction 锁序")
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	releaseRLock()
+	select {
+	case <-txEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放清理读锁后 Save 未进入事务")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Save 失败：%v", err)
+	}
 }

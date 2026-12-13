@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/models"
+	"qmediasync/internal/realtime"
 	"qmediasync/internal/scrape"
 	syncstrm "qmediasync/internal/strm/sync"
 )
@@ -28,20 +32,6 @@ func cleanupTestSyncQueue(t *testing.T, queue *NewSyncQueuePerType) {
 			time.Sleep(time.Millisecond)
 		}
 	})
-}
-
-func TestNewSyncQueuePerType(t *testing.T) {
-	queue := NewQueuePerType(models.SourceType115)
-	if queue == nil {
-		t.Fatal("Failed to create queue")
-	}
-	cleanupTestSyncQueue(t, queue)
-	if queue.sourceType != models.SourceType115 {
-		t.Errorf("Expected source type %s, got %s", models.SourceType115, queue.sourceType)
-	}
-	if queue.status != QueueStatusRunning {
-		t.Errorf("Expected status %s, got %s", QueueStatusRunning, queue.status)
-	}
 }
 
 func TestAddTask(t *testing.T) {
@@ -152,77 +142,262 @@ func TestTaskStatus(t *testing.T) {
 	}
 }
 
-func TestAddStrmTaskReportsWaitingStatus(t *testing.T) {
-	queue := NewQueuePerType(models.SourceType115)
-	queue.Pause()
-	cleanupTestSyncQueue(t, queue)
-	task := &NewSyncTask{ID: 7, TaskType: SyncTaskTypeStrm}
-
-	if err := queue.AddTask(task); err != nil {
-		t.Fatalf("添加 STRM 任务失败: %v", err)
-	}
-
-	status := queue.CheckTaskStatus(7, SyncTaskTypeStrm)
-	if status != TaskStatusWaiting {
-		t.Fatalf("队列中的 STRM 任务状态 = %d，期望 %d", status, TaskStatusWaiting)
-	}
-}
-
 func TestAddTaskBroadcastsQueuedBeforeStartingProcessor(t *testing.T) {
-	data, err := os.ReadFile("newqueue.go")
-	if err != nil {
-		t.Fatalf("读取队列实现失败: %v", err)
+	events := make(chan string, 8)
+	executed := make(chan uint, 4)
+
+	queue := NewQueuePerType(models.SourceType115)
+	queue.testExecute = func(task *NewSyncTask) TaskOutcome {
+		events <- fmt.Sprintf("execute:%d", task.ID)
+		executed <- task.ID
+		return TaskSucceeded
 	}
-	source := string(data)
-	addTaskStart := strings.Index(source, "func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error")
-	if addTaskStart < 0 {
-		t.Fatal("未找到 AddTask 实现")
+	cleanupTestSyncQueue(t, queue)
+
+	previousBroadcaster := strmTaskQueuedBroadcaster
+	t.Cleanup(func() { strmTaskQueuedBroadcaster = previousBroadcaster })
+	strmTaskQueuedBroadcaster = func(task *NewSyncTask) {
+		// 广播必须在释放 q.mutex 后调用，否则此处读状态会死锁。
+		_ = queue.CheckTaskStatus(task.ID, task.TaskType)
+		events <- fmt.Sprintf("queued:%d", task.ID)
 	}
-	nextFunc := strings.Index(source[addTaskStart:], "\nfunc (q *NewSyncQueuePerType) isTaskExistsUnsafe")
-	if nextFunc < 0 {
-		t.Fatal("未找到 AddTask 结束位置")
+
+	// 冷启动处理器与已有空闲处理器两次入队都必须先发 queued 再进入执行。
+	for _, id := range []uint{11, 12} {
+		if err := queue.AddTask(&NewSyncTask{ID: id, TaskType: SyncTaskTypeStrm}); err != nil {
+			t.Fatalf("入队任务 %d 失败：%v", id, err)
+		}
+		select {
+		case got := <-executed:
+			if got != id {
+				t.Fatalf("执行任务 ID = %d，期望 %d", got, id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待任务 %d 执行超时", id)
+		}
 	}
-	addTaskBody := source[addTaskStart : addTaskStart+nextFunc]
-	queuedIndex := strings.Index(addTaskBody, "strmTaskQueuedBroadcaster(task)")
-	handoffIndex := strings.Index(addTaskBody, "q.taskChan <- task")
-	startIndex := strings.Index(addTaskBody, "q.startProcessorIfNotRunningUnsafe()")
-	if queuedIndex < 0 {
-		t.Fatal("AddTask 应广播 STRM 等待状态")
+
+	wantOrder := []string{"queued:11", "execute:11", "queued:12", "execute:12"}
+	for i, want := range wantOrder {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("第 %d 个事件 = %s，期望 %s", i, got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待第 %d 个事件（%s）超时", i, want)
+		}
 	}
-	if handoffIndex < 0 {
-		t.Fatal("AddTask 应将任务交给 taskChan")
+
+	// 入队失败（队列满）时不得误广播 queued 事件。
+	fullQueue := NewQueuePerType(models.SourceType115)
+	fullQueue.taskChan = make(chan *NewSyncTask, 1)
+	cleanupTestSyncQueue(t, fullQueue)
+	fullQueue.taskChan <- &NewSyncTask{ID: 99, TaskType: SyncTaskTypeStrm}
+	broadcastCount := 0
+	strmTaskQueuedBroadcaster = func(*NewSyncTask) {
+		broadcastCount++
 	}
-	if startIndex < 0 {
-		t.Fatal("AddTask 应启动队列处理器")
+	if err := fullQueue.AddTask(&NewSyncTask{ID: 100, TaskType: SyncTaskTypeStrm}); err == nil {
+		t.Fatal("taskChan 已满时应返回错误")
 	}
-	if queuedIndex > handoffIndex {
-		t.Fatal("STRM 等待状态广播必须早于 taskChan 交付，避免已有空闲处理器先发运行中事件")
-	}
-	if queuedIndex > startIndex {
-		t.Fatal("STRM 等待状态广播必须早于处理器启动，避免等待事件覆盖运行中状态")
+	if broadcastCount != 0 {
+		t.Fatalf("入队失败不应广播 queued 事件，实际广播次数=%d", broadcastCount)
 	}
 }
 
 func TestStrmQueuedBroadcasterUsesNonBlockingBroadcast(t *testing.T) {
-	data, err := os.ReadFile("newqueue.go")
+	ch, unsubscribe := realtime.GlobalEventHub.Subscribe(1)
+	defer unsubscribe()
+
+	// 先把订阅者缓冲填满，确保后续同步广播若阻塞将卡死。
+	realtime.BroadcastEvent(realtime.EventStrmSyncTaskQueued, map[string]any{"prefill": true})
+
+	queue := NewQueuePerType(models.SourceType115)
+	queue.Pause()
+	cleanupTestSyncQueue(t, queue)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- queue.AddTask(&NewSyncTask{ID: 21, TaskType: SyncTaskTypeStrm})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("满缓冲订阅者下入队失败：%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("满缓冲订阅者阻塞了 STRM 任务入队广播")
+	}
+	// 验证预填事件仍在通道中且未被破坏。
+	select {
+	case <-ch:
+	default:
+		t.Fatal("订阅者缓冲不应为空")
+	}
+}
+
+func TestPausePreventsNextTaskExecutionAndResumeDedupsChannel(t *testing.T) {
+	started := make(chan uint, 4)
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseFirst) }) })
+
+	var secondExecCount atomic.Int32
+	queue := NewQueuePerType(models.SourceType115)
+	queue.testExecute = func(task *NewSyncTask) TaskOutcome {
+		started <- task.ID
+		if task.ID == 1 {
+			<-releaseFirst
+		} else if task.ID == 2 {
+			secondExecCount.Add(1)
+		}
+		return TaskSucceeded
+	}
+	cleanupTestSyncQueue(t, queue)
+
+	if err := queue.AddTask(&NewSyncTask{ID: 1, TaskType: SyncTaskTypeStrm}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-started:
+		if id != 1 {
+			t.Fatalf("首个启动任务 = %d，期望 1", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待首个任务启动超时")
+	}
+
+	// 任务 2 在运行态入队（已写入 taskChan），随后立即暂停队列并释放任务 1。
+	if err := queue.AddTask(&NewSyncTask{ID: 2, TaskType: SyncTaskTypeStrm}); err != nil {
+		t.Fatal(err)
+	}
+	queue.Pause()
+	releaseOnce.Do(func() { close(releaseFirst) })
+
+	// 暂停期间任务 2 必须等待恢复信号，不能继续执行。
+	select {
+	case id := <-started:
+		t.Fatalf("队列暂停期间不应执行任务 %d", id)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 多次暂停/恢复切换不应重复往 taskChan 投递任务 2。
+	queue.Resume()
+	select {
+	case id := <-started:
+		if id != 2 {
+			t.Fatalf("恢复后启动任务 = %d，期望 2", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("恢复后任务 2 未启动")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := secondExecCount.Load(); got != 1 {
+		t.Fatalf("任务 2 执行次数 = %d，期望 1", got)
+	}
+}
+
+func TestExecuteScrapeDoesNotBroadcastStartOnNilWorkerOrCancel(t *testing.T) {
+	previousDB := db.Db
+	handle, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
-		t.Fatalf("读取队列实现失败: %v", err)
+		t.Fatal(err)
 	}
-	source := string(data)
-	broadcastStart := strings.Index(source, "func tryBroadcastStrmTaskQueued(task *NewSyncTask)")
-	if broadcastStart < 0 {
-		t.Fatal("未找到 STRM queued 广播实现")
+	sqlDB, err := handle.DB()
+	if err != nil {
+		t.Fatal(err)
 	}
-	nextConst := strings.Index(source[broadcastStart:], "\nvar strmTaskQueuedBroadcaster")
-	if nextConst < 0 {
-		t.Fatal("未找到 STRM queued 广播实现结束位置")
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		db.Db = previousDB
+		_ = sqlDB.Close()
+	})
+	db.Db = handle
+	if err := handle.AutoMigrate(&models.ScrapePath{}); err != nil {
+		t.Fatal(err)
 	}
-	body := source[broadcastStart : broadcastStart+nextConst]
-	if !strings.Contains(body, "realtime.TryBroadcastEvent") {
-		t.Fatal("STRM queued 广播必须使用非阻塞 TryBroadcastEvent")
+	path := &models.ScrapePath{SourceType: models.SourceTypeLocal, SourcePath: "/tmp/scrape-src", DestPath: "/tmp/scrape-dst"}
+	if err := handle.Create(path).Error; err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(body, "realtime.BroadcastEvent") {
-		t.Fatal("STRM queued 广播不能使用阻塞 BroadcastEvent")
+
+	eventsCh, unsubscribe := realtime.GlobalEventHub.Subscribe(16)
+	defer unsubscribe()
+
+	t.Run("nil worker skips start broadcast", func(t *testing.T) {
+		prevNew := newScrapeWorker
+		t.Cleanup(func() { newScrapeWorker = prevNew })
+		newScrapeWorker = func(*models.ScrapePath) *scrape.Scrape { return nil }
+
+		queue := NewQueuePerType(models.SourceTypeLocal)
+		cleanupTestSyncQueue(t, queue)
+		outcome := queue.executeScrape(&NewSyncTask{ID: path.ID, TaskType: SyncTaskTypeScrape, SourceType: models.SourceTypeLocal})
+		if outcome != TaskFailed {
+			t.Fatalf("worker 为 nil 时终态 = %s，期望 %s", outcome, TaskFailed)
+		}
+		select {
+		case evt := <-eventsCh:
+			if evt.EventType == realtime.EventScraperTaskStart {
+				t.Fatalf("worker 为 nil 不应广播 Start 事件：%#v", evt)
+			}
+		default:
+		}
+	})
+
+	t.Run("cancelled task skips start broadcast", func(t *testing.T) {
+		queue := NewQueuePerType(models.SourceTypeLocal)
+		cleanupTestSyncQueue(t, queue)
+		task := &NewSyncTask{
+			ID:         path.ID,
+			TaskType:   SyncTaskTypeScrape,
+			SourceType: models.SourceTypeLocal,
+			completion: &taskCompletion{cancelCh: make(chan struct{})},
+		}
+		task.cancel()
+		outcome := queue.executeScrape(task)
+		if outcome != TaskCancelled {
+			t.Fatalf("已取消任务终态 = %s，期望 %s", outcome, TaskCancelled)
+		}
+		if queue.scrapeInstance != nil {
+			t.Fatal("已取消任务不应残留 scrapeInstance")
+		}
+		select {
+		case evt := <-eventsCh:
+			if evt.EventType == realtime.EventScraperTaskStart {
+				t.Fatalf("已取消任务不应广播 Start 事件：%#v", evt)
+			}
+		default:
+		}
+	})
+}
+
+func TestNewSyncTaskKeyIncludesAccountIDWhenIDZero(t *testing.T) {
+	taskAcc1 := &NewSyncTask{ID: 0, AccountId: 1, SourcePathId: "/shared", SourceType: models.SourceType115, TaskType: SyncTaskTypeStrm}
+	taskAcc2 := &NewSyncTask{ID: 0, AccountId: 2, SourcePathId: "/shared", SourceType: models.SourceType115, TaskType: SyncTaskTypeStrm}
+	if taskAcc1.Key() == taskAcc2.Key() {
+		t.Fatalf("不同账号的 ID=0 手动任务 key 不应碰撞：%s", taskAcc1.Key())
+	}
+
+	manager := newTestSyncQueueManager(t)
+	manager.PauseAll()
+	if err := manager.AddSyncTask(taskAcc1); err != nil {
+		t.Fatalf("入队账号 1 手动任务失败：%v", err)
+	}
+	if err := manager.AddSyncTask(taskAcc2); err != nil {
+		t.Fatalf("入队账号 2 手动任务失败：%v", err)
+	}
+	if got := manager.CheckTaskStatusByKey(taskAcc1.Key()); got != TaskStatusWaiting {
+		t.Fatalf("账号 1 任务状态 = %d，期望 %d", got, TaskStatusWaiting)
+	}
+	if got := manager.CheckTaskStatusByKey(taskAcc2.Key()); got != TaskStatusWaiting {
+		t.Fatalf("账号 2 任务状态 = %d，期望 %d", got, TaskStatusWaiting)
+	}
+	if err := manager.CancelTaskByKey(taskAcc1.Key()); err != nil {
+		t.Fatalf("取消账号 1 任务失败：%v", err)
+	}
+	if got := manager.CheckTaskStatusByKey(taskAcc2.Key()); got != TaskStatusWaiting {
+		t.Fatalf("取消账号 1 任务不应影响账号 2：status=%d", got)
 	}
 }
 

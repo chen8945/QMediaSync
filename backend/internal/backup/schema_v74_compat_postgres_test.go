@@ -24,3 +24,11 @@ func TestRestoreV74PreflightRejectsOverflowAndCorruptJSONPostgres(t *testing.T) 
 func TestRestoreV74UploadSubsecondMtimeRecoveryPostgres(t *testing.T) {
 	testRestoreV74UploadSubsecondMtimeRecovery(t, setupHistoryRestorePostgres)
 }
+
+func TestRestoreStrmWebhookRequestsCompatibilityPostgres(t *testing.T) {
+	testRestoreStrmWebhookRequestsCompatibility(t, setupHistoryRestorePostgres)
+}
+
+func TestRestoreV74PartialMediaServerConfigConcurrentMutationPostgres(t *testing.T) {
+	testRestoreV74PartialMediaServerConfigConcurrentMutation(t, setupHistoryRestorePostgres)
+}

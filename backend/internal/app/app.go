@@ -272,10 +272,7 @@ func (app *App) Stop() {
 	cancelCleanup()
 	// 关闭定时任务（包含备份定时任务）
 	cronCtx, cancelCron := context.WithTimeout(context.Background(), 5*time.Second)
-	cronStops := []context.Context{synccron.StopScrapeCron(), synccron.StopTokenCron(), synccron.StopGlobalCron()}
-	if synccron.SyncCron != nil {
-		cronStops = append(cronStops, synccron.SyncCron.Stop())
-	}
+	cronStops := []context.Context{synccron.StopScrapeCron(), synccron.StopTokenCron(), synccron.StopGlobalCron(), synccron.StopSyncCron()}
 	for _, stopped := range cronStops {
 		select {
 		case <-stopped.Done():

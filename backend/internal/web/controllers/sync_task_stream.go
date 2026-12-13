@@ -265,7 +265,7 @@ func replaySyncTaskEvents(streamCtx context.Context, replay []realtime.TaskStrea
 }
 
 func writeSyncTaskStreamEvent(c *gin.Context, eventType string, message syncTaskStreamMessage, eventID string) error {
-	return writeSSEFrame(func() error {
+	return writeSSEFrameContext(c.Request.Context(), func() error {
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}

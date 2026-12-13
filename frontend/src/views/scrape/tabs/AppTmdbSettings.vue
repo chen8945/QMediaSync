@@ -165,7 +165,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, watch } from 'vue'
+import { reactive, ref, onMounted } from 'vue'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -206,20 +206,13 @@ interface TmdbSettings {
   fanartApiKey: string
   tmdbLanguage: string
   tmdbImageLanguage: string
-  local_max_threads: number
 }
 
 const saveScope = 'tmdb-settings:save'
 const testScope = 'tmdb-settings:test'
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      close()
-    }
-  },
-)
+const { isMounted, close, notify } = useScopedSettingsFeedback([saveScope, testScope], {
+  isActive: () => props.active,
+})
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
 const loading = ref(false)
@@ -237,7 +230,6 @@ const formData = reactive<TmdbSettings>({
   fanartApiKey: '',
   tmdbLanguage: 'zh-CN',
   tmdbImageLanguage: 'en-US',
-  local_max_threads: 5,
 })
 const { isDirty, markSaved, reset: resetDirty, discard } = useSettingsDirty(formData)
 
@@ -254,7 +246,7 @@ async function fetchTmdbSettings() {
     loadError.value = null
     close(saveScope)
     const settings = await getTmdbSettings(http)
-    if (!isActive()) return
+    if (!isMounted()) return
 
     formData.tmdbUrl = settings.tmdb_url || ''
     formData.tmdbImageUrl = settings.tmdb_image_url || ''
@@ -264,11 +256,10 @@ async function fetchTmdbSettings() {
     formData.fanartApiKey = settings.fanart_api_key || ''
     formData.tmdbLanguage = settings.tmdb_language || 'zh-CN'
     formData.tmdbImageLanguage = settings.tmdb_image_language || 'en-US'
-    formData.local_max_threads = settings.local_max_threads || 5
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取刮削设置失败，请稍后重试',
@@ -303,15 +294,11 @@ async function saveSettings() {
       fanart_api_key: formData.fanartApiKey,
       tmdb_language: formData.tmdbLanguage,
       tmdb_image_language: formData.tmdbImageLanguage,
-      local_max_threads: formData.local_max_threads,
-    }
-    if (!formData.tmdbApiKey) {
-      payload.local_max_threads = 5
     }
 
     const savedForm = { ...formData }
     const result = await saveTmdbSettings(http, payload)
-    if (!isActive()) return
+    if (!isMounted()) return
     markSaved(savedForm)
 
     notify(
@@ -322,7 +309,7 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存刮削设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
@@ -353,7 +340,7 @@ async function testConnection() {
     }
 
     const connected = await testTmdbConnection(http, payload)
-    if (!isActive()) return
+    if (!isMounted()) return
 
     // 根据接口返回结果显示不同的状态
     if (connected.data) {
@@ -380,7 +367,7 @@ async function testConnection() {
       return
     }
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '测试 TMDB 连通性失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,

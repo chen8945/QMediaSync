@@ -42,14 +42,14 @@ func setupBackupTest(t *testing.T) *gorm.DB {
 	t.Helper()
 	originalDB, originalLogger, originalDir := db.Db, helpers.AppLogger, helpers.ConfigDir
 	originalTables, originalService := models.AllTables, models.GlobalBackupService
-	originalPause, originalResume, originalZip := pauseTasks, resumeTasks, zipDir
+	originalPause, originalZip := pauseTasks, zipDir
 	originalMaintenance, originalReceipt := beginRestoreMaintenance, restoreReceipt
 	beginRestoreMaintenance = func(context.Context) (*restoreMaintenance, error) { return &restoreMaintenance{database: db.Db}, nil }
 	originalResult := *GetRunningResult()
 	progressMu.Lock()
 	runningResult = BackupOrRestoreResult{Status: "idle"}
 	progressMu.Unlock()
-	pauseTasks, resumeTasks = func(context.Context) error { return nil }, func() error { return nil }
+	pauseTasks = func(context.Context) error { return nil }
 	models.AllTables = []any{&backupTestItem{}}
 	models.GlobalBackupService = nil
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -65,7 +65,7 @@ func setupBackupTest(t *testing.T) *gorm.DB {
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.ConfigDir = t.TempDir()
 	t.Cleanup(func() {
-		pauseTasks, resumeTasks, zipDir = originalPause, originalResume, originalZip
+		pauseTasks, zipDir = originalPause, originalZip
 		beginRestoreMaintenance, restoreReceipt = originalMaintenance, originalReceipt
 		models.AllTables, models.GlobalBackupService = originalTables, originalService
 		progressMu.Lock()

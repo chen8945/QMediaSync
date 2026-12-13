@@ -11,15 +11,30 @@ import (
 	"qmediasync/internal/db/sqlite"
 )
 
-func TestCheckLoginRehashesLowCostPassword(t *testing.T) {
+func setupUsersTestDB(t *testing.T, modelsToMigrate ...any) {
+	t.Helper()
+	oldDB := db.Db
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(&User{}); err != nil {
-		t.Fatalf("迁移用户表失败: %v", err)
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
 	}
+	sqlDB.SetMaxOpenConns(1)
+	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db = oldDB
+		_ = sqlDB.Close()
+	})
+	if err := db.Db.AutoMigrate(modelsToMigrate...); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+}
+
+func TestCheckLoginRehashesLowCostPassword(t *testing.T) {
+	setupUsersTestDB(t, &User{})
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.MinCost)
 	if err != nil {
@@ -49,14 +64,7 @@ func TestCheckLoginRehashesLowCostPassword(t *testing.T) {
 
 func setupInitialAdminTestDB(t *testing.T) {
 	t.Helper()
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(&User{}); err != nil {
-		t.Fatalf("迁移用户表失败: %v", err)
-	}
+	setupUsersTestDB(t, &User{})
 }
 
 func TestHasAnyUser(t *testing.T) {
@@ -148,14 +156,7 @@ func TestUserTableAllowsOnlyOneUser(t *testing.T) {
 }
 
 func TestSaveUserTwoFactorDoesNotOverwriteChangedPasswordFromStaleUser(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	if err := db.Db.AutoMigrate(&User{}, &UserSession{}); err != nil {
-		t.Fatalf("迁移测试表失败: %v", err)
-	}
+	setupUsersTestDB(t, &User{}, &UserSession{})
 	passwordHash, err := HashUserPassword("old-password")
 	if err != nil {
 		t.Fatalf("生成旧密码哈希失败: %v", err)

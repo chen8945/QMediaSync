@@ -407,3 +407,96 @@ func TestEmbyDeleteProviderPreflightExpiryAndGuardCancellation(t *testing.T) {
 		t.Fatalf("guard cancellation accepted: %v", err)
 	}
 }
+
+func TestEmbyDeleteProviderOpenListBatchSubsecondMTime(t *testing.T) {
+	embyProviderTestLogger(t)
+	for _, tc := range []struct {
+		name      string
+		detailMod func(base time.Time) string
+		wantOK    bool
+	}{
+		{
+			name: "subsecond difference in same second succeeds",
+			detailMod: func(base time.Time) string {
+				return base.Add(123 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+			},
+			wantOK: true,
+		},
+		{
+			name: "different second is rejected as unverified",
+			detailMod: func(base time.Time) string {
+				return base.Add(time.Second).UTC().Format(time.RFC3339Nano)
+			},
+			wantOK: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := embyProviderBatchFiles(models.SourceTypeOpenList)
+			listEntries := make([]map[string]any, len(files))
+			detailEntries := make([]map[string]any, len(files))
+			for i, f := range files {
+				base := time.UnixMilli(f.MTime).UTC().Truncate(time.Second)
+				listEntries[i] = map[string]any{
+					"name":      f.FileName,
+					"size":      f.FileSize,
+					"id":        f.OpenlistObjectID,
+					"modified":  base.Format("2006-01-02T15:04:05.000Z"),
+					"hash_info": map[string]string{"sha1": f.OpenlistSHA1},
+				}
+				detailEntries[i] = map[string]any{
+					"name":      f.FileName,
+					"size":      f.FileSize,
+					"id":        f.OpenlistObjectID,
+					"modified":  tc.detailMod(base),
+					"hash_info": map[string]string{"sha1": f.OpenlistSHA1},
+				}
+			}
+			writes := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/fs/list":
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"content": listEntries, "total": len(listEntries)}})
+				case "/api/fs/get":
+					var body struct {
+						Path string `json:"path"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+						return
+					}
+					for i, f := range files {
+						if body.Path == f.FileID {
+							_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": detailEntries[i]})
+							return
+						}
+					}
+					t.Errorf("unexpected detail %q", body.Path)
+				case "/api/fs/remove":
+					writes++
+					_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+				default:
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			client := openlist.NewTemporaryClient(server.URL, "user", "password", "token")
+			t.Cleanup(func() {
+				if err := client.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			p := &embyDeleteProvider{source: models.SourceTypeOpenList, accountID: 1, accountIdentity: "owner", openlist: client}
+			ok, err := p.DeleteBatch(t.Context(), files, func() error { return nil })
+			if tc.wantOK {
+				if !ok || err != nil || writes != 1 {
+					t.Fatalf("expected subsecond batch delete to succeed: ok=%v err=%v writes=%d", ok, err, writes)
+				}
+			} else {
+				if ok || !errors.Is(err, models.ErrEmbyDeleteUnverified) || writes != 0 {
+					t.Fatalf("expected different-second batch delete to fail with ErrEmbyDeleteUnverified: ok=%v err=%v writes=%d", ok, err, writes)
+				}
+			}
+		})
+	}
+}

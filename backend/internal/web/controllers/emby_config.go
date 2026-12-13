@@ -62,12 +62,6 @@ func getMediaLibraryConfig(c *gin.Context, kind models.MediaServerType) {
 	httpapi.Success(c, http.StatusOK, gin.H{"exists": true, "config": dto}, "获取媒体库配置成功")
 }
 
-// UpdateEmbyConfig 更新 Emby 配置。
-func UpdateEmbyConfig(c *gin.Context) { (&MediaLibraryConfigController{}).UpdateEmby(c) }
-
-// UpdateJellyfinConfig 保存独立 Jellyfin 配置并报告应用结果。
-func UpdateJellyfinConfig(c *gin.Context) { (&MediaLibraryConfigController{}).UpdateJellyfin(c) }
-
 type mediaLibraryConfigCommonDTO struct {
 	models.BaseModel
 	Enabled                  bool                     `json:"enabled"`

@@ -16,6 +16,13 @@ import (
 	"qmediasync/internal/models"
 )
 
+func failDownloadTaskIfNotCancelled(ctx context.Context, task *models.DbDownloadTask, err error) {
+	if task == nil || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	task.Fail(err)
+}
+
 // ExecuteDownloadTask 执行单条下载任务；仅在关闭取消时中止在途网络并将任务安全还原为待下载。
 func ExecuteDownloadTask(ctx context.Context, task *models.DbDownloadTask) {
 	if task == nil {
@@ -45,7 +52,7 @@ func ExecuteDownloadTask(ctx context.Context, task *models.DbDownloadTask) {
 	case models.DownloadSourceStrm:
 		account := task.GetAccountContext(ctx)
 		if account == nil {
-			task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+			failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
 			return
 		}
 		switch account.SourceType {
@@ -55,9 +62,13 @@ func ExecuteDownloadTask(ctx context.Context, task *models.DbDownloadTask) {
 			DownloadOpenListFile(ctx, task)
 		case models.SourceTypeBaiduPan:
 			DownloadBaiduPanFile(ctx, task)
+		default:
+			failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("不支持的下载来源类型：%s", account.SourceType))
 		}
 	case models.DownloadSourceLocalFile:
 		DownloadLocalFile(task)
+	default:
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("不支持的下载任务来源：%s", task.Source))
 	}
 }
 
@@ -66,7 +77,6 @@ func DownloadLocalFile(task *models.DbDownloadTask) {
 	if task == nil {
 		return
 	}
-	task.Downloading()
 	err := mediautil.CopyMetadataFile(task.LocalSourcePath, task.LocalFullPath, task.ReplaceBaseline, task.Size, task.MTime, task.SavePublishedMetadataHash)
 	if err != nil {
 		helpers.AppLogger.Warnf("[下载] 复制文件失败：%s", err.Error())
@@ -83,7 +93,7 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
 		return
 	}
 	if task.ReplaceBaseline == "" && helpers.PathExists(task.LocalFullPath) {
@@ -91,12 +101,14 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 		task.Complete()
 		return
 	}
-	task.Downloading()
 	v115Client := clients.Get115Client(account)
 	result := v115Client.GetDownloadUrlResult(ctx, task.RemotePickCode, cloudtypes.DefaultUserAgent, false)
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	if result == nil || result.URL == "" {
 		helpers.AppLogger.Warnf("[下载] 获取下载链接失败：%s", task.RemotePickCode)
-		task.Fail(fmt.Errorf("获取 %s => %s 的下载链接失败", task.RemotePickCode, task.FileName))
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("获取 %s => %s 的下载链接失败", task.RemotePickCode, task.FileName))
 		return
 	}
 	updates := map[string]any{}
@@ -106,7 +118,7 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 	}
 	if result.Sha1 != "" {
 		if task.RemoteSha1 != "" && !strings.EqualFold(task.RemoteSha1, result.Sha1) {
-			task.Fail(errors.New("115 文件内容在排队后发生变化"))
+			failDownloadTaskIfNotCancelled(ctx, task, errors.New("115 文件内容在排队后发生变化"))
 			return
 		}
 		task.RemoteSha1 = result.Sha1
@@ -119,8 +131,12 @@ func Download115File(ctx context.Context, task *models.DbDownloadTask) {
 	}
 	downloadErr := DownloadMetadataContext(ctx, task, result.URL, cloudtypes.DefaultUserAgent)
 	if downloadErr != nil {
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
-		task.Fail(downloadErr)
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		safeMsg := helpers.SafeLogError(downloadErr, result.URL, account.Token, account.RefreshToken)
+		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", safeMsg)
+		task.Fail(errors.New(safeMsg))
 		return
 	}
 	task.Complete()
@@ -133,18 +149,21 @@ func DownloadOpenListFile(ctx context.Context, task *models.DbDownloadTask) {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
 		return
 	}
-	task.Downloading()
 	if task.RemoteDownloadUrl == "" {
-		task.Fail(errors.New("OpenList 下载地址为空"))
+		failDownloadTaskIfNotCancelled(ctx, task, errors.New("OpenList 下载地址为空"))
 		return
 	}
 	downloadErr := DownloadMetadataContext(ctx, task, task.RemoteDownloadUrl, cloudtypes.DefaultUserAgent)
 	if downloadErr != nil {
-		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", downloadErr.Error())
-		task.Fail(downloadErr)
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		safeMsg := helpers.SafeLogError(downloadErr, task.RemoteDownloadUrl, account.Token, account.Password, account.Username)
+		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", safeMsg)
+		task.Fail(errors.New(safeMsg))
 		return
 	}
 	task.Complete()
@@ -157,23 +176,28 @@ func DownloadBaiduPanFile(ctx context.Context, task *models.DbDownloadTask) {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户不存在，无法下载文件 %s", task.LocalFullPath))
 		return
 	}
-	task.Downloading()
 	client := clients.GetBaiDuPanClient(account)
 	if client == nil {
-		task.Fail(fmt.Errorf("百度网盘客户端不存在，无法下载文件 %s", task.LocalFullPath))
+		failDownloadTaskIfNotCancelled(ctx, task, fmt.Errorf("百度网盘客户端不存在，无法下载文件 %s", task.LocalFullPath))
 		return
 	}
 	fileDetail, err := client.GetFileDetail(ctx, task.RemoteFileId, 1)
 	if err != nil {
-		safeMsg := helpers.SafeLogError(err, account.Token)
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		safeMsg := helpers.SafeLogError(err, account.Token, account.RefreshToken)
 		helpers.AppLogger.Warnf("[下载] 获取文件详情失败：%s", safeMsg)
 		task.Fail(errors.New(safeMsg))
 		return
 	}
 	if fileDetail == nil || fileDetail.Dlink == "" {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
 		err := errors.New("百度网盘返回的下载链接为空")
 		helpers.AppLogger.Warnf("[下载] %s", err.Error())
 		task.Fail(err)
@@ -187,7 +211,10 @@ func DownloadBaiduPanFile(ctx context.Context, task *models.DbDownloadTask) {
 	helpers.AppLogger.Debugf("[下载] 开始下载百度网盘文件：%s", task.LocalFullPath)
 	downloadErr := DownloadMetadataContext(ctx, task, downloadURL, "pan.baidu.com")
 	if downloadErr != nil {
-		safeMsg := helpers.SafeLogError(downloadErr, account.Token)
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		safeMsg := helpers.SafeLogError(downloadErr, account.Token, account.RefreshToken, fileDetail.Dlink, downloadURL)
 		helpers.AppLogger.Warnf("[下载] 下载文件失败：%s", safeMsg)
 		task.Fail(errors.New(safeMsg))
 		return
@@ -205,7 +232,11 @@ func DownloadMetadataContext(ctx context.Context, task *models.DbDownloadTask, r
 		// 百度列表的 md5 是云端哈希，保留兼容字段但不用于内容校验；旧队列同样适用。
 		contentMD5 = ""
 	}
-	return helpers.DownloadFileStreamContext(ctx, rawURL, ua, func(reader io.Reader) error {
+	maxBytes := helpers.MaxDownloadFileBytes
+	if task.Size >= 0 {
+		maxBytes = task.Size
+	}
+	return helpers.DownloadFileStreamWithLimitContext(ctx, rawURL, ua, maxBytes, func(reader io.Reader) error {
 		return mediautil.WriteMetadataFile(task.LocalFullPath, task.ReplaceBaseline, task.Size, task.RemoteSha1, contentMD5, task.MTime, func(w io.Writer) error {
 			_, err := io.Copy(w, reader)
 			return err

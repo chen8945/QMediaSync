@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"qmediasync/internal/db"
 
@@ -43,6 +44,31 @@ const (
 
 // directoryUploadScopeAdvisoryLockKey 是 PostgreSQL 下串行化目录监控规则范围校验与写入的全局事务级咨询锁键。
 const directoryUploadScopeAdvisoryLockKey int64 = 0x514d534455534350
+
+var directoryUploadCleanupMu sync.RWMutex
+
+// LockDirectoryUploadCleanupMutation 在开启规则变更或删除事务前获取排他写锁，
+// 串行化规则清理边界变更与并发源文件删盘操作。
+// 调用方必须遵守单调锁序：LockDirectoryUploadCleanupMutation -> db.Transaction，
+// 严禁在已开启的 DB 事务（*WithDB）内调用，防止 SQLite 单写者 AB-BA 死锁。
+func LockDirectoryUploadCleanupMutation() func() {
+	directoryUploadCleanupMu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(directoryUploadCleanupMu.Unlock)
+	}
+}
+
+// RLockDirectoryUploadCleanup 在源文件删盘校验与受限根删除阶段获取读锁，
+// 阻止并发规则变更或删除在校验通过后、删盘完成前撤销清理授权。
+// 删盘完成后须立即释放读锁，再执行 DB 清理状态更新，保持无环锁序。
+func RLockDirectoryUploadCleanup() func() {
+	directoryUploadCleanupMu.RLock()
+	var once sync.Once
+	return func() {
+		once.Do(directoryUploadCleanupMu.RUnlock)
+	}
+}
 
 // acquireDirectoryUploadScopeAdvisoryLock 在 PostgreSQL 事务中获取全局排他咨询锁，防止并发保存产生重叠监控范围；SQLite 下为空操作。
 func acquireDirectoryUploadScopeAdvisoryLock(tx *gorm.DB) error {
@@ -158,7 +184,9 @@ func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 	if rule == nil {
 		return newDirectoryUploadValidationError("目录监控上传规则为空")
 	}
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+	unlock := LockDirectoryUploadCleanupMutation()
+	defer unlock()
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		if err := acquireDirectoryUploadScopeAdvisoryLock(tx); err != nil {
 			return err
 		}
@@ -174,19 +202,34 @@ func SaveDirectoryUploadRule(rule *DirectoryUploadRule) error {
 		if err := ValidateDirectoryUploadRuleScopeWithDB(tx, rule); err != nil {
 			return err
 		}
-		if err := tx.Save(rule).Error; err != nil {
-			return err
+		if rule.ID == 0 {
+			if err := createDirectoryUploadRuleWithDB(tx, rule); err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Save(rule).Error; err != nil {
+				return err
+			}
 		}
 		rule.LoadIgnorePatterns()
 		return nil
 	})
+	unlock()
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return err
 }
 
 // CreateDirectoryUploadRule 创建目录监控上传规则（支持绑定同步目录或独立未绑定规则）。
 func CreateDirectoryUploadRule(rule *DirectoryUploadRule) error {
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		return CreateDirectoryUploadRuleWithDB(tx, rule)
 	})
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return err
 }
 
 // CreateDirectoryUploadRuleWithDB 在指定事务中创建目录监控上传规则（保留调用方显式布尔配置）。
@@ -222,9 +265,16 @@ func CreateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) err
 
 // UpdateDirectoryUploadRule 更新目录监控上传规则（支持绑定与独立规则更新，边界变化时取消待清理源文件）。
 func UpdateDirectoryUploadRule(rule *DirectoryUploadRule) error {
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+	unlock := LockDirectoryUploadCleanupMutation()
+	defer unlock()
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		return UpdateDirectoryUploadRuleWithDB(tx, rule)
 	})
+	unlock()
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return err
 }
 
 // UpdateDirectoryUploadRuleWithDB 在指定事务中更新目录监控上传规则。
@@ -273,9 +323,16 @@ func UpdateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) err
 
 // DeleteDirectoryUploadRule 删除目录监控上传规则并级联清理其处理账本和待清理意图。
 func DeleteDirectoryUploadRule(ruleID uint) error {
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+	unlock := LockDirectoryUploadCleanupMutation()
+	defer unlock()
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		return DeleteDirectoryUploadRuleWithDB(tx, ruleID)
 	})
+	unlock()
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return err
 }
 
 // DeleteDirectoryUploadRuleWithDB 在指定事务中删除目录监控上传规则。
@@ -309,6 +366,9 @@ func BindDirectoryUploadRuleSyncPath(ruleID uint, syncPathID uint) (*DirectoryUp
 		updated, txErr = BindDirectoryUploadRuleSyncPathWithDB(tx, ruleID, syncPathID)
 		return txErr
 	})
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
 	return updated, err
 }
 
@@ -369,6 +429,9 @@ func UnbindDirectoryUploadRuleSyncPath(ruleID uint) (*DirectoryUploadRule, error
 		updated, txErr = UnbindDirectoryUploadRuleSyncPathWithDB(tx, ruleID)
 		return txErr
 	})
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
 	return updated, err
 }
 
@@ -500,6 +563,8 @@ func DeleteSyncPathWithDirectoryUploadActionWithDB(
 	defer release()
 	finish := BeginSyncPositionMutation()
 	defer finish()
+	unlockCleanup := LockDirectoryUploadCleanupMutation()
+	defer unlockCleanup()
 
 	err = conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := LockEmbySourceMutationTx(tx); err != nil {
@@ -547,6 +612,7 @@ func DeleteSyncPathWithDirectoryUploadActionWithDB(
 		}
 		return nil
 	})
+	unlockCleanup()
 	finish()
 	release()
 	if err == nil {
@@ -731,15 +797,19 @@ func SaveDirectoryUploadRulesForSyncPath(syncPathID uint, enabled bool, rules []
 		return nil, fmt.Errorf("同步目录 %d 不存在: %w", syncPathID, gorm.ErrRecordNotFound)
 	}
 
+	unlock := LockDirectoryUploadCleanupMutation()
+	defer unlock()
 	var saved []*DirectoryUploadRule
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		saved, err = SaveDirectoryUploadRulesForSyncPathWithDB(tx, syncPath, enabled, rules)
 		return err
 	})
+	unlock()
 	if err != nil {
 		return nil, err
 	}
+	NotifyStrmOriginsChanged()
 	return saved, nil
 }
 

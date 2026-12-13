@@ -1,6 +1,15 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { getCSRFTokenFromCookie, shouldAttachCSRFToken } from '@/utils/csrf'
+
+afterEach(() => {
+  for (const entry of document.cookie.split(';')) {
+    const name = entry.split('=')[0]?.trim()
+    if (name) {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`
+    }
+  }
+})
 
 describe('axios csrf helpers', () => {
   it('unsafe method 需要 CSRF', () => {

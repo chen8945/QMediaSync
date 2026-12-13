@@ -212,12 +212,14 @@ import { isAPIResponse } from '@/http/envelope'
 import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     embedded?: boolean
+    active?: boolean
   }>(),
   {
     embedded: false,
+    active: true,
   },
 )
 
@@ -228,10 +230,12 @@ interface NetworkFormState {
 
 const proxyScope = 'proxy-settings'
 const readbackScope = 'proxy-settings:readback'
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
-  proxyScope,
-  readbackScope,
-])
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(
+  [proxyScope, readbackScope],
+  {
+    isActive: () => props.active,
+  },
+)
 const loadRequestGate = useActiveRequestGate()
 const testRequestGate = useActiveRequestGate()
 const http = useHttpClient()
@@ -597,7 +601,7 @@ const runNetworkTest = async (target: NetworkTestTarget) => {
       ...(trimmedMirror ? { github_mirror_url: trimmedMirror } : {}),
     }
     const result = await testNetworkSettings(http, payload)
-    if (!testRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!testRequestGate.isCurrent(requestId) || !isMounted()) return
     const successTitle =
       target === 'proxy'
         ? '代理测试成功'
@@ -630,7 +634,7 @@ const runNetworkTest = async (target: NetworkTestTarget) => {
       { scope: proxyScope },
     )
   } catch (error) {
-    if (!testRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!testRequestGate.isCurrent(requestId) || !isMounted()) return
     const failTitle =
       target === 'proxy'
         ? '代理测试失败'
@@ -664,7 +668,7 @@ const saveSettings = async () => {
       preserve_proxy_credentials: shouldPreserveProxyCredentials(),
       github_mirror_url: trimmedMirror,
     })
-    if (!isActive()) return
+    if (!isMounted()) return
 
     applyNetworkResponse(result.data)
     proxyFieldError.value = ''
@@ -686,7 +690,7 @@ const saveSettings = async () => {
       { scope: proxyScope },
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const feedback = buildFailureFeedback(error, '保存网络设置失败')
     if (feedback) notify(feedback, { scope: proxyScope })
   } finally {
@@ -701,7 +705,7 @@ const loadSettings = async () => {
   if (!configLoaded.value) loadError.value = null
   try {
     const data = await fetchNetworkSettings(http)
-    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return false
+    if (!loadRequestGate.isCurrent(requestId) || !isMounted()) return false
     applyNetworkResponse(data)
     configLoaded.value = true
     proxyFieldError.value = ''
@@ -710,7 +714,7 @@ const loadSettings = async () => {
     markSaved()
     return true
   } catch (error) {
-    if (!loadRequestGate.isCurrent(requestId) || !isActive()) return false
+    if (!loadRequestGate.isCurrent(requestId) || !isMounted()) return false
     if (!configLoaded.value) resetDirty()
     const feedback = buildFailureFeedback(error, '加载网络设置失败')
     if (feedback) {

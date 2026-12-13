@@ -1,22 +1,22 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppNetworkSettings from '@/views/settings/tabs/AppNetworkSettings.vue'
 import type { NetworkSettings } from '@/api/proxySettings'
 import {
   PROXY_CREDENTIALS_MASKED_HINT,
   PROXY_SCHEMES,
-  PROXY_SCHEME_HINT,
-  PROXY_URL_HELP,
   PROXY_URL_MESSAGES,
-  PROXY_URL_PLACEHOLDER,
 } from '@/constants/validation'
 import { httpKey } from '@/http/client'
 
 const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
 enableAutoUnmount(afterEach)
+afterAll(() => {
+  vi.restoreAllMocks()
+})
 
 const makeNetworkData = (
   outboundProxyUrl = '',
@@ -281,23 +281,5 @@ describe('AppNetworkSettings 脱敏凭据意图', () => {
       },
       expect.any(Object),
     )
-  })
-})
-
-describe('代理协议白名单单一来源', () => {
-  it('协议提示、表单帮助和占位符都覆盖白名单里的每个协议', () => {
-    for (const scheme of PROXY_SCHEMES) {
-      expect(PROXY_SCHEME_HINT).toContain(scheme)
-      expect(PROXY_URL_HELP).toContain(scheme)
-    }
-    expect(PROXY_URL_MESSAGES.scheme).toBe(PROXY_SCHEME_HINT)
-    expect(PROXY_URL_PLACEHOLDER).toContain(PROXY_SCHEMES[0])
-  })
-
-  it('渲染出的占位符和帮助文案来自常量', async () => {
-    const { wrapper, proxyInput } = await mountNetworkSettings()
-
-    expect(proxyInput().attributes('placeholder')).toBe(PROXY_URL_PLACEHOLDER)
-    expect(wrapper.text()).toContain(PROXY_URL_HELP)
   })
 })

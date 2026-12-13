@@ -244,3 +244,52 @@ func TestOperationPanicKeepsSecretsOutOfResultAndLogs(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitResultGuardsUninitializedService(t *testing.T) {
+	service := &Service{}
+	err := service.WaitResult(t.Context(), &models.DirectoryOperation{ID: 1, Status: "pending"})
+	if err == nil {
+		t.Fatal("未初始化的服务调用 WaitResult 应返回错误而非 panic")
+	}
+}
+
+func TestExecuteWritesFallbackFailureJSONWhenMarshalFails(t *testing.T) {
+	database := operationTestDB(t)
+	service := &Service{}
+	if err := service.Start(database, map[string]Handler{
+		"bad_json": func(context.Context, *models.DirectoryOperation) (Result, error) {
+			return Result{Data: make(chan int), Message: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer stopOperationService(t, service)
+
+	operation, err := service.Submit(t.Context(), "bad_json", "sync:1", 1, "bad-json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := awaitOperation(t, database, operation.ID, "failed")
+	var decoded Result
+	if err := json.Unmarshal([]byte(finished.ResultJSON), &decoded); err != nil {
+		t.Fatalf("兜底失败结果 JSON 应可解析：%v（raw=%s）", err, finished.ResultJSON)
+	}
+	if decoded.ErrorCode != "INTERNAL_ERROR" {
+		t.Fatalf("兜底错误码 = %s，期望 INTERNAL_ERROR", decoded.ErrorCode)
+	}
+}
+
+func TestExecuteDirectoryScanUsesServiceDatabaseContext(t *testing.T) {
+	database := operationTestDB(t)
+	if err := database.AutoMigrate(&models.DirectoryUploadRule{}); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{database: database}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := service.executeDirectoryScan(ctx, &models.DirectoryOperation{TargetID: 1})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消上下文下扫描查库应返回 context.Canceled，实际=%v", err)
+	}
+}

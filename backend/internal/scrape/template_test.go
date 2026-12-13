@@ -630,25 +630,62 @@ func TestNewSyntaxPongoRegression(t *testing.T) {
 	}
 }
 
-func TestNewSyntaxBlockSuperNativeOutput(t *testing.T) {
+func TestRenderNewTemplateRejectsFileAccessTags(t *testing.T) {
 	sm := createTestMovieData()
-	sm.Name = "A&B"
-	for _, tc := range []struct {
-		name string
-		body string
-		want string
+	secretFile := filepath.Join(t.TempDir(), "secret.txt")
+	const secretContent = "QMS_SECRET_HOST_DATA_98765"
+	if err := os.WriteFile(secretFile, []byte(secretContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slashSecret := filepath.ToSlash(secretFile)
+
+	macroFile := filepath.Join(t.TempDir(), "macro.tpl")
+	if err := os.WriteFile(macroFile, []byte("{% macro leak() export %}"+secretContent+"{% endmacro %}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slashMacro := filepath.ToSlash(macroFile)
+
+	baseFile := filepath.Join(t.TempDir(), "base.tpl")
+	if err := os.WriteFile(baseFile, []byte("{% block title %}"+secretContent+"{% endblock %}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slashBase := filepath.ToSlash(baseFile)
+
+	rejected := []struct {
+		name     string
+		template string
 	}{
-		{"literal", "A&B", "A&B"},
-		{"escaped_variable", "{{ title }}", "A&amp;B"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			base := filepath.Join(t.TempDir(), "base.tpl")
-			if err := os.WriteFile(base, []byte("{% block title %}"+tc.body+"{% endblock %}"), 0o600); err != nil {
-				t.Fatal(err)
+		{name: "ssi", template: fmt.Sprintf(`{{""}}{%% ssi %q %%}`, slashSecret)},
+		{name: "include", template: fmt.Sprintf(`{{""}}{%% include %q %%}`, slashSecret)},
+		{name: "extends", template: fmt.Sprintf(`{%% extends %q %%}{%% block title %%}{{ block.Super }}{%% endblock %%}`, slashBase)},
+		{name: "import", template: fmt.Sprintf(`{%% import %q leak %%}{{ leak() }}`, slashMacro)},
+		{name: "macro", template: `{% macro m() %}ok{% endmacro %}{{ m() }}`},
+	}
+
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if got := renderNewTemplate(sm, tc.template); got != "" {
+				t.Fatalf("renderNewTemplate(%s) = %q, want empty string", tc.name, got)
 			}
-			template := fmt.Sprintf(`{%% extends %q %%}{%% block title %%}{{ block.Super }}{%% endblock %%}`, filepath.ToSlash(base))
-			if got := GenerateNameByTemplateOrKeep(sm, template, "fallback"); got != tc.want {
-				t.Fatalf("block.Super filename = %q, want %q", got, tc.want)
+			if got := GenerateNameByTemplate(sm, tc.template); got != "" {
+				t.Fatalf("GenerateNameByTemplate(%s) = %q, want empty string", tc.name, got)
+			}
+		})
+	}
+
+	valid := []struct {
+		name     string
+		template string
+		want     string
+	}{
+		{name: "title_only", template: "{{title}}", want: "星际穿越"},
+		{name: "title_with_if_year", template: "{{title}}{% if year %} ({{year}}){% endif %}", want: "星际穿越 (2014)"},
+	}
+
+	for _, tc := range valid {
+		t.Run("valid_"+tc.name, func(t *testing.T) {
+			if got := GenerateNameByTemplate(sm, tc.template); got != tc.want {
+				t.Fatalf("GenerateNameByTemplate(%q) = %q, want %q", tc.template, got, tc.want)
 			}
 		})
 	}

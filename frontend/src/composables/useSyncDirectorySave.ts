@@ -7,6 +7,7 @@ import {
   type SaveSyncPathResponseData,
   type SyncPathFieldError,
 } from '@/api/syncPaths'
+import { shouldRotateDirectoryOperationIdempotencyKey } from '@/api/directoryOperations'
 import type { AxiosInstance } from 'axios'
 import { parseHttpError } from '@/http/errors'
 import { readonly, ref } from 'vue'
@@ -14,6 +15,7 @@ import { readonly, ref } from 'vue'
 export function useSyncDirectorySave(http: AxiosInstance) {
   const errorMessage = ref('')
   const fieldErrors = ref<SyncPathFieldError[]>([])
+  const shouldRotateIdempotencyKey = ref(false)
 
   async function save(
     id: number,
@@ -22,14 +24,17 @@ export function useSyncDirectorySave(http: AxiosInstance) {
   ): Promise<SaveSyncPathResponseData | null> {
     errorMessage.value = ''
     fieldErrors.value = []
+    shouldRotateIdempotencyKey.value = false
     try {
       const data = await saveSyncPathAggregate(http, id, payload, idempotencyKey)
+      shouldRotateIdempotencyKey.value = true
       return { ...data, warnings: data.warnings.map(syncPathSaveWarning) }
     } catch (error) {
       const failure = parseHttpError(error, {
         publicMessages: syncPathPublicMessages,
         fallbackMessage: '保存同步目录失败',
       })
+      shouldRotateIdempotencyKey.value = shouldRotateDirectoryOperationIdempotencyKey(failure)
       if (failure.shouldNotify) {
         errorMessage.value = failure.message
         fieldErrors.value = syncPathFieldErrors(failure)
@@ -56,6 +61,7 @@ export function useSyncDirectorySave(http: AxiosInstance) {
   return {
     errorMessage: readonly(errorMessage),
     fieldErrors: readonly(fieldErrors),
+    shouldRotateIdempotencyKey: readonly(shouldRotateIdempotencyKey),
     saveAndRun,
   }
 }

@@ -14,9 +14,19 @@ import (
 
 // CreateNotificationChannel 在同一事务内保存渠道、类型配置和默认规则。
 func CreateNotificationChannel(ctx context.Context, channel *notification.NotificationChannel, saveConfig func(*gorm.DB, uint) error) error {
+	if channel == nil {
+		return errors.New("通知渠道为空")
+	}
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		isEnabled := channel.IsEnabled
 		if err := tx.Create(channel).Error; err != nil {
 			return err
+		}
+		if !isEnabled {
+			channel.IsEnabled = false
+			if err := tx.Model(channel).Update("is_enabled", false).Error; err != nil {
+				return err
+			}
 		}
 		if err := saveConfig(tx, channel.ID); err != nil {
 			return err

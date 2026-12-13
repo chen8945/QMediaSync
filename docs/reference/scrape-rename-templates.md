@@ -20,7 +20,7 @@
 2. **变量替换与保留**：旧语法先替换旧语法变量，残留的单花括号占位符继续按新语法变量名取值补齐（如 `{videoFormat}` 等价于 `{{videoFormat}}`）。仍无法取值的占位符原样保留并写 WARN 日志（`命名模板 ... 中的变量 ... 无法取值，已原样保留`）；`{tmdb_id}` 生成的 `{tmdbid-157336}` 含数字与连字符，不当作占位符。
 3. **逐层清理与空值回退**：按 `/` 与 `\` 拆分逐层去首尾空白并丢弃空层级、`.`、`..`；清理后为空时触发回退。
 
-**Pongo2 v6 转义与模板继承**：普通变量默认 HTML 转义（如标题 `A&B` 经 `{{ title }}` 输出 `A&amp;B`，显式 `{{ title|safe }}` 输出 `A&B`）；`{% extends %}` 中的 `{{ block.Super }}` 直接复用父块已渲染内容、不再重复转义（父块字面量 `A&B` 输出 `A&B`，父块内 `{{ title }}` 输出 `A&amp;B`）。升级不批量改名已有文件。
+**Pongo2 v6 沙箱与转义**：新语法通过隔离专用 `scrapeTemplateSet` 渲染，绑定始终拒绝读盘的 `noopTemplateLoader` 并经 `BanTag` 禁用 `ssi`、`include`、`extends`、`import`、`macro` 五类文件加载与宏标签，彻底阻断 SSTI 任意宿主机文件读取与 OOM DoS；合法变量表达式（如 `{{ title }}`）与控制流（如 `{% if %}`）正常运行。普通变量默认 HTML 转义（如标题 `A&B` 经 `{{ title }}` 输出 `A&amp;B`，显式 `{{ title|safe }}` 输出 `A&B`）。升级不批量改名已有文件。
 
 ## 渲染为空时的回退与互通规则
 
@@ -62,12 +62,11 @@
 
 ## 不变量与验证
 
-- **核心不变量**：仅刮削（`only_scrape`）不触发重命名或模板渲染；渲染清理后禁止为空或塌回目标根目录、禁止含 `.` / `..` 层级；旧语法未命中占位符原样保留。
-- **验证命令**（跨网盘落盘结果仍需人工在 115 / OpenList / 百度各核验一次）：
+- **核心不变量**：仅刮削（`only_scrape`）不触发重命名或模板渲染；Pongo2 命名模板必须经 `noopTemplateLoader` 与 `BanTag` 彻底禁用 `ssi`/`include`/`extends`/`import`/`macro`；渲染清理后禁止为空或塌回目标根目录、禁止含 `.` / `..` 层级；旧语法未命中占位符原样保留。
+- **验证命令**（命令边界见 [验证说明](../engineering/verification.md)；跨网盘落盘结果仍需人工在 115 / OpenList / 百度各核验一次）：
 
 ```bash
-(cd backend && go test ./internal/scrape/ -run 'TestOldSyntax|TestNewSyntax|TestGenerateName|TestCreateMediaFromNfo|TestGenrateCategory|TestMakeParentPath')
-(cd backend && go test ./internal/mediautil/ -run 'TestReadNfoAsMovie|TestMovieMedia|TestLooksLikeMediaNum')
-(cd backend && go test ./internal/scrape/config/ ./internal/web/requests/)
-(cd backend && go test ./internal/helpers/ -run 'TestSanitizePathSegments|TestEnsureWithinDir')
+(cd backend && go test -race ./internal/scrape ./internal/scrape/config ./internal/mediautil ./internal/web/requests ./internal/helpers)
 ```
+
+> 契约覆盖范围：覆盖新旧模板语法渲染、空值回退与变量互通、`scrapeTemplateSet` 拒绝文件加载/宏标签（`ssi`/`include`/`extends`/`import`/`macro`）、三层路径安全清理与根边界约束、「其他」类型 NFO 解析与番号识别及日期格式契约。

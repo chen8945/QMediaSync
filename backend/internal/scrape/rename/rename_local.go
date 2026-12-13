@@ -22,19 +22,19 @@ func NewRenameLocal(ctx context.Context, scrapePath *models.ScrapePath) *RenameL
 }
 
 func (r *RenameLocal) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPath, destPathId, newName string) error {
-	if helpers.PathExists(destPathId + "/" + newName) {
+	if helpers.PathExists(filepath.Join(destPathId, newName)) {
 		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", newName)
 		return nil
 	}
 	switch mediaFile.RenameType {
 	case models.RenameTypeCopy:
-		r.copy(mediaFile, destPathId, newName)
+		return r.copy(mediaFile, destPathId, newName)
 	case models.RenameTypeMove:
-		r.move(mediaFile, destPathId, newName)
+		return r.move(mediaFile, destPathId, newName)
 	case models.RenameTypeHardSymlink:
-		r.symlink(mediaFile, destPathId, newName, true)
+		return r.symlink(mediaFile, destPathId, newName, true)
 	case models.RenameTypeSoftSymlink:
-		r.symlink(mediaFile, destPathId, newName, false)
+		return r.symlink(mediaFile, destPathId, newName, false)
 	}
 	return nil
 }
@@ -344,52 +344,87 @@ func (r *RenameLocal) CheckAndMkDir(destFullPath string, rootPath, rootPathId st
 	return destFullPath, nil
 }
 
+func isLocalProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) bool {
+	if p == "" || filepath.Dir(p) == p {
+		return true
+	}
+	candidates := make([]string, 0, 4)
+	if sp != nil {
+		candidates = append(candidates, sp.SourcePath, sp.SourcePathId)
+	}
+	if mediaFile != nil {
+		candidates = append(candidates, mediaFile.SourcePath, mediaFile.SourcePathId)
+	}
+	for _, raw := range candidates {
+		if raw != "" && p == filepath.Clean(raw) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *RenameLocal) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
 	sourcePath := mediaFile.PathId
 	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
 		sourcePath = mediaFile.TvshowPathId
 	}
-	if sourcePath == sp.SourcePath {
+	if sourcePath == "" {
+		return nil
+	}
+	sourcePath = filepath.Clean(sourcePath)
+	if isLocalProtectedSourceRoot(sourcePath, mediaFile, sp) {
 		helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
 		return nil
 	}
 	// 判断这个目录下是否没有任何其他文件或目录
-	dirEntries, _ := os.ReadDir(sourcePath)
-	if len(dirEntries) > 0 {
-		// 检查目录下是否有其他视频文件，如果有则跳过
-		for _, entry := range dirEntries {
-			if sp.IsVideoFile(entry.Name()) {
-				helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
-				return nil
-			}
+	dirEntries, err := os.ReadDir(sourcePath)
+	if err != nil {
+		helpers.AppLogger.Errorf("读取本地目录失败：%s，%v", sourcePath, err)
+		return err
+	}
+	for _, entry := range dirEntries {
+		if !entry.IsDir() && sp != nil && sp.IsVideoFile(entry.Name()) {
+			helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
+			return nil
+		}
+		if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId == "" && entry.IsDir() {
+			helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+			return nil
 		}
 	}
-	if len(dirEntries) == 0 || sp.ForceDeleteSourcePath {
+	if len(dirEntries) == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
 		// 删除本地目录
-		err := os.RemoveAll(sourcePath)
-		if err != nil {
+		if err := os.RemoveAll(sourcePath); err != nil {
 			helpers.AppLogger.Errorf("删除本地目录失败：%s，%v", sourcePath, err)
 			return err
 		}
 		helpers.AppLogger.Debugf("刮削完成，已尝试删除本地目录，路径：%s", sourcePath)
 	}
 	// 如果有电视剧文件夹，则删除
-	if mediaFile.PathId != "" {
-		// 检查电视剧文件夹的父目录是否是来源根路径
-		tvshowParentId := mediaFile.TvshowPathId
-		if tvshowParentId == sp.SourcePathId {
+	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId != "" && mediaFile.TvshowPathId != "" {
+		tvshowPathId := filepath.Clean(mediaFile.TvshowPathId)
+		if tvshowPathId == sourcePath || isLocalProtectedSourceRoot(tvshowPathId, mediaFile, sp) {
 			helpers.AppLogger.Debug("电视剧的父目录是来源根路径，不删除")
 			return nil
 		}
 		// 判断这个目录下是否没有任何其他文件或目录
-		dirEntries, _ := os.ReadDir(tvshowParentId)
-		if len(dirEntries) == 0 || sp.ForceDeleteSourcePath {
-			err := os.RemoveAll(mediaFile.TvshowPathId)
-			if err != nil {
-				helpers.AppLogger.Errorf("删除电视剧文件夹失败：%s，%v", mediaFile.TvshowPathId, err)
+		tvshowEntries, err := os.ReadDir(tvshowPathId)
+		if err != nil {
+			helpers.AppLogger.Errorf("读取本地电视剧目录失败：%s，%v", tvshowPathId, err)
+			return err
+		}
+		for _, entry := range tvshowEntries {
+			if entry.IsDir() || (sp != nil && sp.IsVideoFile(entry.Name())) {
+				helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录或视频文件，不删除", tvshowPathId)
+				return nil
+			}
+		}
+		if len(tvshowEntries) == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
+			if err := os.RemoveAll(tvshowPathId); err != nil {
+				helpers.AppLogger.Errorf("删除电视剧文件夹失败：%s，%v", tvshowPathId, err)
 				return err
 			}
-			helpers.AppLogger.Debugf("刮削完成，已尝试删除本地电视剧文件夹，路径：%s", mediaFile.TvshowPathId)
+			helpers.AppLogger.Debugf("刮削完成，已尝试删除本地电视剧文件夹，路径：%s", tvshowPathId)
 		}
 	}
 	return nil

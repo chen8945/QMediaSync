@@ -1120,7 +1120,15 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 		if err := models.SaveDirectoryMonitorUploadTaskWithDB(tx, task); err != nil {
 			return err
 		}
-		if err := service.upsertDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, models.DirectoryUploadProcessedResultQueued, task.ID); err != nil {
+		initialProcessedResult := models.DirectoryUploadProcessedResultQueued
+		if task.UploadResult == models.UploadResultRemoteExists {
+			if rule != nil && rule.StrmEnabled {
+				initialProcessedResult = models.DirectoryUploadProcessedResultRemoteExistsPendingStrm
+			} else {
+				initialProcessedResult = models.DirectoryUploadProcessedResultRemoteExists
+			}
+		}
+		if err := service.upsertDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, initialProcessedResult, task.ID); err != nil {
 			return err
 		}
 		if err := service.cancelSupersededFailedUploadTaskWithDB(tx, supersededUploadTaskID, task.ID); err != nil {
@@ -1913,13 +1921,31 @@ func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.D
 		}
 		detail, err := client.client.GetFsDetailByPath(ctx, nextPath)
 		if err == nil && detail != nil && detail.FileId != "" {
+			if detail.FileCategory != v115open.TypeDir {
+				return RemoteDirectory{}, fmt.Errorf("远端路径 %s 已存在同名文件", nextPath)
+			}
 			client.cache.Set(rule.AccountId, nextPath, detail.FileId)
 			parentID = detail.FileId
 			currentPath = nextPath
 			continue
 		}
+		if err != nil && ctx.Err() != nil {
+			return RemoteDirectory{}, ctx.Err()
+		}
 		createdID, err := client.client.MkDir(ctx, parentID, segment)
 		if err != nil {
+			if ctx.Err() != nil {
+				return RemoteDirectory{}, ctx.Err()
+			}
+			if existing, recheckErr := client.client.GetFsDetailByPath(ctx, nextPath); recheckErr == nil && existing != nil && existing.FileId != "" {
+				if existing.FileCategory != v115open.TypeDir {
+					return RemoteDirectory{}, fmt.Errorf("远端路径 %s 已存在同名文件", nextPath)
+				}
+				client.cache.Set(rule.AccountId, nextPath, existing.FileId)
+				parentID = existing.FileId
+				currentPath = nextPath
+				continue
+			}
 			return RemoteDirectory{}, fmt.Errorf("创建远端目录 %s 失败：%w", nextPath, err)
 		}
 		client.cache.Set(rule.AccountId, nextPath, createdID)

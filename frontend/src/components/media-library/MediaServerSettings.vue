@@ -47,7 +47,9 @@ const props = defineProps<{ serverType: MediaServerType; active: boolean }>()
 const serverType = props.serverType
 const notificationScope = `media-library:${serverType}`
 const readbackScope = `media-library:${serverType}:readback`
-const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope, readbackScope])
+const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope, readbackScope], {
+  isActive: () => props.active,
+})
 const libraryGate = useActiveRequestGate()
 const productName = serverType === 'emby' ? 'Emby' : 'Jellyfin'
 const http = useHttpClient()
@@ -515,14 +517,6 @@ const startSync = async () => {
     if (isMounted()) syncStartLoading.value = false
   }
 }
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      close()
-    }
-  },
-)
 onMounted(loadSettings)
 </script>
 

@@ -3,6 +3,7 @@ package rename
 import (
 	"context"
 	"errors"
+	posixpath "path"
 	"path/filepath"
 	"strings"
 
@@ -386,61 +387,140 @@ func (r *RenameOpenList) CheckAndMkDir(destFullPath string, rootPath, rootPathId
 	return destFullPath, nil
 }
 
-func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
-	ctx := r.context()
-	sourcePath := mediaFile.PathId
-	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
-		sourcePath = mediaFile.TvshowPathId
+func normalizeOpenListRemotePath(raw string) string {
+	p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if p == "" {
+		return ""
 	}
-	fsDetail, err := r.client.FileList(ctx, sourcePath, 1, 10)
-	if err != nil {
-		helpers.AppLogger.Errorf("获取 OpenList 文件列表失败：ID=%s，错误类型=%T", mediaFile.PathId, err)
-		return err
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
 	}
-	if fsDetail.Total > 0 {
-		for _, file := range fsDetail.Content {
-			if sp.IsVideoFile(file.Name) {
-				helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", mediaFile.PathId)
-				return nil
-			}
+	return posixpath.Clean(p)
+}
+
+func isOpenListProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) bool {
+	if p == "" || p == "/" {
+		return true
+	}
+	candidates := make([]string, 0, 4)
+	if sp != nil {
+		candidates = append(candidates, sp.SourcePath, sp.SourcePathId)
+	}
+	if mediaFile != nil {
+		candidates = append(candidates, mediaFile.SourcePath, mediaFile.SourcePathId)
+	}
+	for _, raw := range candidates {
+		if normalized := normalizeOpenListRemotePath(raw); normalized != "" && p == normalized {
+			return true
 		}
 	}
-	if fsDetail.Total == 0 || sp.ForceDeleteSourcePath {
-		if sourcePath == sp.SourcePath {
-			helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
+	return false
+}
+
+func (r *RenameOpenList) inspectDirEntries(ctx context.Context, dirPath string, sp *models.ScrapePath) (totalCount int64, hasVideo bool, hasOtherDir bool, err error) {
+	const perPage = 100
+	var seen int64
+	for page := 1; ; page++ {
+		fsDetail, listErr := r.client.FileList(ctx, dirPath, page, perPage)
+		if listErr != nil {
+			return 0, false, false, listErr
+		}
+		if fsDetail == nil {
+			break
+		}
+		if fsDetail.Total > totalCount {
+			totalCount = fsDetail.Total
+		}
+		for _, file := range fsDetail.Content {
+			if file.IsDir {
+				hasOtherDir = true
+				continue
+			}
+			if sp != nil && sp.IsVideoFile(file.Name) {
+				hasVideo = true
+			}
+		}
+		seen += int64(len(fsDetail.Content))
+		if seen > totalCount {
+			totalCount = seen
+		}
+		if len(fsDetail.Content) == 0 || len(fsDetail.Content) < perPage || (fsDetail.Total > 0 && seen >= fsDetail.Total) {
+			break
+		}
+	}
+	return totalCount, hasVideo, hasOtherDir, nil
+}
+
+func (r *RenameOpenList) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
+	ctx := r.context()
+	normalizedPathID := normalizeOpenListRemotePath(mediaFile.PathId)
+	normalizedTvshowPathID := normalizeOpenListRemotePath(mediaFile.TvshowPathId)
+	sourcePath := normalizedPathID
+	if sourcePath == "" && mediaFile.MediaType == models.MediaTypeTvShow {
+		sourcePath = normalizedTvshowPathID
+	}
+	if sourcePath == "" {
+		return nil
+	}
+	if isOpenListProtectedSourceRoot(sourcePath, mediaFile, sp) {
+		helpers.AppLogger.Debug("视频文件的父目录是来源根路径，不删除")
+		return nil
+	}
+	totalCount, hasVideo, hasOtherDir, err := r.inspectDirEntries(ctx, sourcePath, sp)
+	if err != nil {
+		helpers.AppLogger.Errorf("获取 OpenList 文件列表失败：ID=%s，错误类型=%T", sourcePath, err)
+		return err
+	}
+	if hasVideo {
+		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
+		return nil
+	}
+	if mediaFile.MediaType == models.MediaTypeTvShow && normalizedPathID == "" && hasOtherDir {
+		helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+		return nil
+	}
+	if totalCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
+		parentDir := posixpath.Dir(sourcePath)
+		baseName := posixpath.Base(sourcePath)
+		if baseName == "" || baseName == "." || baseName == "/" {
 			return nil
 		}
 		// 删除目录
-		err := r.client.DelContext(ctx, filepath.Dir(sourcePath), []string{filepath.Base(sourcePath)})
-		if err != nil {
+		if err := r.client.DelContext(ctx, parentDir, []string{baseName}); err != nil {
 			helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", sourcePath, err)
 			return err
 		}
 		helpers.AppLogger.Debugf("刮削完成，已尝试删除 OpenList 文件夹，路径：%s", sourcePath)
 	}
 	// 再删除电视剧文件夹
-	if mediaFile.PathId != "" {
-		// 检查电视剧文件夹的父目录是否是来源根路径
-		tvshowParentId := mediaFile.TvshowPathId
-		if tvshowParentId == sp.SourcePath {
+	if mediaFile.MediaType == models.MediaTypeTvShow && normalizedPathID != "" && normalizedTvshowPathID != "" {
+		tvshowPathId := normalizedTvshowPathID
+		if tvshowPathId == sourcePath || isOpenListProtectedSourceRoot(tvshowPathId, mediaFile, sp) {
 			helpers.AppLogger.Debug("电视剧的父目录是来源根路径，不删除")
 			return nil
 		}
-		fsDetail, err := r.client.FileList(ctx, tvshowParentId, 1, 10)
+		tvTotalCount, tvHasVideo, tvHasOtherDir, err := r.inspectDirEntries(ctx, tvshowPathId, sp)
 		if err != nil {
-			helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", mediaFile.PathId, err)
+			helpers.AppLogger.Errorf("获取 OpenList 电视剧目录列表失败：%s，错误类型=%T", tvshowPathId, err)
 			return err
 		}
-		if fsDetail.Total == 0 || sp.ForceDeleteSourcePath {
+		if tvHasOtherDir || tvHasVideo {
+			helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录或视频文件，不删除", tvshowPathId)
+			return nil
+		}
+		if tvTotalCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
+			tvshowParent := posixpath.Dir(tvshowPathId)
+			tvshowBase := posixpath.Base(tvshowPathId)
+			if tvshowBase == "" || tvshowBase == "." || tvshowBase == "/" {
+				return nil
+			}
 			// 删除目录
-			err := r.client.DelContext(ctx, tvshowParentId, []string{filepath.Base(tvshowParentId)})
-			if err != nil {
-				helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", mediaFile.TvshowPathId, err)
+			if err := r.client.DelContext(ctx, tvshowParent, []string{tvshowBase}); err != nil {
+				helpers.AppLogger.Errorf("删除 OpenList 文件失败：%s，错误类型=%T", tvshowPathId, err)
 				return err
 			}
-			helpers.AppLogger.Debugf("刮削完成，已尝试删除 OpenList 中的电视剧文件夹，路径：%s", mediaFile.TvshowPathId)
+			helpers.AppLogger.Debugf("刮削完成，已尝试删除 OpenList 中的电视剧文件夹，路径：%s", tvshowPathId)
 		}
-
 	}
 	return nil
 }

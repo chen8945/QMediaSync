@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	pathpkg "path"
-	"path/filepath"
 	"strings"
 
 	"qmediasync/internal/cloud/baidupan"
@@ -472,7 +471,7 @@ func fetchBaiduNetFileBatch(ctx context.Context, account *models.Account, parent
 		}
 		name := item.ServerFilename
 		if name == "" {
-			name = filepath.Base(item.Path)
+			name = pathpkg.Base(item.Path)
 		}
 		items = append(items, &FileItem{
 			Id:          item.Path,

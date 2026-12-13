@@ -199,6 +199,9 @@ func (c *BatchCache) Get(key CacheKey, now time.Time) (Batch, bool) {
 		c.deleteLocked(key)
 		return Batch{}, false
 	}
+	if entry.elem != nil && c.order != nil {
+		c.order.MoveToBack(entry.elem)
+	}
 	return entry.batch, true
 }
 
@@ -430,7 +433,7 @@ func (c *BatchCache) deleteLocked(key CacheKey) {
 
 func (c *BatchCache) generationLocked(key CacheKey) uint64 {
 	generation := c.minGeneration + c.views[key.viewKey()].generation + c.paths[key.pathKey()].generation
-	if key.SourceType == "115" {
+	if key.SourceType == "115" && key.Path != "" {
 		generation += c.paths[cachePathKey{SourceType: key.SourceType, AccountID: key.AccountID}].generation
 	}
 	for treeKey, treeEntry := range c.trees {

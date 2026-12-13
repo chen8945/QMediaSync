@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 type restoreStoredValues struct {
@@ -613,4 +615,245 @@ func testRestoreLegacySchema66JSONSerializer(t *testing.T, conn *gorm.DB) {
 			t.Fatalf("旧扫描结果必须只编码一层数据库 JSON 文本：%q", stored.String)
 		}
 	}
+}
+
+func TestRestoreDerivedIndexesAndRollback(t *testing.T) {
+	t.Run("strm_generation_queue_index", func(t *testing.T) {
+		for _, failIndex := range []bool{false, true} {
+			t.Run(map[bool]string{false: "success", true: "index_failure"}[failIndex], func(t *testing.T) {
+				conn := setupBackupTest(t)
+				models.AllTables = []any{&models.StrmGenerationTask{}}
+				if err := os.MkdirAll(filepath.Join(helpers.ConfigDir, "backups"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				indexErr := errors.New("queue index creation failed")
+				if failIndex {
+					if err := conn.Callback().Raw().Before("gorm:raw").Register("test:queue_index", func(tx *gorm.DB) {
+						if strings.Contains(tx.Statement.SQL.String(), "CREATE INDEX IF NOT EXISTS idx_strm_generation_tasks_queue") {
+							tx.AddError(indexErr)
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := Restore(writeBackupArchive(t, map[string]string{"StrmGenerationTask.json": "{\"id\":1,\"status\":\"pending\"}\n"}, zip.Deflate))
+				if failIndex {
+					if !errors.Is(err, indexErr) || GetRunningResult().Status != models.BackupStatusFailed {
+						t.Fatalf("index failure must fail restore: %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if conn.Migrator().HasIndex(&models.StrmGenerationTask{}, "idx_strm_generation_tasks_queue") == failIndex {
+					t.Fatal("unexpected index state")
+				}
+				if failIndex {
+					if conn.Migrator().HasTable(&models.StrmGenerationTask{}) {
+						t.Fatal("index failure must roll back table creation")
+					}
+					return
+				}
+				var task models.StrmGenerationTask
+				if err := conn.First(&task, 1).Error; err != nil || task.Status != models.StrmGenerationStatusPending {
+					t.Fatalf("restored task lost: %+v %v", task, err)
+				}
+			})
+		}
+	})
+
+	t.Run("emby_media_lookup_indexes", func(t *testing.T) {
+		for _, scenario := range []string{"rows", "empty", "idx_emby_server_part_lookup", "idx_emby_server_version_lookup"} {
+			t.Run(scenario, func(t *testing.T) {
+				conn := setupBackupTest(t)
+				models.AllTables = []any{&models.EmbyMediaItem{}}
+				if err := conn.AutoMigrate(&models.EmbyMediaItem{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := migration.EnsureEmbyMediaLookupIndexes(conn); err != nil {
+					t.Fatal(err)
+				}
+				before := models.EmbyMediaItem{BaseModel: models.BaseModel{ID: 9}, ItemId: "old", ServerId: "server", PartOfItemID: "old-parent", VersionOfItemID: "old-version"}
+				if err := conn.Create(&before).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(helpers.ConfigDir, "backups"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				content := "{\"id\":1,\"item_id\":\"restored-1\",\"server_id\":\"server\",\"part_of_item_id\":\"parent\",\"version_of_item_id\":\"version\"}\n" +
+					"{\"id\":2,\"item_id\":\"restored-2\",\"server_id\":\"server\",\"part_of_item_id\":\"parent\",\"version_of_item_id\":\"version\"}\n"
+				if scenario == "empty" {
+					content = ""
+				}
+				failIndex := strings.HasPrefix(scenario, "idx_")
+				indexErr := errors.New("member lookup index creation failed")
+				if failIndex {
+					if err := conn.Callback().Raw().Before("gorm:raw").Register("test:member_lookup_index", func(tx *gorm.DB) {
+						if strings.Contains(tx.Statement.SQL.String(), "CREATE INDEX IF NOT EXISTS "+scenario) {
+							tx.AddError(indexErr)
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := Restore(writeBackupArchive(t, map[string]string{"EmbyMediaItem.json": content}, zip.Deflate))
+				if failIndex {
+					if !errors.Is(err, indexErr) || GetRunningResult().RestoreOutcome != "rolled_back" {
+						t.Fatalf("index failure must roll back restore: %v, %+v", err, GetRunningResult())
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if conn.Migrator().HasTable(&models.SyncFile{}) {
+					t.Fatal("restoring only media items must not require or create sync files")
+				}
+				for _, index := range []string{"idx_emby_server_part_lookup", "idx_emby_server_version_lookup"} {
+					if !conn.Migrator().HasIndex(&models.EmbyMediaItem{}, index) {
+						t.Fatalf("restore or rollback omitted member index %s", index)
+					}
+				}
+				var rows []models.EmbyMediaItem
+				if err := conn.Order("id").Find(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case failIndex:
+					if len(rows) != 1 || rows[0] != before {
+						t.Fatalf("failed restore changed original media: %+v", rows)
+					}
+				case scenario == "empty":
+					if len(rows) != 0 {
+						t.Fatalf("empty archive retained media: %+v", rows)
+					}
+				default:
+					if len(rows) != 2 || rows[0].PartOfItemID != "parent" || rows[1].PartOfItemID != "parent" || rows[0].VersionOfItemID != "version" || rows[1].VersionOfItemID != "version" {
+						t.Fatalf("restored member relationships changed: %+v", rows)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestRestoreSideEffectsAndLocalStateReset(t *testing.T) {
+	t.Run("clears_local_directory_operations", func(t *testing.T) {
+		connection := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &backupTestItem{}, &models.DirectoryOperation{}}
+		if err := connection.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		operation := &models.DirectoryOperation{Kind: "sync_delete", ResourceKey: "sync:1", TargetID: 1, KeyHash: "fixture", Status: "pending", Payload: `{"id":1}`}
+		if err := connection.Create(operation).Error; err != nil {
+			t.Fatal(err)
+		}
+		directory := t.TempDir()
+		if err := writeLogicalBackup(connection, directory, nil); err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := prepareLogicalBackup(directory, connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(manifest.Tables, func(table logicalTable) bool { return table.Name == "directory_operations" }) {
+			t.Fatal("本机待办不应复制到备份")
+		}
+		archive := filepath.Join(t.TempDir(), "directory-operations.zip")
+		if err := helpers.ZipDir(directory, archive); err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(archive); err != nil {
+			t.Fatal(err)
+		}
+		var count int64
+		if err := connection.Model(&models.DirectoryOperation{}).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("恢复后仍有旧操作：%d %v", count, err)
+		}
+	})
+
+	t.Run("invalidates_sync_positions", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		if err := conn.AutoMigrate(&models.SyncPath{}, &models.SyncFile{}); err != nil {
+			t.Fatal(err)
+		}
+		sp := &models.SyncPath{SourceType: models.SourceType115, AccountId: 1, BaseCid: "root", LocalPath: t.TempDir(), RemotePath: "/movies"}
+		if err := conn.Create(sp).Error; err != nil {
+			t.Fatal(err)
+		}
+		_, release, err := models.AcquireSyncPathScope(t.Context(), sp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		file := models.SyncFile{BaseModel: models.BaseModel{ID: 1}, SyncPathId: sp.ID, SourceType: sp.SourceType, AccountId: sp.AccountId, RemoteDirPath: "/restored", LocalFilePath: filepath.Join(t.TempDir(), "restored.strm")}
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "SyncFile.json"), append(data, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		if err := restoreFromJsonFile(dir, "SyncFile", 1, &count, &models.SyncFile{}); err != nil {
+			t.Fatal(err)
+		}
+		busy, err := syncscope.Acquire(t.Context(), syncscope.Scope{SourceType: "115", AccountID: 1, RemotePath: "/restored"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer busy()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+		_, release, err = models.AcquireSyncPathScope(ctx, sp.ID)
+		if release != nil {
+			release()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("restore reused empty cached positions: %v", err)
+		}
+	})
+
+	t.Run("invalidates_media_library_download_enabled_cache", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.MediaServerConfig{}, &models.DbDownloadTask{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(models.InvalidateMediaLibraryDownloadEnabledCache)
+		models.InvalidateMediaLibraryDownloadEnabledCache()
+		if err := conn.Create(&models.MediaServerConfig{
+			BaseModel:       models.BaseModel{ID: 1},
+			MediaServerType: models.MediaServerEmby,
+			ServerURL:       "http://emby.disabled.invalid",
+			APIKey:          "key-1",
+			Enabled:         false,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.DbDownloadTask{
+			BaseModel:         models.BaseModel{ID: 1},
+			Source:            models.DownloadSourceEmbyMedia,
+			SourceType:        models.SourceTypeEmbyMedia,
+			MediaServerID:     "srv-1",
+			MediaServerItemId: "item-1",
+			Status:            models.DownloadStatusPending,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		// 预热下载启用态缓存：当前 Emby 关闭，应返回 0 条可运行任务。
+		if pending := models.GetPendingDownloadTasks(10); len(pending) != 0 {
+			t.Fatalf("Emby 关闭时不应返回媒体提取下载任务：len=%d", len(pending))
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":          `{"id":1,"schema_version":75}` + "\n",
+			"MediaServerConfig.json": `{"id":1,"media_server_type":"emby","server_url":"http://emby.enabled.invalid","api_key":"key-2","enabled":true}` + "\n",
+			"DbDownloadTask.json":    `{"id":1,"source":"emby_media","source_type":"emby_media","media_server_id":"srv-1","media_server_item_id":"item-1","status":0}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("恢复启用 Emby 的归档失败：%v", err)
+		}
+		// 恢复提交后必须已自动失效下载启用态缓存，无需手动刷新即可立即看到新任务。
+		if pending := models.GetPendingDownloadTasks(10); len(pending) != 1 || pending[0].ID != 1 {
+			t.Fatalf("恢复后媒体库下载启用态缓存未失效：pending=%+v", pending)
+		}
+	})
 }

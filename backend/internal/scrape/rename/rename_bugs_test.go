@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/cloud/baidupan"
+	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
@@ -25,7 +27,7 @@ import (
 
 func setupRenameBugTestEnv(t *testing.T) {
 	t.Helper()
-	oldDB, oldLogger, oldV115Log, oldBaiduLog := db.Db, helpers.AppLogger, helpers.V115Log, helpers.BaiduPanLog
+	oldDB, oldLogger, oldV115Log, oldBaiduLog, oldOpenListLog := db.Db, helpers.AppLogger, helpers.V115Log, helpers.BaiduPanLog, helpers.OpenListLog
 	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -43,11 +45,13 @@ func setupRenameBugTestEnv(t *testing.T) {
 	helpers.AppLogger = discard
 	helpers.V115Log = discard
 	helpers.BaiduPanLog = discard
+	helpers.OpenListLog = discard
 	t.Cleanup(func() {
 		db.Db = oldDB
 		helpers.AppLogger = oldLogger
 		helpers.V115Log = oldV115Log
 		helpers.BaiduPanLog = oldBaiduLog
+		helpers.OpenListLog = oldOpenListLog
 		_ = sqlDB.Close()
 	})
 }
@@ -1032,4 +1036,581 @@ func TestRename115RemoveMediaSourcePathTvShowGuardsAndEmptyPaths(t *testing.T) {
 			t.Fatalf("电影目录应被删除，实际 deleted=%v", deletedFileID)
 		}
 	})
+}
+
+func TestRenameBaiduPanRemoveMediaSourcePathGuards(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("movie_force_delete_never_touches_root", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			listedDirs  []string
+			folderFlags []string
+			deleted     []string
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				mu.Lock()
+				listedDirs = append(listedDirs, r.URL.Query().Get("dir"))
+				folderFlags = append(folderFlags, r.URL.Query().Get("folder"))
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
+			case "filemanager":
+				_ = r.ParseForm()
+				var paths []string
+				_ = json.Unmarshal([]byte(r.FormValue("filelist")), &paths)
+				mu.Lock()
+				deleted = append(deleted, paths...)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"errno":0,"info":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"errno":0}`)
+			}
+		}))
+		defer server.Close()
+
+		client := baidupan.NewBaiDuPanClientWithToken("test-token")
+		client.SetBaseURLs(server.URL, server.URL)
+		client.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = client.Close() })
+
+		sp := &models.ScrapePath{
+			SourcePath:            "/src",
+			SourcePathId:          "/src",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePath:   "/src",
+			SourcePathId: "/src",
+			Path:         "/src/MovieA",
+			PathId:       "/src/MovieA",
+			TvshowPathId: "",
+		}
+		renamer := NewRenameBaiduPan(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		for _, dir := range listedDirs {
+			if dir == "/" {
+				t.Fatalf("电影强删不得列出根目录 /，实际 listed=%v", listedDirs)
+			}
+		}
+		for _, flag := range folderFlags {
+			if flag != "0" {
+				t.Fatalf("检查源目录残留视频时 folder 参数应为 0，实际 folderFlags=%v", folderFlags)
+			}
+		}
+		if len(deleted) != 1 || deleted[0] != "/src/MovieA" {
+			t.Fatalf("应仅删除电影目录 /src/MovieA，实际 deleted=%v", deleted)
+		}
+	})
+
+	t.Run("tvshow_multi_season_preserves_show_dir", func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			deleted []string
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				if r.URL.Query().Get("dir") == "/src/ShowA" {
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":2,"server_filename":"Season 2","path":"/src/ShowA/Season 2","isdir":1}]}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
+			case "filemanager":
+				_ = r.ParseForm()
+				var paths []string
+				_ = json.Unmarshal([]byte(r.FormValue("filelist")), &paths)
+				mu.Lock()
+				deleted = append(deleted, paths...)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"errno":0,"info":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"errno":0}`)
+			}
+		}))
+		defer server.Close()
+
+		client := baidupan.NewBaiDuPanClientWithToken("test-token")
+		client.SetBaseURLs(server.URL, server.URL)
+		client.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = client.Close() })
+
+		sp := &models.ScrapePath{
+			SourcePath:            "/src",
+			SourcePathId:          "/src",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePath:   "/src",
+			SourcePathId: "/src",
+			Path:         "/src/ShowA/Season 1",
+			PathId:       "/src/ShowA/Season 1",
+			TvshowPath:   "/src/ShowA",
+			TvshowPathId: "/src/ShowA",
+		}
+		renamer := NewRenameBaiduPan(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(deleted) != 1 || deleted[0] != "/src/ShowA/Season 1" {
+			t.Fatalf("存在其他季目录时只应删除 Season 1，实际 deleted=%v", deleted)
+		}
+	})
+
+	t.Run("tvshow_remaining_video_preserves_show_dir", func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			deleted []string
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				if r.URL.Query().Get("dir") == "/src/ShowA" {
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":3,"server_filename":"ShowA.S02E01.mkv","path":"/src/ShowA/ShowA.S02E01.mkv","isdir":0}]}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
+			case "filemanager":
+				_ = r.ParseForm()
+				var paths []string
+				_ = json.Unmarshal([]byte(r.FormValue("filelist")), &paths)
+				mu.Lock()
+				deleted = append(deleted, paths...)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"errno":0,"info":[]}`)
+			default:
+				_, _ = io.WriteString(w, `{"errno":0}`)
+			}
+		}))
+		defer server.Close()
+
+		client := baidupan.NewBaiDuPanClientWithToken("test-token")
+		client.SetBaseURLs(server.URL, server.URL)
+		client.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = client.Close() })
+
+		sp := &models.ScrapePath{
+			SourcePath:            "/src",
+			SourcePathId:          "/src",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePath:   "/src",
+			SourcePathId: "/src",
+			Path:         "/src/ShowA/Season 1",
+			PathId:       "/src/ShowA/Season 1",
+			TvshowPath:   "/src/ShowA",
+			TvshowPathId: "/src/ShowA",
+		}
+		renamer := NewRenameBaiduPan(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(deleted) != 1 || deleted[0] != "/src/ShowA/Season 1" {
+			t.Fatalf("剧集目录存在残留视频时只应删除 Season 1，实际 deleted=%v", deleted)
+		}
+	})
+}
+
+func TestRenameOpenListRemoveMediaSourcePathGuards(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	type delCall struct {
+		Dir   string   `json:"dir"`
+		Names []string `json:"names"`
+	}
+
+	t.Run("movie_force_delete_skips_tvshow_branch", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			listDirs []string
+			delCalls []delCall
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/fs/list":
+				var req struct {
+					Path string `json:"path"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				listDirs = append(listDirs, req.Path)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"total":0,"content":[]}}`)
+			case "/api/fs/remove":
+				var req delCall
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				delCalls = append(delCalls, req)
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			default:
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			}
+		}))
+		defer server.Close()
+
+		client := openlist.NewClient(0, server.URL, "user", "pass", "test-token")
+		sp := &models.ScrapePath{
+			SourcePath:            "/src",
+			SourcePathId:          "/src",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePath:   "/src",
+			SourcePathId: "/src",
+			Path:         "/src/MovieA",
+			PathId:       "/src/MovieA",
+			TvshowPathId: "",
+		}
+		renamer := NewRenameOpenList(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(listDirs) != 1 || listDirs[0] != "/src/MovieA" {
+			t.Fatalf("电影强删应仅列举电影目录，实际 listDirs=%v", listDirs)
+		}
+		if len(delCalls) != 1 || delCalls[0].Dir != "/src" || len(delCalls[0].Names) != 1 || delCalls[0].Names[0] != "MovieA" {
+			t.Fatalf("应仅删除 (/src, [MovieA])，实际 delCalls=%+v", delCalls)
+		}
+	})
+
+	t.Run("tvshow_deletes_parent_with_dir_and_base_and_preserves_multi_season", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			showContent string
+			showTotal   int
+			wantCalls   []delCall
+		}{
+			{
+				name:        "empty_show_deletes_parent_dir_and_base",
+				showContent: `[]`,
+				showTotal:   0,
+				wantCalls: []delCall{
+					{Dir: "/src/ShowA", Names: []string{"Season 1"}},
+					{Dir: "/src", Names: []string{"ShowA"}},
+				},
+			},
+			{
+				name:        "multi_season_preserves_show_dir",
+				showContent: `[{"name":"Season 2","is_dir":true}]`,
+				showTotal:   1,
+				wantCalls: []delCall{
+					{Dir: "/src/ShowA", Names: []string{"Season 1"}},
+				},
+			},
+			{
+				name:        "remaining_video_preserves_show_dir",
+				showContent: `[{"name":"ShowA.S02E01.mkv","is_dir":false}]`,
+				showTotal:   1,
+				wantCalls: []delCall{
+					{Dir: "/src/ShowA", Names: []string{"Season 1"}},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var (
+					mu       sync.Mutex
+					delCalls []delCall
+				)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/fs/list":
+						var req struct {
+							Path string `json:"path"`
+						}
+						_ = json.NewDecoder(r.Body).Decode(&req)
+						if req.Path == "/src/ShowA" {
+							_, _ = fmt.Fprintf(w, `{"code":200,"message":"success","data":{"total":%d,"content":%s}}`, tc.showTotal, tc.showContent)
+							return
+						}
+						_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"total":0,"content":[]}}`)
+					case "/api/fs/remove":
+						var req delCall
+						_ = json.NewDecoder(r.Body).Decode(&req)
+						mu.Lock()
+						delCalls = append(delCalls, req)
+						mu.Unlock()
+						_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+					default:
+						_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+					}
+				}))
+				defer server.Close()
+
+				client := openlist.NewClient(0, server.URL, "user", "pass", "test-token")
+				sp := &models.ScrapePath{
+					SourcePath:            "/src",
+					SourcePathId:          "/src",
+					ForceDeleteSourcePath: true,
+					VideoExtList:          []string{".mkv"},
+				}
+				mediaFile := &models.ScrapeMediaFile{
+					MediaType:    models.MediaTypeTvShow,
+					SourcePath:   "/src",
+					SourcePathId: "/src",
+					Path:         "/src/ShowA/Season 1",
+					PathId:       "/src/ShowA/Season 1",
+					TvshowPath:   "/src/ShowA",
+					TvshowPathId: "/src/ShowA",
+				}
+				renamer := NewRenameOpenList(t.Context(), sp, client)
+				if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+					t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+				}
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(delCalls) != len(tc.wantCalls) {
+					t.Fatalf("delCalls = %+v, want %+v", delCalls, tc.wantCalls)
+				}
+				for i, want := range tc.wantCalls {
+					if delCalls[i].Dir != want.Dir || len(delCalls[i].Names) != len(want.Names) || delCalls[i].Names[0] != want.Names[0] {
+						t.Fatalf("delCalls[%d] = %+v, want %+v", i, delCalls[i], want)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestRenameLocalRemoveMediaSourcePathGuardsAndReadDirError(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("movie_force_delete_only_deletes_movie_dir", func(t *testing.T) {
+		root := t.TempDir()
+		movieDir := filepath.Join(root, "MovieA")
+		if err := os.MkdirAll(movieDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(movieDir, "leftover.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sp := &models.ScrapePath{
+			SourcePath:            root,
+			SourcePathId:          root,
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePath:   root,
+			SourcePathId: root,
+			Path:         movieDir,
+			PathId:       movieDir,
+			TvshowPathId: "",
+		}
+		renamer := NewRenameLocal(t.Context(), sp)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		if helpers.PathExists(movieDir) {
+			t.Fatalf("电影目录应被删除：%s", movieDir)
+		}
+		if !helpers.PathExists(root) {
+			t.Fatalf("来源根目录不得被删除：%s", root)
+		}
+	})
+
+	t.Run("multi_season_preserves_other_season_dir", func(t *testing.T) {
+		root := t.TempDir()
+		showDir := filepath.Join(root, "ShowA")
+		season1 := filepath.Join(showDir, "Season 1")
+		season2 := filepath.Join(showDir, "Season 2")
+		if err := os.MkdirAll(season1, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(season2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		season2Video := filepath.Join(season2, "ShowA.S02E01.mkv")
+		if err := os.WriteFile(season2Video, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		sp := &models.ScrapePath{
+			SourcePath:            root,
+			SourcePathId:          root,
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePath:   root,
+			SourcePathId: root,
+			Path:         season1,
+			PathId:       season1,
+			TvshowPath:   showDir,
+			TvshowPathId: showDir,
+		}
+		renamer := NewRenameLocal(t.Context(), sp)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		if helpers.PathExists(season1) {
+			t.Fatalf("已空的 Season 1 应被删除")
+		}
+		if !helpers.PathExists(season2Video) {
+			t.Fatalf("未移动的 Season 2 视频不得被误删：%s", season2Video)
+		}
+	})
+
+	t.Run("readdir_error_never_removes_target", func(t *testing.T) {
+		root := t.TempDir()
+		season1 := filepath.Join(root, "ShowA", "Season 1")
+		if err := os.MkdirAll(season1, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// 用普通文件充当 TvshowPathId 使 os.ReadDir 必然返回错误，验证出错时绝不调用 os.RemoveAll。
+		notADir := filepath.Join(root, "not-a-dir-file")
+		if err := os.WriteFile(notADir, []byte("keep-me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sp := &models.ScrapePath{
+			SourcePath:            root,
+			SourcePathId:          root,
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePath:   root,
+			SourcePathId: root,
+			Path:         season1,
+			PathId:       season1,
+			TvshowPath:   notADir,
+			TvshowPathId: notADir,
+		}
+		renamer := NewRenameLocal(t.Context(), sp)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err == nil {
+			t.Fatalf("os.ReadDir 失败时必须返回错误，不能静默删除")
+		}
+		if !helpers.PathExists(notADir) {
+			t.Fatalf("os.ReadDir 失败时不得删除目标路径：%s", notADir)
+		}
+	})
+}
+
+func TestRenameLocalRenameAndMovePropagatesErrors(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	for _, renameType := range []models.RenameType{
+		models.RenameTypeMove,
+		models.RenameTypeCopy,
+		models.RenameTypeHardSymlink,
+		models.RenameTypeSoftSymlink,
+	} {
+		t.Run(string(renameType), func(t *testing.T) {
+			root := t.TempDir()
+			srcDir := filepath.Join(root, "ShowA", "Season 1")
+			if err := os.MkdirAll(srcDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			srcVideo := filepath.Join(srcDir, "ShowA.S01E01.mkv")
+			if err := os.WriteFile(srcVideo, []byte("video"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// 用普通文件充当目标目录路径，确保 move/copy/hard_symlink/soft_symlink 在所有操作系统上都稳定失败（避免 Linux 下悬空软链返回 nil）。
+			destDirBlocker := filepath.Join(root, "dest-not-a-dir")
+			if err := os.WriteFile(destDirBlocker, []byte("blocker"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sp := &models.ScrapePath{
+				SourcePath:            root,
+				SourcePathId:          root,
+				ForceDeleteSourcePath: true,
+				VideoExtList:          []string{".mkv"},
+			}
+			mediaFile := &models.ScrapeMediaFile{
+				MediaType:        models.MediaTypeTvShow,
+				SourceType:       models.SourceTypeLocal,
+				RenameType:       renameType,
+				SourcePath:       root,
+				SourcePathId:     root,
+				Path:             srcDir,
+				PathId:           srcDir,
+				TvshowPath:       filepath.Join(root, "ShowA"),
+				TvshowPathId:     filepath.Join(root, "ShowA"),
+				VideoFilename:    "ShowA.S01E01.mkv",
+				VideoExt:         ".mkv",
+				NewVideoBaseName: "ShowA - S01E01",
+				MediaEpisode:     &models.MediaEpisode{SeasonNumber: 1, EpisodeNumber: 1},
+			}
+			renamer := NewRenameLocal(t.Context(), sp)
+			if err := renamer.RenameAndMove(mediaFile, destDirBlocker, destDirBlocker, "ShowA - S01E01.mkv"); err == nil {
+				t.Fatalf("RenameLocal.RenameAndMove(%s) 目标不可写时必须返回错误，不能吞错返回 nil", renameType)
+			}
+			if !helpers.PathExists(srcVideo) {
+				t.Fatalf("RenameLocal.RenameAndMove(%s) 失败后源文件必须保持完整：%s", renameType, srcVideo)
+			}
+		})
+	}
+}
+
+func TestRenameBaiduPanReadFileContentRedactsDlinkOnError(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+
+	secretToken := "baidu-dlink-secret-token-987654"
+	secretSign := "baidu-dlink-secret-sign-abcdef"
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/2.0/xpan/multimedia":
+			w.Header().Set("Content-Type", "application/json")
+			dlink := fmt.Sprintf("%s/download/file.nfo?access_token=%s&sign=%s", serverURL, secretToken, secretSign)
+			_, _ = fmt.Fprintf(w, `{"errno":0,"list":[{"fs_id":123,"filename":"movie.nfo","dlink":%q}]}`, dlink)
+		case "/download/file.nfo":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	serverURL = server.URL
+	defer server.Close()
+
+	client := baidupan.NewBaiDuPanClientWithToken("test-token")
+	client.SetBaseURLs(server.URL, server.URL)
+	client.SetAPIRateLimit(0)
+	t.Cleanup(func() { _ = client.Close() })
+
+	renamer := NewRenameBaiduPan(t.Context(), &models.ScrapePath{}, client)
+	_, err := renamer.ReadFileContent("123")
+	if err == nil {
+		t.Fatalf("下载返回 500 时 ReadFileContent 应返回错误")
+	}
+	logged := logBuf.String()
+	if strings.Contains(logged, secretToken) || strings.Contains(logged, secretSign) || strings.Contains(logged, "access_token=") {
+		t.Fatalf("错误日志泄露了原始 Dlink 敏感参数：%s", logged)
+	}
 }

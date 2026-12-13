@@ -12,13 +12,29 @@ import (
 	"qmediasync/internal/helpers"
 )
 
-func TestInitEmbyConfig默认开启Webhook鉴权(t *testing.T) {
+func setupEmbyConfigTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		_ = sqlDB.Close()
+	})
+	return testDb
+}
+
+func TestInitEmbyConfigEnablesWebhookAuthByDefault(t *testing.T) {
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -35,13 +51,8 @@ func TestInitEmbyConfig默认开启Webhook鉴权(t *testing.T) {
 	}
 }
 
-func TestEmbyConfig状态字段迁移默认值(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+func TestEmbyConfigStateFieldsMigrationDefaults(t *testing.T) {
+	setupEmbyConfigTestDB(t)
 
 	type minimalMediaServerConfig struct {
 		BaseModel
@@ -85,12 +96,7 @@ func TestEmbyConfig状态字段迁移默认值(t *testing.T) {
 }
 
 func TestEmbySyncRunStateLifecycle(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -140,12 +146,7 @@ func TestEmbySyncRunStateLifecycle(t *testing.T) {
 }
 
 func TestEmbySyncRunFailureState(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -176,13 +177,8 @@ func TestEmbySyncRunFailureState(t *testing.T) {
 	}
 }
 
-func TestResetStaleEmbySyncRunOnStartup清理遗留运行标记且不推进游标(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+func TestResetStaleEmbySyncRunOnStartupClearsRunningFlagWithoutAdvancingCursor(t *testing.T) {
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -225,13 +221,8 @@ func TestResetStaleEmbySyncRunOnStartup清理遗留运行标记且不推进游�
 	}
 }
 
-func TestFinishEmbyIncrementalSyncRun推进游标(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+func TestFinishEmbyIncrementalSyncRunAdvancesCursor(t *testing.T) {
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -259,13 +250,8 @@ func TestFinishEmbyIncrementalSyncRun推进游标(t *testing.T) {
 	}
 }
 
-func TestFinishEmbyIncrementalSyncRun失败不推进游标(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+func TestFinishEmbyIncrementalSyncRunFailureDoesNotAdvanceCursor(t *testing.T) {
+	setupEmbyConfigTestDB(t)
 
 	if err := db.Db.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatalf("迁移 MediaServerConfig 失败: %v", err)
@@ -300,13 +286,7 @@ func (errTestEmbySyncFailure) Error() string {
 }
 
 func TestMediaLibrarySyncRunIsolatedAndGated(t *testing.T) {
-	connection, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := db.Db
-	db.Db = connection
-	t.Cleanup(func() { db.Db = previous })
+	connection := setupEmbyConfigTestDB(t)
 	if err := connection.AutoMigrate(&MediaServerConfig{}); err != nil {
 		t.Fatal(err)
 	}

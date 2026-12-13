@@ -84,7 +84,7 @@ pnpm run build && pnpm run check:build
 ```
 
 - **避免重复检查**：`pnpm run build` 脚本内部已依次执行 `pnpm run type-check && pnpm run build-only`。日常改动未触及路由/分包/入口时只需运行 `pnpm run type-check`；需要运行 `pnpm run build` 时无需再前置单独执行 `type-check`，且不得将构建产物检查（`check:build`）伪装为 Vitest 测试。
-- **架构门禁与产物校验**：`pnpm lint` 强制执行 `frontend/eslint.config.js` 的 5 条分目录架构门禁（详规见 [前端开发约定](frontend-development.md#架构门禁与工程准则)）；`pnpm run check:build` 执行 `test/regression/charts-chunk-cycle.check.mjs`，校验全量 JS 分包无静态循环、`vendor-vue` 与 `vendor-element-*` 隔离、首屏 `dist/index.html` 无重型/备份模块侵入、零 `<100B` 空桩以及非备份路由隔离。
+- **架构门禁与产物校验**：`pnpm lint` 强制执行 `frontend/eslint.config.js` 的 6 条架构门禁（详规见 [前端开发约定](frontend-development.md#架构门禁与工程准则)）；`pnpm run check:build` 执行 `test/regression/charts-chunk-cycle.check.mjs`，校验全量 JS 分包无静态循环、`vendor-vue` 与 `vendor-element-*` 隔离、首屏 `dist/index.html` 无重型/备份模块侵入、零 `<100B` 空桩以及非备份路由隔离。
 
 ## 跨平台夹具约定
 

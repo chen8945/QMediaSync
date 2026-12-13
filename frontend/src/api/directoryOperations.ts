@@ -21,10 +21,35 @@ export interface DirectoryOperation {
   }
 }
 
+let fallbackIdempotencySeq = 0
+
+export function createDirectoryOperationIdempotencyKey(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ||
+    `${Date.now()}-${++fallbackIdempotencySeq}-${Math.random().toString(36).slice(2)}`
+  )
+}
+
+/**
+ * 判断一次目录操作提交失败后是否应立即轮换幂等键：
+ * - 无 HTTP 响应（超时、断网、主动取消）时服务端可能已受理，必须保留原键；
+ * - 409 IDEMPOTENCY_CONFLICT 表示同键请求仍在处理中，同样保留原键；
+ * - 收到其余确定性 HTTP 4xx/5xx 响应后立即轮换新键，避免再次保存重放旧失败结果。
+ */
+export function shouldRotateDirectoryOperationIdempotencyKey(failure: {
+  response?: { status: number }
+  diagnostics?: { errorCode?: string }
+}): boolean {
+  if (!failure.response || failure.response.status < 400) {
+    return false
+  }
+  return failure.diagnostics?.errorCode !== 'IDEMPOTENCY_CONFLICT'
+}
+
 export const directoryOperationRequest = (key?: string) => ({
   headers: {
     Prefer: 'respond-async',
-    'Idempotency-Key': key || globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
+    'Idempotency-Key': key || createDirectoryOperationIdempotencyKey(),
   },
 })
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -787,5 +788,150 @@ func TestPersistTokenWithRetryStopsImmediatelyAfterFirstAttemptFailsWhenCanceled
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("已取消状态下首次写库失败后不应进入 retry sleep：%v", elapsed)
+	}
+}
+
+func TestTriggerInitialOAuthRefreshCanceledAndDrainedByStopTokenCron(t *testing.T) {
+	setupTokenRefreshTest(t)
+	created := createExpiredV115Account(t)
+	tokenPersistRetryCount = 5
+	tokenPersistRetryDelay = 5 * time.Second
+	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+		return &v115open.TokenData{
+			AccessToken:  "async-access-token",
+			RefreshToken: "async-refresh-token",
+			ExpiresIn:    7200,
+		}, nil
+	}
+	started := make(chan struct{})
+	var attempts atomic.Int32
+	persistAccountToken = func(account *models.Account, token string, refreshToken string, expiresIn int64) error {
+		if attempts.Add(1) == 1 {
+			close(started)
+		}
+		return fmt.Errorf("database is locked")
+	}
+
+	InitTokenCron()
+	t.Cleanup(func() { <-StopTokenCron().Done() })
+
+	triggerStart := time.Now()
+	TriggerInitialOAuthRefresh()
+	if elapsed := time.Since(triggerStart); elapsed >= 500*time.Millisecond {
+		t.Fatalf("TriggerInitialOAuthRefresh() blocked caller for %v", elapsed)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("异步首轮 OAuth 刷新未启动")
+	}
+
+	stopStart := time.Now()
+	<-StopTokenCron().Done()
+	if elapsed := time.Since(stopStart); elapsed >= time.Second {
+		t.Fatalf("StopTokenCron() 等待了重试延时，未立即取消异步首轮刷新：%v", elapsed)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("取消后不应继续落库重试：attempts=%d", got)
+	}
+	if _, ok := pendingTokenPersists[created.ID]; !ok {
+		t.Fatal("取消等待时已轮换的凭据应保留待写记录")
+	}
+}
+
+func TestStopTokenCronRepeatedCallsWaitForInFlightInitialRefresh(t *testing.T) {
+	setupTokenRefreshTest(t)
+	_ = createExpiredV115Account(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+		close(entered)
+		<-release
+		return nil, context.Canceled
+	}
+
+	InitTokenCron()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-StopTokenCron().Done()
+	})
+
+	TriggerInitialOAuthRefresh()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("异步首轮刷新未进入执行")
+	}
+
+	stop1 := StopTokenCron()
+	stop2 := StopTokenCron()
+	select {
+	case <-stop1.Done():
+		t.Fatal("首次 StopTokenCron 在异步刷新退出前提前完成")
+	case <-stop2.Done():
+		t.Fatal("重复 StopTokenCron 在异步刷新退出前提前完成")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	for i, stopCtx := range []context.Context{stop1, stop2} {
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatalf("StopTokenCron #%d 未在刷新退出后完成", i+1)
+		}
+	}
+}
+
+func TestTokenCronAndRefreshSkipDuringMaintenance(t *testing.T) {
+	setupTokenRefreshTest(t)
+	pool, err := db.OpenMaintenanceSQL(sqlite.DriverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	maintDB, err := gorm.Open(sqlite.Dialector{Conn: pool}, &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := maintDB.AutoMigrate(&models.Account{}); err != nil {
+		t.Fatal(err)
+	}
+	db.Db = maintDB
+	_ = createExpiredV115Account(t)
+
+	if _, err := db.BeginMaintenance(t.Context(), maintDB); err != nil {
+		t.Fatal(err)
+	}
+
+	var refreshed atomic.Int32
+	refreshV115Token = func(account models.Account) (*v115open.TokenData, error) {
+		refreshed.Add(1)
+		return nil, errors.New("should not run during maintenance")
+	}
+
+	<-StopTokenCron().Done()
+	tokenCronMu.Lock()
+	TokenCron = nil
+	tokenCronMu.Unlock()
+
+	InitTokenCron()
+	tokenCronMu.Lock()
+	gotScheduler := TokenCron
+	gotCtx := tokenCronCtx
+	tokenCronMu.Unlock()
+	if gotScheduler != nil || gotCtx != nil {
+		t.Fatal("维护模式下 InitTokenCron 不应启动新的调度器")
+	}
+
+	TriggerInitialOAuthRefresh()
+	RefreshOAuthAccessTokenContext(t.Context())
+	if refreshed.Load() != 0 {
+		t.Fatalf("维护模式下不应触发上游 OAuth 刷新，实际调用 %d 次", refreshed.Load())
 	}
 }

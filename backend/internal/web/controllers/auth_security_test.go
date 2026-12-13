@@ -28,11 +28,17 @@ func setupAuthSecurityTest(t *testing.T) (*gin.Engine, *models.User, *models.Use
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldLogger := helpers.AppLogger
+	oldGlobalConfig := helpers.GlobalConfig
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
 	oldLimiter := defaultLoginRateLimiter
 	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
-	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
+	t.Cleanup(func() {
+		defaultLoginRateLimiter = oldLimiter
+		helpers.GlobalConfig = oldGlobalConfig
+		helpers.AppLogger = oldLogger
+	})
 	setupControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(testAuthSecurityPassword), bcrypt.MinCost)
 	if err != nil {
@@ -68,6 +74,8 @@ func setupAuthSecurityTest(t *testing.T) (*gin.Engine, *models.User, *models.Use
 
 func TestCorsRestrictsCredentialedOrigins(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	oldConfig := helpers.GlobalConfig
+	t.Cleanup(func() { helpers.GlobalConfig = oldConfig })
 	helpers.GlobalConfig = helpers.Config{}
 	r := gin.New()
 	r.Use(Cors())

@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -565,5 +569,158 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPreloadExternalDirectTransportIgnoresEnvProxy(t *testing.T) {
+	// 该用例初始化进程级设置、内存缓存与预加载单例，使用独立子进程隔离避免污染同包其他测试。
+	const childEnv = "QMS_TEST_PRELOAD_EXTERNAL_DIRECT_TRANSPORT"
+	if os.Getenv(childEnv) != "1" {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPreloadExternalDirectTransportIgnoresEnvProxy$", "-test.timeout=20s", "-test.v")
+		command.Env = append(os.Environ(), childEnv+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("外部预加载直连隔离回归失败：%v\n%s", err, output)
+		}
+		return
+	}
+	var proxyHits, targetHits atomic.Int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxyServer.Close()
+
+	targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetServer.Close()
+
+	t.Setenv("HTTP_PROXY", proxyServer.URL)
+	t.Setenv("HTTPS_PROXY", proxyServer.URL)
+	t.Setenv("http_proxy", proxyServer.URL)
+	t.Setenv("https_proxy", proxyServer.URL)
+
+	setupFnosStartupTest(t)
+	db.InitCache()
+	if err := db.Db.AutoMigrate(&models.Settings{}, &models.SyncPath{}, &models.DirectoryUploadRule{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&models.Settings{
+		SettingStrm:        models.SettingStrm{StrmBaseUrl: "https://global.invalid/qms"},
+		StrmPreloadEnabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	configsettings.LoadSettings()
+	playback.DefaultPreloader = playback.NewPreloader()
+	app := &App{}
+	app.startPlaybackPreloading(t.Context())
+	t.Cleanup(app.stopPlaybackPreloading)
+
+	if directPreloadTransport.Proxy != nil {
+		t.Fatal("directPreloadTransport.Proxy must be nil to ignore environment proxies")
+	}
+	identity, run, ok := app.newEmbyPlaybackPreload(targetServer.URL+"/external/movie.mkv", "Player/1.0", false)
+	if !ok || run == nil {
+		t.Fatal("external preload failed to prepare")
+	}
+	done := make(chan playback.PreloadResult, 1)
+	if !playback.DefaultPreloader.Submit(playback.PreloadCandidate{
+		Key:      identity,
+		Scope:    "env-proxy-isolation",
+		Instance: "emby302",
+		Kind:     playback.PreloadNext,
+		Account:  app.playbackPreloadAccount(targetServer.URL + "/external/movie.mkv"),
+		Run: func(ctx context.Context, task *playback.PreloadTask) playback.PreloadResult {
+			res := run(ctx, task)
+			done <- res
+			return res
+		},
+	}) {
+		t.Fatal("external preload candidate was not admitted")
+	}
+	select {
+	case result := <-done:
+		if result.Outcome == playback.PreloadSkipped && targetHits.Load() == 0 {
+			t.Fatalf("external preload did not send request: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("external preload did not complete")
+	}
+	if targetHits.Load() != 1 || proxyHits.Load() != 0 {
+		t.Fatalf("external preload used env proxy: targetHits=%d proxyHits=%d", targetHits.Load(), proxyHits.Load())
+	}
+}
+
+func TestRefreshPreloadOriginsIncludesEnabledDirectoryUploadRules(t *testing.T) {
+	const childEnv = "QMS_TEST_PRELOAD_DIRECTORY_UPLOAD_RULES"
+	if os.Getenv(childEnv) != "1" {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRefreshPreloadOriginsIncludesEnabledDirectoryUploadRules$", "-test.timeout=20s", "-test.v")
+		command.Env = append(os.Environ(), childEnv+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("目录监控预加载来源回归失败：%v\n%s", err, output)
+		}
+		return
+	}
+	setupFnosStartupTest(t)
+	db.InitCache()
+	if err := db.Db.AutoMigrate(&models.Settings{}, &models.SyncPath{}, &models.DirectoryUploadRule{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&models.Settings{
+		SettingStrm:        models.SettingStrm{StrmBaseUrl: "https://global.invalid/qms"},
+		StrmPreloadEnabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	enabledRule := models.DirectoryUploadRule{
+		Name:           "enabled-preload-rule",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(root, "enabled"),
+		RemoteRootPath: "/enabled",
+		LocalStrmPath:  filepath.Join(root, "strm-enabled"),
+		StrmBaseURL:    "http://upload-preload.invalid:12333/custom",
+	}
+	disabledRule := models.DirectoryUploadRule{
+		Name:           "disabled-preload-rule",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(root, "disabled"),
+		RemoteRootPath: "/disabled",
+		LocalStrmPath:  filepath.Join(root, "strm-disabled"),
+		StrmBaseURL:    "http://disabled-preload.invalid:12333/custom",
+	}
+	if err := db.Db.Create(&enabledRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&disabledRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&disabledRule).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	configsettings.LoadSettings()
+	playback.DefaultPreloader = playback.NewPreloader()
+	app := &App{}
+	app.startPlaybackPreloading(t.Context())
+	t.Cleanup(app.stopPlaybackPreloading)
+
+	enabledURL, _ := url.Parse("http://upload-preload.invalid:12333/custom/115/newurl?pickcode=abc&userid=u1")
+	disabledURL, _ := url.Parse("http://disabled-preload.invalid:12333/custom/115/newurl?pickcode=abc&userid=u1")
+	if !app.isTrustedPreloadOrigin(enabledURL) {
+		t.Fatal("enabled DirectoryUploadRule StrmBaseURL should be trusted for preload")
+	}
+	if app.isTrustedPreloadOrigin(disabledURL) {
+		t.Fatal("disabled DirectoryUploadRule StrmBaseURL must not be trusted for preload")
+	}
+	prefixes, ok := app.trustedInternalOrigin(enabledURL)
+	if !ok || !slices.Contains(prefixes, "/custom") {
+		t.Fatalf("trustedInternalOrigin(enabledURL) = (%v, %t), want prefix /custom", prefixes, ok)
+	}
+	if _, ok := app.trustedInternalOrigin(disabledURL); ok {
+		t.Fatal("disabled DirectoryUploadRule StrmBaseURL must not be trusted as internal origin")
 	}
 }

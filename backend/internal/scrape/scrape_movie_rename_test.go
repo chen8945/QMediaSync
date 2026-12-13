@@ -139,7 +139,7 @@ func runOtherOnlyRename(t *testing.T, nfoContent, folderTemplate, fileTemplate s
 }
 
 // 媒体类型为其他时，模板变量缺失不能生成只剩扩展名的文件，也不能塌回目标根目录
-func TestGenerateNewName其他类型模板变量缺失时保留原名称(t *testing.T) {
+func TestGenerateNewNameOtherTypeKeepsOriginalOnMissingTemplateVars(t *testing.T) {
 	const nfoWithNumAndActor = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <movie>
   <title>ABC-123 测试标题</title>
@@ -231,7 +231,7 @@ func TestGenerateNewName其他类型模板变量缺失时保留原名称(t *test
 }
 
 // 媒体类型为其他时 NFO 是唯一信息来源，需要兼容常见的 NFO 形态
-func TestCreateMediaFromNfo其他类型兼容常见NFO形态(t *testing.T) {
+func TestCreateMediaFromNfoOtherTypeHandlesCommonNfoForms(t *testing.T) {
 	tests := []struct {
 		name           string
 		nfo            string
@@ -321,7 +321,7 @@ func TestCreateMediaFromNfo其他类型兼容常见NFO形态(t *testing.T) {
 }
 
 // 命中已有刮削信息且其中缺少番号和演员时，用 NFO 内容补全，避免番号和演员模板失效
-func TestCreateMediaFromNfo补全已有刮削信息的番号和演员(t *testing.T) {
+func TestCreateMediaFromNfoBackfillsExistingNumAndActors(t *testing.T) {
 	nfo := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <movie>
   <title>ABC-123 测试标题</title>
@@ -362,4 +362,72 @@ func TestCreateMediaFromNfo补全已有刮削信息的番号和演员(t *testing
 	if saved.Num != "ABC-123" {
 		t.Errorf("番号未写入数据库，实际：%s", saved.Num)
 	}
+}
+
+func TestGenerateMovieNfoVideoCodecGuards(t *testing.T) {
+	setupRenameTemplateTestDB(t)
+
+	impl := &movieScrapeImpl{}
+
+	t.Run("emits_video_stream_when_video_codec_present_without_json", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		mediaFile := &models.ScrapeMediaFile{
+			ScrapeType: models.ScrapeTypeOnly,
+			MediaType:  models.MediaTypeMovie,
+			Media: &models.Media{
+				Name:   "Interstellar",
+				Year:   2014,
+				TmdbId: 157336,
+			},
+			VideoCodec: &models.VideoCodec{
+				Codec:             "hevc",
+				Micodec:           "hevc",
+				Bitrate:           20000000,
+				Aspect:            "16:9",
+				AspectRatio:       1.778,
+				Width:             3840,
+				Height:            2160,
+				DurationInSeconds: 10140,
+				DurationInMinutes: 169,
+				Framerate:         "24000/1001",
+			},
+			VideoCodecJson: "",
+		}
+		if err := impl.GenerateMovieNfo(mediaFile, tmpDir, "movie.nfo", false); err != nil {
+			t.Fatalf("GenerateMovieNfo failed: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(tmpDir, "movie.nfo"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := string(raw)
+		if !strings.Contains(content, "<video>") || !strings.Contains(content, "<codec>hevc</codec>") || !strings.Contains(content, "<width>3840</width>") {
+			t.Fatalf("ScrapeTypeOnly 无 VideoCodecJson 时应输出 <video> 流信息，实际 NFO：%s", content)
+		}
+	})
+
+	t.Run("corrupt_video_codec_json_with_nil_video_codec_does_not_panic", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		mediaFile := &models.ScrapeMediaFile{
+			ScrapeType: models.ScrapeTypeOnly,
+			MediaType:  models.MediaTypeMovie,
+			Media: &models.Media{
+				Name:   "Interstellar",
+				Year:   2014,
+				TmdbId: 157336,
+			},
+			VideoCodec:     nil,
+			VideoCodecJson: "{corrupt-json",
+		}
+		if err := impl.GenerateMovieNfo(mediaFile, tmpDir, "movie.nfo", false); err != nil {
+			t.Fatalf("损坏 VideoCodecJson 不应报错或 panic：%v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(tmpDir, "movie.nfo"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "<video>") {
+			t.Fatalf("VideoCodec 为 nil 时不应输出 <video> 节点，实际 NFO：%s", string(raw))
+		}
+	})
 }

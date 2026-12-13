@@ -31,10 +31,9 @@ export interface TmdbSettings {
   fanart_api_key: string
   tmdb_language: string
   tmdb_image_language: string
-  local_max_threads?: number
 }
 
-export type TmdbConnectionSettings = Omit<TmdbSettings, 'fanart_api_key' | 'local_max_threads'>
+export type TmdbConnectionSettings = Omit<TmdbSettings, 'fanart_api_key'>
 
 // 仅改写需要本地化的业务字段和文案，其他原因使用服务端消息。
 export const scrapeSettingsPublicMessages: Readonly<Record<string, string>> = {

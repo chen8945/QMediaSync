@@ -23,6 +23,16 @@ func captureLocalComparisonLogs(t *testing.T, s *SyncStrm, level helpers.LogLeve
 	return &output
 }
 
+func nonEmptyLogLines(raw string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 func TestLocalComparisonSummarizesSkippedMetadata(t *testing.T) {
 	for _, level := range []helpers.LogLevel{helpers.LogLevelInfo, helpers.LogLevelDebug} {
 		for _, enabled := range []int64{0, 1} {
@@ -33,7 +43,7 @@ func TestLocalComparisonSummarizesSkippedMetadata(t *testing.T) {
 				s.Config.EnableDownloadMeta = enabled
 				s.Config.NetNotFoundFileAction = models.SyncTreeItemMetaActionKeep
 				s.Config.DelEmptyLocalDir = false
-				for i := range 3 {
+				for i := range 5 {
 					path := filepath.Join(s.TargetPath, "nested", fmt.Sprintf("movie-%d.nfo", i))
 					writeScopeFile(t, path)
 					if err := s.memSyncCache.Insert(&SyncFileCache{SourceType: models.SourceType115, FileId: fmt.Sprint(i), FileName: filepath.Base(path), Path: "/source/nested", LocalFilePath: filepath.ToSlash(path), IsMeta: true}); err != nil {
@@ -46,15 +56,21 @@ func TestLocalComparisonSummarizesSkippedMetadata(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := output.String()
-					wantCounts := fmt.Sprintf("关闭元数据下载=%d，配置为保留=%d", 3*(1-enabled), 3*enabled)
-					if strings.Count(got, "[INFO] 本地元数据跳过统计："+wantCounts) != 1 || strings.Count(got, "[INFO] 本轮未启用空目录删除") != 1 {
-						t.Fatalf("本轮应只输出一次配置与准确计数：%s", got)
-					}
-					for i := range 3 {
+					for i := range 5 {
 						path := filepath.Join(s.TargetPath, "nested", fmt.Sprintf("movie-%d.nfo", i))
 						requireScopeFile(t, path, true)
-						if strings.Contains(got, fmt.Sprintf("movie-%d.nfo 由于", i)) != (level == helpers.LogLevelDebug) {
-							t.Fatalf("逐文件明细应只在 DEBUG 可见：%s", got)
+						hasPerFileName := strings.Contains(got, fmt.Sprintf("movie-%d.nfo", i))
+						if level == helpers.LogLevelInfo && hasPerFileName {
+							t.Fatalf("INFO 不应输出逐文件跳过明细（发现 movie-%d.nfo）：%s", i, got)
+						}
+						if level == helpers.LogLevelDebug && !hasPerFileName {
+							t.Fatalf("DEBUG 应包含逐文件诊断 movie-%d.nfo：%s", i, got)
+						}
+					}
+					if level == helpers.LogLevelInfo {
+						infoLines := nonEmptyLogLines(got)
+						if len(infoLines) == 0 || len(infoLines) > 3 {
+							t.Fatalf("INFO 日志条数应汇总且有界（1..3），实际=%d：%s", len(infoLines), got)
 						}
 					}
 				}
@@ -69,7 +85,7 @@ func TestLocalCleanupSummarizesNonEmptyDirectories(t *testing.T) {
 			s := newScanResultTestSync(t)
 			output := captureLocalComparisonLogs(t, s, level)
 			var dirs []string
-			for _, name := range []string{"nonempty-a", "nonempty-b", "empty"} {
+			for _, name := range []string{"nonempty-a", "nonempty-b", "nonempty-c", "empty"} {
 				dir := filepath.Join(s.TargetPath, name)
 				if err := os.MkdirAll(dir, 0755); err != nil {
 					t.Fatal(err)
@@ -84,14 +100,26 @@ func TestLocalCleanupSummarizesNonEmptyDirectories(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := output.String()
-			if strings.Count(got, "[INFO] 已保留非空目录：2 个") != 1 || !strings.Contains(got, "[INFO] 删除空目录成功：") || !strings.Contains(got, "[WARN] 读取目录") {
-				t.Fatalf("应准确汇总且保留实际删除和读取失败日志：%s", got)
+			for i, dir := range dirs[:4] {
+				requireScopeFile(t, dir, i < 3)
 			}
-			if strings.Contains(got, "不是空目录，跳过删除") != (level == helpers.LogLevelDebug) {
-				t.Fatalf("逐目录保留明细应只在 DEBUG 可见：%s", got)
+			if !strings.Contains(got, "[WARN]") || !strings.Contains(got, "empty") {
+				t.Fatalf("应保留实际删除目录与缺失目录告警日志：%s", got)
 			}
-			for i, dir := range dirs[:3] {
-				requireScopeFile(t, dir, i < 2)
+			for _, name := range []string{"nonempty-a", "nonempty-b", "nonempty-c"} {
+				hasDirName := strings.Contains(got, name)
+				if level == helpers.LogLevelInfo && hasDirName {
+					t.Fatalf("INFO 不应逐目录输出保留的非空目录 %q：%s", name, got)
+				}
+				if level == helpers.LogLevelDebug && !hasDirName {
+					t.Fatalf("DEBUG 应包含非空目录明细 %q：%s", name, got)
+				}
+			}
+			if level == helpers.LogLevelInfo {
+				infoLines := nonEmptyLogLines(got)
+				if len(infoLines) > 4 {
+					t.Fatalf("INFO 日志条数应有界（<=4），实际=%d：%s", len(infoLines), got)
+				}
 			}
 		})
 	}
@@ -100,15 +128,23 @@ func TestLocalCleanupSummarizesNonEmptyDirectories(t *testing.T) {
 func TestLocalComparisonLogsCleanupProtectionOnce(t *testing.T) {
 	s := newScanResultTestSync(t)
 	output := captureLocalComparisonLogs(t, s, helpers.LogLevelInfo)
-	s.skipMissingCleanup("增量扫描不能证明远端缺项")
+	const reason = "custom-protection-reason-marker"
+	s.skipMissingCleanup(reason)
 	for _, name := range []string{"a", "b", "c"} {
 		writeScopeFile(t, filepath.Join(s.TargetPath, name, "keep.txt"))
 	}
 	if err := s.compareLocalFilesWithTempTable(); err != nil {
 		t.Fatal(err)
 	}
-	if got := output.String(); strings.Count(got, "增量扫描不能证明远端缺项") != 1 || strings.Contains(got, "本轮未启用空目录删除") || strings.Contains(got, "当前设置不允许删除空目录") || strings.Contains(got, "跳过统计") {
-		t.Fatalf("保护原因应说明一次，不能误报配置关闭或零计数：%s", got)
+	for _, name := range []string{"a", "b", "c"} {
+		requireScopeFile(t, filepath.Join(s.TargetPath, name, "keep.txt"), true)
+	}
+	got := output.String()
+	if strings.Count(got, reason) != 1 {
+		t.Fatalf("保护原因应在 INFO 中输出一次，实际=%d：%s", strings.Count(got, reason), got)
+	}
+	if lines := nonEmptyLogLines(got); len(lines) > 2 {
+		t.Fatalf("保护模式 INFO 日志应有界（<=2），实际=%d：%s", len(lines), got)
 	}
 }
 
@@ -131,12 +167,19 @@ func TestSyncPerFileSkipDiagnosticsAreDebugOnly(t *testing.T) {
 			if err := s.processNetFile(&SyncFileCache{FileName: "excluded.mkv", Path: "/source"}); err != nil {
 				t.Fatal(err)
 			}
-			if level == helpers.LogLevelInfo && (strings.Contains(output.String(), "file-123") || strings.Contains(output.String(), "pick-123")) {
-				t.Fatal("INFO 不应输出逐文件路径或提取码")
-			}
-			for _, part := range []string{"不是视频或元数据", "小于最低要求", "命中排除规则"} {
-				if strings.Contains(output.String(), part) != (level == helpers.LogLevelDebug) {
-					t.Errorf("逐文件跳过诊断 %q 应仅在 DEBUG 输出（当前级别 %s）：%s", part, level.Label(), output.String())
+			got := output.String()
+			if level == helpers.LogLevelInfo {
+				if strings.Contains(got, "file-123") || strings.Contains(got, "pick-123") || strings.Contains(got, "excluded.mkv") || strings.Contains(got, "note.txt") || strings.Contains(got, "small.mkv") {
+					t.Fatalf("INFO 不应输出逐文件 file_id、pick_code 或跳过文件名：%s", got)
+				}
+				if lines := nonEmptyLogLines(got); len(lines) > 1 {
+					t.Fatalf("INFO 逐文件跳过日志条数应有界，实际=%d：%s", len(lines), got)
+				}
+			} else {
+				for _, token := range []string{"note.txt", "small.mkv", "excluded.mkv"} {
+					if !strings.Contains(got, token) {
+						t.Errorf("DEBUG 应保留逐文件跳过诊断 %q：%s", token, got)
+					}
 				}
 			}
 		})

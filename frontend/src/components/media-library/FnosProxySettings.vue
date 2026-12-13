@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import {
@@ -26,15 +26,9 @@ import { parseHttpError } from '@/http/errors'
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const notificationScope = 'fnos-proxy'
-const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope])
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      close()
-    }
-  },
-)
+const { isMounted, close, notify } = useScopedSettingsFeedback([notificationScope], {
+  isActive: () => props.active,
+})
 const http = useHttpClient()
 const { isMobile } = useDeviceType()
 const formRef = useTemplateRef<FormInstance>('formRef')

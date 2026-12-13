@@ -3,6 +3,7 @@ package syncstrm
 import (
 	"context"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ mainloop:
 			observedAt := helpers.NowUnixMilli()
 			resp, err := list115FilesPage(ctx, d.client, parentPathId, true, false, true, offset, limit)
 			if err != nil {
-				if err.Error() == "访问频率过高" {
+				if v115open.IsRateLimited(err) {
 					// 访问频率过高，暂停 30 秒后重试。
 					d.s.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", parentPathId, offset, limit, err)
 					if err := wait115RateLimitRetry(ctx); err != nil {
@@ -118,7 +119,7 @@ mainloop:
 			}
 		fileloop:
 			for _, file := range resp.Data {
-				if cloudtypes.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
+				if cloudtypes.IsV115PlaybackPath(pathpkg.Join(parentPath, file.FileName)) {
 					continue fileloop
 				}
 				if file.Aid != "1" {
@@ -178,7 +179,7 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 	notExistIndex := -1
 	lastExistsPathId := ""
 	for i := range slices.Backward(pathParts) {
-		dir := filepath.Join(pathParts[:i+1]...)
+		dir := pathpkg.Join(pathParts[:i+1]...)
 		if d.s.sync115 != nil {
 			id, absent, err := d.s.known115UploadDirectory(dir)
 			if err != nil {
@@ -191,7 +192,7 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 				}
 				break
 			}
-			if !absent || !slices.Contains(uploadDirNames, strings.ToLower(filepath.Base(dir))) {
+			if !absent || !slices.Contains(uploadDirNames, strings.ToLower(pathpkg.Base(dir))) {
 				return "", "", fmt.Errorf("115 无法确认元数据所属目录是否存在：%s", dir)
 			}
 			notExistIndex = i
@@ -214,9 +215,9 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 	}
 	// 从 notExistIndex 开始，正向创建目录
 	for i := notExistIndex + 1; i <= len(pathParts); i++ {
-		dir := filepath.Join(pathParts[:i]...)
+		dir := pathpkg.Join(pathParts[:i]...)
 		var currentFileId string
-		currentFileId, err = d.client.MkDir(ctx, lastExistsPathId, filepath.Base(dir))
+		currentFileId, err = d.client.MkDir(ctx, lastExistsPathId, pathpkg.Base(dir))
 		// 完整本地路径
 		if err != nil {
 			return "", "", fmt.Errorf("创建目录失败：%s，错误：%w", dir, err)
@@ -230,8 +231,8 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 		syncFileCache := &SyncFileCache{
 			FileId:     currentFileId,
 			ParentId:   lastExistsPathId,
-			Path:       filepath.Dir(dir),
-			FileName:   filepath.Base(dir),
+			Path:       pathpkg.Dir(dir),
+			FileName:   pathpkg.Base(dir),
 			FileType:   v115open.TypeDir,
 			IsVideo:    false,
 			IsMeta:     false,
@@ -394,7 +395,7 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 		observedAt := helpers.NowUnixMilli()
 		resp, err := list115FilesPage(ctx, d.client, pathId, true, true, true, offset, limit)
 		if err != nil {
-			if err.Error() == "访问频率过高" {
+			if v115open.IsRateLimited(err) {
 				// 访问频率过高，暂停 30 秒后重试。
 				d.s.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", pathId, offset, limit, err)
 				if err := wait115RateLimitRetry(ctx); err != nil {
@@ -476,7 +477,7 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 }
 
 // wait115RateLimitRetry 在限流重试期间响应调用方取消。
-func wait115RateLimitRetry(ctx context.Context) error {
+var wait115RateLimitRetry = func(ctx context.Context) error {
 	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
 	select {

@@ -687,6 +687,17 @@ describe('日志生效配置', () => {
       .find((item) => item.find('.el-form-item__label').text() === '单文件最大大小')!
     const sizeControl = sizeItem.getComponent({ name: 'ElInputNumber' })
     expect(sizeControl.props('modelValue')).toBe(1)
+    expect(sizeControl.props('precision')).toBeUndefined()
+    const backupsControl = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '保留备份数')!
+      .getComponent({ name: 'ElInputNumber' })
+    const ageDaysControl = wrapper
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text() === '保留天数')!
+      .getComponent({ name: 'ElInputNumber' })
+    expect(backupsControl.props('precision')).toBe(0)
+    expect(ageDaysControl.props('precision')).toBe(0)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     // 改为 5 再改回 1：待提交字节变为 1,048,576 B，必须仍为脏状态且可放弃

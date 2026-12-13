@@ -537,6 +537,11 @@ func (c *Client) DelContext(ctx context.Context, path string, names []string) er
 	return c.deleteFiles(ctx, path, names, options)
 }
 
+// DelNoRetryContext 单次删除文件或目录，不执行普通错误重试，仅保留单次 401 认证恢复。
+func (c *Client) DelNoRetryContext(ctx context.Context, path string, names []string) error {
+	return c.deleteFiles(ctx, path, names, MakeRequestConfig(0, 0, 0))
+}
+
 func (c *Client) deleteFiles(ctx context.Context, path string, names []string, options *RequestConfig) error {
 	if ctx == nil {
 		ctx = context.Background()

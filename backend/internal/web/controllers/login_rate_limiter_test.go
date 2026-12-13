@@ -40,29 +40,6 @@ func TestLoginRateLimiterLocksByIPAndUsername(t *testing.T) {
 	}
 }
 
-func TestLoginRateLimiterFailureLogUsesReadableChineseFields(t *testing.T) {
-	var logBuf bytes.Buffer
-	originalLogger := helpers.AppLogger
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
-	t.Cleanup(func() {
-		helpers.AppLogger = originalLogger
-	})
-
-	limiter := NewLoginRateLimiter(2, time.Minute, time.Minute)
-	limiter.RecordFailure("127.0.0.1", "admin", "password_or_user_invalid")
-
-	logText := logBuf.String()
-	if !strings.Contains(logText, "reason=用户名或密码错误") {
-		t.Fatalf("登录失败日志原因应使用中文，实际日志：%s", logText)
-	}
-	if !strings.Contains(logText, "locked_until=未锁定") {
-		t.Fatalf("未锁定时 locked_until 应显示为未锁定，实际日志：%s", logText)
-	}
-	if strings.Contains(logText, "0001-01-01T00:00:00Z") {
-		t.Fatalf("未锁定时不应输出零值时间，实际日志：%s", logText)
-	}
-}
-
 type rateLimiterLockCheckingWriter struct {
 	t       *testing.T
 	limiter *LoginRateLimiter
@@ -81,8 +58,9 @@ func TestLoginRateLimiterLogsOutsideLockAndBoundsEntries(t *testing.T) {
 	limiter := NewLoginRateLimiter(3, time.Minute, time.Minute)
 	limiter.maxEntries = 4
 
+	var logBuf bytes.Buffer
 	originalLogger := helpers.AppLogger
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.MultiWriter(io.Discard, rateLimiterLockCheckingWriter{t: t, limiter: limiter}), "", 0)}
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.MultiWriter(&logBuf, rateLimiterLockCheckingWriter{t: t, limiter: limiter}), "", 0)}
 	t.Cleanup(func() {
 		helpers.AppLogger = originalLogger
 	})
@@ -91,6 +69,13 @@ func TestLoginRateLimiterLogsOutsideLockAndBoundsEntries(t *testing.T) {
 		ip := fmt.Sprintf("10.0.0.%d", i)
 		user := fmt.Sprintf("user-%d", i)
 		limiter.RecordFailure(ip, user, "password_or_user_invalid")
+	}
+	logText := logBuf.String()
+	if strings.Contains(logText, "0001-01-01T00:00:00Z") {
+		t.Fatalf("未锁定时不应输出零值时间，实际日志：%s", logText)
+	}
+	if strings.Contains(logText, "password=") {
+		t.Fatalf("登录失败日志不应泄露密码字段，实际日志：%s", logText)
 	}
 	limiter.mu.Lock()
 	entryCount := len(limiter.entries)

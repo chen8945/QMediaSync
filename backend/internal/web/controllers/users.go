@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -26,6 +27,10 @@ func writeLoginFailure(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, private")
 	c.Header("WWW-Authenticate", sessionAuthenticationChallenge)
 	httpapi.Failure(c, http.StatusUnauthorized, httpapi.Error{Code: ErrorCodeAuthenticationInvalid, Message: loginFailureMessage()})
+}
+
+func totpReplayUserKey(userID uint) string {
+	return fmt.Sprintf("user:%d", userID)
 }
 
 // credentialSessionMu 在单进程部署中串行化登录会话创建和凭据修改，避免旧凭据并发创建存活会话。
@@ -83,40 +88,16 @@ func LoginAction(c *gin.Context) {
 		return
 	}
 
-	credentialSessionMu.Lock()
-	defer credentialSessionMu.Unlock()
-
-	user, userErr := models.GetUserById(snapshotUser.ID)
-	if userErr != nil {
-		if errors.Is(userErr, gorm.ErrRecordNotFound) {
-			defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
-			writeLoginFailure(c)
-			return
-		}
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: userErr})
-		return
-	}
-	if user == nil || user.ID == 0 ||
-		user.Username != snapshotUser.Username ||
-		user.Password != snapshotUser.Password ||
-		user.TwoFactorEnabled != snapshotUser.TwoFactorEnabled ||
-		user.TwoFactorSecret != snapshotUser.TwoFactorSecret {
-		defaultLoginRateLimiter.RecordFailure(clientIP, username, "password_or_user_invalid")
-		writeLoginFailure(c)
-		return
-	}
-	user.EnsurePasswordHashCost(password)
-
-	if user.IsTwoFactorEnabled() {
-		secret, err := helpers.DecryptLocalSecret(user.TwoFactorSecret)
-		if err != nil {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: err})
-			return
-		}
-		if !helpers.ValidateTOTPCode(secret, req.TOTPCode) {
-			defaultLoginRateLimiter.RecordFailure(clientIP, username, "totp_invalid")
-			writeLoginFailure(c)
-			return
+	// 在锁外预计算低成本密码的 bcrypt 升级哈希，避免在全局凭据锁内执行耗时重哈希。
+	var upgradedPasswordHash string
+	if cost, err := bcrypt.Cost([]byte(snapshotUser.Password)); err == nil && cost < models.UserPasswordBcryptCost {
+		nextHash, hashErr := models.HashUserPassword(password)
+		if hashErr != nil {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("升级用户密码哈希成本失败：%v", hashErr)
+			}
+		} else {
+			upgradedPasswordHash = nextHash
 		}
 	}
 
@@ -128,17 +109,89 @@ func LoginAction(c *gin.Context) {
 		cookieMaxAge = int(tokenExpire.Seconds())
 	}
 	expiresAt := time.Now().Add(tokenExpire).UTC().UnixMilli()
-	session, csrfToken, err := models.CreateUserSession(models.CreateUserSessionInput{
-		UserID:    user.ID,
-		Username:  user.Username,
-		UserAgent: c.Request.UserAgent(),
-		IPAddress: clientIP,
-		ExpiresAt: expiresAt,
-	})
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: err})
+
+	var (
+		user            *models.User
+		session         *models.UserSession
+		csrfToken       string
+		failureReason   string
+		internalErr     error
+		rehashUpdateErr error
+	)
+	func() {
+		credentialSessionMu.Lock()
+		defer credentialSessionMu.Unlock()
+
+		freshUser, userErr := models.GetUserById(snapshotUser.ID)
+		if userErr != nil {
+			if errors.Is(userErr, gorm.ErrRecordNotFound) {
+				failureReason = "password_or_user_invalid"
+				return
+			}
+			internalErr = userErr
+			return
+		}
+		if freshUser == nil || freshUser.ID == 0 ||
+			freshUser.Username != snapshotUser.Username ||
+			freshUser.Password != snapshotUser.Password ||
+			freshUser.TwoFactorEnabled != snapshotUser.TwoFactorEnabled ||
+			freshUser.TwoFactorSecret != snapshotUser.TwoFactorSecret {
+			failureReason = "password_or_user_invalid"
+			return
+		}
+
+		if freshUser.IsTwoFactorEnabled() {
+			secret, err := helpers.DecryptLocalSecret(freshUser.TwoFactorSecret)
+			if err != nil {
+				internalErr = err
+				return
+			}
+			if !helpers.ConsumeTOTPCode(totpReplayUserKey(freshUser.ID), secret, strings.TrimSpace(req.TOTPCode), time.Now()) {
+				failureReason = "totp_invalid"
+				return
+			}
+		}
+
+		if upgradedPasswordHash != "" {
+			result := db.Db.WithContext(c.Request.Context()).Model(&models.User{}).
+				Where("id = ? AND password_hash = ?", freshUser.ID, freshUser.Password).
+				Update("password_hash", upgradedPasswordHash)
+			if result.Error != nil {
+				rehashUpdateErr = result.Error
+			} else if result.RowsAffected > 0 {
+				freshUser.Password = upgradedPasswordHash
+			}
+		}
+
+		createdSession, createdCSRF, err := models.CreateUserSession(models.CreateUserSessionInput{
+			UserID:    freshUser.ID,
+			Username:  freshUser.Username,
+			UserAgent: c.Request.UserAgent(),
+			IPAddress: clientIP,
+			ExpiresAt: expiresAt,
+		})
+		if err != nil {
+			internalErr = err
+			return
+		}
+		user = freshUser
+		session = createdSession
+		csrfToken = createdCSRF
+	}()
+
+	if rehashUpdateErr != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("保存升级后的用户密码哈希失败：%v", rehashUpdateErr)
+	}
+	if internalErr != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "登录暂时不可用，请稍后重试", Cause: internalErr})
 		return
 	}
+	if failureReason != "" {
+		defaultLoginRateLimiter.RecordFailure(clientIP, username, failureReason)
+		writeLoginFailure(c)
+		return
+	}
+
 	tokenString, err := SignSessionJWT(SessionClaimsInput{
 		UserID:    user.ID,
 		Username:  user.Username,
@@ -152,6 +205,9 @@ func LoginAction(c *gin.Context) {
 	}
 	setSessionCookies(c, tokenString, csrfToken, cookieMaxAge)
 	defaultLoginRateLimiter.Reset(clientIP, username)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：用户登录成功，username=%s ip=%s remember_me=%t", user.Username, clientIP, req.RememberMe)
+	}
 
 	httpapi.Success(c, http.StatusOK, gin.H{
 		"user":       buildLoginUserResponse(user),
@@ -257,6 +313,9 @@ func LogoutAction(c *gin.Context) {
 	if user, ok := CurrentUser(c); ok {
 		if session, ok := CurrentSession(c); ok {
 			_ = models.RevokeUserSession(user.ID, session.SessionID, "logout")
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("安全审计：用户退出登录，username=%s ip=%s", user.Username, httpapi.ClientIP(c))
 		}
 	}
 	clearSessionCookies(c)
@@ -446,7 +505,7 @@ func ChangePassword(c *gin.Context) {
 				responded = true
 				return
 			}
-			if !helpers.ValidateTOTPCode(secret, totpCode) {
+			if !helpers.ConsumeTOTPCode(totpReplayUserKey(freshUser.ID), secret, totpCode, time.Now()) {
 				failureReason = "totp_invalid"
 				failureStatus = http.StatusBadRequest
 				failurePayload = httpapi.Error{Code: "TWO_FACTOR_CODE_INVALID", Message: "验证码错误"}
@@ -482,6 +541,9 @@ func ChangePassword(c *gin.Context) {
 	defaultLoginRateLimiter.Reset(clientIP, rateLimitUser)
 	if isChange {
 		clearSessionCookies(c)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("安全审计：用户凭据已更新，user_id=%d username=%s password_changed=%t ip=%s", currentUser.ID, req.Username, newPasswordHash != "", clientIP)
+		}
 	}
 	httpapi.Success(c, http.StatusOK, isChange, "修改成功")
 }
@@ -581,6 +643,9 @@ func SetupTwoFactor(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存两步验证配置失败，请检查数据库状态", Cause: err})
 		return
 	}
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：已生成两步验证配置草稿，user_id=%d username=%s ip=%s", user.ID, user.Username, httpapi.ClientIP(c))
+	}
 	httpapi.Success(c, http.StatusOK, gin.H{"secret": secret, "otpauth_url": otpURL}, "生成两步验证密钥成功")
 }
 
@@ -654,7 +719,7 @@ func EnableTwoFactor(c *gin.Context) {
 			responded = true
 			return
 		}
-		if !helpers.ValidateTOTPCode(secret, strings.TrimSpace(req.TOTPCode)) {
+		if !helpers.ConsumeTOTPCode(totpReplayUserKey(user.ID), secret, strings.TrimSpace(req.TOTPCode), time.Now()) {
 			failureReason = "totp_invalid"
 			failureStatus = http.StatusBadRequest
 			failurePayload = httpapi.Error{Code: "TWO_FACTOR_CODE_INVALID", Message: "验证码错误"}
@@ -686,6 +751,9 @@ func EnableTwoFactor(c *gin.Context) {
 		return
 	}
 	defaultLoginRateLimiter.Reset(clientIP, rateLimitUser)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：已启用两步验证，user_id=%d username=%s ip=%s", currentUser.ID, rateLimitUser, clientIP)
+	}
 	httpapi.Success(c, http.StatusOK, nil, "启用两步验证成功")
 }
 
@@ -756,7 +824,7 @@ func DisableTwoFactor(c *gin.Context) {
 			responded = true
 			return
 		}
-		if !helpers.ValidateTOTPCode(secret, strings.TrimSpace(req.TOTPCode)) {
+		if !helpers.ConsumeTOTPCode(totpReplayUserKey(user.ID), secret, strings.TrimSpace(req.TOTPCode), time.Now()) {
 			failureReason = "totp_invalid"
 			failureStatus = http.StatusBadRequest
 			failurePayload = httpapi.Error{Code: "TWO_FACTOR_CONFIRMATION_INVALID", Message: "关闭两步验证失败"}
@@ -788,6 +856,9 @@ func DisableTwoFactor(c *gin.Context) {
 		return
 	}
 	defaultLoginRateLimiter.Reset(clientIP, rateLimitUser)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("安全审计：已关闭两步验证，user_id=%d username=%s ip=%s", currentUser.ID, rateLimitUser, clientIP)
+	}
 	httpapi.Success(c, http.StatusOK, nil, "关闭两步验证成功")
 }
 

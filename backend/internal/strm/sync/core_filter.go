@@ -3,7 +3,6 @@ package syncstrm
 import (
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
@@ -122,9 +121,6 @@ func (f *FilterEvaluator) IsExcludedName(filename string) bool {
 	}
 	if len(f.ExcludeNames) > 0 {
 		lower := strings.ToLower(filename)
-		if slices.Contains(f.ExcludeNames, lower) {
-			return true
-		}
 		for _, excluded := range f.ExcludeNames {
 			if strings.ToLower(excluded) == lower {
 				return true

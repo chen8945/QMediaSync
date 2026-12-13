@@ -200,3 +200,53 @@ func TestMoviePilotPollClaimsOAuthStateDuringRequest(t *testing.T) {
 		t.Fatal("未完成授权的 OAuth state 应保留供下次轮询")
 	}
 }
+
+func TestHTTPGetJSONCapsBodyAndDoesNotEchoErrorBody(t *testing.T) {
+	t.Run("non_2xx_error_does_not_echo_raw_body", func(t *testing.T) {
+		const secretBody = "secret-upstream-token-payload"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(secretBody))
+		}))
+		defer server.Close()
+
+		_, err := httpGetJSON(t.Context(), server.Client(), server.URL)
+		if err == nil {
+			t.Fatal("非 2xx 响应应返回错误")
+		}
+		if strings.Contains(err.Error(), secretBody) {
+			t.Fatalf("错误消息不应回显原始响应体：%q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "502") {
+			t.Fatalf("错误消息应保留 HTTP 状态码：%q", err.Error())
+		}
+	})
+
+	t.Run("oversized_body_rejected", func(t *testing.T) {
+		oversized := strings.Repeat("a", int(maxOAuthHTTPResponseBytes)+16)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(oversized))
+		}))
+		defer server.Close()
+
+		_, err := httpGetJSON(t.Context(), server.Client(), server.URL)
+		if err == nil {
+			t.Fatal("超过 1 MiB 上限的响应体应返回错误")
+		}
+		if strings.Contains(err.Error(), "aaaa") {
+			t.Fatalf("超限错误不应回显响应体：%q", err.Error())
+		}
+	})
+
+	t.Run("default_oauth_http_client_disables_env_proxy", func(t *testing.T) {
+		client := defaultOAuthHTTPClient()
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok || tr == nil {
+			t.Fatalf("expected *http.Transport, got %T", client.Transport)
+		}
+		if tr.Proxy != nil {
+			t.Fatal("OAuth HTTP client default transport must explicitly set Proxy to nil")
+		}
+	})
+}

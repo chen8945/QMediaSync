@@ -165,10 +165,11 @@ func (session *UploadSession) MarkCompleteCallbackFailed(err error) error {
 	if err == nil {
 		return errors.New("complete callback 错误为空")
 	}
+	safeErr := helpers.SafeLogError(err)
 	session.Status = UploadSessionStatusFailed
 	session.CompleteCallbackState = "failed"
-	session.CompleteCallbackError = err.Error()
-	session.LastError = err.Error()
+	session.CompleteCallbackError = safeErr
+	session.LastError = safeErr
 	return session.Save()
 }
 

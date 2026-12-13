@@ -169,20 +169,6 @@ func (r SyncPathRequest) strmRequest() SyncPathStrmRequest {
 	return r.SyncPathStrmRequest
 }
 
-// UpdateSyncPathRequest 更新同步路径请求。
-type UpdateSyncPathRequest struct {
-	ID uint `json:"id" form:"id"`
-	SyncPathRequest
-}
-
-// Validate 校验更新同步路径请求。
-func (r UpdateSyncPathRequest) Validate() error {
-	if r.ID == 0 {
-		return validation.New("id", "不能为空")
-	}
-	return r.SyncPathRequest.Validate()
-}
-
 // SyncRecordsRequest 同步记录列表分页请求。
 type SyncRecordsRequest struct {
 	Page     int `form:"page" json:"page"`

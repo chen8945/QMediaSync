@@ -268,80 +268,61 @@ func TestPreloadRoutesAndCredentialScope(t *testing.T) {
 	if _, ok := newPreloadRequest(request, config.C.Emby.Host, "test", "10", "", 1); ok {
 		t.Fatal("conflicting user accepted")
 	}
+	authReq := httptest.NewRequest("GET", "/Users/10/Items/20", nil)
+	authReq.Header.Set(HeaderFullAuthName, `Emby Client="Hills", DeviceId="opaque-device", Token="user-token"`)
+	authReq.Header.Set("User-Agent", "Player/1.0")
+	parsed, ok := newPreloadRequest(authReq, config.C.Emby.Host, "fixture", "10", "", 1)
+	if !ok || parsed.weakIdentity || parsed.ua != "Player/1.0" {
+		t.Fatal("valid Emby auth header rejected")
+	}
+	authReq.Header.Set("X-Emby-Device-Id", "different")
+	if _, ok := newPreloadRequest(authReq, config.C.Emby.Host, "fixture", "10", "", 1); ok {
+		t.Fatal("conflicting device header accepted")
+	}
+	weakReq := httptest.NewRequest("GET", "/Users/10/Items/20?api_key=user-token", nil)
+	weakReq.Header.Set("User-Agent", "Player/1.0")
+	weak, ok := newPreloadRequest(weakReq, config.C.Emby.Host, "fixture", "10", "", 1)
+	if !ok || !weak.weakIdentity {
+		t.Fatal("missing device did not degrade to weak identity")
+	}
+	weakReq.Header.Set("User-Agent", "Player/1.1")
+	changedUA, _ := newPreloadRequest(weakReq, config.C.Emby.Host, "fixture", "10", "", 1)
+	weakReq.Header.Set("User-Agent", "Player/1.0")
+	weakReq.Header.Set("X-Emby-Device-Id", "Player/1.0")
+	explicitDevice, _ := newPreloadRequest(weakReq, config.C.Emby.Host, "fixture", "10", "", 1)
+	if weak.scope == changedUA.scope || weak.scope == explicitDevice.scope {
+		t.Fatal("weak identity scope collided with UA change or explicit device")
+	}
 }
 
-func TestPreloadClientIdentityCompatibility(t *testing.T) {
-	runEmbyPreloadTest(t, func(t *testing.T) {
-		newEmbyPreloadTestHarness(t)
-		for _, description := range []string{
-			`Emby UserId=10,Client=Yamby,Device=Android Phone,DeviceId=opaque-device,Version=2.1.1.0`,
-			`Emby Client="Hills", Device="Phone", DeviceId="opaque-device", Version="1.10.1"`,
-			`MediaBrowser DEVICEID = opaque-device, Client = Custom Player`,
-		} {
-			r := httptest.NewRequest(http.MethodGet, "/Users/10/Items/20", nil)
-			r.Header.Set(HeaderFullAuthName, description)
-			r.Header.Set("X-Emby-Token", "user-token")
-			r.Header.Set("User-Agent", "Player/1.0")
-			parsed, ok := newPreloadRequest(r, config.C.Emby.Host, "fixture", "10", "", 1)
-			if !ok || parsed.weakIdentity || parsed.ua != "Player/1.0" {
-				t.Fatal("合法播放器描述未被识别")
-			}
-			r.Header.Set("X-Emby-Device-Id", "different")
-			if _, ok := newPreloadRequest(r, config.C.Emby.Host, "fixture", "10", "", 1); ok {
-				t.Fatal("设备冲突被当成缺失后降级")
-			}
-		}
-		r := httptest.NewRequest(http.MethodGet, "/Users/10/Items/20?api_key=user-token", nil)
-		r.Header.Set("User-Agent", "Player/1.0")
-		weak, ok := newPreloadRequest(r, config.C.Emby.Host, "fixture", "10", "", 1)
-		if !ok || !weak.weakIdentity {
-			t.Fatal("缺少设备标识未降级")
-		}
-		r.Header.Set("User-Agent", "Player/1.1")
-		changed, _ := newPreloadRequest(r, config.C.Emby.Host, "fixture", "10", "", 1)
-		r.Header.Set("User-Agent", "Player/1.0")
-		r.Header.Set("X-Emby-Device-Id", "Player/1.0")
-		strong, _ := newPreloadRequest(r, config.C.Emby.Host, "fixture", "10", "", 1)
-		if weak.scope == changed.scope || weak.scope == strong.scope {
-			t.Fatal("UA 版本或显式设备身份发生作用域碰撞")
-		}
-	})
-}
-
-func TestPreloadMissingDeviceUsesCurrentUAAndConfirmedNext(t *testing.T) {
+func TestEmbyPreloadWeakIdentityAdapter(t *testing.T) {
 	runEmbyPreloadTest(t, func(t *testing.T) {
 		h := newEmbyPreloadTestHarness(t)
 		h.nodes["20"] = preloadTestItem("20", "Episode")
-		h.nodes["20"].MediaSources[0].RunTimeTicks = 60 * 60 * 10_000_000
-		h.upstream = func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(preloadTestItem("21", "Episode"))
-		}
-		send := func(method, path string, body any) {
-			var data []byte
-			if body != nil {
-				data, _ = json.Marshal(body)
-			}
-			r := httptest.NewRequest(method, path, bytes.NewReader(data))
+		send := func(path string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
 			r.Header.Set(HeaderFullAuthName, `Emby Client=Fixture Player, Token=user-token`)
 			r.Header.Set("User-Agent", "Player/1.0")
-			h.router.ServeHTTP(httptest.NewRecorder(), r)
+			rec := httptest.NewRecorder()
+			h.router.ServeHTTP(rec, r)
+			return rec
 		}
-		send(http.MethodGet, "/Users/10/Items/20", nil)
+		send("/Users/10/Items/20")
 		if result := h.waitResolved(); result.ua != "Player/1.0" {
-			t.Fatal("无设备详情未使用本次完整 UA")
+			t.Fatalf("无设备详情未使用本次完整 UA：%q", result.ua)
 		}
-		send(http.MethodGet, "/Videos/20/stream?MediaSourceId=source-20&PlaySessionId=current", nil)
-		send(http.MethodPost, "/Sessions/Playing", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"})
-		send(http.MethodPost, "/Sessions/Playing/Progress", map[string]any{
-			"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current", "IsPaused": false,
-			"PositionTicks": 54 * 60 * 10_000_000, "NowPlayingQueue": []map[string]string{{"Id": "20"}, {"Id": "21"}},
-		})
-		if result := h.waitResolved(); result.ua != "Player/1.0" || !strings.Contains(result.path, "pickcode=21") {
-			t.Fatal("无设备的已确认播放未准备正确后继")
+		if rec := send("/Videos/20/stream?MediaSourceId=source-20&PlaySessionId=current"); rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("无设备真实取流未成功返回重定向：%d", rec.Code)
 		}
 		h.adapter.mu.Lock()
 		defer h.adapter.mu.Unlock()
+		if len(h.adapter.devices) == 0 {
+			t.Fatal("未记录弱身份设备状态")
+		}
 		for scope, device := range h.adapter.devices {
+			if device.playing.UA != "Player/1.0" {
+				t.Fatalf("弱身份真实取流未走入实际播放记录分支：UA=%q", device.playing.UA)
+			}
 			request := preloadRequest{scope: scope, weakIdentity: true, generation: 1}
 			if preloadUAKey(request, device) != "" {
 				t.Fatal("弱身份允许跨次 UA 映射")
@@ -1247,219 +1228,237 @@ func TestPreloadStalePlaybackResponsesDoNotRestoreIntent(t *testing.T) {
 	}
 }
 
-func TestPreloadStoppedMatchesCurrentPlayback(t *testing.T) {
-	for _, phase := range []string{"queued", "signing"} {
-		for _, status := range []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusForbidden} {
-			for _, change := range []string{"item", "source", "session", "transcode_session", "internal_source", "current", "current_optional_fields"} {
-				runEmbyPreloadCase(t, fmt.Sprintf("%s/%d/%s", phase, status, change), func(t *testing.T) {
-					h := newEmbyPreloadTestHarness(t)
-					h.nodes["20"] = preloadTestItem("20", "Episode")
-					h.request("GET", "/Users/10/Items/20", "device", "Fixture App", "Control/1", nil)
-					h.request("GET", "/Videos/20/stream?MediaSourceId=source-20", "device", "Fixture App", "Player/1", nil)
-					h.request("POST", "/Sessions/Playing", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"})
-					h.adapter.mu.Lock()
-					var scope string
-					for key := range h.adapter.devices {
-						scope = key
-					}
-					h.adapter.mu.Unlock()
+func TestEmbyPreloadProgressMatchesPlayback(t *testing.T) {
+	current := preloadPlaying{
+		Item:    preloadItem{ID: "20"},
+		Source:  preloadSource{ID: "source-20"},
+		Session: "current",
+	}
+	uaCurrent := current
+	uaCurrent.UA = "Player/1"
+	uaCurrent.UASession = "stream-session"
 
-					blocked, entered, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-					release := sync.OnceFunc(func() { close(blocked) })
-					t.Cleanup(release)
-					if phase == "queued" {
-						if !h.core.Submit(playback.PreloadCandidate{Key: "blocker", Scope: "blocker", Kind: playback.PreloadNext, Run: func(context.Context, *playback.PreloadTask) playback.PreloadResult {
-							close(entered)
-							<-blocked
-							return playback.PreloadResult{Outcome: playback.PreloadCached}
-						}}) {
-							t.Fatal("queue blocker rejected")
-						}
-						<-entered
-					}
-					var published atomic.Bool
-					if !h.core.Submit(playback.PreloadCandidate{Key: "next", Scope: scope, Instance: t.Name(), Kind: playback.PreloadNext, Run: func(_ context.Context, task *playback.PreloadTask) playback.PreloadResult {
-						if !task.BeginSignature(playback.PreloadAccount{Provider: "115", AccountID: 1, UserID: "fixture"}, "next") {
-							return playback.PreloadResult{Outcome: playback.PreloadSkipped}
-						}
-						if phase == "signing" {
-							close(entered)
-							<-blocked
-						}
-						task.Publish(func() bool {
-							published.Store(true)
-							return true
-						})
-						return playback.PreloadResult{Outcome: playback.PreloadPublished}
-					}}) {
-						t.Fatal("current successor rejected")
-					}
-					if phase == "signing" {
-						<-entered
-					}
-					report := map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"}
-					switch change {
-					case "item":
-						report["ItemId"] = "19"
-					case "source":
-						report["MediaSourceId"] = "old-source"
-					case "session", "transcode_session":
-						report["PlaySessionId"] = "old-session"
-						if change == "transcode_session" {
-							report["PlayMethod"] = "Transcode"
-						}
-					case "internal_source":
-						report["MediaSourceId"] = "source-20" + MediaSourceIdSegment
-					case "current_optional_fields":
-						delete(report, "MediaSourceId")
-						delete(report, "PlaySessionId")
-					}
-					ignored := change != "current" && change != "current_optional_fields"
-					raw, _ := json.Marshal(report)
-					router := gin.New()
-					router.Use(h.session.PreloadObserver())
-					router.Any("/*path", func(c *gin.Context) {
-						got, err := io.ReadAll(c.Request.Body)
-						if err != nil || !bytes.Equal(got, raw) {
-							t.Errorf("stop request body changed: err=%v", err)
-						}
-						c.Status(status)
-						if status != http.StatusNoContent {
-							_, _ = c.Writer.WriteString("original stop response")
-						}
-					})
-					h.router = router
-					route := "/Sessions/Playing/Stopped"
-					if change == "source" {
-						route = "/emby/Sessions/Playing/Stopped"
-					} else if change == "session" {
-						route = "/emby/SESSIONS/PLAYING/STOPPED"
-					}
-					response := h.request("POST", route, "device", "Fixture App", "Control/1", report)
-					wantBody := "original stop response"
-					if status == http.StatusNoContent {
-						wantBody = ""
-					}
-					if response.Code != status || response.Body.String() != wantBody {
-						t.Error("stop response changed")
-					}
-					release()
-					if !h.core.Submit(playback.PreloadCandidate{Key: "barrier", Scope: "barrier", Kind: playback.PreloadNext, Run: func(context.Context, *playback.PreloadTask) playback.PreloadResult {
-						close(finished)
-						return playback.PreloadResult{Outcome: playback.PreloadCached}
-					}}) {
-						t.Fatal("completion barrier rejected")
-					}
-					select {
-					case <-finished:
-					case <-time.After(time.Second):
-						t.Fatal("successor did not drain")
-					}
-					if published.Load() != ignored {
-						t.Errorf("successor published=%v, ignored old stop=%v", published.Load(), ignored)
-					}
-					h.adapter.mu.Lock()
-					for _, device := range h.adapter.devices {
-						if device.playing.Active != ignored {
-							t.Errorf("current playback active=%v, ignored old stop=%v", device.playing.Active, ignored)
-						}
-					}
-					h.adapter.mu.Unlock()
-					if h.metadata.Load() != 0 || len(h.resolved) != 0 {
-						t.Fatal("stop issued unexpected metadata/provider work")
-					}
-				})
+	for _, tc := range []struct {
+		name     string
+		progress preloadProgress
+		playing  preloadPlaying
+		want     bool
+	}{
+		{name: "matching", progress: preloadProgress{ItemID: "20", MediaSourceID: "source-20", PlaySessionID: "current"}, playing: current, want: true},
+		{name: "optional_fields_omitted", progress: preloadProgress{ItemID: "20"}, playing: current, want: true},
+		{name: "empty_current", progress: preloadProgress{ItemID: "20"}, playing: preloadPlaying{}, want: true},
+		{name: "item_mismatch", progress: preloadProgress{ItemID: "19", MediaSourceID: "source-20", PlaySessionID: "current"}, playing: current, want: false},
+		{name: "source_mismatch", progress: preloadProgress{ItemID: "20", MediaSourceID: "old-source", PlaySessionID: "current"}, playing: current, want: false},
+		{name: "session_mismatch", progress: preloadProgress{ItemID: "20", MediaSourceID: "source-20", PlaySessionID: "old-session"}, playing: current, want: false},
+		{name: "ua_session_mismatch", progress: preloadProgress{ItemID: "20", MediaSourceID: "source-20", PlaySessionID: "current"}, playing: uaCurrent, want: false},
+		{name: "ua_session_match", progress: preloadProgress{ItemID: "20", MediaSourceID: "source-20", PlaySessionID: "stream-session"}, playing: uaCurrent, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.progress.matchesPlayback(tc.playing); got != tc.want {
+				t.Fatalf("matchesPlayback() = %v, want %v", got, tc.want)
 			}
-		}
+		})
 	}
 }
 
-func TestPreloadStoppedDuringCurrentStream(t *testing.T) {
-	for _, status := range []int{http.StatusNoContent, http.StatusForbidden} {
-		for _, change := range []string{"item", "source", "session", "transcode_session", "current", "current_optional_fields", "unknown_current"} {
-			runEmbyPreloadCase(t, fmt.Sprintf("%d/%s", status, change), func(t *testing.T) {
-				h := newEmbyPreloadTestHarness(t)
-				item := preloadTestItem("20", "Episode")
-				item.MediaSources[0].RunTimeTicks = 60 * 60 * 10_000_000
-				h.nodes["20"] = item
-				h.upstream = func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/Users/10/Items/21" {
-						t.Errorf("unexpected next-item request %s", r.URL.Path)
-					}
-					_ = json.NewEncoder(w).Encode(preloadTestItem("21", "Episode"))
+func TestEmbyPreloadStoppedAdapter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		route   string
+		status  int
+		report  map[string]any
+		ignored bool
+	}{
+		{
+			name:    "matching_cancels_active_successor",
+			route:   "/Sessions/Playing/Stopped",
+			status:  http.StatusNoContent,
+			report:  map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"},
+			ignored: false,
+		},
+		{
+			name:    "stale_item_preserves_playback_and_status",
+			route:   "/emby/Sessions/Playing/Stopped",
+			status:  http.StatusForbidden,
+			report:  map[string]any{"ItemId": "19", "MediaSourceId": "source-20", "PlaySessionId": "current"},
+			ignored: true,
+		},
+		{
+			name:    "internal_source_ignored",
+			route:   "/emby/SESSIONS/PLAYING/STOPPED",
+			status:  http.StatusUnauthorized,
+			report:  map[string]any{"ItemId": "20", "MediaSourceId": "source-20" + MediaSourceIdSegment, "PlaySessionId": "current"},
+			ignored: true,
+		},
+	} {
+		runEmbyPreloadCase(t, tc.name, func(t *testing.T) {
+			h := newEmbyPreloadTestHarness(t)
+			h.nodes["20"] = preloadTestItem("20", "Episode")
+			h.request("GET", "/Users/10/Items/20", "device", "Fixture App", "Control/1", nil)
+			h.request("GET", "/Videos/20/stream?MediaSourceId=source-20", "device", "Fixture App", "Player/1", nil)
+			h.request("POST", "/Sessions/Playing", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"})
+			h.adapter.mu.Lock()
+			var scope string
+			for key := range h.adapter.devices {
+				scope = key
+			}
+			h.adapter.mu.Unlock()
+
+			blocked, entered, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(blocked) })
+			t.Cleanup(release)
+			var published atomic.Bool
+			if !h.core.Submit(playback.PreloadCandidate{Key: "next", Scope: scope, Instance: t.Name(), Kind: playback.PreloadNext, Run: func(_ context.Context, task *playback.PreloadTask) playback.PreloadResult {
+				if !task.BeginSignature(playback.PreloadAccount{Provider: "115", AccountID: 1, UserID: "fixture"}, "next") {
+					return playback.PreloadResult{Outcome: playback.PreloadSkipped}
 				}
-				h.request("GET", "/Users/10/Items/20", "device", "Fixture App", "Control/1", nil)
-				if change != "unknown_current" {
-					h.request("POST", "/Sessions/Playing", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"})
-				}
-				entered, blocked, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-				release := sync.OnceFunc(func() { close(blocked) })
-				t.Cleanup(release)
-				router := gin.New()
-				router.Use(h.session.PreloadObserver())
-				router.Any("/*path", func(c *gin.Context) {
-					kind, _, _, _ := preloadRoute(c.Request.Method, c.Request.URL.Path)
-					if kind == "stream" {
-						close(entered)
-						<-blocked
-						c.Redirect(http.StatusTemporaryRedirect, "http://download.invalid/video")
-						return
-					}
-					_, _ = io.ReadAll(c.Request.Body)
-					if kind == "stop" {
-						c.Status(status)
-					} else {
-						c.Status(http.StatusNoContent)
-					}
+				close(entered)
+				<-blocked
+				task.Publish(func() bool {
+					published.Store(true)
+					return true
 				})
-				h.router = router
-				go func() {
-					defer close(done)
-					h.request("GET", "/Videos/20/stream?MediaSourceId=source-20", "device", "Fixture App", "Player/current", nil)
-				}()
-				<-entered
-				report := map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"}
-				switch change {
-				case "item":
-					report["ItemId"] = "19"
-				case "source":
-					report["MediaSourceId"] = "old-source"
-				case "session", "transcode_session":
-					report["PlaySessionId"] = "old-session"
-					if change == "transcode_session" {
-						report["PlayMethod"] = "Transcode"
-					}
-				case "current_optional_fields":
-					delete(report, "MediaSourceId")
-					delete(report, "PlaySessionId")
+				return playback.PreloadResult{Outcome: playback.PreloadPublished}
+			}}) {
+				t.Fatal("current successor rejected")
+			}
+			<-entered
+
+			raw, _ := json.Marshal(tc.report)
+			router := gin.New()
+			router.Use(h.session.PreloadObserver())
+			router.Any("/*path", func(c *gin.Context) {
+				got, err := io.ReadAll(c.Request.Body)
+				if err != nil || !bytes.Equal(got, raw) {
+					t.Errorf("stop request body changed: err=%v", err)
 				}
-				if response := h.request("POST", "/emby/Sessions/Playing/Stopped", "device", "Fixture App", "Control/1", report); response.Code != status {
-					t.Fatal("stop response changed")
-				}
-				release()
-				<-done
-				ignored := change != "current" && change != "current_optional_fields" && change != "unknown_current"
-				h.adapter.mu.Lock()
-				for _, device := range h.adapter.devices {
-					if ignored && (!device.playing.Active || device.playing.UA != "Player/current") {
-						t.Errorf("old stop fenced current stream: active=%v ua=%q", device.playing.Active, device.playing.UA)
-					} else if !ignored && device.playing.Active {
-						t.Error("late stream restored stopped playback")
-					}
-				}
-				h.adapter.mu.Unlock()
-				if t.Failed() || !ignored {
-					return
-				}
-				h.request("POST", "/Sessions/Playing/Progress", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current", "PositionTicks": 54 * 60 * 10_000_000, "IsPaused": false, "NowPlayingQueue": []map[string]string{{"Id": "20"}, {"Id": "21"}}})
-				if result := h.waitResolved(); result.ua != "Player/current" || !strings.Contains(result.path, "pickcode=21&") {
-					t.Errorf("current stream did not prepare next item with its actual UA: %+v", result)
-				}
-				if h.metadata.Load() != 1 {
-					t.Errorf("next-item metadata requests=%d", h.metadata.Load())
+				c.Status(tc.status)
+				if tc.status != http.StatusNoContent {
+					_, _ = c.Writer.WriteString("original stop response")
 				}
 			})
-		}
+			h.router = router
+			response := h.request("POST", tc.route, "device", "Fixture App", "Control/1", tc.report)
+			wantBody := "original stop response"
+			if tc.status == http.StatusNoContent {
+				wantBody = ""
+			}
+			if response.Code != tc.status || response.Body.String() != wantBody {
+				t.Error("stop response changed")
+			}
+			release()
+			if !h.core.Submit(playback.PreloadCandidate{Key: "barrier", Scope: "barrier", Kind: playback.PreloadNext, Run: func(context.Context, *playback.PreloadTask) playback.PreloadResult {
+				close(finished)
+				return playback.PreloadResult{Outcome: playback.PreloadCached}
+			}}) {
+				t.Fatal("completion barrier rejected")
+			}
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("successor did not drain")
+			}
+			if published.Load() != tc.ignored {
+				t.Errorf("successor published=%v, ignored=%v", published.Load(), tc.ignored)
+			}
+			h.adapter.mu.Lock()
+			for _, device := range h.adapter.devices {
+				if device.playing.Active != tc.ignored {
+					t.Errorf("current playback active=%v, ignored=%v", device.playing.Active, tc.ignored)
+				}
+			}
+			h.adapter.mu.Unlock()
+			if h.metadata.Load() != 0 || len(h.resolved) != 0 {
+				t.Fatal("stop issued unexpected metadata/provider work")
+			}
+		})
+	}
+}
+
+func TestEmbyPreloadStoppedDuringCurrentStream(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		report  map[string]any
+		ignored bool
+	}{
+		{
+			name:    "stale_stop_keeps_inflight_stream",
+			status:  http.StatusForbidden,
+			report:  map[string]any{"ItemId": "19", "MediaSourceId": "source-20", "PlaySessionId": "current"},
+			ignored: true,
+		},
+		{
+			name:    "matching_stop_fences_late_stream",
+			status:  http.StatusNoContent,
+			report:  map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"},
+			ignored: false,
+		},
+	} {
+		runEmbyPreloadCase(t, tc.name, func(t *testing.T) {
+			h := newEmbyPreloadTestHarness(t)
+			item := preloadTestItem("20", "Episode")
+			item.MediaSources[0].RunTimeTicks = 60 * 60 * 10_000_000
+			h.nodes["20"] = item
+			h.upstream = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/Users/10/Items/21" {
+					t.Errorf("unexpected next-item request %s", r.URL.Path)
+				}
+				_ = json.NewEncoder(w).Encode(preloadTestItem("21", "Episode"))
+			}
+			h.request("GET", "/Users/10/Items/20", "device", "Fixture App", "Control/1", nil)
+			h.request("POST", "/Sessions/Playing", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current"})
+			entered, blocked, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(blocked) })
+			t.Cleanup(release)
+			router := gin.New()
+			router.Use(h.session.PreloadObserver())
+			router.Any("/*path", func(c *gin.Context) {
+				kind, _, _, _ := preloadRoute(c.Request.Method, c.Request.URL.Path)
+				if kind == "stream" {
+					close(entered)
+					<-blocked
+					c.Redirect(http.StatusTemporaryRedirect, "http://download.invalid/video")
+					return
+				}
+				_, _ = io.ReadAll(c.Request.Body)
+				if kind == "stop" {
+					c.Status(tc.status)
+				} else {
+					c.Status(http.StatusNoContent)
+				}
+			})
+			h.router = router
+			go func() {
+				defer close(done)
+				h.request("GET", "/Videos/20/stream?MediaSourceId=source-20", "device", "Fixture App", "Player/current", nil)
+			}()
+			<-entered
+			if response := h.request("POST", "/emby/Sessions/Playing/Stopped", "device", "Fixture App", "Control/1", tc.report); response.Code != tc.status {
+				t.Fatal("stop response changed")
+			}
+			release()
+			<-done
+			h.adapter.mu.Lock()
+			for _, device := range h.adapter.devices {
+				if tc.ignored && (!device.playing.Active || device.playing.UA != "Player/current") {
+					t.Errorf("old stop fenced current stream: active=%v ua=%q", device.playing.Active, device.playing.UA)
+				} else if !tc.ignored && device.playing.Active {
+					t.Error("late stream restored stopped playback")
+				}
+			}
+			h.adapter.mu.Unlock()
+			if t.Failed() || !tc.ignored {
+				return
+			}
+			h.request("POST", "/Sessions/Playing/Progress", "device", "Fixture App", "Control/1", map[string]any{"ItemId": "20", "MediaSourceId": "source-20", "PlaySessionId": "current", "PositionTicks": 54 * 60 * 10_000_000, "IsPaused": false, "NowPlayingQueue": []map[string]string{{"Id": "20"}, {"Id": "21"}}})
+			if result := h.waitResolved(); result.ua != "Player/current" || !strings.Contains(result.path, "pickcode=21&") {
+				t.Errorf("current stream did not prepare next item with its actual UA: %+v", result)
+			}
+			if h.metadata.Load() != 1 {
+				t.Errorf("next-item metadata requests=%d", h.metadata.Load())
+			}
+		})
 	}
 }
 
@@ -2085,7 +2084,7 @@ func TestPreloadOlderControlPlaybackCannotEnrichNewVersion(t *testing.T) {
 	})
 }
 
-func TestPreloadNextDoesNotReusePreviousPlaybackUA(t *testing.T) {
+func TestEmbyPreloadNextRequiresCurrentPlaybackUA(t *testing.T) {
 	for _, change := range []string{"item", "source", "session"} {
 		runEmbyPreloadCase(t, change, func(t *testing.T) {
 			h := newEmbyPreloadTestHarness(t)

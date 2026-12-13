@@ -428,9 +428,11 @@ func TestUploadMultipartCallbackFailureKeepsErrorWithoutLoggingBody(t *testing.T
 	if readErr != nil {
 		t.Fatalf("读取上传会话失败: %v", readErr)
 	}
+	wantSafeErr := helpers.SafeLogError(err)
 	if persisted.Status != models.UploadSessionStatusFailed || persisted.CompleteCallbackState != "failed" ||
-		persisted.CompleteCallbackError != err.Error() || persisted.LastError != err.Error() {
-		t.Fatalf("callback 失败应持久化原始错误和失败状态，得到 %+v", persisted)
+		persisted.CompleteCallbackError != wantSafeErr || persisted.LastError != wantSafeErr ||
+		strings.Contains(persisted.CompleteCallbackError, credential) || strings.Contains(persisted.LastError, credential) {
+		t.Fatalf("callback 失败应持久化脱敏后错误和失败状态，得到 %+v", persisted)
 	}
 	output := logs.String()
 	for _, unsafe := range []string{credential, bodyMarker, "callback_result="} {

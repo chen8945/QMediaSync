@@ -142,7 +142,7 @@ type DirectLinkService struct {
 }
 
 var defaultDirectLinkTransport = &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
+	Proxy:                 nil,
 	MaxIdleConns:          32,
 	MaxIdleConnsPerHost:   8,
 	IdleConnTimeout:       30 * time.Second,

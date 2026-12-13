@@ -1,8 +1,10 @@
 package models
 
 import (
+	"fmt"
 	"io"
 	"log"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -14,6 +16,7 @@ import (
 
 func setupUploadSessionTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -21,7 +24,16 @@ func setupUploadSessionTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+	})
 	if err := db.Db.AutoMigrate(&DbUploadTask{}, &UploadSession{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
@@ -198,7 +210,7 @@ func TestUploadSessionMarkCompleteCallbackFailed(t *testing.T) {
 		t.Fatalf("保存上传会话失败: %v", err)
 	}
 
-	if err := session.MarkCompleteCallbackFailed(io.ErrUnexpectedEOF); err != nil {
+	if err := session.MarkCompleteCallbackFailed(fmt.Errorf("callback error: %w https://oss.example.com/cb?token=secret-cb-tok&Signature=secret-cb-sig", io.ErrUnexpectedEOF)); err != nil {
 		t.Fatalf("标记 callback 失败失败: %v", err)
 	}
 	got, err := GetUploadSessionByUploadTaskId(task.ID)
@@ -207,5 +219,9 @@ func TestUploadSessionMarkCompleteCallbackFailed(t *testing.T) {
 	}
 	if got.Status != UploadSessionStatusFailed || got.CompleteCallbackState != "failed" || got.CompleteCallbackError == "" {
 		t.Fatalf("callback 失败状态 = %+v，期望 failed 并记录错误", got)
+	}
+	if strings.Contains(got.CompleteCallbackError, "secret-cb-tok") || strings.Contains(got.CompleteCallbackError, "secret-cb-sig") ||
+		strings.Contains(got.LastError, "secret-cb-tok") || strings.Contains(got.LastError, "secret-cb-sig") {
+		t.Fatalf("upload session error leaked secrets: cb=%q last=%q", got.CompleteCallbackError, got.LastError)
 	}
 }

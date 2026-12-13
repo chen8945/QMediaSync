@@ -921,4 +921,73 @@ describe('同步目录表单错误行为', () => {
     const thirdPut = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]
     expect(JSON.parse(thirdPut.data).sync_path.setting.min_video_size_bytes).toBe(-1)
   })
+
+  it('无响应网络错误复用幂等键，4xx/5xx 失败响应或修改表单后立即轮换幂等键', async () => {
+    const { wrapper, saveReply, adapter, submit, replace } = await mountForm(false)
+    await fillNewForm(wrapper)
+
+    // 1. 无 HTTP 响应的网络错误：服务端可能已受理，重试必须复用同一幂等键
+    saveReply.mockRejectedValueOnce(new AxiosError('network down', 'ERR_NETWORK'))
+    await submit()
+    saveReply.mockResolvedValueOnce({
+      status: 400,
+      message: '目标路径参数无效',
+      error_code: 'INVALID_REQUEST',
+      data: null,
+      instance: '/request-errors/ComponentTestFailure0001',
+    })
+    await submit()
+
+    // 2. 收到确定性 4xx 响应后立即轮换新键，下次重试不得重放旧键
+    saveReply.mockResolvedValueOnce({
+      status: 500,
+      message: '数据库保存失败',
+      error_code: 'DATABASE_SAVE_FAILED',
+      data: null,
+      instance: '/request-errors/ComponentTestFailure0002',
+    })
+    await submit()
+
+    // 3. 收到确定性 5xx 响应后立即轮换新键，接着发生无响应超时仍复用该新键
+    saveReply.mockRejectedValueOnce(new AxiosError('timeout', 'ETIMEDOUT'))
+    await submit()
+    saveReply.mockRejectedValueOnce(new AxiosError('network down again', 'ERR_NETWORK'))
+    await submit()
+
+    // 4. 修改表单后即使上一次是无响应错误，也必须生成全新幂等键
+    await field(wrapper, '目标路径').get('button').trigger('click')
+    const selector = wrapper.findComponent(SelectorStub)
+    selector.vm.$emit('update:modelValue', { id: '/strm-edited', path: '/strm-edited', name: 's' })
+    await nextTick()
+    selector.vm.$emit('select')
+    await nextTick()
+
+    saveReply.mockResolvedValueOnce({
+      status: 200,
+      message: '',
+      data: {
+        sync_path: { id: 12 },
+        directory_upload: { enabled: false, rules: [] },
+      },
+    })
+    await submit()
+
+    const keys = adapter.mock.calls
+      .filter(([config]) => config.method === 'post')
+      .map(([config]) => config.headers.get('Idempotency-Key') as string)
+    expect(keys).toHaveLength(6)
+    expect(keys.every(Boolean)).toBe(true)
+    // 无响应网络错误后重试复用 key[0]
+    expect(keys[1]).toBe(keys[0])
+    // 400 失败后立即轮换
+    expect(keys[2]).not.toBe(keys[1])
+    // 500 失败后立即轮换
+    expect(keys[3]).not.toBe(keys[2])
+    // ETIMEDOUT 后未改表单重试复用 key[3]
+    expect(keys[4]).toBe(keys[3])
+    // 编辑表单后即使上一次无响应，也轮换为新键
+    expect(keys[5]).not.toBe(keys[4])
+    expect(new Set([keys[0], keys[2], keys[3], keys[5]]).size).toBe(4)
+    expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
+  })
 })

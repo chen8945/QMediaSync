@@ -59,7 +59,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 |场景|状态 / `error_code`|处理与边界约束|
 |---|---|---|
 |默认 API 请求体超限|413 / `REQUEST_TOO_LARGE`|主站与首次配置向导 `/api/*` 默认限制请求体不超过 `16 MiB`（`/api/backup/upload-restore` 豁免并沿用备份归档专用上限）；`httpapi` 自动将 `*http.MaxBytesError` 提升为 `413 / REQUEST_TOO_LARGE`|
-|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 66 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
+|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 72 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
 |文件浏览来源排序校验|`400 / INVALID_REQUEST`|保留原 `field_errors`，不因后续访问网盘改判上游失败（[输入校验](../engineering/request-validation.md#业务域校验入口)）|
 |日志 cursor / `file_id` 失效|`409 / LOG_CURSOR_INVALID`|补读/订阅缺 `file_id` 或身份不符返回 `409`，前端重拉文件快照（[实时事件](../architecture/realtime-events.md#通用日志)）|
 |在线更新查询与触发|`400 / UPDATE_TARGET_UNAVAILABLE`、`400 / UPDATE_SIGNING_KEY_MISSING`、`400 / UPDATE_CHECKSUM_MISSING`、`400 / UPDATE_SIGNATURE_MISSING`、`500 / UPDATE_RELEASE_LOOKUP_FAILED`|目标版本缺包、缺内置签名公钥或缺校验/签名文件均返回 `400`；拉取发布失败返回 `500`；不支持方式与源不可达返回 `503`（[部署说明](../operations/deployment.md#在线更新运行态唯一权威契约)）|
@@ -75,7 +75,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 
 ## 规范接口域与契约收口
 
-1. **6 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，外加 `/api/setting/log` 与 `/api/setting/notification/*`，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
+1. **6 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，外加 `GET/POST /api/setting/log`（写仅会话）与 `/api/setting/notification/*`，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
    - `GET/POST /api/setting/strm-defaults`：STRM 默认生成规则（含 `min_video_size_bytes`）。
    - `GET/POST /api/setting/playback`：全局播放、本地代理、多端播放、预加载与直链校验策略。
    - `GET/POST /api/setting/transfer-providers`：传输并发、115／百度（`baidupan_api_qps`）／OpenList（含 `openlist_retry_delay_seconds`）QPS 与秒传等待（已移除旧 `POST /api/115/queue/rate-limit` 及旧 `/api/setting/{threads,strm-config}`）。

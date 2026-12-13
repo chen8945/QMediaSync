@@ -652,8 +652,9 @@ func TestStage3BBootstrapCrossLayerHooksAndTrustedOrigins(t *testing.T) {
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := directoryupload.CleanupPureUploadSourceTask(task, rule); err != nil {
-		t.Fatalf("纯上传源文件清理回调执行失败：%v", err)
+	handled, err := models.InvokeDirectoryUploadPureUploadCleanupHook(task.ID)
+	if !handled || err != nil {
+		t.Fatalf("纯上传源文件清理回调执行失败：handled=%v err=%v", handled, err)
 	}
 	if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
 		t.Fatalf("纯上传完成后源文件应已删除，stat err=%v", err)

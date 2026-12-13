@@ -319,49 +319,25 @@ func ScrapeTmpImage(c *gin.Context) {
 	} else {
 		imageRootPath = filepath.Join(imageRootPath, "电影或其他")
 	}
-	imagePath, err := helpers.SafeJoin(imageRootPath, req.Path)
+	file, info, err := helpers.OpenRegularFileInRoot(imageRootPath, req.Path)
 	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "图片路径不合法", Cause: err})
-		return
-	}
-	info, err := os.Lstat(imagePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, helpers.ErrPathOutsideRoot):
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "图片路径不合法", Cause: err})
+		case errors.Is(err, os.ErrNotExist):
 			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "SCRAPE_IMAGE_NOT_FOUND", Message: "刮削图片不存在", Cause: err})
-		} else {
-			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取刮削图片失败", Cause: err})
-		}
-		return
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "图片路径不合法"})
-		return
-	}
-	if !info.Mode().IsRegular() {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取刮削图片失败"})
-		return
-	}
-	if info.Size() > maxScrapeTmpImageBytes {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "刮削图片过大"})
-		return
-	}
-	file, err := os.Open(imagePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "SCRAPE_IMAGE_NOT_FOUND", Message: "刮削图片不存在", Cause: err})
-		} else {
+		default:
 			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取刮削图片失败", Cause: err})
 		}
 		return
 	}
 	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil || !stat.Mode().IsRegular() || !os.SameFile(info, stat) || stat.Size() > maxScrapeTmpImageBytes {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "读取刮削图片失败", Cause: err})
+	if info.Size() > maxScrapeTmpImageBytes {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "刮削图片过大"})
 		return
 	}
 	c.Header("Content-Type", "image/jpeg")
-	http.ServeContent(c.Writer, c.Request, "", time.Time{}, io.NewSectionReader(file, 0, stat.Size()))
+	http.ServeContent(c.Writer, c.Request, "", time.Time{}, io.NewSectionReader(file, 0, info.Size()))
 }
 
 // ExportScrapeRecords 导出刮削记录。

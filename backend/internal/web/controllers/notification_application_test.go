@@ -861,3 +861,49 @@ func TestNotificationTestChannelConnectionUsesOutboundProxy(t *testing.T) {
 		}
 	})
 }
+
+func TestGetNotificationRulesValidatesChannelIDQuery(t *testing.T) {
+	conn, _ := setupNotificationApplicationTest(t, nil)
+	ch1 := models.NotificationChannel{ChannelType: "custom_webhook", ChannelName: "ch1", IsEnabled: true}
+	ch2 := models.NotificationChannel{ChannelType: "custom_webhook", ChannelName: "ch2", IsEnabled: true}
+	if err := conn.Create(&ch1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&ch2).Error; err != nil {
+		t.Fatal(err)
+	}
+	rules := []models.NotificationRule{
+		{ChannelID: ch1.ID, EventType: "strm_sync_complete", IsEnabled: true},
+		{ChannelID: ch2.ID, EventType: "scrape_finish", IsEnabled: true},
+	}
+	if err := conn.Create(&rules).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.GET("/notification/rules", GetNotificationRules)
+
+	for _, invalid := range []string{"abc", "0", "-1", "1.5"} {
+		t.Run("invalid_"+invalid, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/notification/rules?channel_id="+invalid, nil))
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || resp.ErrorCode != "INVALID_REQUEST" || len(resp.FieldErrors) != 1 || resp.FieldErrors[0].Field != "channel_id" {
+				t.Fatalf("channel_id=%q got HTTP=%d body=%s", invalid, w.Code, w.Body.String())
+			}
+		})
+	}
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/notification/rules?channel_id=%d", ch1.ID), nil))
+	var okResp httpapi.APIResponse[[]models.NotificationRule]
+	if err := json.Unmarshal(w.Body.Bytes(), &okResp); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || len(okResp.Data) != 1 || okResp.Data[0].ChannelID != ch1.ID {
+		t.Fatalf("valid channel_id got HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+}

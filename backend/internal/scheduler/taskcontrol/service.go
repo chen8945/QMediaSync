@@ -188,7 +188,7 @@ func (s *Service) List(ctx context.Context, kind synccron.SyncTaskType, offset, 
 			p := &paths[i]
 			result = append(result, Path{ID: p.ID, Source: p.RemotePath, Target: p.LocalPath, SourceType: string(p.SourceType), UpdatedAt: p.UpdatedAt, Status: synccron.CheckNewTaskStatusBySource(p.ID, kind, p.SourceType)})
 		}
-	} else {
+	} else if kind == synccron.SyncTaskTypeScrape {
 		var paths []models.ScrapePath
 		q := db.Db.WithContext(ctx).Model(&models.ScrapePath{})
 		if source != "" {
@@ -204,6 +204,8 @@ func (s *Service) List(ctx context.Context, kind synccron.SyncTaskType, offset, 
 			p := &paths[i]
 			result = append(result, Path{ID: p.ID, Source: p.SourcePath, Target: p.DestPath, SourceType: string(p.SourceType), MediaType: string(p.MediaType), UpdatedAt: p.UpdatedAt, Status: synccron.CheckNewTaskStatusBySource(p.ID, kind, p.SourceType)})
 		}
+	} else {
+		return nil, 0, fmt.Errorf("未知任务类型")
 	}
 	return result, total, nil
 }

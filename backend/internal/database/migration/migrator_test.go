@@ -42,18 +42,46 @@ func TestResetSequenceReturnsMaxIDQueryFailure(t *testing.T) {
 	}
 }
 
-func TestBatchCreateTableCreatesMigratorTable(t *testing.T) {
+func setupMigratorTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		if err := sqlDB.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return testDb
+}
+
+func TestBatchCreateTableCreatesRequiredTablesAndIndexes(t *testing.T) {
+	setupMigratorTestDB(t)
 
 	if err := BatchCreateTable(); err != nil {
 		t.Fatalf("批量建表失败: %v", err)
 	}
-	if !db.Db.Migrator().HasTable(models.Migrator{}) {
-		t.Fatal("批量建表应创建 migrator 表")
+	requiredTables := []any{
+		models.Migrator{},
+		models.EmbyLibraryRefreshTask{},
+		models.UploadSession{},
+		models.DirectoryUploadRule{},
+		models.StrmGenerationTask{},
+		models.DirectoryUploadProcessedFile{},
+	}
+	for _, table := range requiredTables {
+		if !db.Db.Migrator().HasTable(table) {
+			t.Fatalf("批量建表应创建 %s 表", models.GetTableName(table))
+		}
 	}
 	if !db.Db.Migrator().HasIndex(&models.DbUploadTask{}, models.ActiveUploadTaskUniqueIndexName) {
 		t.Fatal("批量建表应创建活跃上传任务唯一索引")
@@ -61,60 +89,11 @@ func TestBatchCreateTableCreatesMigratorTable(t *testing.T) {
 	assertSyncFileLookupIndexes(t)
 }
 
-func TestBatchCreateTableCreatesEmbyLibraryRefreshTasksTable(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-
-	if err := BatchCreateTable(); err != nil {
-		t.Fatalf("批量建表失败: %v", err)
-	}
-	if !db.Db.Migrator().HasTable(models.EmbyLibraryRefreshTask{}) {
-		t.Fatal("批量建表应创建 media_server_refresh_tasks 表")
-	}
-}
-
-func TestBatchCreateTableCreatesUploadStrmTables(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-
-	if err := BatchCreateTable(); err != nil {
-		t.Fatalf("批量建表失败: %v", err)
-	}
-	for _, table := range []any{models.UploadSession{}, models.DirectoryUploadRule{}, models.StrmGenerationTask{}} {
-		if !db.Db.Migrator().HasTable(table) {
-			t.Fatalf("批量建表应创建 %s 表", models.GetTableName(table))
-		}
-	}
-}
-
-func TestBatchCreateTableCreatesDirectoryUploadProcessedFilesTable(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-
-	if err := BatchCreateTable(); err != nil {
-		t.Fatalf("批量建表失败: %v", err)
-	}
-	if !db.Db.Migrator().HasTable(models.DirectoryUploadProcessedFile{}) {
-		t.Fatal("批量建表应创建 directory_upload_processed_files 表")
-	}
-}
-
 func TestInitDBDoesNotCreateDefaultAdmin(t *testing.T) {
+	oldGinMode := gin.Mode()
+	t.Cleanup(func() { gin.SetMode(oldGinMode) })
 	gin.SetMode(gin.TestMode)
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+	setupMigratorTestDB(t)
 	helpers.AppLogger = &helpers.QLogger{
 		Logger: log.New(io.Discard, "", 0),
 	}
@@ -178,11 +157,7 @@ func (accountWithoutIdentityIndexes) TableName() string {
 }
 
 func TestEnsureAccountIdentityUniqueIndexesRejectsExistingDuplicates(t *testing.T) {
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
+	setupMigratorTestDB(t)
 	if err := db.Db.AutoMigrate(&accountWithoutIdentityIndexes{}); err != nil {
 		t.Fatalf("创建测试账号表失败: %v", err)
 	}
@@ -305,6 +280,7 @@ func TestBatchCreateTableRepairsSyncFileSiblingPathIndex(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Db.Callback().Raw().Remove("test:fail_sibling_index") })
 	if err := BatchCreateTable(); !errors.Is(err, indexErr) {
 		t.Fatalf("修复应返回索引失败：%v", err)
 	}

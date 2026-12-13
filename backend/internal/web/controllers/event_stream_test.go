@@ -2,13 +2,20 @@ package controllers
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
 
 	"github.com/gin-gonic/gin"
@@ -264,4 +271,49 @@ func TestWriteSSEEventAndCommentPropagateWriteErrors(t *testing.T) {
 			t.Fatalf("SSE 输出 = %q，期望 %q", got, want)
 		}
 	})
+}
+
+func TestSSEStreamStopErrorRecognizesClientDisconnects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "lifecycle_stopped", err: errSSEStreamStopped, want: true},
+		{name: "context_canceled", err: fmt.Errorf("wrap: %w", context.Canceled), want: true},
+		{name: "net_closed", err: fmt.Errorf("wrap: %w", net.ErrClosed), want: true},
+		{name: "epipe", err: fmt.Errorf("wrap: %w", syscall.EPIPE), want: true},
+		{name: "econnreset", err: fmt.Errorf("wrap: %w", syscall.ECONNRESET), want: true},
+		{name: "other_error", err: errors.New("unexpected write failure"), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSSEStreamStopError(tc.err); got != tc.want {
+				t.Fatalf("isSSEStreamStopError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+
+	var logBuf bytes.Buffer
+	oldLogger := helpers.AppLogger
+	oldHub := realtime.GlobalEventHub
+	oldLifecycle := realtime.GlobalLifecycle
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	realtime.GlobalEventHub = realtime.NewEventHub()
+	realtime.GlobalLifecycle = realtime.NewLifecycle()
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		realtime.GlobalEventHub = oldHub
+		realtime.GlobalLifecycle = oldLifecycle
+	})
+
+	rw := &failingDeadlineResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		writeErr:         syscall.EPIPE,
+	}
+	c, _ := gin.CreateTestContext(rw)
+	c.Request = httptest.NewRequest(http.MethodGet, "/events/stream", nil)
+	EventStream(c)
+	if logBuf.Len() != 0 {
+		t.Fatalf("normal client disconnect should not log error, got: %s", logBuf.String())
+	}
 }

@@ -49,7 +49,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
 目录监控上传引擎（`backend/internal/strm/upload/`）强制仅支持 **`115`、`baidupan`、`openlist`** 三类账号（规则校验强制要求 `account.source_type == rule.source_type`，拒绝 `local` 等来源）与两种运行模式：
 
 - **绑定模式（`sync_path_id` 非空）**：关联已有同步目录，上传完成后生成 STRM 并更新 `sync_files`；同步目录删除选用 `detach` 时自动复制快照转为独立规则。
-- **独立模式（`sync_path_id IS NULL`）**：无需绑定同步目录即可运行——`strm_enabled=false` 时走**纯上传模式**（上传成功后经 `DirectoryUploadPureUploadCleanupHook` 触发 `directoryupload.CleanupPureUploadSourceTask` 直接清理源文件）；`strm_enabled=true` 时按规则 `local_strm_path` 与独立 STRM 配置生成 STRM，**零写入 `sync_files`**，并经双轨路径映射触发媒体库刷新。自 schema `75` 起已删除 `sync_paths.directory_upload_enabled` 列，运行时直接加载 `directory_upload_rules.enabled = true`。
+- **独立模式（`sync_path_id IS NULL`）**：无需绑定同步目录即可运行——`strm_enabled=false` 时走**纯上传模式**（在 `task.CompleteUpload()` 持久化成功之后，经 `models.InvokeDirectoryUploadPureUploadCleanupHook(task.ID)` 触发 `directoryupload.CleanupSourceAfterPureUploadSuccess` 走统一源文件清理链路）；`strm_enabled=true` 时按规则 `local_strm_path` 与独立 STRM 配置生成 STRM，**零写入 `sync_files`**，并经双轨路径映射触发媒体库刷新。自 schema `75` 起已删除 `sync_paths.directory_upload_enabled` 列，运行时直接加载 `directory_upload_rules.enabled = true`。
 - **接口入口**：规范管理接口为 `GET/POST /api/directory-uploads`、`GET/PUT/DELETE /api/directory-uploads/:id`、`POST /api/directory-uploads/:id/{bind,unbind,scan}` 与按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`（详情见 [同步目录与目录监控 API](../reference/sync-path-api.md#独立目录监控规则接口9-个端点)）。规则视频最小阈值统一使用 `min_video_size_bytes`（可空 `*int64`，`NULL` 为库内唯一继承哨兵）。
 
 ### 共享运行时与监听模式选择
@@ -131,11 +131,11 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 
 目录监控规则 `delete_source_after_success` 默认关闭；开启时**必须同时满足全部条件**才删除本地源文件并逐级向上删除空父目录（绝不删除 `monitor_path` 根目录）：
 
-1. 上传任务 `source = directory_monitor`、`source_cleanup_status = pending`、`status = completed` 且 `upload_result` 为 `rapid_upload`、`multipart_uploaded` 或已确认签名的 `remote_exists`（`skipped_after_rapid_wait` 不触发）；远端完成定位校验按来源区分：115 仍要求非空 `remote_file_id` 或 `remote_pick_code`，百度／OpenList 路径型来源在纯上传与 STRM 后源文件清理阶段允许以非空 `remote_full_path` 作为远端完成定位依据。
-2. 若规则开启 STRM（`strm_enabled=true`），同一 `upload_task_id` 最新（按 ID）的 STRM 任务须为 `completed` 文件任务且无其它活跃／待收尾关联任务（新任务跳过、失败或取消均不清理）；若规则为纯上传（`strm_enabled=false`），上传完成即触发 `CleanupPureUploadSourceTask` 校验。
-3. 源文件路径仍在规则 `monitor_path` 内（symlink 保留原路径删除且要求真实目标在监控根内），且当前路径文件重新计算的 `source_fingerprint` 与任务记录一致（缺失或已替换则拒绝删除并记清理失败）。
+1. 上传任务 `source = directory_monitor`、`source_cleanup_status = pending`、`status = completed` 且 `upload_result` 为 `rapid_upload`、`multipart_uploaded` 或已确认签名的 `remote_exists`（`skipped_after_rapid_wait` 不触发）；上传任务状态变更全部采用定向 `Updates`（严禁整行 `Save` 覆写已取消的 `source_cleanup_status`）；远端完成定位校验按来源区分：115 仍要求非空 `remote_file_id` 或 `remote_pick_code`，百度／OpenList 路径型来源在纯上传与 STRM 后源文件清理阶段允许以非空 `remote_full_path` 作为远端完成定位依据。
+2. 若规则开启 STRM（`strm_enabled=true`），同一 `upload_task_id` 最新（按 ID）的 STRM 任务须为 `completed` 文件任务且无其它活跃／待收尾关联任务（新任务跳过、失败或取消均不清理）；若规则为纯上传（`strm_enabled=false`），**严格在 `task.CompleteUpload()` 持久化成功之后**触发 `CleanupSourceAfterPureUploadSuccess(task.ID)`（与 STRM 后清理、补偿重试共用单一 `cleanupSourceAfterStrmSuccess` 实现，绝不在写库完成前删源）。
+3. **根边界与并发锁序防护**：清理统一持有 `models.RLockDirectoryUploadCleanup()` 重读数据库确认 `pending` 与规则启用删源，先对 `monitor_path` 执行 `EvalSymlinks` 并经 `os.OpenRoot(realRoot)` 打开受根目录约束的句柄——先以 `root.Lstat(rel)` 确认中间路径无逃逸并区分类型（常规文件经 `root.Open(rel)` + `f.Stat()` 验 `source_fingerprint` 后 `root.Remove(rel)` 消除 TOCTOU；软链条目经 `EvalSymlinks` 确认真实目标仍在 `realRoot` 内且指纹一致后删除软链本身），空父目录在同一 `root` 内经 `root.Lstat` 确认为真实目录（非软链）后逐级 `root.Remove` 遇 `"."` 即停；删盘完成后立即释放读锁，再执行带 `WHERE source_cleanup_status = 'pending'` 条件的 DB `Updates`。全部规则变更与删除入口在开启 DB 事务前获取写锁 `models.LockDirectoryUploadCleanupMutation()`（严守 `CleanupMutationLock → DB Transaction` 单调锁序，防 SQLite AB-BA 死锁与校验后删盘竞态）。
 
-清理失败仅更新 `source_cleanup_status` 与 `source_cleanup_error`，绝不回滚远端文件或已生成 STRM；服务启动与每 24 小时维护会自动补偿 `cleanup pending + STRM completed` 遗漏项。
+清理失败仅更新 `source_cleanup_status` 与 `source_cleanup_error`，绝不回滚远端文件、已完成上传任务或已生成 STRM；服务启动与每 24 小时维护会自动补偿 `cleanup pending + completed` 遗漏项。
 
 ## 不变量
 
@@ -144,10 +144,10 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 - 115 上传后的本地时间同步必须使用远端详情官方修改时间；`remote_full_path`、`remote_file_id`、`remote_pick_code`、`remote_sha1` 与执行直链语义互不复用；远端 `remote_exists` 兼容明确可靠的 `SHA1`/`MD5` 校验，无可靠哈希（含百度云端非真实 MD5 与 OpenList 缺失 `hash_info`）时不判相同、统一交由 `overwrite_mode` 决策；纯上传与 STRM 后源文件清理对 115 要求 `remote_file_id` 或 `remote_pick_code`，对百度／OpenList 路径型来源允许以非空 `remote_full_path` 作为远端完成定位依据。
 - 文件级 STRM 补齐按驱动能力路由：115 用 `file_id`，百度／OpenList 用完整远端路径（仅同进程具备完整创建响应元数据的百度新上传可跳过补查）。
 - 目录监控不得在 fsnotify／扫描协程直接上传；稳定性复核、持久化 `v2` `scope_hash` 账本与数据库部分唯一索引共同保证幂等；STRM 入队与目录账本更新必须在事务外备齐数据后于同一事务内提交。
-- 源文件仅在所属模式条件、最新 STRM 终态、监控根边界与 `source_fingerprint` 全部成立时删除，清理失败不得回滚远端或 STRM。
+- 源文件清理（含纯上传模式）必须在 `CompleteUpload` 持久化后经 `os.OpenRoot` 根边界校验与 `RLockDirectoryUploadCleanup` → 条件 DB `Updates` 统一链路执行，在途上传定向更新不得复活已取消的 `source_cleanup_status`，清理失败不得回滚远端或 STRM。
 
 ## 验证方式
 
-- **传输队列与多网盘并发**：运行 `(cd backend && go test -race ./internal/transfer ./internal/models -run 'Test(Queue|UploadQueue|DownloadQueue|UpdateOpenList)')` 与 `(cd backend && go test -race ./internal/cloud/baidupan ./internal/cloud/openlist)`，覆盖并发热调容、暂停恢复、OpenList `401` 重发及 SQLite 单连接并发隔离。
-- **目录监控与 STRM 双管道**：运行 `(cd backend && go test -race ./internal/strm/upload ./internal/strm/sync)`，覆盖多路复用、稳定性检查、`v2 scope_hash`、绑定／解绑与纯上传清理、失效引用、元数据硬链接／不覆盖重命名与 `sync_files` 零写入；修改 PG 行为时在设置隔离 `QMS_TEST_POSTGRES_DSN` 后运行 `(cd backend && go test -tags=integration ./internal/strm/sync -run 'TestGeneration(Orphan|Retry)Postgres')`。
-- **刮削与前端联动**：运行 `(cd backend && go test ./internal/scrape -run '^TestEpisodeScrape')`；前端目录监控改动按 [验证说明](../engineering/verification.md) 运行对应 Vitest 与静态检查。
+- **传输队列与多网盘并发**：运行 `(cd backend && go test -race ./internal/transfer ./internal/models ./internal/cloud/baidupan ./internal/cloud/openlist)`，覆盖并发热调容、暂停恢复、作用域挂起代次、纯上传后置清理钩子、定向更新防复活、OpenList `401` 重发及 SQLite 单连接并发隔离。
+- **目录监控与 STRM 双管道**：运行 `(cd backend && go test -race ./internal/strm/upload ./internal/strm/sync)`，覆盖多路复用、稳定性检查、`v2 scope_hash`、绑定／解绑与 `os.OpenRoot` 源文件安全清理、规则变更互斥、失效引用、元数据硬链接／不覆盖重命名与 `sync_files` 零写入；修改 PG 行为时在设置隔离 `QMS_TEST_POSTGRES_DSN` 后运行 `(cd backend && go test -tags=integration ./internal/strm/sync)`。
+- **刮削与前端联动**：运行 `(cd backend && go test ./internal/scrape)` 覆盖剧集／电影刮削与 STRM 联动；前端目录监控改动按 [验证说明](../engineering/verification.md) 运行对应 Vitest 与静态检查。

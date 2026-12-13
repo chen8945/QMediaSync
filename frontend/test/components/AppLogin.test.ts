@@ -3,7 +3,7 @@ import { AxiosError, CanceledError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import AppLogin from '@/views/auth/AppLogin.vue'
 import LoginForm from '@/components/auth/LoginForm.vue'
@@ -13,6 +13,10 @@ import { ElMessage } from 'element-plus'
 const messageError = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
 const messageSuccess = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
 const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+afterAll(() => {
+  vi.restoreAllMocks()
+})
 
 const createHTTP = () => ({
   get: vi.fn().mockResolvedValue({ data: { status: 200, data: { required: false } }, status: 200 }),

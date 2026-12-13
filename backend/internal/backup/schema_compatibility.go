@@ -705,16 +705,19 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 	// 合并 emby_config + jellyfin_config -> media_server_configs，并按 Gate A Lock B2 计算配置键重写列表。
 	// 目标库中已有另一侧配置（preservedMediaConfigs）已是 v75 毫秒时间戳，绝不可再次乘 1000。
 	var preservedMediaConfigs []map[string]any
-	if hasEmbyConfigTable != hasJellyfinConfigTable && database != nil && database.Migrator().HasTable("media_server_configs") {
-		missingType := models.MediaServerJellyfin
-		if !hasEmbyConfigTable {
-			missingType = models.MediaServerEmby
+	if hasEmbyConfigTable != hasJellyfinConfigTable {
+		plan.needsMediaConfigRefresh = true
+		if database != nil && database.Migrator().HasTable("media_server_configs") {
+			missingType := models.MediaServerJellyfin
+			if !hasEmbyConfigTable {
+				missingType = models.MediaServerEmby
+			}
+			preserved, err := loadExistingMediaServerConfigRows(database, missingType)
+			if err != nil {
+				return err
+			}
+			preservedMediaConfigs = preserved
 		}
-		preserved, err := loadExistingMediaServerConfigRows(database, missingType)
-		if err != nil {
-			return err
-		}
-		preservedMediaConfigs = preserved
 	}
 	mergedMediaConfigs, keyRewrites, err := buildCompatMergedMediaServerConfigsWithPreserved(embyConfigRows, jellyfinConfigRows, preservedMediaConfigs)
 	if err != nil {
@@ -927,6 +930,38 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 			return err
 		}
 	}
+
+	// v66–v74 归档不存在第 54 张表 strm_webhook_requests：
+	// 当恢复替换了关联表（strm_generation_tasks/sync_paths/directory_upload_rules/accounts）
+	// 或目标库尚未建表（空库恢复）时，按需追加空表以清理旧脏回执并建齐部分唯一索引；
+	// 其余无关局部恢复保留目标库现有合法回执。
+	hasStrmWebhookRequests := false
+	replacesStrmWebhookDependency := false
+	for _, table := range newTables {
+		switch table.schema.Table {
+		case "strm_webhook_requests":
+			hasStrmWebhookRequests = true
+		case "strm_generation_tasks", "sync_paths", "directory_upload_rules", "accounts":
+			replacesStrmWebhookDependency = true
+		}
+	}
+	if !hasStrmWebhookRequests {
+		missingTargetTable := database != nil && !database.Migrator().HasTable(&models.StrmWebhookRequest{})
+		if replacesStrmWebhookDependency || missingTargetTable {
+			for _, model := range models.AllTables {
+				switch model.(type) {
+				case models.StrmWebhookRequest, *models.StrmWebhookRequest:
+					entry, err := newRestoreTable(database, &models.StrmWebhookRequest{})
+					if err != nil {
+						return err
+					}
+					newTables = append(newTables, entry)
+					goto appendedStrmWebhookRequests
+				}
+			}
+		}
+	}
+appendedStrmWebhookRequests:
 
 	plan.tables = newTables
 	return nil

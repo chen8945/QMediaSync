@@ -264,6 +264,9 @@ func (s *WebhookService) SubmitWebhookFile(ctx context.Context, req WebhookFileR
 	if err != nil {
 		return WebhookSubmitResult{}, err
 	}
+	if target.syncPathID == 0 && action == WebhookFileActionDelete && (item.Path == "" || item.FileName == "") {
+		return WebhookSubmitResult{}, validation.New("remote_path", "未绑定同步目录的独立目录监控规则执行删除时必须提供 remote_path 或 path + file_name")
+	}
 
 	requestID := newWebhookRequestID()
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
@@ -1117,6 +1120,11 @@ func (s *WebhookService) buildStrmTaskDetailFromTask(ctx context.Context, task *
 	detail := &StrmTaskDetail{
 		StrmTaskSummary: buildStrmTaskSummary(task, sourceType),
 	}
+	if task.ParentTaskId > 0 && task.Status == models.StrmGenerationStatusCompleted && detail.RefreshStatus == "pending" {
+		if parent, err := models.GetStrmGenerationTaskByID(task.ParentTaskId); err == nil && parent != nil {
+			detail.RefreshStatus = projectParentRefreshStatus(detail.RefreshStatus, computeStrmRefreshStatus(parent))
+		}
+	}
 
 	if opts.IncludeChildren || task.TaskType == models.StrmGenerationTaskTypeBatchFiles || task.TaskType == models.StrmGenerationTaskTypeDirectoryScan {
 		children, err := models.GetStrmGenerationTasksByParentID(ctx, task.ID)
@@ -1128,11 +1136,27 @@ func (s *WebhookService) buildStrmTaskDetailFromTask(ctx context.Context, task *
 		if opts.IncludeChildren {
 			detail.Children = make([]StrmTaskSummary, 0, len(children))
 			for i := range children {
-				detail.Children = append(detail.Children, buildStrmTaskSummary(&children[i], sourceType))
+				childSummary := buildStrmTaskSummary(&children[i], sourceType)
+				if children[i].Status == models.StrmGenerationStatusCompleted {
+					childSummary.RefreshStatus = projectParentRefreshStatus(childSummary.RefreshStatus, detail.RefreshStatus)
+				}
+				detail.Children = append(detail.Children, childSummary)
 			}
 		}
 	}
 	return detail, nil
+}
+
+func projectParentRefreshStatus(childStatus, parentStatus string) string {
+	if childStatus != "pending" {
+		return childStatus
+	}
+	switch parentStatus {
+	case "submitted", "retrying", "skipped":
+		return parentStatus
+	default:
+		return childStatus
+	}
 }
 
 func (s *WebhookService) getStrmTaskDetailByWebhookRequest(ctx context.Context, reqID string, opts StrmTaskDetailOptions) (*StrmTaskDetail, error) {
@@ -1205,17 +1229,18 @@ func buildStrmTaskDetailFromBatchReceipt(
 	summary := buildStrmTaskChildSummary(tasks)
 
 	var (
-		hasActive       bool
-		hasRetrying     bool
-		anyRefSubmitted bool
-		acceptedItems   int
-		failedItems     int
-		skippedItems    int
-		changedItems    int
-		newMetaItems    int
-		firstError      string
-		createdAt       = rec.CreatedAt
-		updatedAt       = rec.UpdatedAt
+		hasActive             bool
+		hasRetrying           bool
+		hasPendingParentChild bool
+		anyRefSubmitted       bool
+		acceptedItems         int
+		failedItems           int
+		skippedItems          int
+		changedItems          int
+		newMetaItems          int
+		firstError            string
+		createdAt             = rec.CreatedAt
+		updatedAt             = rec.UpdatedAt
 	)
 	for i := range tasks {
 		t := &tasks[i]
@@ -1227,11 +1252,15 @@ func buildStrmTaskDetailFromBatchReceipt(
 		if t.UpdatedAt > updatedAt {
 			updatedAt = t.UpdatedAt
 		}
-		if t.RefreshSubmitted || computeStrmRefreshStatus(t) == "submitted" {
+		if t.RefreshSubmitted {
 			anyRefSubmitted = true
 		}
-		if computeStrmRefreshStatus(t) == "retrying" {
+		childRefreshStatus := computeStrmRefreshStatus(t)
+		if childRefreshStatus == "retrying" {
 			hasRetrying = true
+		}
+		if childRefreshStatus == "pending" && t.ParentTaskId > 0 {
+			hasPendingParentChild = true
 		}
 		switch t.Status {
 		case models.StrmGenerationStatusPending,
@@ -1288,8 +1317,10 @@ func buildStrmTaskDetailFromBatchReceipt(
 				refreshStatus = "submitted"
 			} else if changedItems == 0 && newMetaItems == 0 {
 				refreshStatus = "no_changes"
+			} else if hasPendingParentChild {
+				refreshStatus = "pending"
 			} else {
-				refreshStatus = "submitted"
+				refreshStatus = "skipped"
 			}
 		default:
 			refreshStatus = "pending"
@@ -1434,8 +1465,23 @@ func resolveWebhookFileTarget(ctx context.Context, req WebhookFileRequest) (reso
 		if err != nil {
 			return resolvedWebhookTarget{}, err
 		}
+		var ruleID uint
+		if req.DirectoryUploadRuleID != nil && *req.DirectoryUploadRuleID > 0 {
+			rule, err := models.GetDirectoryUploadRuleById(*req.DirectoryUploadRuleID)
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return resolvedWebhookTarget{}, validation.New("directory_upload_rule_id", "directory_upload_rule_id 不存在")
+				}
+				return resolvedWebhookTarget{}, err
+			}
+			if rule.SyncPathIDValue() != sp.ID {
+				return resolvedWebhookTarget{}, validation.New("directory_upload_rule_id", "directory_upload_rule_id 与 sync_path_id 指向的同步目录不一致")
+			}
+			ruleID = rule.ID
+		}
 		return resolvedWebhookTarget{
 			syncPathID: sp.ID,
+			ruleID:     ruleID,
 			accountID:  sp.AccountId,
 			sourceType: sp.SourceType,
 			remoteRoot: sp.RemotePath,
@@ -1459,12 +1505,21 @@ func resolveWebhookFileTarget(ctx context.Context, req WebhookFileRequest) (reso
 				remoteRoot: sp.RemotePath,
 			}, nil
 		}
+		if req.SourceType != "" && rule.SourceType != "" && rule.SourceType != req.SourceType {
+			return resolvedWebhookTarget{}, validation.New("source_type", "source_type 与 directory_upload_rule_id 指向的目录监控规则来源不一致")
+		}
+		if req.AccountID > 0 && rule.AccountId > 0 && rule.AccountId != req.AccountID {
+			return resolvedWebhookTarget{}, validation.New("account_id", "account_id 与 directory_upload_rule_id 指向的目录监控规则账号不一致")
+		}
 		sourceType := rule.SourceType
 		if sourceType == "" {
 			sourceType = req.SourceType
 		}
 		if sourceType == "" {
 			sourceType = models.SourceType115
+		}
+		if !isSupportedWebhookSourceType(sourceType) {
+			return resolvedWebhookTarget{}, validation.New("directory_upload_rule_id", fmt.Sprintf("目录监控规则来源 %s 不支持 STRM Webhook", sourceType))
 		}
 		accountID := rule.AccountId
 		if accountID == 0 {
@@ -1478,15 +1533,14 @@ func resolveWebhookFileTarget(ctx context.Context, req WebhookFileRequest) (reso
 			remoteRoot: rule.RemoteRootPath,
 		}, nil
 	}
-	candidatePath := webhookItemDirOrFullPath(req.SourceType, req.WebhookFileItem)
-	if candidatePath == "" {
+	if !webhookItemHasAutoMatchPath(req.WebhookFileItem) {
 		return resolvedWebhookTarget{}, validation.New("remote_path", "sync_path_id 为空时必须提供 remote_path 或 path + file_name")
 	}
 	candidates, err := loadCandidateWebhookSyncPaths(ctx, req.SourceType, req.AccountID)
 	if err != nil {
 		return resolvedWebhookTarget{}, err
 	}
-	sp, err := matchWebhookSyncPathInMemory(candidates, candidatePath)
+	sp, err := matchWebhookSyncPathForItemInMemory(candidates, req.WebhookFileItem)
 	if err != nil {
 		return resolvedWebhookTarget{}, err
 	}
@@ -1508,11 +1562,10 @@ func resolveWebhookBatchSyncPath(ctx context.Context, req WebhookFileBatchReques
 	}
 	var matched *models.SyncPath
 	for i, item := range req.Items {
-		candidatePath := webhookItemDirOrFullPath(req.SourceType, item)
-		if candidatePath == "" {
+		if !webhookItemHasAutoMatchPath(item) {
 			return nil, validation.New(fmt.Sprintf("items[%d]", i), "sync_path_id 为空时每个条目必须提供 remote_path 或 path + file_name")
 		}
-		sp, err := matchWebhookSyncPathInMemory(candidates, candidatePath)
+		sp, err := matchWebhookSyncPathForItemInMemory(candidates, item)
 		if err != nil {
 			return nil, err
 		}
@@ -1586,12 +1639,31 @@ func matchWebhookSyncPathInMemory(syncPaths []models.SyncPath, remotePath string
 	if remotePath == "" {
 		return nil, validation.New("remote_path", "远端路径为空，无法自动匹配同步目录")
 	}
+	return matchWebhookSyncPathByResolver(syncPaths, func(models.SourceType) string {
+		return remotePath
+	})
+}
+
+func matchWebhookSyncPathForItemInMemory(syncPaths []models.SyncPath, item WebhookFileItem) (*models.SyncPath, error) {
+	if !webhookItemHasAutoMatchPath(item) {
+		return nil, validation.New("remote_path", "远端路径为空，无法自动匹配同步目录")
+	}
+	return matchWebhookSyncPathByResolver(syncPaths, func(sourceType models.SourceType) string {
+		return webhookItemDirOrFullPath(sourceType, item)
+	})
+}
+
+func matchWebhookSyncPathByResolver(syncPaths []models.SyncPath, candidatePathFor func(models.SourceType) string) (*models.SyncPath, error) {
 	var matched *models.SyncPath
 	matchedBaseLen := -1
 	ambiguous := false
 	for i := range syncPaths {
 		sp := &syncPaths[i]
-		if !RemotePathWithinForSource(sp.SourceType, remotePath, sp.RemotePath) {
+		candidatePath := candidatePathFor(sp.SourceType)
+		if candidatePath == "" {
+			continue
+		}
+		if !RemotePathWithinForSource(sp.SourceType, candidatePath, sp.RemotePath) {
 			continue
 		}
 		normBase := NormalizeRemotePathForSource(sp.SourceType, sp.RemotePath)
@@ -1614,6 +1686,10 @@ func matchWebhookSyncPathInMemory(syncPaths []models.SyncPath, remotePath string
 	}
 	matched.ParseVideoAndMetaExt()
 	return matched, nil
+}
+
+func webhookItemHasAutoMatchPath(item WebhookFileItem) bool {
+	return item.RemotePath != "" || (item.Path != "" && item.FileName != "")
 }
 
 func webhookItemDirOrFullPath(sourceType models.SourceType, item WebhookFileItem) string {
@@ -2217,7 +2293,10 @@ func computeStrmRefreshStatus(task *models.StrmGenerationTask) string {
 		if task.ChangedItems == 0 && task.NewMetaItems == 0 && len(task.GetRefreshTargets()) == 0 {
 			return "no_changes"
 		}
-		return "submitted"
+		if task.ParentTaskId > 0 {
+			return "pending"
+		}
+		return "skipped"
 	}
 	return "pending"
 }

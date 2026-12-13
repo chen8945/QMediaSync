@@ -141,3 +141,34 @@ func testNotificationPersistence(t *testing.T, conn *gorm.DB) {
 func TestNotificationPersistence(t *testing.T) {
 	testNotificationPersistence(t, setupNotificationPersistenceTest(t))
 }
+
+func TestCreateNotificationChannelPreservesExplicitDisabled(t *testing.T) {
+	conn := setupNotificationPersistenceTest(t)
+	channel := notification.NotificationChannel{
+		ChannelType: "webhook",
+		ChannelName: "disabled-on-create",
+		IsEnabled:   false,
+	}
+	cfg := notification.CustomWebhookChannelConfig{
+		Endpoint: "https://example.invalid/disabled",
+		Method:   "POST",
+		Format:   "text",
+		Template: "{{content}}",
+	}
+	if err := CreateNotificationChannel(context.Background(), &channel, func(tx *gorm.DB, id uint) error {
+		cfg.ChannelID = id
+		return tx.Create(&cfg).Error
+	}); err != nil {
+		t.Fatalf("CreateNotificationChannel failed: %v", err)
+	}
+	if channel.IsEnabled {
+		t.Fatal("in-memory channel.IsEnabled was overwritten to true")
+	}
+	var reloaded notification.NotificationChannel
+	if err := conn.First(&reloaded, channel.ID).Error; err != nil {
+		t.Fatalf("reload channel failed: %v", err)
+	}
+	if reloaded.IsEnabled {
+		t.Fatal("persisted channel.IsEnabled was overwritten to true by default:true")
+	}
+}

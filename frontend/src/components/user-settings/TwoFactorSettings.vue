@@ -37,16 +37,27 @@ interface TwoFactorSetupData {
   otpauth_url: string
 }
 
+const props = withDefaults(
+  defineProps<{
+    active?: boolean
+  }>(),
+  {
+    active: true,
+  },
+)
+
 const emit = defineEmits<{
   'status-change': [enabled: boolean]
 }>()
 
 const twoFactorScope = 'user-settings:2fa'
 const readbackScope = 'user-settings:2fa:readback'
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([
-  twoFactorScope,
-  readbackScope,
-])
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(
+  [twoFactorScope, readbackScope],
+  {
+    isActive: () => props.active,
+  },
+)
 const statusRequestGate = useActiveRequestGate()
 const setupRequestGate = useActiveRequestGate()
 const http = useHttpClient()
@@ -150,7 +161,7 @@ const reportError = (
 }
 
 const loadTwoFactorStatus = async (afterMutation = false) => {
-  if (!isActive()) return
+  if (!isMounted()) return
   if (!afterMutation && statusLoading.value) return
   const requestId = statusRequestGate.next()
   if (!afterMutation) {
@@ -159,14 +170,14 @@ const loadTwoFactorStatus = async (afterMutation = false) => {
   }
   try {
     const data = await fetchTwoFactorStatus(http)
-    if (!statusRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!statusRequestGate.isCurrent(requestId) || !isMounted()) return
     twoFactorStatus.enabled = data.enabled
     statusLoaded.value = true
     statusLoadFailed.value = false
     loadError.value = null
     emit('status-change', data.enabled)
   } catch (error) {
-    if (!statusRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!statusRequestGate.isCurrent(requestId) || !isMounted()) return
     if (afterMutation || statusLoaded.value) {
       reportError(error, '加载两步验证状态失败', afterMutation ? readbackScope : twoFactorScope)
     } else {
@@ -205,17 +216,17 @@ const setupTwoFactor = async () => {
   twoFactorLoading.value = true
   try {
     const data = await requestTwoFactorSetup(http)
-    if (!setupRequestGate.isCurrent(requestId) || !isActive() || twoFactorStatus.enabled) return
+    if (!setupRequestGate.isCurrent(requestId) || !isMounted() || twoFactorStatus.enabled) return
     const qrCodeModule = (await import('qrcode')) as QrCodeModule
     const toDataURL = qrCodeModule.default?.toDataURL ?? qrCodeModule.toDataURL
     const qrCode = await toDataURL(data.otpauth_url)
-    if (!setupRequestGate.isCurrent(requestId) || !isActive() || twoFactorStatus.enabled) return
+    if (!setupRequestGate.isCurrent(requestId) || !isMounted() || twoFactorStatus.enabled) return
     twoFactorSetup.secret = data.secret
     twoFactorSetup.otpauth_url = data.otpauth_url
     twoFactorQrCode.value = qrCode
     clearEnableFieldErrors()
   } catch (error) {
-    if (!setupRequestGate.isCurrent(requestId) || !isActive()) return
+    if (!setupRequestGate.isCurrent(requestId) || !isMounted()) return
     const failure = reportError(error, '生成两步验证密钥失败')
     if (
       failure.diagnostics.status === 409 &&
@@ -243,7 +254,7 @@ const enableTwoFactor = async () => {
       current_password: twoFactorEnableForm.currentPassword,
       totp_code: twoFactorEnableForm.enableCode.trim(),
     })
-    if (!isActive()) return
+    if (!isMounted()) return
     setupRequestGate.invalidate()
     twoFactorLoading.value = false
     twoFactorEnableForm.currentPassword = ''
@@ -265,7 +276,7 @@ const enableTwoFactor = async () => {
     )
     await loadTwoFactorStatus(true)
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const failure = reportError(error, '启用两步验证失败')
     for (const item of extractFieldErrors(failure)) {
       const msg = localizeFieldMessage(item.field, item.message)
@@ -314,7 +325,7 @@ const disableTwoFactor = async () => {
       password: twoFactorDisableForm.password,
       totp_code: twoFactorDisableForm.totpCode.trim(),
     })
-    if (!isActive()) return
+    if (!isMounted()) return
     setupRequestGate.invalidate()
     twoFactorDisableForm.password = ''
     twoFactorDisableForm.totpCode = ''
@@ -332,7 +343,7 @@ const disableTwoFactor = async () => {
     )
     await loadTwoFactorStatus(true)
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const failure = reportError(error, '关闭两步验证失败')
     for (const item of extractFieldErrors(failure)) {
       const msg = localizeFieldMessage(item.field, item.message)

@@ -20,6 +20,12 @@ func (s *SyncStrm) Start115FileDispathcer(total int64) error {
 	s.sync115.expectedTotal = total
 	rawCap := int(min(max(total, 0), 1_000_000))
 	s.sync115.rawFileIDs = make(map[string]struct{}, rawCap)
+	s.sync115.rawFileCount = 0
+	defer func() {
+		s.sync115.pageMu.Lock()
+		s.sync115.rawFileIDs = nil
+		s.sync115.pageMu.Unlock()
+	}()
 	s.sync115.incompletePages = false
 	s.sync115.unresolvedFiles = nil
 	limit := s.threadSettings.GetFileListPageSize()
@@ -64,9 +70,10 @@ func (s *SyncStrm) Start115FileDispathcer(total int64) error {
 	if err := s.Context.Err(); err != nil {
 		return err
 	}
-	if int64(len(s.sync115.rawFileIDs)) != total && !s.sync115.incompletePages {
+	s.sync115.rawFileCount = len(s.sync115.rawFileIDs)
+	if int64(s.sync115.rawFileCount) != total && !s.sync115.incompletePages {
 		s.sync115.incompletePages = true
-		s.recordScanFailure(s.SourcePath, fmt.Errorf("115 文件唯一 ID 数 %d 与预期 %d 不符，视频 owner 未决", len(s.sync115.rawFileIDs), total))
+		s.recordScanFailure(s.SourcePath, fmt.Errorf("115 文件唯一 ID 数 %d 与预期 %d 不符，视频 owner 未决", s.sync115.rawFileCount, total))
 	}
 	return nil
 }

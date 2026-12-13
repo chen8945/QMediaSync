@@ -269,8 +269,44 @@ func CreateSyncPathWithDB(tx *gorm.DB, input SyncPathWriteInput) (*SyncPath, err
 	if err := applySyncPathWriteInput(syncPath, input); err != nil {
 		return nil, err
 	}
+	localProxy := syncPath.LocalProxy
+	minVideoSizeBytes := syncPath.MinVideoSizeBytes
+	uploadMeta := syncPath.UploadMeta
+	downloadMeta := syncPath.DownloadMeta
+	deleteDir := syncPath.DeleteDir
+	checkMetaMtime := syncPath.CheckMetaMtime
 	if err := tx.Select("*").Create(syncPath).Error; err != nil {
 		return nil, err
+	}
+	zeroUpdates := make(map[string]any, 6)
+	if localProxy == 0 {
+		syncPath.LocalProxy = 0
+		zeroUpdates["local_proxy_mode"] = 0
+	}
+	if minVideoSizeBytes == 0 {
+		syncPath.MinVideoSizeBytes = 0
+		zeroUpdates["min_video_size_bytes"] = int64(0)
+	}
+	if uploadMeta == 0 {
+		syncPath.UploadMeta = 0
+		zeroUpdates["missing_meta_upload_mode"] = 0
+	}
+	if downloadMeta == 0 {
+		syncPath.DownloadMeta = 0
+		zeroUpdates["download_meta_mode"] = 0
+	}
+	if deleteDir == 0 {
+		syncPath.DeleteDir = 0
+		zeroUpdates["prune_empty_dirs_mode"] = 0
+	}
+	if checkMetaMtime == 0 {
+		syncPath.CheckMetaMtime = 0
+		zeroUpdates["check_meta_mtime"] = 0
+	}
+	if len(zeroUpdates) > 0 {
+		if err := tx.Model(syncPath).Updates(zeroUpdates).Error; err != nil {
+			return nil, err
+		}
 	}
 	return syncPath, nil
 }

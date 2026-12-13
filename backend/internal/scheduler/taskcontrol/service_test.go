@@ -179,6 +179,9 @@ func TestListPagesDoNotDecodeUnusedConfiguration(t *testing.T) {
 	if _, _, err := s.List(t.Context(), synccron.SyncTaskTypeStrm, -1, 50, ""); err == nil {
 		t.Fatal("负目录偏移未拒绝")
 	}
+	if _, _, err := s.List(t.Context(), synccron.SyncTaskType("unknown"), 0, 50, ""); err == nil {
+		t.Fatal("未知任务类型未拒绝")
+	}
 }
 
 func TestFastExecutionFailuresAreSealedIntoOneBatch(t *testing.T) {

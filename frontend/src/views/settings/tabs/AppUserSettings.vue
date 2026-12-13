@@ -140,7 +140,11 @@
       </div>
     </div>
 
-    <TwoFactorSettings class="two-factor-block" @status-change="handleTwoFactorStatusChange" />
+    <TwoFactorSettings
+      :active="props.active"
+      class="two-factor-block"
+      @status-change="handleTwoFactorStatusChange"
+    />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -191,16 +195,20 @@ interface UserSettings {
   totpCode: string
 }
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     embedded?: boolean
+    active?: boolean
   }>(),
   {
     embedded: false,
+    active: true,
   },
 )
 
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['user-settings'])
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['user-settings'], {
+  isActive: () => props.active,
+})
 const userLoadGate = useActiveRequestGate()
 const twoFactorGate = useActiveRequestGate()
 const authStore = useAuthStore()
@@ -411,7 +419,7 @@ const saveSettings = async () => {
       ...(twoFactorEnabled.value ? { totp_code: formData.totpCode.trim() } : {}),
     }
     const result = await changeUserCredentials(http, payload)
-    if (!isActive()) return
+    if (!isMounted()) return
 
     formData.username = savedUsername
     formData.currentPassword = ''
@@ -439,7 +447,7 @@ const saveSettings = async () => {
       })
     }
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const failure = parseHttpError(error, {
       publicMessages: userSettingsPublicMessages,
       fallbackMessage: '保存用户设置失败',
@@ -468,7 +476,7 @@ const loadTwoFactorStatus = async () => {
   const requestId = twoFactorGate.next()
   try {
     const data = await fetchTwoFactorStatus(http)
-    if (!twoFactorGate.isCurrent(requestId) || !isActive()) return
+    if (!twoFactorGate.isCurrent(requestId) || !isMounted()) return
     if (data && typeof data.enabled === 'boolean') {
       handleTwoFactorStatusChange(data.enabled)
     }
@@ -500,13 +508,13 @@ const loadCurrentUsername = async () => {
   userLoaded.value = false
   try {
     const user = await fetchCurrentUser(http)
-    if (!userLoadGate.isCurrent(requestId) || !isActive()) return
+    if (!userLoadGate.isCurrent(requestId) || !isMounted()) return
     const loadedUsername = user.username.trim()
     formData.username = loadedUsername
     userLoaded.value = true
     markSaved(createBaseline(loadedUsername))
   } catch (error) {
-    if (!userLoadGate.isCurrent(requestId) || !isActive()) return
+    if (!userLoadGate.isCurrent(requestId) || !isMounted()) return
     userLoaded.value = false
     resetDirty()
     const failure = parseHttpError(error, {

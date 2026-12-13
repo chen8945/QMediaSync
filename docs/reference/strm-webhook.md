@@ -16,7 +16,7 @@
 
 |能力|方法与路径|成功状态|说明|
 |---|---|---|---|
-|单文件触发|`POST /api/strm/webhook/files`|`202`|提交单个文件的 `upsert` 或 `delete` 任务（支持 `sync_path_id` 或独立 `directory_upload_rule_id`；未绑定同步目录的独立规则不支持 `download_meta=true`）|
+|单文件触发|`POST /api/strm/webhook/files`|`202`|提交单个文件的 `upsert` 或 `delete` 任务（支持 `sync_path_id` 或独立 `directory_upload_rule_id`；未绑定同步目录的独立规则不支持 `download_meta=true`，且 `action=delete` 须提供路径/文件名）|
 |批量文件触发|`POST /api/strm/webhook/files/batch`|`202`|最多提交 `200` 个文件，生成 `batch_files` 父任务及各 `file`/`file_delete` 子任务|
 |目录触发|`POST /api/strm/webhook/directories`|`202`|提交 `directory_scan` 父任务，由 worker 递归扫描并拆分子任务|
 |任务列表|`GET /api/strm/tasks`|`200`|分页查询（默认仅返回顶层任务，支持多维筛选）|
@@ -28,11 +28,14 @@
 ## 处理边界与支持来源
 
 - **支持 4 类来源**：`115`、`baidupan`、`openlist`、`local`（显式指定 `source_type` 或由 `sync_path_id` / `directory_upload_rule_id` 推断）。
-- **禁止外部输出路径**：顶层及 `items[]` 中 `local_path` 非空即拒为 `400 / INVALID_REQUEST`，输出路径由受管同步目录或独立目录监控规则派生。
+- **禁止外部输出路径**：顶层及批量 `items[]` 中任一项 `local_path` 非空即**整批拒绝**为 `400 / INVALID_REQUEST`，输出路径由受管同步目录或独立目录监控规则派生。
 - **保留 115 原始空格**：`remote_path`、`path`、`file_name`、`directory_path` 不做 `TrimSpace`，完整保留首尾空格。
-- **同步目录自动匹配**：未传 `sync_path_id`（且单文件未传 `directory_upload_rule_id`）时按 `source_type`/`account_id` 过滤并以远端路径最长前缀匹配；零命中、多目录歧义或批量 `items[]` 未落入同一目录均返回 `400 / INVALID_REQUEST`。
-- **路径与定位约束**：远端路径必须在目标同步目录/规则根路径下，禁 `..` 与文件名含路径分隔符；不可单凭 `pick_code` 定位，须至少提供 `remote_path`、`path + file_name` 或 `file_id`（路径型来源 `baidupan`/`openlist`/`local` 允许在 `file_id` 传完整路径；仅传 `file_id` 的 115 任务在入队时零 HTTP N+1，由 worker 执行时补查远端详情）。
-- **批量硬限与默认开关**：`MaxStrmWebhookBatchSize = 200`（超限或空数组返回 `400`）；`download_meta` 与 `refresh_media_servers` 默认均为 `false`；单文件命中未绑定同步目录的独立目录监控规则（`sync_path_id = 0`）时禁止开启 `download_meta=true`（返回 `400 / INVALID_REQUEST`）。
+- **目标校验与自动匹配**：
+  - 同时传入 `sync_path_id` 与 `directory_upload_rule_id` 时，强制校验该规则存在且归属该同步目录（`rule.sync_path_id == sync_path_id`），不一致或不存在返回 `400 / INVALID_REQUEST`，通过则透传 `directory_upload_rule_id`；
+  - 仅传未绑定同步目录的独立 `directory_upload_rule_id` 时，若显式指定了 `source_type` 或 `account_id`，强制核验与规则一致（不匹配返回 `400 / INVALID_REQUEST`）；
+  - 未传 `sync_path_id`（且单文件未传 `directory_upload_rule_id`）时按 `source_type`/`account_id` 过滤并以远端路径最长前缀匹配（Windows 本地目录按候选 `source_type` 归一化匹配）；零命中、多目录歧义或批量 `items[]` 未落入同一目录均返回 `400 / INVALID_REQUEST`。
+- **路径与定位约束**：远端路径必须在目标同步目录/规则根路径下，禁 `..` 与文件名含路径分隔符；不可单凭 `pick_code` 定位，须至少提供 `remote_path`、`path + file_name` 或 `file_id`（路径型来源 `baidupan`/`openlist`/`local` 允许在 `file_id` 传完整路径；仅传 `file_id` 的 115 `upsert` 任务在入队时零 HTTP N+1，由 worker 执行时补查远端详情）。**未绑定同步目录的独立规则（`sync_path_id = 0`）执行 `action=delete` 时**，因零 `sync_files` 账本且无可靠远端映射，仅凭 115 `file_id`（缺少 `remote_path` 或 `path + file_name`）在入口直接返回 `400 / INVALID_REQUEST`（零外部 I/O、不创建任务与幂等记录）。
+- **批量硬限与默认开关**：`MaxStrmWebhookBatchSize = 200`（超限或空数组返回 `400`）；`download_meta` 与 `refresh_media_servers` 默认均为 `false`；执行层严格遵守入队期固化的 `refresh_media_servers` 快照（未绑定规则传 `refresh_media_servers=false` 或省略时绝不被规则默认刷新开关覆盖）；单文件命中未绑定同步目录的独立目录监控规则（`sync_path_id = 0`）时禁止开启 `download_meta=true`（返回 `400 / INVALID_REQUEST`）。
 
 ## 请求字段
 
@@ -42,10 +45,10 @@
 
 |字段|类型|必填|说明|
 |---|---|---|---|
-|`sync_path_id` / `directory_upload_rule_id`|`uint` / `*uint`|否|目标同步目录 ID 或独立目录监控规则 ID（校验与来源一致；未绑定同步目录的独立规则仅处理 STRM，不支持 `download_meta=true`）|
-|`source_type` / `account_id`|`string` / `uint`|否|限定 `115`/`baidupan`/`openlist`/`local` 或账号，辅助自动匹配|
-|`action`|`string`|否|`upsert`（默认 `file`）或 `delete`（`file_delete`）|
-|`remote_path` / `path`+`file_name` / `file_id`|`string`|条件|至少提供一组定位（保留 115 空格；`file_name` 禁 `/`、`\`、空字节；缺 `sync_path_id` 时单靠 115 `file_id` 无法自动匹配）|
+|`sync_path_id` / `directory_upload_rule_id`|`uint` / `*uint`|否|目标同步目录 ID 或独立目录监控规则 ID（双传时校验规则存在且归属该 `sync_path_id` 并透传规则 ID；未绑定独立规则校验显式 `source_type`/`account_id` 一致性且不支持 `download_meta=true`）|
+|`source_type` / `account_id`|`string` / `uint`|否|限定 `115`/`baidupan`/`openlist`/`local` 或账号，辅助自动匹配并校验与目标目录/独立规则一致|
+|`action`|`string`|否|`upsert`（默认 `file`）或 `delete`（`file_delete`；未绑定独立规则 `delete` 必须提供 `remote_path` 或 `path + file_name`）|
+|`remote_path` / `path`+`file_name` / `file_id`|`string`|条件|至少提供一组定位（保留 115 空格；`file_name` 禁 `/`、`\`、空字节；缺 `sync_path_id` 时单靠 115 `file_id` 无法自动匹配；未绑定独立规则 `action=delete` 仅传 115 `file_id` 缺路径/文件名返回 `400 / INVALID_REQUEST`）|
 |`pick_code` / `parent_id` / `sha1`|`string`|否|115 PickCode（不可独立定位）、父目录 ID、文件 SHA-1|
 |`file_size` / `mtime`|`int64`|否|非负字节数、非负修改时间戳（UTC Unix 毫秒 `int64`）|
 |`download_meta` / `refresh_media_servers`|`bool`|否|同名/缩略图元数据下载、变更后提交媒体刷新（默认均 `false`；未绑定同步目录的独立规则开启 `download_meta=true` 返回 `400 / INVALID_REQUEST`）|
@@ -103,7 +106,7 @@
 
 |HTTP 状态|`error_code`|说明|
 |---|---|---|
-|`400`|`INVALID_REQUEST`|JSON 错误、缺定位字段、非法 `local_path`、超 `200` 条、越界或匹配歧义|
+|`400`|`INVALID_REQUEST`|JSON 错误、缺定位字段、非法 `local_path`（含批量 `items[].local_path` 整批拒绝）、超 `200` 条、越界、双 ID 归属或来源/账号不一致、未绑定规则开 `download_meta=true` 或仅凭 115 `file_id` 删除、或匹配歧义|
 |`401`|`AUTHENTICATION_REQUIRED` / `AUTHENTICATION_INVALID`|缺失或无效的会话／API Key|
 |`404`|`RESOURCE_NOT_FOUND` / `STRM_TASK_NOT_FOUND`|指定同步目录/规则不存在，或目标 STRM 任务不存在|
 |`409`|`IDEMPOTENCY_KEY_CONFLICT` / `STRM_TASK_NOT_CANCELLABLE`|`Idempotency-Key` 冲突，或任务已终态不可取消|
@@ -138,11 +141,11 @@ curl -X POST -H "X-API-Key: qms_xxxxxxxxxxxxxxxxxxxxxxxx" "http://127.0.0.1:1233
 
 ## 不变量与验证
 
-- 禁止请求控制服务端 `local_path`；入口零同步外部 I/O；批量硬上限 `200` 且全拒必回 `422`；幂等哈希顺序无关；详情不泄 `pick_code`/`request_hash`/未脱敏内部错误；`refresh_media_servers=false` 或任一批量/目录子任务失败时不触发媒体刷新。
+- 禁止请求控制服务端 `local_path`（含批量 `items[].local_path` 整批 `400`）；入口零同步外部 I/O；未绑定独立规则拒绝 `download_meta=true` 及仅凭 115 `file_id` 删除（均返 `400`），且校验显式 `source_type`/`account_id` 与双传 `sync_path_id`/`directory_upload_rule_id` 归属；批量硬上限 `200` 且全拒必回 `422`；幂等哈希顺序无关；详情不泄 `pick_code`/`request_hash`/未脱敏内部错误；`refresh_media_servers=false`（含未绑定规则）或任一批量/目录子任务失败时不触发媒体刷新；列表传 `request_id` 豁免仅查顶层任务限制。
 - **验证**（命令边界见 [验证说明](../engineering/verification.md)）：
 
 ```bash
-(cd backend && go test ./internal/web/controllers/ -run 'TestStrm(Webhook|Results)')
-(cd backend && go test ./internal/strm/sync/ -run 'Test(WebhookService|StrmGeneration)')
-(cd backend && go test ./internal/app/ -run 'TestStage3BStrmWebhook|TestRouterPermissionTiering')
+(cd backend && go test -race ./internal/web/requests ./internal/web/controllers ./internal/strm/sync ./internal/app)
 ```
+
+> 契约覆盖范围：覆盖单文件／批量／目录 Webhook 路由鉴权与请求体校验、未绑定独立规则 `download_meta`/`action=delete` 与双 ID 归属约束、批量 `items[].local_path` 整批拒绝与 `422` 全拒明细、`Idempotency-Key` 原子绑定与全复用虚拟批次、`refresh_media_servers` 快照执行及列表 `request_id` 豁免查询。

@@ -24,6 +24,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 	"qmediasync/internal/providers/ai"
 	synccron "qmediasync/internal/scheduler/cron"
 )
@@ -489,9 +490,16 @@ func TestScrapeTmpImagePreservesBytesAndClassifiesReadFailures(t *testing.T) {
 	assertScrapeFailure(t, perform("directory"), http.StatusInternalServerError, "INTERNAL_ERROR")
 
 	symlinkPath := filepath.Join(root, "link.jpg")
-	if err := os.Symlink(filepath.Join(root, "poster.jpg"), symlinkPath); err == nil {
-		assertScrapeFailure(t, perform("link.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+	testfs.Symlink(t, filepath.Join(root, "poster.jpg"), symlinkPath)
+	assertScrapeFailure(t, perform("link.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.jpg"), payload, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	symlinkDir := filepath.Join(root, "nested-link")
+	testfs.Symlink(t, outsideDir, symlinkDir)
+	assertScrapeFailure(t, perform("nested-link/secret.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
 }
 
 func TestScrapeExportPreservesDownloadJSON(t *testing.T) {

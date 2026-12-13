@@ -67,8 +67,9 @@ func TestUpload115CallbackKeepsResultAndSafeFailureReason(t *testing.T) {
 					t.Fatalf("成功 callback 结果被改变: result=%+v session=%+v err=%v", result, saved, err)
 				}
 			} else {
-				if err == nil || saved.Status != models.UploadSessionStatusFailed || saved.CompleteCallbackError != err.Error() || !strings.Contains(err.Error(), message) {
-					t.Fatalf("失败 callback 结果丢失: session=%+v err=%v", saved, err)
+				wantSafeErr := helpers.SafeLogError(err)
+				if err == nil || saved.Status != models.UploadSessionStatusFailed || saved.CompleteCallbackError != wantSafeErr || !strings.Contains(saved.CompleteCallbackError, "目标目录不存在") || strings.Contains(saved.CompleteCallbackError, "callback-fixture-token") || !strings.Contains(err.Error(), message) {
+					t.Fatalf("失败 callback 结果丢失或未脱敏: session=%+v err=%v", saved, err)
 				}
 				if got := output.String(); !strings.Contains(got, "目标目录不存在") || !strings.Contains(got, "upload-id") || strings.Contains(got, "callback-fixture-token") {
 					t.Fatalf("callback日志缺少可读原因或泄露凭据: %s", got)
@@ -508,8 +509,16 @@ func TestUpload115CompletionDoesNotAdvanceDirectoryLedgerWhenFinalizePersistFail
 	}})
 	callbackName := "qms:test_fail_pending_finalize"
 	if err := db.Db.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
-		if tx.Statement != nil && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "DbUploadTask" {
-			if status, ok := tx.Statement.Dest.(*models.DbUploadTask); ok && status.Status == models.UploadStatusRemoteCompletedPendingFinalize {
+		if tx.Statement == nil || tx.Statement.Table != "upload_tasks" {
+			return
+		}
+		switch dest := tx.Statement.Dest.(type) {
+		case *models.DbUploadTask:
+			if dest.Status == models.UploadStatusRemoteCompletedPendingFinalize {
+				tx.AddError(errors.New("inject finalize persist failure"))
+			}
+		case map[string]any:
+			if st, ok := dest["status"]; ok && st == models.UploadStatusRemoteCompletedPendingFinalize {
 				tx.AddError(errors.New("inject finalize persist failure"))
 			}
 		}
@@ -1211,6 +1220,23 @@ func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
 	}}
 	SetUpload115RunnerForTesting(t, runner)
 
+	var hookTaskIDs []uint
+	var statusAtHook models.UploadStatus
+	models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+		hookTaskIDs = append(hookTaskIDs, uploadTaskID)
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+			return err
+		}
+		statusAtHook = stored.Status
+		return db.Db.Model(&models.DbUploadTask{}).Where("id = ?", uploadTaskID).Updates(map[string]any{
+			"source_cleanup_status": models.UploadSourceCleanupStatusCompleted,
+			"source_cleanup_error":  "",
+			"source_deleted_at":     helpers.NowUnixMilli(),
+		}).Error
+	})
+	t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
 	task.Upload()
 
 	if !runner.called {
@@ -1234,15 +1260,12 @@ func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
 		t.Fatalf("纯上传完成后 processed.result=%s，期望 %s", gotProcessed.Result, models.DirectoryUploadProcessedResultUploaded)
 	}
 
-	// 3. 本地源文件与空父目录已删除，监控根目录完好保留，且 task.CompleteUpload() 后 cleanup_status 保持 completed。
-	if _, err := os.Stat(sourceFile); !os.IsNotExist(err) {
-		t.Fatalf("纯上传完成后源文件应已删除，stat err=%v", err)
+	// 3. 清理钩子必须在 task.CompleteUpload() 持久化 completed 之后才触发。
+	if len(hookTaskIDs) != 1 || hookTaskIDs[0] != task.ID {
+		t.Fatalf("纯上传清理钩子调用异常：calls=%v want=[%d]", hookTaskIDs, task.ID)
 	}
-	if _, err := os.Stat(nestedDir); !os.IsNotExist(err) {
-		t.Fatalf("空父目录应已清理，stat err=%v", err)
-	}
-	if _, err := os.Stat(watchRoot); err != nil {
-		t.Fatalf("监控根目录必须保留，stat err=%v", err)
+	if statusAtHook != models.UploadStatusCompleted {
+		t.Fatalf("纯上传清理钩子执行时数据库状态=%s，期望已持久化 completed", statusAtHook.String())
 	}
 	var gotTask models.DbUploadTask
 	if err := db.Db.First(&gotTask, task.ID).Error; err != nil {
@@ -1251,6 +1274,162 @@ func TestUpload115PureUploadDeletesSourceWithoutStrmTask(t *testing.T) {
 	if gotTask.Status != models.UploadStatusCompleted || gotTask.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted {
 		t.Fatalf("上传任务状态异常：status=%s cleanup=%s err=%q", gotTask.Status.String(), gotTask.SourceCleanupStatus, gotTask.SourceCleanupError)
 	}
+}
+
+func TestFinalizePureUploadOrderingAndErrorBoundaries(t *testing.T) {
+	newPureUploadFixture := func(t *testing.T, memCleanupStatus models.UploadSourceCleanupStatus) (*models.DbUploadTask, string) {
+		t.Helper()
+		setupUpload115ProcessedTestDB(t)
+		if err := db.Db.AutoMigrate(&models.Account{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
+			t.Fatalf("迁移测试表失败: %v", err)
+		}
+		account := &models.Account{Name: "115-pure-order", SourceType: models.SourceType115}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		watchRoot := t.TempDir()
+		sourceFile := filepath.Join(watchRoot, "ep01.mkv")
+		if err := os.WriteFile(sourceFile, []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(sourceFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			Enabled:                  true,
+			MonitorPath:              watchRoot,
+			RemoteRootPath:           "/remote/pure",
+			RemoteRootId:             "cid-pure",
+			StrmEnabled:              false,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		fp := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+		task := &models.DbUploadTask{
+			Source:                models.UploadSourceDirectoryMonitor,
+			AccountId:             account.ID,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			SourceType:            models.SourceType115,
+			LocalFullPath:         sourceFile,
+			RelativePath:          "ep01.mkv",
+			SourceFingerprint:     fp,
+			RemoteFullPath:        "/remote/pure/ep01.mkv",
+			RemotePathId:          "cid-pure",
+			RemoteFileId:          "fid-pure",
+			RemotePickCode:        "pick-pure",
+			FileName:              "ep01.mkv",
+			FileSize:              info.Size(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
+			LocalMtimeNs:          info.ModTime().UnixNano(),
+			Status:                models.UploadStatusRemoteCompletedPendingFinalize,
+			UploadResult:          models.UploadResultMultipartUploaded,
+			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if memCleanupStatus != "" {
+			task.SourceCleanupStatus = memCleanupStatus
+		}
+		return task, sourceFile
+	}
+
+	t.Run("db_complete_failure_never_invokes_cleanup_or_deletes_source", func(t *testing.T) {
+		task, sourceFile := newPureUploadFixture(t, models.UploadSourceCleanupStatusPending)
+		hookCalled := false
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			hookCalled = true
+			return os.Remove(sourceFile)
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
+		const cbName = "test:fail_complete_upload"
+		completeErr := errors.New("simulated complete upload db failure")
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusCompleted {
+					tx.AddError(completeErr)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task)
+		if !errors.Is(err, completeErr) {
+			t.Fatalf("期望返回 CompleteUpload 失败错误，实际: %v", err)
+		}
+		if hookCalled {
+			t.Fatal("CompleteUpload 持久化失败时绝不可调用源文件清理钩子")
+		}
+		if _, statErr := os.Stat(sourceFile); statErr != nil {
+			t.Fatalf("CompleteUpload 失败后源文件必须完好保留，stat err=%v", statErr)
+		}
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != models.UploadStatusRemoteCompletedPendingFinalize {
+			t.Fatalf("回退后状态=%s，期望 %s", stored.Status.String(), models.UploadStatusRemoteCompletedPendingFinalize.String())
+		}
+	})
+
+	t.Run("cleanup_failure_never_rolls_back_completed_upload", func(t *testing.T) {
+		task, sourceFile := newPureUploadFixture(t, models.UploadSourceCleanupStatusPending)
+		var statusAtHook models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtHook = stored.Status
+			return errors.New("simulated cleanup permission denied")
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); err != nil {
+			t.Fatalf("清理钩子失败不得回滚或使已完成上传收尾报错：%v", err)
+		}
+		if statusAtHook != models.UploadStatusCompleted {
+			t.Fatalf("清理钩子执行时任务状态=%s，期望 completed", statusAtHook.String())
+		}
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != models.UploadStatusCompleted {
+			t.Fatalf("清理失败后上传任务应保持 completed，实际=%s", stored.Status.String())
+		}
+		if _, statErr := os.Stat(sourceFile); statErr != nil {
+			t.Fatalf("模拟清理失败时源文件应仍存在：%v", statErr)
+		}
+	})
+
+	t.Run("does_not_trust_stale_in_memory_source_cleanup_status", func(t *testing.T) {
+		task, _ := newPureUploadFixture(t, models.UploadSourceCleanupStatusNone)
+		var gotTaskID uint
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			gotTaskID = uploadTaskID
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); err != nil {
+			t.Fatalf("收尾失败：%v", err)
+		}
+		if gotTaskID != task.ID {
+			t.Fatalf("即使内存 task.SourceCleanupStatus 为陈旧值，仍应按 task.ID 交由钩子查库裁决：got=%d want=%d", gotTaskID, task.ID)
+		}
+	})
 }
 
 func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {

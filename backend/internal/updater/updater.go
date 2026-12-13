@@ -24,6 +24,16 @@ import (
 // ErrReleaseUnavailable 表示已取得发布列表，但指定版本或当前系统的下载文件不存在。
 var ErrReleaseUnavailable = errors.New("release target unavailable")
 
+const (
+	defaultMaxReleaseJSONBytes    int64 = 16 * 1024 * 1024  // 16 MiB
+	defaultMaxReleaseArchiveBytes int64 = 512 * 1024 * 1024 // 512 MiB
+)
+
+var (
+	maxReleaseJSONBytes    = defaultMaxReleaseJSONBytes
+	maxReleaseArchiveBytes = defaultMaxReleaseArchiveBytes
+)
+
 // 扩展 GitHubRelease 结构体
 type GitHubRelease struct {
 	TagName     string  `json:"tag_name"`
@@ -179,9 +189,20 @@ func (g *GitHubUpdater) getReleasesContext(ctx context.Context) ([]GitHubRelease
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API 返回状态码：%d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxReleaseJSONBytes {
+		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（%d > %d 字节）", resp.ContentLength, maxReleaseJSONBytes)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSONBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取 GitHub Release 响应失败：%w", err)
+	}
+	if int64(len(body)) > maxReleaseJSONBytes {
+		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（超过 %d 字节）", maxReleaseJSONBytes)
+	}
 
 	var releases []GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+	if err := json.Unmarshal(body, &releases); err != nil {
 		return nil, err
 	}
 
@@ -427,6 +448,9 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载发布资产失败，HTTP 状态码：%d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxReleaseArchiveBytes {
+		return fmt.Errorf("更新包大小超出限制（%d > %d 字节）", resp.ContentLength, maxReleaseArchiveBytes)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(fileName), 0o700); err != nil {
 		return fmt.Errorf("创建更新临时目录失败：%w", err)
@@ -435,10 +459,17 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 	if err != nil {
 		return fmt.Errorf("创建更新包文件失败：%w", err)
 	}
-	defer file.Close()
+	cleanupFile := true
+	defer func() {
+		_ = file.Close()
+		if cleanupFile {
+			_ = os.Remove(fileName)
+		}
+	}()
 
 	totalBytes := resp.ContentLength
 	var bytesRead int64
+	limitedBody := io.LimitReader(resp.Body, maxReleaseArchiveBytes+1)
 	buffer := make([]byte, 32*1024)
 	lastProgressUpdate := time.Now()
 
@@ -449,8 +480,11 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 		default:
 		}
 
-		n, rerr := resp.Body.Read(buffer)
+		n, rerr := limitedBody.Read(buffer)
 		if n > 0 {
+			if bytesRead+int64(n) > maxReleaseArchiveBytes {
+				return fmt.Errorf("更新包大小超出限制（超过 %d 字节）", maxReleaseArchiveBytes)
+			}
 			if _, werr := file.Write(buffer[:n]); werr != nil {
 				return fmt.Errorf("写入更新包失败：%w", werr)
 			}
@@ -471,9 +505,13 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 	if callback != nil {
 		callback(bytesRead, totalBytes)
 	}
-	if err := file.Chmod(0o600); err != nil {
+	if err := file.Chmod(0o600); err != nil && helpers.AppLogger != nil {
 		helpers.AppLogger.Warnf("设置更新包文件权限失败：%v", err)
 	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("关闭更新包文件失败：%w", err)
+	}
+	cleanupFile = false
 	return nil
 }
 

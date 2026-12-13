@@ -231,7 +231,7 @@ func TestBaiduIncrementalRejectsIncompleteResponses(t *testing.T) {
 				calls++
 				switch name {
 				case "empty-more":
-					return baidupan.FileListAllResponse{HasMore: 1, Cursor: 1}
+					return baidupan.FileListAllResponse{HasMore: 1, Cursor: 1, List: []*baidupan.FileListAllItem{}}
 				case "cursor-stalled":
 					return baidupan.FileListAllResponse{HasMore: 1, List: []*baidupan.FileListAllItem{{FsId: 1, Path: "/media/a.mkv"}}}
 				case "nil-response":
@@ -269,7 +269,7 @@ func TestBaiduIncrementalFinalSignalAndCacheReadFailure(t *testing.T) {
 				if name == "auth" {
 					return map[string]any{"errno": 20016}
 				}
-				return baidupan.FileListAllResponse{}
+				return baidupan.FileListAllResponse{List: []*baidupan.FileListAllItem{}}
 			})
 			if name == "cache-query" {
 				const callback = "a2:fail-ledger-read"
@@ -428,7 +428,7 @@ func TestBaiduIncrementalAndOldCacheKeepExclusionRules(t *testing.T) {
 			}
 			s := newBaiduIncrementalTestSyncer(t, func(_ *http.Request, _ int) any {
 				if old {
-					return baidupan.FileListAllResponse{}
+					return baidupan.FileListAllResponse{List: []*baidupan.FileListAllItem{}}
 				}
 				return baidupan.FileListAllResponse{List: items}
 			})

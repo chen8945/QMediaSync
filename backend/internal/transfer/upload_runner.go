@@ -85,6 +85,13 @@ func ExecuteUploadTask(ctx context.Context, task *models.DbUploadTask) {
 	}
 }
 
+func failUploadTaskIfNotCancelled(ctx context.Context, task *models.DbUploadTask, err error) {
+	if task == nil || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	task.Fail(err)
+}
+
 // Upload115File 执行 115 网盘上传并在 STRM 来源下同步本地修改时间。
 func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 	if task == nil {
@@ -92,17 +99,17 @@ func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
 	client := clients.Get115Client(account)
 	if client == nil {
-		task.Fail(fmt.Errorf("账户 %s 115 客户端不存在", account.Name))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %s 115 客户端不存在", account.Name))
 		return false
 	}
 	result, err := currentUpload115Runner.Upload(ctx, task, client)
 	if err != nil {
-		task.Fail(fmt.Errorf("调用 115 上传 API 失败：%w", err))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("调用 115 上传 API 失败：%w", err))
 		return false
 	}
 	ApplyUpload115TaskResult(task, result)
@@ -110,7 +117,7 @@ func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 		if result.CompletedMtime > 0 {
 			mtime := time.UnixMilli(result.CompletedMtime)
 			if err = os.Chtimes(task.LocalFullPath, mtime, mtime); err != nil {
-				task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
+				failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 				return false
 			}
 		}
@@ -125,22 +132,22 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
 	client := clients.GetBaiDuPanClient(account)
 	if client == nil {
-		task.Fail(fmt.Errorf("账户 %s 百度网盘客户端不存在", account.Name))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %s 百度网盘客户端不存在", account.Name))
 		return false
 	}
 	task.SetBaiduUploadMtime(0)
 	resp, err := client.Upload(ctx, task.LocalFullPath, task.RemoteFullPath)
 	if err != nil {
-		task.Fail(fmt.Errorf("百度网盘上传文件 %s 失败：%w", task.FileName, err))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("百度网盘上传文件 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.RefreshToken)))
 		return false
 	}
 	if resp == nil {
-		task.Fail(errors.New("百度网盘上传返回空响应"))
+		failUploadTaskIfNotCancelled(ctx, task, errors.New("百度网盘上传返回空响应"))
 		return false
 	}
 	mtime, hasUsableMtime := ApplyBaiduUploadResponse(task, resp)
@@ -161,7 +168,7 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 	if task.Source == models.UploadSourceStrm && hasUsableMtime && mtime > 0 {
 		t := time.UnixMilli(mtime)
 		if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
-			task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 			return false
 		}
 	}
@@ -201,24 +208,24 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
-		task.Fail(fmt.Errorf("账户 %d 不存在", task.AccountId))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %d 不存在", task.AccountId))
 		return false
 	}
 	client := clients.GetOpenListClient(account)
 	if client == nil {
-		task.Fail(fmt.Errorf("账户 %s OpenList 客户端不存在", account.Name))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %s OpenList 客户端不存在", account.Name))
 		return false
 	}
 	_, err := client.UploadContext(ctx, task.LocalFullPath, task.RemoteFullPath)
 	if err != nil {
-		task.Fail(fmt.Errorf("OpenList 上传文件 %s 失败：%w", task.FileName, err))
+		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 上传文件 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
 		return false
 	}
 	var remoteSize *int64
 	if task.Source == models.UploadSourceStrm {
 		detail, err := client.UploadFileDetailContext(ctx, task.RemoteFullPath)
 		if err != nil {
-			task.Fail(fmt.Errorf("OpenList 查询文件详情 %s 失败：%w", task.RemoteFullPath, err))
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 查询文件详情 %s 失败：%s", task.RemoteFullPath, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
 			return false
 		}
 		sha1, md5 := openlist.KnownHashes(detail.HashInfoMap)
@@ -233,7 +240,7 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		if err != nil {
 			helpers.AppLogger.Warnf("解析时间格式失败：%v, 时间字符串：%s", err, detail.Modified)
 		} else if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
-			task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 			return false
 		}
 	}

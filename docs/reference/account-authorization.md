@@ -54,7 +54,7 @@
 |类别|判定依据|行为|
 |---|---|---|
 |凭证失效|业务码 `40140116`（已解绑）、`40140119`（refresh_token 过期）、`40140114`/`40140115`/`40140120`（签名/格式/校验失败）|以 `ClearTokenIfCurrent` / `ClearTokenIfCredentialsMatch` 清空 DB 与共享客户端并写 `token_error`，触发 `v115open.SetTokenInvalidCallback`（由 `bootstrap.go` 接 `clients.HandleV115TokenInvalid`）与重授权通知|
-|可重试失败|网络错误、频控 `40140117`、一般失败 `40140121`|保留 DB 与客户端凭据等待下轮 cron；其中仅网络错误做请求内最多 5 次×10 秒重试（`40140117` 与失效码不内重试）|
+|可重试失败|网络错误、频控 `40140117`、一般失败 `TOKEN_REFRESH_FAIL`（`40140121`）|保留 DB 与客户端凭据等待下轮 cron；其中网络错误与 `TOKEN_REFRESH_FAIL`（`40140121`）均做请求内最多 5 次×10 秒重试（频控 `40140117` 与失效码不做请求内重试）|
 
 ### 百度网盘刷新分流（唯一判死入口：`baidupan.IsRefreshTokenDead`）
 
@@ -73,7 +73,7 @@
 ## OpenList 登录与 Token 回写
 
 - 登录使用发起时的 `(baseURL, username, password, token)` 快照；仅当共享客户端与 DB（通过 `PersistOpenListUpdateIfCurrent` / `PersistOpenListTokenIfCurrent` 及 `clients.HandleOpenListTokenSaveSync`）仍匹配该快照时写回，配置变更或账号删除后的迟到结果不覆盖或复活账号（旧请求在自身连接完成）。
-- 新建/编辑用独立临时客户端验证候选凭据（验证失败保留错误链与候选用户名/密码/Token 及用户信息请求前后的 Token 交由 `OpenListVerificationError.Secrets` 脱敏，不提前写库、不以旧字段猜测）。提交后与 `openlist.NewClient` 同序安装共享缓存（锁外执行网络请求与同步保存事件，客户端锁仅保护短暂状态比较与赋值），普通业务走 `openlist.GetCachedClient`（不以调用方快照覆盖现有凭据）；同配置已有更新 Token 时，迟到的 `401` 直接复用新 Token。
+- 新建/编辑用独立临时客户端验证候选凭据（验证失败保留错误链，并将候选 `Username`、`Password`、`Token` 及用户信息请求前后的 Token 一并写入 `OpenListVerificationError.Secrets` 交由公共诊断脱敏，不提前写库、不以旧字段猜测）。提交后与 `openlist.NewClient` 同序安装共享缓存（锁外执行网络请求与同步保存事件，客户端锁仅保护短暂状态比较与赋值），普通业务走 `openlist.GetCachedClient`（不以调用方快照覆盖现有凭据）；同配置已有更新 Token 时，迟到的 `401` 直接复用新 Token。
 - 单次逻辑业务请求最多触发 **1 次独立认证恢复**：远端明确返回业务码 `401` 且配置了用户名密码时刷新或复用已更新 Token 并重发，不消耗普通 `MaxRetries` 预算；再次 `401` 直报「访问凭证刷新后仍被拒绝」（登录接口自身 `401`、缺凭据或刷新失败直接返回凭证失效错误）；网络/超时等其他错误按原重试预算耗尽后返回真实原因，内部控制信号不外泄。
 
 ## 前端确认、核心不变量与验证

@@ -274,6 +274,7 @@
                   : SCRAPE_THREAD_LIMITS.remoteMax
               "
               :step="1"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />
@@ -416,6 +417,10 @@ import { useHttpClient } from '@/http/client'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
+import {
+  createDirectoryOperationIdempotencyKey,
+  shouldRotateDirectoryOperationIdempotencyKey,
+} from '@/api/directoryOperations'
 import {
   fetchScrapePath,
   saveScrapePath,
@@ -764,7 +769,18 @@ const applyCronPreset = () => {
   validateCronExpression()
 }
 
-const saveIdempotencyKey = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
+const saveIdempotencyKey = ref(createDirectoryOperationIdempotencyKey())
+const rotateSaveIdempotencyKey = () => {
+  saveIdempotencyKey.value = createDirectoryOperationIdempotencyKey()
+}
+
+watch(
+  [form, () => minVideoSizeBaseline.edited],
+  () => {
+    rotateSaveIdempotencyKey()
+  },
+  { deep: true, flush: 'sync' },
+)
 
 const handleSubmit = async () => {
   if (
@@ -818,10 +834,11 @@ const handleSubmit = async () => {
         cron_expression: form.cron_expression || '',
         cron_description: form.cron_description || '',
         enable_fanart_tv: form.enable_fanart_tv,
-        max_threads: isEditMode.value ? parseInt(form.max_threads + '') : form.max_threads,
+        max_threads: Math.trunc(Number(form.max_threads)),
       },
-      saveIdempotencyKey,
+      saveIdempotencyKey.value,
     )
+    rotateSaveIdempotencyKey()
     if (!directoryRequestGate.isActive()) return
 
     if (result.submitted) ElMessage.success('已保存')
@@ -831,6 +848,9 @@ const handleSubmit = async () => {
       })
     returnToScrapePathList()
   } catch (error) {
+    if (shouldRotateDirectoryOperationIdempotencyKey(parseHttpError(error))) {
+      rotateSaveIdempotencyKey()
+    }
     if (!directoryRequestGate.isActive()) return
     reportError(error, isEditMode.value ? '编辑刮削目录失败' : '添加刮削目录失败')
   } finally {

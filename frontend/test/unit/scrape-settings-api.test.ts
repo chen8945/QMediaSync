@@ -31,7 +31,6 @@ const tmdb: TmdbSettings = {
   fanart_api_key: 'fanart-secret',
   tmdb_language: 'zh-CN',
   tmdb_image_language: 'en-US',
-  local_max_threads: 5,
 }
 const aiTest = {
   ai_base_url: ai.ai_base_url,

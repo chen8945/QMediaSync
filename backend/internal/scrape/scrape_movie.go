@@ -1004,7 +1004,7 @@ func (sm *movieScrapeImpl) GenerateMovieNfo(mediaFile *models.ScrapeMediaFile, l
 	}
 	// 解析视频流
 	videoStreams := make([]mediautil.StreamVideo, 0)
-	if mediaFile.VideoCodecJson != "" {
+	if mediaFile.VideoCodec != nil {
 		videoStreams = append(videoStreams, mediautil.StreamVideo{
 			Codec:             mediaFile.VideoCodec.Codec,
 			Micodec:           mediaFile.VideoCodec.Micodec,
@@ -1178,7 +1178,7 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 		return nil
 	}
 	mediaFile.QueryRelation()
-	newBaseName := fmt.Sprintf("%s (%d) {tmdbid-%d}", mediaFile.Name, mediaFile.Year, mediaFile.TmdbId)
+	newBaseName := helpers.SanitizePathSegments(fmt.Sprintf("%s (%d) {tmdbid-%d}", mediaFile.Name, mediaFile.Year, mediaFile.TmdbId))
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
 		files := make([]models.WillDeleteFile, 0)
 		// 删除所有上传的元数据

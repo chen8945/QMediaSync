@@ -26,6 +26,21 @@ func GetBaiDuPanClient(account *models.Account) *baidupan.Client {
 	return baidupan.GetCachedClient(account.ID, account.Token)
 }
 
+// EvictAccountClient 从对应网盘 SDK 共享缓存移除指定账号客户端并在锁外关闭空闲 HTTP 连接。
+func EvictAccountClient(sourceType models.SourceType, accountID uint) {
+	if accountID == 0 {
+		return
+	}
+	switch sourceType {
+	case models.SourceType115:
+		v115open.EvictClient(accountID)
+	case models.SourceTypeBaiduPan:
+		baidupan.EvictClient(accountID)
+	case models.SourceTypeOpenList:
+		openlist.EvictClient(accountID)
+	}
+}
+
 // V115AuthSource 解析 115 账号当前对应的授权来源描述。
 func V115AuthSource(account *models.Account) v115auth.Source {
 	if account.AuthSourceType != "" || account.AuthProvider != "" {

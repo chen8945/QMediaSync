@@ -48,6 +48,103 @@ const restrictDynamicCommonBoundariesSyntax = {
   message: 'src/components/common 共享原语禁止动态依赖 api、http、stores 或 views。',
 }
 
+const hasRightIconClassInExpression = (node) => {
+  if (!node) return false
+  if (node.type === 'Literal' && typeof node.value === 'string') {
+    return node.value.split(/\s+/).includes('el-icon--right')
+  }
+  if (node.type === 'TemplateLiteral') {
+    const joined = node.quasis.map((quasi) => quasi.value.cooked ?? '').join('__EXPR__')
+    return joined.split(/\s+/).includes('el-icon--right')
+  }
+  if (node.type === 'ArrayExpression') {
+    return node.elements.some((element) => hasRightIconClassInExpression(element))
+  }
+  if (node.type === 'ObjectExpression') {
+    return node.properties.some((prop) => {
+      if (prop.type !== 'Property') return false
+      const keyName =
+        prop.key.type === 'Literal'
+          ? String(prop.key.value)
+          : prop.key.type === 'Identifier' && !prop.computed
+            ? prop.key.name
+            : ''
+      if (!keyName.split(/\s+/).includes('el-icon--right')) return false
+      return prop.value.type === 'Literal' && prop.value.value === true
+    })
+  }
+  return false
+}
+
+const isElementTag = (node, normalizedName) =>
+  node?.type === 'VElement' &&
+  typeof node.rawName === 'string' &&
+  node.rawName.toLowerCase().replace(/-/g, '') === normalizedName
+
+const hasRightIconClass = (element) =>
+  element.startTag.attributes.some((attr) => {
+    if (!attr.directive) {
+      return (
+        attr.key.name === 'class' &&
+        attr.value?.type === 'VLiteral' &&
+        attr.value.value.split(/\s+/).includes('el-icon--right')
+      )
+    }
+    return (
+      attr.key.name?.name === 'bind' &&
+      attr.key.argument?.type === 'VIdentifier' &&
+      attr.key.argument.name === 'class' &&
+      attr.value?.type === 'VExpressionContainer' &&
+      hasRightIconClassInExpression(attr.value.expression)
+    )
+  })
+
+const isInsideElButton = (node) => {
+  let parent = node.parent
+  while (parent && parent.type === 'VElement') {
+    if (isElementTag(parent, 'elbutton')) return true
+    parent = parent.parent
+  }
+  return false
+}
+
+const qmsPlugin = {
+  rules: {
+    'no-el-button-child-icon': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description: 'el-button 动作图标统一使用 :icon，禁止手写非右置 el-icon 子节点',
+        },
+        schema: [],
+        messages: {
+          useIconProp:
+            'el-button 动作图标请使用 Element Plus :icon 属性，禁止手写非右置（el-icon--right）的 <el-icon> 子节点。',
+        },
+      },
+      create(context) {
+        const parserServices = context.sourceCode?.parserServices
+        if (!parserServices || typeof parserServices.defineTemplateBodyVisitor !== 'function') {
+          return {}
+        }
+
+        return parserServices.defineTemplateBodyVisitor({
+          VElement(node) {
+            if (!isElementTag(node, 'elicon')) return
+            if (!isInsideElButton(node)) return
+            if (hasRightIconClass(node)) return
+
+            context.report({
+              node,
+              messageId: 'useIconProp',
+            })
+          },
+        })
+      },
+    },
+  },
+}
+
 export default [
   {
     name: 'app/files-to-lint',
@@ -217,6 +314,17 @@ export default [
         restrictDynamicDeviceListenerSyntax,
         restrictDynamicCommonBoundariesSyntax,
       ],
+    },
+  },
+  {
+    name: 'app/arch-el-button-action-icons',
+    files: ['src/**/*.vue'],
+    ignores: ['src/components/common/ResponsiveIconButton.vue'],
+    plugins: {
+      qms: qmsPlugin,
+    },
+    rules: {
+      'qms/no-el-button-child-icon': 'error',
     },
   },
   skipFormatting,

@@ -50,7 +50,7 @@ curl --request POST 'http://qms.example:12333/api/strm/webhook/files' \
 
 - `remote_path`：来源侧的完整文件路径（推荐，最直观）。
 - `path` + `file_name`：所在目录与文件名分开填写。
-- `file_id`：网盘文件 ID（仅在同时指定 `sync_path_id` 时可单独定位；无 `sync_path_id` 时需配合路径使用）。
+- `file_id`：网盘文件 ID（同时指定 `sync_path_id` 时，或 115 独立目录监控规则执行 `upsert` 时可单独定位；对**未绑定同步目录的独立目录监控规则**执行 `action: "delete"` 时，仅传 115 `file_id` 而不提供 `remote_path` 或 `path` + `file_name` 会返回 HTTP `400`；未指定 `sync_path_id` 与规则时也需配合路径自动匹配同步目录）。
 
 本地写入位置始终由匹配到的同步目录或目录监控规则计算，**禁止在请求中传入 `local_path`**，否则请求会被直接拒绝（HTTP `400`）。
 
@@ -99,7 +99,7 @@ HTTP `202` 表示任务已受理入队（或复用了仍在处理中的相同任
 
 ### 批量文件（`POST /api/strm/webhook/files/batch`）
 
-单次最多提交 **200** 个文件。`download_meta` 和 `refresh_media_servers` 必须写在请求最外层，统一控制整批文件；写入任意 `items[]` 项会返回 HTTP `400`。每个条目也可单独设置 `"action": "upsert"` 或 `"delete"`，未设置时继承外层 `action`。
+单次最多提交 **200** 个文件。`local_path` 禁止传入，且 `download_meta` 和 `refresh_media_servers` 必须写在请求最外层，统一控制整批文件；若在请求顶层或任意 `items[]` 项中传入 `local_path`，或者将 `download_meta`／`refresh_media_servers` 写入任意 `items[]` 项，都会直接拒绝整批请求并返回 HTTP `400`。每个条目也可单独设置 `"action": "upsert"` 或 `"delete"`，未设置时继承外层 `action`。
 
 ```bash
 curl --request POST 'http://qms.example:12333/api/strm/webhook/files/batch' \
@@ -138,7 +138,7 @@ curl --request POST 'http://qms.example:12333/api/strm/webhook/directories' \
 | 字段 | 说明 |
 | --- | --- |
 | `sync_path_id` | 可选，目标同步目录编号（即「同步目录」卡片左上角 `#` 后的数字）。多账号存在相同路径或自动匹配有歧义时，建议显式指定 |
-| `directory_upload_rule_id` | 可选（仅单文件接口），指向「目录监控」规则编号，用于关联独立目录监控规则 |
+| `directory_upload_rule_id` | 可选（仅单文件接口），指向「目录监控」规则编号（支持绑定或未绑定同步目录的规则）。若同时传入 `sync_path_id`、`source_type` 或 `account_id`，必须与该规则实际关联的同步目录、来源和账号一致，否则返回 HTTP `400`；未绑定同步目录的独立规则不支持 `download_meta: true`（传入会返回 HTTP `400`） |
 | `source_type` | 可选，限定来源类型：`115`、`baidupan`、`openlist` 或 `local` |
 | `account_id` | 可选，多网盘账号时用于限定具体账号 |
 | `file_id` / `pick_code` / `parent_id` / `file_size` / `sha1` / `mtime` | 可选补充字段，通常省略即可；`file_size` 为非负字节数、`mtime` 为 UTC Unix 毫秒整数（`int64`）；仅提供 `pick_code` 无法定位文件 |
@@ -149,8 +149,8 @@ curl --request POST 'http://qms.example:12333/api/strm/webhook/directories' \
 
 `download_meta` 和 `refresh_media_servers` 都是布尔值，**默认均为 `false`**，需要时显式传 `true`。
 
-- **`download_meta`（补充同名元数据）**：仅下载与当前视频强相关的本地缺失元数据（视频同名及 `-thumb` 后缀，例如 `示例电影.nfo`、`示例电影.srt`、`示例电影-thumb.jpg`），下载任务进入「上传下载 → 下载队列」。不会下载同目录其他海报或删除／上传本地元数据。
-- **`refresh_media_servers`（提交媒体库刷新）**：仅在 STRM 实际变更或新增元数据下载任务时，向已启用的 Emby／Jellyfin 提交刷新。请先在「系统设置 → 媒体库」对应标签启用服务器与「同步后刷新媒体库」，并完成一次全量同步（详见 [Emby 媒体库同步](Emby-媒体库同步.md) 与 [Jellyfin 设置](Jellyfin-设置.md)）。批量和目录任务在全部子项完成或跳过后统一提交刷新；若有子项失败则不提交整批刷新。
+- **`download_meta`（补充同名元数据）**：仅下载与当前视频强相关的本地缺失元数据（视频同名及 `-thumb` 后缀，例如 `示例电影.nfo`、`示例电影.srt`、`示例电影-thumb.jpg`），下载任务进入「上传下载 → 下载队列」。不会下载同目录其他海报或删除／上传本地元数据。注意：**未绑定同步目录的独立目录监控规则**不支持 `download_meta: true`，传入时会直接返回 HTTP `400`。
+- **`refresh_media_servers`（提交媒体库刷新）**：仅在 STRM 实际变更或新增元数据下载任务时，向已启用的 Emby／Jellyfin 提交刷新（未绑定同步目录的独立目录监控规则同样严格遵循本次请求传入的 `refresh_media_servers` 开关，默认 `false`，不会沿用规则自身的刷新开关）。请先在「系统设置 → 媒体库」对应标签启用服务器与「同步后刷新媒体库」，并完成一次全量同步（详见 [Emby 媒体库同步](Emby-媒体库同步.md) 与 [Jellyfin 设置](Jellyfin-设置.md)）。批量和目录任务在全部子项完成或跳过后统一提交刷新；若有子项失败则不提交整批刷新。
 
 ## 幂等、重试与防重
 
@@ -177,7 +177,7 @@ curl 'http://qms.example:12333/api/strm/tasks?source_type=115&status=failed&page
   --header 'X-API-Key: YOUR_QMS_API_KEY'
 ```
 
-支持组合筛选参数：`page`、`page_size`（1–100）、`id`、`parent_task_id`、`upload_task_id`、`sync_path_id`、`directory_upload_rule_id`、`request_id`、`status`、`source`、`task_type`、`source_type`。未指定 `id`、`parent_task_id` 或 `upload_task_id` 时默认只返回顶层任务。
+支持组合筛选参数：`page`、`page_size`（1–100）、`id`、`parent_task_id`、`upload_task_id`、`sync_path_id`、`directory_upload_rule_id`、`request_id`、`status`、`source`、`task_type`、`source_type`。未指定 `id`、`parent_task_id`、`upload_task_id` 或 `request_id` 时默认只返回顶层任务（传入 `request_id` 时会返回该请求关联的任务，包括批量复用既有单文件任务的场景）。
 
 常见任务 `status` 含义：
 
@@ -206,7 +206,7 @@ curl --request POST 'http://qms.example:12333/api/strm/tasks/123/cancel' \
 | 现象 | 检查方法 |
 | --- | --- |
 | HTTP `401` | 检查是否传入 QMediaSync API Key，以及密钥在「系统设置 → 账号与安全 → API Key」中是否有效且已启用 |
-| HTTP `400` | 查看响应 `message` 与 `field_errors`：常见原因有缺少路径定位字段、批量超过 200 条、传入了禁止的 `local_path`、将请求级开关放进了 `items[]`，或无法唯一匹配同步目录 |
+| HTTP `400` | 查看响应 `message` 与 `field_errors`：常见原因有缺少路径定位字段、未绑定独立规则执行 `delete` 时仅传入 115 `file_id`、未绑定独立规则传入 `download_meta: true`、批量超过 200 条、在顶层或 `items[]` 传入了禁止的 `local_path`、将请求级开关放进了 `items[]`、显式指定的 `sync_path_id`／`directory_upload_rule_id`／`source_type`／`account_id` 不一致，或无法唯一匹配同步目录 |
 | HTTP `404` | 检查请求路径是否正确（旧路径 `/api/strm/webhook` 已移除）、目标 `sync_path_id`／`directory_upload_rule_id` 或任务 ID 是否存在 |
 | HTTP `409` | `IDEMPOTENCY_KEY_CONFLICT` 表示同一 `Idempotency-Key` 用于了参数不同的活跃任务；`STRM_TASK_NOT_CANCELLABLE` 表示任务已结束无法取消 |
 | HTTP `422` | 批量请求全部条目校验失败（`STRM_BATCH_ALL_REJECTED`），按 `data.results` 逐项修正 |

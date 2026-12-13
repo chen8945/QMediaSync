@@ -251,7 +251,7 @@ func (runner Open115UploadRunner) uploadByInit(
 		return Upload115TaskResult{}, fmt.Errorf("保存 115 初始化调度信息失败：%w", err)
 	}
 
-	if initResult.Status == v115open.UploadInitStatusNeedUpload && policy.Enabled {
+	if shouldWaitForRapidUpload(initResult, policy, info.FileSize) {
 		session.Status = models.UploadSessionStatusRapidWaiting
 		session.RapidWaitUntil = time.Now().Add(policy.Timeout).UTC().UnixMilli()
 		if err := session.Save(); err != nil {
@@ -261,11 +261,20 @@ func (runner Open115UploadRunner) uploadByInit(
 		outcome, err := v115open.WaitForRapidUpload(ctx, initResult, policy, info.FileSize, func(ctx context.Context) (*v115open.UploadInitResult, error) {
 			return client.UploadInit(ctx, request)
 		}, nil)
-		if err != nil {
-			return Upload115TaskResult{}, err
-		}
+		session.RapidWaitUntil = 0
+		task.RapidWaitUntil = 0
 		session.RapidWaitAttempts += outcome.Attempts
 		task.RapidWaitAttempts = session.RapidWaitAttempts
+		if db.Db != nil && task.ID > 0 {
+			_ = db.Db.Model(task).Updates(map[string]any{
+				"rapid_wait_attempts": task.RapidWaitAttempts,
+				"rapid_wait_until":    0,
+			}).Error
+		}
+		if err != nil {
+			_ = session.Save()
+			return Upload115TaskResult{}, err
+		}
 		initResult = outcome.Result
 		apply115InitResultToSession(session, initResult)
 		if err := session.Save(); err != nil {
@@ -436,7 +445,7 @@ func (runner Open115UploadRunner) UploadMultipart(
 	}
 	if err != nil {
 		session.Status = models.UploadSessionStatusFailed
-		session.LastError = err.Error()
+		session.LastError = helpers.SafeLogError(err)
 		_ = session.Save()
 		return Upload115TaskResult{}, err
 	}
@@ -558,6 +567,20 @@ func UploadRapidWaitPolicy(settings models.SettingThreadAndRapidWait) v115open.R
 		ForceSize:  settings.UploadRapidWaitForceSize,
 		SkipUpload: settings.UploadRapidWaitSkipUpload == 1,
 	}
+}
+
+func shouldWaitForRapidUpload(result *v115open.UploadInitResult, policy v115open.RapidUploadWaitPolicy, fileSize int64) bool {
+	if result == nil || result.Status != v115open.UploadInitStatusNeedUpload {
+		return false
+	}
+	if !policy.Enabled || policy.Timeout <= 0 || policy.Interval <= 0 {
+		return false
+	}
+	forceWait := policy.ForceSize > 0 && fileSize >= policy.ForceSize
+	if !forceWait && policy.MinSize > 0 && fileSize < policy.MinSize {
+		return false
+	}
+	return true
 }
 
 func prepare115UploadSession(task *models.DbUploadTask, info Upload115LocalFileInfo) (*models.UploadSession, error) {
@@ -687,7 +710,7 @@ func restart115SessionForChangedLocalFile(task *models.DbUploadTask, session *mo
 	session.RapidWaitUntil = 0
 	session.RapidWaitAttempts = 0
 	session.RetryCount = 0
-	session.LastError = fmt.Sprintf("本地文件已变化，已废弃旧断点续传 checkpoint：%v", cause)
+	session.LastError = fmt.Sprintf("本地文件已变化，已废弃旧断点续传 checkpoint：%s", helpers.SafeLogError(cause))
 	session.LastProgressAt = 0
 	session.UploadStartedAt = 0
 	session.CompletedAt = 0
@@ -766,7 +789,7 @@ func mark115SessionRestarted(task *models.DbUploadTask, session *models.UploadSe
 	session.LastPartNumber = 0
 	session.LastPartEtag = ""
 	session.LastProgressAt = 0
-	session.LastError = cause.Error()
+	session.LastError = helpers.SafeLogError(cause)
 	if err := session.Save(); err != nil {
 		helpers.AppLogger.Warnf("[上传] 保存重新初始化 session 状态失败：%s", err.Error())
 	}

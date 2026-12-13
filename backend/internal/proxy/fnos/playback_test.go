@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -751,5 +752,52 @@ func TestCompatiblePlaybackCacheHitLog(t *testing.T) {
 				t.Fatal("cache logging changed ordinary miss/internal delegation")
 			}
 		})
+	}
+}
+
+func TestFnosFallbackProxyTransportIgnoresEnvProxy(t *testing.T) {
+	var proxyHits atomic.Int32
+	trapProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "env proxy must not be used", http.StatusBadGateway)
+	}))
+	defer trapProxy.Close()
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	t.Setenv("HTTP_PROXY", trapProxy.URL)
+	t.Setenv("HTTPS_PROXY", trapProxy.URL)
+	t.Setenv("http_proxy", trapProxy.URL)
+	t.Setenv("https_proxy", trapProxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	tr := newFnosFallbackProxyTransport()
+	if fnosFallbackProxyTransport.Proxy != nil || tr.Proxy != nil {
+		t.Fatal("fnosFallbackProxyTransport.Proxy 必须显式为 nil，禁止继承环境变量代理")
+	}
+
+	targetAddr := target.Listener.Addr().String()
+	cloned := tr.Clone()
+	cloned.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+	}
+	defer cloned.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://cdn.115cdn.net/video.mp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: cloned}).Do(req)
+	if err != nil {
+		t.Fatalf("飞牛回退直连请求失败: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || proxyHits.Load() != 0 {
+		t.Fatalf("飞牛回退直连 transport 不应走环境变量代理: status=%d proxyHits=%d", resp.StatusCode, proxyHits.Load())
 	}
 }

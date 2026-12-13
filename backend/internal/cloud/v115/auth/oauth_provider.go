@@ -59,8 +59,26 @@ func GetOAuthProvider(provider AuthProvider) (OAuthProvider, bool) {
 	}
 }
 
+var defaultOAuthHTTPTransport = func() *http.Transport {
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		cloned := dt.Clone()
+		cloned.Proxy = nil
+		return cloned
+	}
+	return &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}()
+
 func defaultOAuthHTTPClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: defaultOAuthHTTPTransport,
+	}
 }
 
 type relayOAuthProvider struct{}
@@ -300,6 +318,8 @@ func appendCallbackParams(rawURL string, params url.Values) (string, error) {
 	return callbackURL.String(), nil
 }
 
+const maxOAuthHTTPResponseBytes int64 = 1 << 20
+
 func httpGetJSON(ctx context.Context, client *http.Client, endpoint string) (map[string]any, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -310,12 +330,15 @@ func httpGetJSON(ctx context.Context, client *http.Client, endpoint string) (map
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthHTTPResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	if int64(len(body)) > maxOAuthHTTPResponseBytes {
+		return nil, fmt.Errorf("授权服务响应体超过最大限制")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("授权服务返回 HTTP %d：%s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("授权服务返回 HTTP %d", resp.StatusCode)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(body, &data); err != nil {

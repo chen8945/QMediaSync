@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -702,11 +703,17 @@ func TestTransferQueuesShutdownCancelsIdleRetrySQL(t *testing.T) {
 				download.baseInterval = 10 * time.Millisecond
 				queue = download
 			}
+			if kind == "download-config" {
+				models.InvalidateMediaLibraryDownloadEnabledCache()
+			}
 			queried, release := make(chan struct{}, 1), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			const callback = "test:block_transfer_retry"
 			if err := db.Db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
 				blocked := false
+				if kind == "download-config" && tx.Statement != nil && tx.Statement.Table == "media_server_configs" {
+					blocked = true
+				}
 				switch tx.Statement.Dest.(type) {
 				case *[]models.DbUploadTask:
 					blocked = kind == "upload"
@@ -1172,5 +1179,119 @@ func TestUploadQueueScopeReleaseDuringCountSQLStillRetriesFailedTasks(t *testing
 				t.Fatalf("失败上传任务未正确进入重试状态：status=%s retry=%d", stored.Status.String(), stored.RetryCount)
 			}
 		})
+	}
+}
+
+func TestQueuePartialConcurrencyDoesNotBusyPollAndWakesImmediately(t *testing.T) {
+	var mu sync.Mutex
+	pending := []uint{1}
+	var fetches atomic.Int32
+	started := make(chan uint, 8)
+	release := map[uint]chan struct{}{
+		1: make(chan struct{}),
+		2: make(chan struct{}),
+		3: make(chan struct{}),
+	}
+
+	q := NewQueue(QueueConfig[uint]{
+		Concurrency:     2,
+		BaseInterval:    10 * time.Millisecond,
+		MaxIdleInterval: 500 * time.Millisecond,
+		ID:              func(id uint) uint { return id },
+		FetchCandidates: func(_ context.Context, limit int, excluded []uint) ([]uint, error) {
+			fetches.Add(1)
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]uint, 0, min(limit, len(pending)))
+			for _, id := range pending {
+				if slices.Contains(excluded, id) {
+					continue
+				}
+				out = append(out, id)
+				if len(out) >= limit {
+					break
+				}
+			}
+			return out, nil
+		},
+		Run: func(_ context.Context, id uint) {
+			mu.Lock()
+			for i, item := range pending {
+				if item == id {
+					pending = append(pending[:i], pending[i+1:]...)
+					break
+				}
+			}
+			ch := release[id]
+			mu.Unlock()
+			started <- id
+			<-ch
+		},
+	})
+	t.Cleanup(func() {
+		for _, ch := range release {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = q.Shutdown(ctx)
+	})
+
+	q.Start()
+	q.Signal()
+
+	select {
+	case id := <-started:
+		if id != 1 {
+			t.Fatalf("期望先启动任务 1，实际=%d", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("任务 1 未启动")
+	}
+
+	// 部分并发活跃（active=1 < concurrency=2）且队列为空时，DispatchOnce 必须返回 false。
+	if dispatched := q.DispatchOnce(q.Generation()); dispatched {
+		t.Fatal("部分并发活跃且无新候选时 DispatchOnce 应返回 false，避免锁死 100ms 忙轮询")
+	}
+
+	// 验证退避生效：等待一小段时间后查询次数受指数退避抑制，而新任务入队 + Signal 应立即唤醒。
+	time.Sleep(60 * time.Millisecond)
+	beforeSignal := fetches.Load()
+	time.Sleep(120 * time.Millisecond)
+	duringIdle := fetches.Load() - beforeSignal
+	if duringIdle > 4 {
+		t.Fatalf("部分并发空闲期仍高频轮询：120ms 内触发 %d 次查询", duringIdle)
+	}
+
+	mu.Lock()
+	pending = append(pending, 2, 3)
+	mu.Unlock()
+	q.Signal()
+
+	select {
+	case id := <-started:
+		if id != 2 {
+			t.Fatalf("Signal 后期望立即启动任务 2，实际=%d", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("新任务入队并 Signal 后未即时唤醒")
+	}
+
+	// 满并发（active=2 == concurrency=2）时 DispatchOnce 也返回 false，释放一个 worker 后应立即唤醒派发任务 3。
+	if dispatched := q.DispatchOnce(q.Generation()); dispatched {
+		t.Fatal("名额已满时 DispatchOnce 应返回 false")
+	}
+	close(release[1])
+	select {
+	case id := <-started:
+		if id != 3 {
+			t.Fatalf("worker 完成后期望立即派发任务 3，实际=%d", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker 完成后未通过 Signal 即时唤醒派发任务 3")
 	}
 }

@@ -110,6 +110,97 @@ describe('生命周期与反竞态组合函数', () => {
     expect(exposed.isActive()).toBe(false)
   })
 
+  it('useScopedSettingsFeedback 在 v-show 标签失活时关闭旧通知并拦截迟到通知，持久告警待切回后展示', async () => {
+    const closeSpies: Array<ReturnType<typeof vi.fn>> = []
+    const handles: NotificationHandle[] = []
+    const makeHandle = () => {
+      const closeSpy = vi.fn()
+      const handle: NotificationHandle = { close: closeSpy }
+      closeSpies.push(closeSpy)
+      handles.push(handle)
+      return handle
+    }
+    vi.spyOn(ElNotification, 'success').mockImplementation(makeHandle)
+    vi.spyOn(ElNotification, 'warning').mockImplementation(makeHandle)
+    vi.spyOn(ElNotification, 'error').mockImplementation(makeHandle)
+
+    const tabActive = ref(true)
+    let exposed!: ReturnType<typeof useScopedSettingsFeedback<'tmdb' | 'tmdb:test'>>
+    const TabPanel = defineComponent({
+      setup() {
+        exposed = useScopedSettingsFeedback(['tmdb', 'tmdb:test'], {
+          isActive: () => tabActive.value,
+        })
+        return () => h('div', 'tmdb-panel')
+      },
+    })
+    const wrapper = mount(TabPanel, { attachTo: document.body })
+
+    expect(exposed.isMounted()).toBe(true)
+    expect(exposed.isActive()).toBe(true)
+    expect(exposed.notify({ title: '保存成功', type: 'success', description: 'ok' })).toBe(
+      handles[0],
+    )
+
+    // 模拟 v-show 切换隐藏当前标签（组件未卸载也未触发 onDeactivated）
+    tabActive.value = false
+    await nextTick()
+    expect(closeSpies[0]).toHaveBeenCalledTimes(1)
+    expect(exposed.isMounted()).toBe(true)
+    expect(exposed.isActive()).toBe(false)
+    expect(
+      exposed.notify(
+        { title: '迟到成功', type: 'success', description: 'should not leak or replay' },
+        { scope: 'tmdb:test' },
+      ),
+    ).toBeNull()
+    expect(ElNotification.success).toHaveBeenCalledTimes(1)
+
+    // 失活期间的持久 warning/error 不得跨标签泄漏，但切回当前标签后展示
+    expect(exposed.notify({ title: '部分生效', type: 'warning', description: '需重试' })).toBeNull()
+    expect(
+      exposed.notify(
+        { title: '回读失败', type: 'error', description: '网络不可达' },
+        { scope: 'tmdb:test' },
+      ),
+    ).toBeNull()
+    expect(ElNotification.warning).not.toHaveBeenCalled()
+    expect(ElNotification.error).not.toHaveBeenCalled()
+
+    // 切回当前标签后，持久 warning/error 自动展示，瞬时 success 不会补弹
+    tabActive.value = true
+    await nextTick()
+    expect(exposed.isActive()).toBe(true)
+    expect(ElNotification.success).toHaveBeenCalledTimes(1)
+    expect(ElNotification.warning).toHaveBeenCalledTimes(1)
+    expect(ElNotification.error).toHaveBeenCalledTimes(1)
+    expect(exposed.notify({ title: '重新保存', type: 'success', description: 'ok' })).toBe(
+      handles[3],
+    )
+    expect(closeSpies[1]).toHaveBeenCalledTimes(1)
+
+    // 切走标签的同微任务内（watch 尚未刷新前）收到的持久告警不得被失活清理误删
+    tabActive.value = false
+    expect(
+      exposed.notify({ title: '同帧告警', type: 'warning', description: 'keep across flush' }),
+    ).toBeNull()
+    await nextTick()
+    expect(closeSpies[2]).toHaveBeenCalledTimes(1)
+    expect(closeSpies[3]).toHaveBeenCalledTimes(1)
+    expect(ElNotification.warning).toHaveBeenCalledTimes(1)
+
+    tabActive.value = true
+    await nextTick()
+    expect(ElNotification.warning).toHaveBeenCalledTimes(2)
+
+    // 失活期间触发的持久告警若在切回前卸载或 close()，不得再弹出
+    tabActive.value = false
+    await nextTick()
+    expect(exposed.notify({ title: '待丢弃告警', type: 'error', description: 'drop' })).toBeNull()
+    wrapper.unmount()
+    expect(ElNotification.error).toHaveBeenCalledTimes(1)
+  })
+
   it('useOperationContext 并发 start 覆盖旧操作，失活与卸载自动触发 onInvalidate', async () => {
     const onInvalidate = vi.fn()
     const { wrapper, active, exposed } = mountInKeepAlive(() =>

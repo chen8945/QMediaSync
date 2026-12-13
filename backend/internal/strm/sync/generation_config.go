@@ -216,9 +216,7 @@ func configFromDirectoryUploadRule(rule *models.DirectoryUploadRule, defaults mo
 		}
 	}
 	if rule.SourceType == models.SourceTypeOpenList {
-		if baseURL := strings.TrimSpace(rule.StrmBaseURL); baseURL != "" {
-			cfg.StrmBaseUrl = baseURL
-		}
+		cfg.StrmBaseUrl = strings.TrimSpace(rule.StrmBaseURL)
 	}
 	return cfg
 }

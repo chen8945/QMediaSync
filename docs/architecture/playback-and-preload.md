@@ -38,6 +38,8 @@
 开启全局 [STRM 预加载](../operations/configuration.md#strm-预加载) 后，Emby 302（`internal/proxy/emby302/service/emby/preload*.go`）与飞牛反代（`internal/proxy/fnos/preload.go`）在后台观察有效详情与播放进度，预先解析一项播放链接并写入取链缓存；关闭时不新增预加载查询，正常播放按需取链流程不受影响。
 
 - **边界**：只准备播放链接并写入缓存，不创建、删除或维护 115 多端副本，不下载完整视频；QMediaSync 自有 115／百度接口沿用原有取链（不向 CDN 发 GET／HEAD），第三方 HTTP(S) STRM 使用 `GET` + `Range: bytes=0-0` 解析跳转链（不向取链服务或 CDN 转发 Emby／飞牛的 `Authorization`、`Cookie`、`authx`）。
+- **可信来源与独立目录监控规则接入**：飞牛反代的输出根／已知来源（`app/proxies.go` 的 `fnosOutputRoots`、`fnosKnownOrigins`）与播放预加载可信来源（`app/playback_preload.go` 的 `refreshPreloadOrigins`）除扫描 `sync_paths` 外，同样纳入已启用（`enabled = true`）独立 `DirectoryUploadRule` 的 `LocalStrmPath` 与 `StrmBaseURL`；独立规则增删改提交释放锁后触发 `NotifyStrmOriginsChanged()`，及时刷新来源表并撤销旧代次预加载作业。
+- **`emby302` `LoadCacheItems` 详情改写边界**：`proxy/emby302/service/emby/playbackinfo.go` 的 `LoadCacheItems` 有意保留对 Emby 本端 `Items/{id}` 响应的 `PlaybackInfo` / `MediaSources` 改写兼容性（不因关闭视频预览开关而提前早退），以保障依赖详情页内联 `MediaSources` 的 Emby 客户端零回归；该路径仅请求本地／局域网 Emby 服务，绝不触发任何网盘 API 调用。
 
 ### 触发信号、选集规则与关联窗口
 

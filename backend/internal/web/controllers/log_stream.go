@@ -2,12 +2,13 @@ package controllers
 
 import (
 	"errors"
-	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -46,13 +47,14 @@ func GetOldLogs(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	fullLogPath, err := helpers.SafeJoin(filepath.Join(helpers.ConfigDir, "logs"), req.Path)
+	file, stat, fullLogPath, fileID, err := openVerifiedLogFile(req.Path, req.FileID)
 	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
+		logFileFailure(c, err, "读取日志文件失败")
 		return
 	}
 	if req.Direction == "forward" {
-		entries, start, cursor, fileID, err := logstream.ReadHistoryPage(fullLogPath, req.Pos, req.Limit, req.FileID)
+		_ = file.Close()
+		entries, start, cursor, resolvedFileID, err := logstream.ReadHistoryPage(fullLogPath, req.Pos, req.Limit, fileID)
 		if err != nil {
 			logFileFailure(c, err, "读取日志文件失败")
 			return
@@ -65,12 +67,7 @@ func GetOldLogs(c *gin.Context) {
 			}
 		}
 		slices.Reverse(entries)
-		httpapi.Success(c, http.StatusOK, OldLogsResponse{Entries: entries, FileID: fileID, Pos: start, StartPos: cursor, Cursor: completeCursor}, "")
-		return
-	}
-	file, stat, fileID, err := logstream.OpenFile(fullLogPath, req.FileID)
-	if err != nil {
-		logFileFailure(c, err, "读取日志文件失败")
+		httpapi.Success(c, http.StatusOK, OldLogsResponse{Entries: entries, FileID: resolvedFileID, Pos: start, StartPos: cursor, Cursor: completeCursor}, "")
 		return
 	}
 	defer file.Close()
@@ -90,12 +87,43 @@ func GetOldLogs(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, OldLogsResponse{Entries: entries, FileID: fileID, Pos: newPos, StartPos: req.Pos}, "")
 }
 
+func openLogFileInRoot(reqPath string) (*os.File, os.FileInfo, string, error) {
+	logsDir := filepath.Join(helpers.ConfigDir, "logs")
+	file, info, err := helpers.OpenRegularFileInRoot(logsDir, reqPath)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	fullLogPath := filepath.Join(logsDir, filepath.Clean(filepath.FromSlash(strings.TrimSpace(reqPath))))
+	return file, info, fullLogPath, nil
+}
+
+// openVerifiedLogFile 先经 os.OpenRoot 校验日志路径并打开受约束句柄，再核对 logstream.OpenFile 返回同一文件身份。
+func openVerifiedLogFile(reqPath, expectedFileID string) (*os.File, os.FileInfo, string, string, error) {
+	verifiedFile, verifiedInfo, fullLogPath, err := openLogFileInRoot(reqPath)
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	file, stat, fileID, err := logstream.OpenFile(fullLogPath, expectedFileID)
+	_ = verifiedFile.Close()
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	if !os.SameFile(verifiedInfo, stat) {
+		_ = file.Close()
+		return nil, nil, "", "", helpers.ErrPathOutsideRoot
+	}
+	return file, stat, fullLogPath, fileID, nil
+}
+
 func logFileFailure(c *gin.Context, err error, message string) {
 	status, failure := http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: message, Cause: err}
 	switch {
 	case errors.Is(err, logstream.ErrCursorInvalid):
 		status, failure.Code, failure.Message = http.StatusConflict, "LOG_CURSOR_INVALID", "日志位置已失效，请重新加载日志"
-	case errors.Is(err, logstream.ErrNotRegular):
+	case errors.Is(err, helpers.ErrPathOutsideRoot):
+		status, failure.Code, failure.Message = http.StatusBadRequest, "INVALID_REQUEST", "日志文件路径不合法"
+		failure.FieldErrors = []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}
+	case errors.Is(err, logstream.ErrNotRegular), errors.Is(err, helpers.ErrNotRegularFile):
 		status, failure.Code, failure.Message = http.StatusBadRequest, "INVALID_REQUEST", "日志目标不是普通文件"
 		failure.FieldErrors = []httpapi.FieldError{{Field: "path", Message: "不是普通文件"}}
 	case os.IsNotExist(err):
@@ -124,12 +152,7 @@ func serveLogFile(c *gin.Context, inline bool) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	fullLogPath, err := helpers.SafeJoin(filepath.Join(helpers.ConfigDir, "logs"), req.Path)
-	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
-		return
-	}
-	file, info, _, err := logstream.OpenFile(fullLogPath, "")
+	file, info, fullLogPath, err := openLogFileInRoot(req.Path)
 	if err != nil {
 		logFileFailure(c, err, "读取日志文件失败")
 		return
@@ -142,12 +165,11 @@ func serveLogFile(c *gin.Context, inline bool) {
 		c.Header("Cache-Control", "no-store")
 	} else {
 		c.Header("Content-Description", "File Transfer")
-		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filepath.Base(fullLogPath)))
+		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(fullLogPath)}))
 		c.Header("Content-Type", "application/octet-stream")
 		c.Header("Content-Transfer-Encoding", "binary")
 		c.Header("Expires", "0")
-		c.Header("Cache-Control", "must-revalidate")
-		c.Header("Pragma", "public")
+		c.Header("Cache-Control", "no-store, private")
 	}
 	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), file)
 }
@@ -258,12 +280,7 @@ func prepareLogStream(c *gin.Context) (string, int64, string, bool) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return "", 0, "", false
 	}
-	fullLogPath, err := helpers.SafeJoin(filepath.Join(helpers.ConfigDir, "logs"), req.Path)
-	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
-		return "", 0, "", false
-	}
-	file, stat, fileID, err := logstream.OpenFile(fullLogPath, c.Query("file_id"))
+	file, stat, fullLogPath, fileID, err := openVerifiedLogFile(req.Path, c.Query("file_id"))
 	if err != nil {
 		logFileFailure(c, err, "读取日志文件失败")
 		return "", 0, "", false
@@ -296,16 +313,17 @@ func CatchUpLogs(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	path, err := helpers.SafeJoin(filepath.Join(helpers.ConfigDir, "logs"), req.Path)
+	file, _, path, fileID, err := openVerifiedLogFile(req.Path, req.FileID)
 	if err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "日志文件路径不合法", Cause: err, FieldErrors: []httpapi.FieldError{{Field: "path", Message: "路径不合法"}}})
+		logFileFailure(c, err, "补读日志失败")
 		return
 	}
+	_ = file.Close()
 	if req.FileID == "" {
 		logFileFailure(c, logstream.ErrCursorInvalid, "补读日志失败")
 		return
 	}
-	entries, cursor, end, err := logstream.ReadEntriesFromCursor(path, req.Cursor, req.NormalizedLimit(), req.FileID)
+	entries, cursor, end, err := logstream.ReadEntriesFromCursor(path, req.Cursor, req.NormalizedLimit(), fileID)
 	if err != nil {
 		logFileFailure(c, err, "补读日志失败")
 		return

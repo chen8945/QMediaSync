@@ -3,6 +3,7 @@ package controllers
 import (
 	"bufio"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/logging"
 	logstream "qmediasync/internal/logging/stream"
+	"qmediasync/internal/platform/testfs"
 	"qmediasync/internal/realtime"
 )
 
@@ -379,5 +381,93 @@ func TestLogStreamCatchUpValidationReturnsFieldErrors(t *testing.T) {
 	router.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/logs/catch-up?path=app.log&cursor=0&file_id="+url.QueryEscape(snap.Data.FileID), nil))
 	if okRec.Code != http.StatusOK || !strings.Contains(okRec.Body.String(), "line1") {
 		t.Fatalf("CatchUpLogs default limit = %d %s", okRec.Code, okRec.Body.String())
+	}
+}
+
+func TestLogEndpointsRejectSymlinkEscape(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	oldSyncLogDir := helpers.GlobalConfig.Log.SyncLogDir
+	helpers.ConfigDir = t.TempDir()
+	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
+	t.Cleanup(func() {
+		helpers.ConfigDir = oldConfigDir
+		helpers.GlobalConfig.Log.SyncLogDir = oldSyncLogDir
+	})
+
+	logsDir := filepath.Join(helpers.ConfigDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.log")
+	if err := os.WriteFile(outsideFile, []byte("2026/07/18 10:00:00.000000 [INFO] secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	leafLink := filepath.Join(logsDir, "leaf.log")
+	testfs.Symlink(t, outsideFile, leafLink)
+	syncDirLink := filepath.Join(logsDir, "sync")
+	testfs.Symlink(t, outsideDir, syncDirLink)
+
+	router := gin.New()
+	router.GET("/logs/old", GetOldLogs)
+	router.GET("/logs/download", DownloadLogFile)
+	router.GET("/logs/view", ViewLogFile)
+	router.GET("/logs/stream", LogStream)
+	router.GET("/logs/catch-up", CatchUpLogs)
+
+	for _, targetPath := range []string{"leaf.log", "sync/secret.log"} {
+		for _, route := range []string{
+			"/logs/old?path=" + url.QueryEscape(targetPath) + "&pos=-1&direction=forward",
+			"/logs/old?path=" + url.QueryEscape(targetPath) + "&pos=-1&direction=backward",
+			"/logs/download?path=" + url.QueryEscape(targetPath),
+			"/logs/view?path=" + url.QueryEscape(targetPath),
+			"/logs/stream?path=" + url.QueryEscape(targetPath),
+			"/logs/catch-up?path=" + url.QueryEscape(targetPath) + "&cursor=0&file_id=abc",
+		} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+			var body httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("%s returned non-JSON: %d %s (%v)", route, w.Code, w.Body.String(), err)
+			}
+			if w.Code != http.StatusBadRequest || body.ErrorCode != "INVALID_REQUEST" || strings.Contains(w.Body.String(), "secret") {
+				t.Fatalf("%s should reject symlink with 400 INVALID_REQUEST, got HTTP=%d body=%s", route, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestDownloadLogFileSetsPrivateNoStoreAndRFC6266Disposition(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+
+	logsDir := filepath.Join(helpers.ConfigDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileName := "应用 日志.log"
+	if err := os.WriteFile(filepath.Join(logsDir, fileName), []byte("2026/07/18 10:00:00.000000 [INFO] ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.GET("/logs/download", DownloadLogFile)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/logs/download?path="+url.QueryEscape(fileName), nil))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("DownloadLogFile failed: HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store, private" {
+		t.Fatalf("Cache-Control = %q, want %q", got, "no-store, private")
+	}
+	if got := w.Header().Get("Pragma"); got != "" {
+		t.Fatalf("Pragma = %q, want empty", got)
+	}
+	wantDisp := mime.FormatMediaType("attachment", map[string]string{"filename": fileName})
+	if got := w.Header().Get("Content-Disposition"); got != wantDisp {
+		t.Fatalf("Content-Disposition = %q, want %q", got, wantDisp)
 	}
 }

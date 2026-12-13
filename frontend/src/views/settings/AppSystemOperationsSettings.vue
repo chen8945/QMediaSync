@@ -76,10 +76,10 @@ const selectTab = (tab: string | number | boolean) => {
         v-show="activeTab === 'network'"
         class="settings-tab-panel"
       >
-        <AppNetworkSettings :embedded="true" />
+        <AppNetworkSettings :embedded="true" :active="activeTab === 'network'" />
       </div>
       <div v-if="visited.has('log')" v-show="activeTab === 'log'" class="settings-tab-panel">
-        <AppLogSettings :embedded="true" />
+        <AppLogSettings :embedded="true" :active="activeTab === 'log'" />
       </div>
       <div
         v-if="visited.has('appearance')"

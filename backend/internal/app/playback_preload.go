@@ -27,6 +27,24 @@ type trustedPreloadOrigins struct {
 
 var internalOriginsPublishMu sync.Mutex
 
+var directPreloadTransport = newDirectPreloadTransport()
+
+func newDirectPreloadTransport() *http.Transport {
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		cloned := dt.Clone()
+		cloned.Proxy = nil
+		return cloned
+	}
+	return &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 func newPlaybackPreload(rawURL, ua string, forceDirect bool) (string, func(context.Context, *playback.PreloadTask) playback.PreloadResult, bool) {
 	return controllers.NewPlaybackPreload(controllers.PlaybackPreloadSource{URL: rawURL, UA: ua, ForceDirect: forceDirect})
 }
@@ -46,7 +64,7 @@ func (app *App) newEmbyPlaybackPreload(rawURL, ua string, forceDirect bool) (str
 		}
 		identity, run, ok = newPlaybackPreload(normalized, ua, forceDirect)
 	} else {
-		transport := http.DefaultTransport
+		var transport http.RoundTripper = directPreloadTransport
 		if app.embyProxy != nil {
 			transport = app.embyProxy.Transport()
 		}
@@ -220,7 +238,16 @@ func (app *App) refreshPreloadOrigins(ctx context.Context) {
 		}
 		return
 	}
-	origins := make(map[string][]string, len(paths)+1)
+	var uploadRules []models.DirectoryUploadRule
+	if db.Db.WithContext(ctx).Migrator().HasTable(&models.DirectoryUploadRule{}) {
+		if err := db.Db.WithContext(ctx).Select("strm_base_url").Where("enabled = ?", true).Find(&uploadRules).Error; err != nil {
+			if settings.PreloadEnabled && ctx.Err() == nil && helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("暂时无法读取目录监控 STRM 来源配置，已跳过 Emby 预加载，播放仍按正常流程处理")
+			}
+			return
+		}
+	}
+	origins := make(map[string][]string, len(paths)+len(uploadRules)+1)
 	add := func(raw string) {
 		parsed, err := url.Parse(raw)
 		if err != nil || parsed.Opaque != "" || parsed.Fragment != "" || parsed.RawQuery != "" || parsed.RawPath != "" {
@@ -239,6 +266,9 @@ func (app *App) refreshPreloadOrigins(ctx context.Context) {
 	add(settings.StrmBaseURL)
 	for _, path := range paths {
 		add(path.StrmBaseUrl)
+	}
+	for i := range uploadRules {
+		add(strings.TrimSpace(uploadRules[i].StrmBaseURL))
 	}
 	if ctx.Err() == nil {
 		next := &trustedPreloadOrigins{baseURL: settings.StrmBaseURL, generation: settings.Generation}

@@ -467,3 +467,78 @@ func TestDirectoryUploadRuleGenerationOverridesEndToEnd(t *testing.T) {
 		t.Fatalf("GenerateDirect 未叠加绑定规则覆盖项：res=%+v err=%v", directRes, err)
 	}
 }
+
+func TestOpenListStrmBaseURLDoesNotInheritGlobalDefault(t *testing.T) {
+	defaults := models.SettingStrm{
+		StrmBaseUrl: "http://qms-proxy.local:12333",
+		AddPath:     1,
+	}
+
+	// 1. 未绑定 OpenList 目录监控规则留空 StrmBaseURL 时，不继承全局 115/百度 StrmBaseUrl。
+	for _, custom := range []bool{false, true} {
+		blankRule := &models.DirectoryUploadRule{
+			SourceType:       models.SourceTypeOpenList,
+			CustomStrmConfig: custom,
+			StrmBaseURL:      "   ",
+		}
+		cfg := configFromDirectoryUploadRule(blankRule, defaults)
+		if cfg.StrmBaseUrl != "" {
+			t.Fatalf("custom=%v OpenList 规则留空 StrmBaseURL 不应继承全局地址：got=%q", custom, cfg.StrmBaseUrl)
+		}
+		account := &models.Account{SourceType: models.SourceTypeOpenList, BaseUrl: "https://openlist.example.com"}
+		content, err := NewStrmContentBuilder(models.SourceTypeOpenList, cfg.StrmBaseUrl, cfg.StrmUrlNeedPath, account).Build(&SyncFileCache{
+			SourceType: models.SourceTypeOpenList,
+			ParentId:   "/Movies",
+			FileName:   "film.mkv",
+		})
+		if err != nil || !strings.HasPrefix(content, "https://openlist.example.com/d/") {
+			t.Fatalf("custom=%v OpenList 应回退至账号 BaseUrl：content=%q err=%v", custom, content, err)
+		}
+	}
+
+	// 2. 未绑定 OpenList 规则显式配置 StrmBaseURL 时保留裁剪后的自定义值。
+	customRule := &models.DirectoryUploadRule{
+		SourceType:       models.SourceTypeOpenList,
+		CustomStrmConfig: true,
+		StrmBaseURL:      "  https://cdn.openlist.local  ",
+	}
+	customCfg := configFromDirectoryUploadRule(customRule, defaults)
+	if customCfg.StrmBaseUrl != "https://cdn.openlist.local" {
+		t.Fatalf("OpenList 显式 StrmBaseURL 未生效：got=%q", customCfg.StrmBaseUrl)
+	}
+
+	// 3. 手动/临时 OpenList 目录同步（NewSyncStrmByPath）不继承全局 StrmBaseUrl。
+	configruntime.Reset()
+	t.Cleanup(configruntime.Reset)
+	setupStrmExclusionTestDB(t)
+	if err := db.Db.Model(configsettings.SettingsGlobal).Update("strm_base_url", "http://qms-proxy.local:12333").Error; err != nil {
+		t.Fatal(err)
+	}
+	configsettings.LoadSettings()
+	openListAccount := &models.Account{
+		ID:         99,
+		SourceType: models.SourceTypeOpenList,
+		BaseUrl:    "https://openlist.example.com",
+	}
+	s := NewSyncStrmByPath(openListAccount, "/Movies", "/Movies", t.TempDir(), false)
+	if s == nil {
+		t.Fatal("NewSyncStrmByPath 返回 nil")
+	}
+	t.Cleanup(func() {
+		s.Cancel()
+		if s.ownsLogger {
+			s.Logger.Close()
+		}
+	})
+	if s.Config.StrmBaseUrl != "" {
+		t.Fatalf("手动 OpenList 同步不应继承全局 StrmBaseUrl：got=%q", s.Config.StrmBaseUrl)
+	}
+	content := s.SyncDriver.MakeStrmContent(&SyncFileCache{
+		SourceType: models.SourceTypeOpenList,
+		ParentId:   "/Movies",
+		FileName:   "film.mkv",
+	})
+	if !strings.HasPrefix(content, "https://openlist.example.com/d/") {
+		t.Fatalf("手动 OpenList 同步 STRM 未回退账号 BaseUrl：content=%q", content)
+	}
+}

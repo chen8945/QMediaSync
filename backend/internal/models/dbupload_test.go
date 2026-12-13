@@ -19,7 +19,7 @@ import (
 	"qmediasync/internal/realtime"
 )
 
-func TestUploadFailureLogsKeepSafeReasonAndOriginalTaskError(t *testing.T) {
+func TestUploadFailureLogsAndStoredTaskErrorAreSanitized(t *testing.T) {
 	const oldToken, currentToken = "saved-upload-token", "actual-upload-token"
 	for _, tt := range []struct {
 		name, level string
@@ -48,8 +48,14 @@ func TestUploadFailureLogsKeepSafeReasonAndOriginalTaskError(t *testing.T) {
 			if err := db.Db.First(&saved, task.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if saved.Status != UploadStatusFailed || saved.Error != "上传结果："+tt.cause.Error() || task.Error != saved.Error || saved.EndTime == 0 {
-				t.Fatalf("日志处理改变任务失败结果: status=%v error=%q end=%d", saved.Status, saved.Error, saved.EndTime)
+			if saved.Status != UploadStatusFailed || task.Error != saved.Error || saved.EndTime == 0 {
+				t.Fatalf("任务失败状态异常: status=%v error=%q end=%d", saved.Status, saved.Error, saved.EndTime)
+			}
+			if !strings.Contains(saved.Error, "上传结果") || strings.Contains(saved.Error, oldToken) || strings.Contains(saved.Error, currentToken) {
+				t.Fatalf("持久化任务错误未脱敏或丢失上下文: %q", saved.Error)
+			}
+			if tt.name == "failed" && !strings.Contains(saved.Error, "目标目录不存在") {
+				t.Fatalf("持久化任务错误缺少业务原因: %q", saved.Error)
 			}
 			got := output.String()
 			if !strings.Contains(got, tt.level) || !strings.Contains(got, "movie.nfo") || !strings.Contains(got, "上传结果") || strings.Contains(got, oldToken) || strings.Contains(got, currentToken) {
@@ -60,6 +66,185 @@ func TestUploadFailureLogsKeepSafeReasonAndOriginalTaskError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUploadTaskTargetedUpdatesNeverOverwriteSourceCleanupStateAndSanitizeErrors(t *testing.T) {
+	const accountToken = "acct-secret-token-xyz"
+	const urlSecret = "signed-url-secret-123"
+	const wantCleanupErr = "目录上传规则已变更，取消源文件清理"
+	const wantDeletedAt int64 = 1700000123456
+
+	cases := []struct {
+		name              string
+		wantStatus        UploadStatus
+		checkRemoteFields bool
+		checkSanitizedErr bool
+		run               func(task *DbUploadTask) error
+	}{
+		{
+			name:              "complete",
+			wantStatus:        UploadStatusCompleted,
+			checkRemoteFields: true,
+			run:               func(task *DbUploadTask) error { return task.complete() },
+		},
+		{
+			name:              "MarkRemoteCompletedPendingFinalize",
+			wantStatus:        UploadStatusRemoteCompletedPendingFinalize,
+			checkRemoteFields: true,
+			run:               func(task *DbUploadTask) error { return task.MarkRemoteCompletedPendingFinalize() },
+		},
+		{
+			name:              "Fail",
+			wantStatus:        UploadStatusFailed,
+			checkSanitizedErr: true,
+			run: func(task *DbUploadTask) error {
+				task.Fail(fmt.Errorf("upload failed %s https://cdn.example.com/u?token=%s&Signature=sig999", accountToken, urlSecret))
+				return nil
+			},
+		},
+		{
+			name:       "Cancel",
+			wantStatus: UploadStatusCancelled,
+			run: func(task *DbUploadTask) error {
+				task.Cancel()
+				return nil
+			},
+		},
+		{
+			name:              "cancelWithError",
+			wantStatus:        UploadStatusCancelled,
+			checkSanitizedErr: true,
+			run: func(task *DbUploadTask) error {
+				task.cancelWithError(fmt.Errorf("cancelled %s https://cdn.example.com/c?access_token=%s", accountToken, urlSecret))
+				return nil
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupQueueStatusTestDB(t)
+			stale := &DbUploadTask{
+				Source:              UploadSourceDirectoryMonitor,
+				AccountId:           11,
+				SourceType:          SourceType115,
+				LocalFullPath:       "/watch/movie.mkv",
+				RemoteFullPath:      "/remote/initial/movie.mkv",
+				RemotePathId:        "parent-old",
+				FileName:            "movie.mkv",
+				Status:              UploadStatusUploading,
+				SourceCleanupStatus: UploadSourceCleanupStatusPending,
+				Account:             &Account{Token: accountToken},
+			}
+			if err := db.Db.Create(stale).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate concurrent rule mutation cancelling cleanup in DB while worker holds stale struct.
+			if err := db.Db.Model(&DbUploadTask{}).Where("id = ?", stale.ID).Updates(map[string]any{
+				"source_cleanup_status": UploadSourceCleanupStatusNone,
+				"source_cleanup_error":  wantCleanupErr,
+				"source_deleted_at":     wantDeletedAt,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// Mutate execution/remote fields in memory on the stale task.
+			stale.UploadResult = UploadResultMultipartUploaded
+			stale.ResumeState = UploadResumeStateResumedSession
+			stale.UploadedBytes = 4096
+			stale.RemoteFileId = "rf-100"
+			stale.RemotePickCode = "pc-200"
+			stale.RemoteSha1 = "sha1-abc"
+			stale.RemoteMd5 = "md5-def"
+			stale.RemoteFullPath = "/remote/final/movie.mkv"
+			stale.RemotePathId = "parent-new"
+			stale.ReplacedRemoteFileId = "rf-old"
+			stale.FileSize = 4096
+			stale.FileName = "movie-renamed.mkv"
+			stale.LocalMtime = 1700000001000
+			stale.LocalMtimeNs = 1700000001000000123
+			stale.RapidWaitAttempts = 3
+			stale.RapidWaitUntil = 1700000009000
+
+			if err := tc.run(stale); err != nil {
+				t.Fatalf("%s returned error: %v", tc.name, err)
+			}
+
+			var reloaded DbUploadTask
+			if err := db.Db.First(&reloaded, stale.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.Status != tc.wantStatus {
+				t.Fatalf("status = %v, want %v", reloaded.Status, tc.wantStatus)
+			}
+			if reloaded.SourceCleanupStatus != UploadSourceCleanupStatusNone {
+				t.Fatalf("source_cleanup_status = %q, want %q (stale save revived cleanup!)", reloaded.SourceCleanupStatus, UploadSourceCleanupStatusNone)
+			}
+			if reloaded.SourceCleanupError != wantCleanupErr {
+				t.Fatalf("source_cleanup_error = %q, want %q", reloaded.SourceCleanupError, wantCleanupErr)
+			}
+			if reloaded.SourceDeletedAt != wantDeletedAt {
+				t.Fatalf("source_deleted_at = %d, want %d", reloaded.SourceDeletedAt, wantDeletedAt)
+			}
+			if tc.checkRemoteFields {
+				if reloaded.UploadResult != UploadResultMultipartUploaded ||
+					reloaded.ResumeState != UploadResumeStateResumedSession ||
+					reloaded.UploadedBytes != 4096 ||
+					reloaded.RemoteFileId != "rf-100" ||
+					reloaded.RemotePickCode != "pc-200" ||
+					reloaded.RemoteSha1 != "sha1-abc" ||
+					reloaded.RemoteMd5 != "md5-def" ||
+					reloaded.RemoteFullPath != "/remote/final/movie.mkv" ||
+					reloaded.RemotePathId != "parent-new" ||
+					reloaded.ReplacedRemoteFileId != "rf-old" ||
+					reloaded.FileSize != 4096 ||
+					reloaded.FileName != "movie-renamed.mkv" ||
+					reloaded.LocalMtime != 1700000001000 ||
+					reloaded.LocalMtimeNs != 1700000001000000123 ||
+					reloaded.RapidWaitAttempts != 3 ||
+					reloaded.RapidWaitUntil != 1700000009000 {
+					t.Fatalf("remote/execution fields were not fully persisted: %+v", reloaded)
+				}
+			}
+			if tc.checkSanitizedErr {
+				if strings.Contains(reloaded.Error, accountToken) || strings.Contains(reloaded.Error, urlSecret) || strings.Contains(reloaded.Error, "sig999") {
+					t.Fatalf("persisted error leaked secrets/URL params: %q", reloaded.Error)
+				}
+				if stale.Error != reloaded.Error {
+					t.Fatalf("in-memory error %q != persisted error %q", stale.Error, reloaded.Error)
+				}
+			}
+		})
+	}
+
+	t.Run("revertRemoteCompletedFinalizing_sanitizes_error", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		task := &DbUploadTask{
+			Source:     UploadSourceDirectoryMonitor,
+			AccountId:  11,
+			SourceType: SourceType115,
+			Status:     UploadStatusRemoteCompletedFinalizing,
+			Account:    &Account{Token: accountToken},
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := task.revertRemoteCompletedFinalizing(fmt.Errorf("finalize failed %s https://api.example.com/x?token=%s", accountToken, urlSecret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reloaded DbUploadTask
+		if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(reloaded.Error, accountToken) || strings.Contains(reloaded.Error, urlSecret) {
+			t.Fatalf("revertRemoteCompletedFinalizing leaked secrets: %q", reloaded.Error)
+		}
+		if task.Error != reloaded.Error {
+			t.Fatalf("in-memory error %q != persisted error %q", task.Error, reloaded.Error)
+		}
+	})
 }
 
 func TestAddUploadTaskFromSyncFileKeepsOnlyStableParentID(t *testing.T) {

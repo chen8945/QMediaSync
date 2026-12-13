@@ -621,3 +621,47 @@ func TestRefreshTokenContextDispatchedGraceAndCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestRefreshTokenCASDoesNotOverwriteNewerCredentials(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+
+	t.Run("success_does_not_clobber_newer_credentials", func(t *testing.T) {
+		var client *OpenClient
+		transport := &refreshStubTransport{
+			response: `{"state":true,"code":0,"data":{"access_token":"stale-new-access","refresh_token":"stale-new-refresh","expires_in":7200}}`,
+			onRequest: func(*http.Request) {
+				// 模拟刷新请求飞行期间并发完成了重授权，写入更新的凭据。
+				client.SetAuthToken("newer-access", "newer-refresh")
+			},
+		}
+		client = newRefreshTestClient(transport)
+		tokenData, err := client.RefreshTokenContext(t.Context(), "old-refresh-token")
+		if err != nil || tokenData == nil {
+			t.Fatalf("RefreshTokenContext 应返回响应数据：token=%+v err=%v", tokenData, err)
+		}
+		got := client.credentialSnapshot()
+		if got.accessToken != "newer-access" || got.refreshToken != "newer-refresh" {
+			t.Fatalf("刷新成功不应覆盖并发写入的更新凭据：%+v", got)
+		}
+	})
+
+	t.Run("dead_refresh_does_not_clear_newer_credentials", func(t *testing.T) {
+		_ = subscribeInvalidEventRecorder(t)
+		var client *OpenClient
+		transport := &refreshStubTransport{
+			response: `{"state":false,"code":40140116,"message":"no auth"}`,
+			onRequest: func(*http.Request) {
+				client.SetAuthToken("newer-access", "newer-refresh")
+			},
+		}
+		client = newRefreshTestClient(transport)
+		_, err := client.RefreshTokenContext(t.Context(), "old-refresh-token")
+		if !IsRefreshTokenDead(err) {
+			t.Fatalf("期望 refresh token 失效错误，实际 %v", err)
+		}
+		got := client.credentialSnapshot()
+		if got.accessToken != "newer-access" || got.refreshToken != "newer-refresh" {
+			t.Fatalf("旧刷新判死不应清空并发写入的更新凭据：%+v", got)
+		}
+	})
+}

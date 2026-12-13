@@ -97,7 +97,7 @@
                   <span>最后同步</span>
                 </span>
                 <span class="info-value qms-tabular">{{
-                  formatDateTime(row.last_sync_at) || '从未同步'
+                  row.last_sync_at ? formatDateTime(row.last_sync_at) : '从未同步'
                 }}</span>
               </div>
 

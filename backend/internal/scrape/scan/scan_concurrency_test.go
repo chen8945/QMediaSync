@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -440,7 +443,7 @@ func TestCloudScanGetNetFileFilesPropagatesRetryExhaustion(t *testing.T) {
 			badID:  filepath.Join("/root", "bad"),
 			goodID: filepath.Join("/root", "good"),
 			setupRoot: func(_ string) {
-				checkOpenlistScanPathExists = func(_ *openlist.Client, _ string) error {
+				checkOpenlistScanPathExists = func(_ context.Context, _ *openlist.Client, _ string) error {
 					return nil
 				}
 			},
@@ -636,4 +639,158 @@ func TestCloudScanGetNetFileFilesPropagatesRetryExhaustion(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestCloudScanWorkerLifecycleAndOpenListContext(t *testing.T) {
+	t.Run("zero_thread_count_does_not_deadlock_and_no_drainer_leak", func(t *testing.T) {
+		setupScanTestEnv(t)
+		if err := db.Db.Model(&models.Settings{}).Where("1 = 1").Update("v115_api_qps", 0).Error; err != nil {
+			t.Fatal(err)
+		}
+		configsettings.LoadSettings()
+
+		orig115Detail, orig115List := get115ScanPathDetail, list115ScanFilesPage
+		origBaiduExists, origBaiduList := checkBaiduPanScanPathExists, listBaiduPanScanFilesPage
+		origOpenlistExists, origOpenlistList := checkOpenlistScanPathExists, listOpenlistScanFilesPage
+		t.Cleanup(func() {
+			get115ScanPathDetail, list115ScanFilesPage = orig115Detail, orig115List
+			checkBaiduPanScanPathExists, listBaiduPanScanFilesPage = origBaiduExists, origBaiduList
+			checkOpenlistScanPathExists, listOpenlistScanFilesPage = origOpenlistExists, origOpenlistList
+		})
+
+		get115ScanPathDetail = func(_ context.Context, _ *v115open.OpenClient, pathID string) (*v115open.FileDetail, error) {
+			return &v115open.FileDetail{FileId: pathID}, nil
+		}
+		list115ScanFilesPage = func(_ context.Context, _ *v115open.OpenClient, _ string, _, _ int) (*v115open.FileListResp, error) {
+			return &v115open.FileListResp{PathStr: "/root", Count: 0}, nil
+		}
+		checkBaiduPanScanPathExists = func(_ context.Context, _ *baidupan.Client, _ string) (bool, error) {
+			return true, nil
+		}
+		listBaiduPanScanFilesPage = func(_ context.Context, _ *baidupan.Client, _ string, _ int, _ int32, _ int32, _ int32) ([]*baidupan.FileInfo, error) {
+			return nil, nil
+		}
+		checkOpenlistScanPathExists = func(_ context.Context, _ *openlist.Client, _ string) error {
+			return nil
+		}
+		listOpenlistScanFilesPage = func(_ context.Context, _ *openlist.Client, _ string, _ int, _ int) (*openlist.FileListResp, error) {
+			return &openlist.FileListResp{}, nil
+		}
+
+		// 使用不会被取消的 context 连续运行多轮，验证不会因 threadCount<=0 死锁，也不会泄漏 drainer 协程。
+		neverCanceledCtx := context.Background()
+		runOnce := func(name string, scanner interface{ GetNetFileFiles() error }) {
+			done := make(chan error, 1)
+			go func() { done <- scanner.GetNetFileFiles() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%s GetNetFileFiles failed: %v", name, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s threadCount<=0 导致扫描死锁", name)
+			}
+		}
+
+		// 预热一轮后记录基线协程数
+		runOnce("115-warmup", New115ScanImpl(&models.ScrapePath{ID: 1, SourceType: models.SourceType115, SourcePath: "/root", SourcePathId: "root"}, nil, neverCanceledCtx))
+		runtime.GC()
+		time.Sleep(20 * time.Millisecond)
+		baseGoroutines := runtime.NumGoroutine()
+
+		const iterations = 15
+		for range iterations {
+			runOnce("115", New115ScanImpl(&models.ScrapePath{ID: 1, SourceType: models.SourceType115, SourcePath: "/root", SourcePathId: "root"}, nil, neverCanceledCtx))
+			runOnce("baidupan", NewBaiduPanScanImpl(&models.ScrapePath{ID: 2, SourceType: models.SourceTypeBaiduPan, SourcePath: "/root", SourcePathId: "/root"}, nil, neverCanceledCtx))
+			runOnce("openlist", NewOpenlistScanImpl(&models.ScrapePath{ID: 3, SourceType: models.SourceTypeOpenList, SourcePath: "/root", SourcePathId: "/root"}, nil, neverCanceledCtx))
+		}
+
+		runtime.GC()
+		time.Sleep(50 * time.Millisecond)
+		afterGoroutines := runtime.NumGoroutine()
+		if afterGoroutines-baseGoroutines >= iterations {
+			t.Fatalf("云盘扫描存在协程泄漏：baseline=%d after=%d（运行了 %d 轮 x 3 提供方）", baseGoroutines, afterGoroutines, iterations)
+		}
+	})
+
+	t.Run("openlist_root_check_respects_context_cancel", func(t *testing.T) {
+		setupScanTestEnv(t)
+		oldOpenListLog := helpers.OpenListLog
+		helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+		t.Cleanup(func() { helpers.OpenListLog = oldOpenListLog })
+
+		reqStarted := make(chan struct{})
+		releaseServer := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/fs/get" {
+				select {
+				case <-reqStarted:
+				default:
+					close(reqStarted)
+				}
+				select {
+				case <-r.Context().Done():
+				case <-releaseServer:
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"total":0,"content":[]}}`)
+		}))
+		defer func() {
+			close(releaseServer)
+			server.Close()
+		}()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client := openlist.NewClient(0, server.URL, "user", "pass", "test-token")
+		scanner := NewOpenlistScanImpl(&models.ScrapePath{
+			ID:           1,
+			SourceType:   models.SourceTypeOpenList,
+			SourcePath:   "/root",
+			SourcePathId: "/root",
+		}, client, ctx)
+
+		done := make(chan error, 1)
+		go func() { done <- scanner.GetNetFileFiles() }()
+
+		select {
+		case <-reqStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("未收到 OpenList /api/fs/get 请求")
+		}
+		cancel()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("上下文取消后 GetNetFileFiles 应返回错误")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("OpenList 根目录检查未传递 s.ctx，取消后未及时退出")
+		}
+	})
+
+	t.Run("direct_runWorkers_nonpositive_threads_and_workers_wait", func(t *testing.T) {
+		setupScanTestEnv(t)
+		for _, tc := range []int{-1, 0} {
+			base := &scanBaseImpl{
+				ctx:        t.Context(),
+				scrapePath: &models.ScrapePath{SourcePath: "/root", SourcePathId: "/root"},
+			}
+			var processed atomic.Int32
+			err := base.runWorkers(tc, "/root", func(_ int, _ string) bool {
+				defer base.wg.Done()
+				processed.Add(1)
+				return true
+			})
+			if err != nil {
+				t.Fatalf("runWorkers(%d) failed: %v", tc, err)
+			}
+			if processed.Load() != 1 {
+				t.Fatalf("runWorkers(%d) processed = %d, want 1", tc, processed.Load())
+			}
+		}
+	})
 }

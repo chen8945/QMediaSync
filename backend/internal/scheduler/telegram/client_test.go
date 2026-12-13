@@ -409,3 +409,31 @@ func TestResultNotificationsSendStructuredFactsAndBoldNames(t *testing.T) {
 		})
 	}
 }
+
+func TestNewClientKeepsNilProxyWithoutEnvOverride(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	c, err := newClient("token", "", "https://api.telegram.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.http.CloseIdleConnections()
+	transport, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("期望 *http.Transport，实际 %T", c.http.Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("未配置出站代理时 transport.Proxy 必须保持为 nil，不得继承环境变量")
+	}
+}
+
+func TestDecodeResponseRejectsOversizedBody(t *testing.T) {
+	oversized := `{"ok":true,"result":"` + strings.Repeat("a", maxTelegramResponseBytes) + `"}`
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(oversized)),
+	}
+	if err := decodeResponse(resp, nil); err == nil {
+		t.Fatal("超过 8 MiB 的 Telegram 响应体应被拒绝")
+	}
+}

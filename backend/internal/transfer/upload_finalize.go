@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +42,8 @@ func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTas
 	if err := MarkDirectoryUploadProcessedAfterUploadComplete(task); err != nil {
 		return fmt.Errorf("标记目录监控源文件上传完成失败：%w", err)
 	}
-	if err := EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task); err != nil {
+	pureUpload, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, false)
+	if err != nil {
 		return fmt.Errorf("创建 STRM 生成任务失败：%w", err)
 	}
 	if task.Source == models.UploadSourceScrape {
@@ -57,6 +56,9 @@ func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTas
 	}
 	if err := task.CompleteUpload(); err != nil {
 		return fmt.Errorf("标记上传任务完成失败：%w", err)
+	}
+	if pureUpload && task != nil && task.ID > 0 {
+		triggerDirectoryUploadPureUploadCleanup(task.ID)
 	}
 	return nil
 }
@@ -195,26 +197,29 @@ func EnqueueStrmGenerationAfterUpload(ctx context.Context, task *models.DbUpload
 }
 
 // EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed 创建 STRM 任务并更新目录监控处理账本，
-// 同时完整支持纯上传模式（跳过 STRM 入队并执行源文件清理）及未绑定规则的独立 STRM 入队。
+// 同时完整支持纯上传模式（跳过 STRM 入队并在上传任务已落库完成时触发源文件清理）及未绑定规则的独立 STRM 入队。
 func EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask) error {
+	_, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, true)
+	return err
+}
+
+func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask, triggerPureCleanupIfCompleted bool) (bool, error) {
 	if task != nil && task.Source == models.UploadSourceDirectoryMonitor && task.UploadResult != models.UploadResultSkippedAfterRapidWait {
 		rule, ruleErr := resolveDirectoryUploadRule(ctx, task)
 		if ruleErr != nil {
 			if markErr := markDirectoryUploadProcessedStrmEnqueueFailed(task); markErr != nil {
-				return errors.Join(ruleErr, markErr)
+				return false, errors.Join(ruleErr, markErr)
 			}
-			return ruleErr
+			return false, ruleErr
 		}
 		if rule != nil && !rule.StrmEnabled {
 			if err := MarkDirectoryUploadProcessedAfterStrmWithDB(db.Db.WithContext(ctx), task); err != nil {
-				return err
+				return false, err
 			}
-			if rule.DeleteSourceAfterSuccess && task.SourceCleanupStatus == models.UploadSourceCleanupStatusPending {
-				if err := runDirectoryUploadPureUploadCleanup(task, rule); err != nil && helpers.AppLogger != nil {
-					helpers.AppLogger.Warnf("[目录上传] 纯上传完成后清理源文件未完成：task_id=%d rule_id=%d err=%v", task.ID, rule.ID, err)
-				}
+			if triggerPureCleanupIfCompleted && task.Status == models.UploadStatusCompleted && task.ID > 0 {
+				triggerDirectoryUploadPureUploadCleanup(task.ID)
 			}
-			return nil
+			return true, nil
 		}
 	}
 
@@ -234,169 +239,22 @@ func EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Conte
 	}
 	if err != nil {
 		if markErr := markDirectoryUploadProcessedStrmEnqueueFailed(task); markErr != nil {
-			return errors.Join(err, markErr)
+			return false, errors.Join(err, markErr)
 		}
-		return err
+		return false, err
 	}
 	if strmTask != nil && !reused {
 		models.NotifyStrmGenerationEnqueued()
 	}
-	return nil
+	return false, nil
 }
 
-func runDirectoryUploadPureUploadCleanup(task *models.DbUploadTask, rule *models.DirectoryUploadRule) error {
-	if handled, err := models.InvokeDirectoryUploadPureUploadCleanupHook(task, rule); handled {
-		return err
+func triggerDirectoryUploadPureUploadCleanup(uploadTaskID uint) {
+	if uploadTaskID == 0 {
+		return
 	}
-	return cleanupPureUploadSourceFallback(task, rule)
-}
-
-func cleanupPureUploadSourceFallback(task *models.DbUploadTask, rule *models.DirectoryUploadRule) error {
-	if task == nil || rule == nil || !rule.DeleteSourceAfterSuccess {
-		return nil
-	}
-	if task.Source != models.UploadSourceDirectoryMonitor || task.SourceCleanupStatus != models.UploadSourceCleanupStatusPending {
-		return nil
-	}
-	switch task.UploadResult {
-	case models.UploadResultRapidUpload, models.UploadResultMultipartUploaded, models.UploadResultRemoteExists:
-		if !hasPureUploadCleanupLocator(task) {
-			return nil
-		}
-	default:
-		return nil
-	}
-	persistCleanup := func(status models.UploadSourceCleanupStatus, cleanupErr string, deletedAt int64) error {
-		task.SourceCleanupStatus = status
-		task.SourceCleanupError = cleanupErr
-		task.SourceDeletedAt = deletedAt
-		if db.Db != nil && task.ID > 0 {
-			if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Updates(map[string]any{
-				"source_cleanup_status": status,
-				"source_cleanup_error":  cleanupErr,
-				"source_deleted_at":     deletedAt,
-			}).Error; err != nil {
-				return err
-			}
-		}
-		models.PublishUploadTaskChanged(task, "source_cleanup_changed")
-		return nil
-	}
-	if err := ensureCleanupLocalPathWithinRoot(rule.MonitorPath, task.LocalFullPath); err != nil {
-		_ = persistCleanup(models.UploadSourceCleanupStatusFailed, err.Error(), 0)
-		return err
-	}
-	info, err := os.Stat(task.LocalFullPath)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			_ = persistCleanup(models.UploadSourceCleanupStatusFailed, err.Error(), 0)
-			return err
-		}
-	} else {
-		expected := strings.TrimSpace(task.SourceFingerprint)
-		if expected == "" {
-			fpErr := errors.New("上传任务缺少源文件 fingerprint，跳过删除")
-			_ = persistCleanup(models.UploadSourceCleanupStatusFailed, fpErr.Error(), 0)
-			return fpErr
-		}
-		current := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
-		if current != expected {
-			fpErr := fmt.Errorf("源文件已变化，跳过删除：fingerprint 不匹配 task=%s current=%s", expected, current)
-			_ = persistCleanup(models.UploadSourceCleanupStatusFailed, fpErr.Error(), 0)
-			return fpErr
-		}
-		if err := os.Remove(task.LocalFullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			_ = persistCleanup(models.UploadSourceCleanupStatusPending, fmt.Errorf("删除源文件失败：%w", err).Error(), 0)
-			return err
-		}
-	}
-	if err := removeEmptyParentDirsWithinRoot(filepath.Dir(task.LocalFullPath), rule.MonitorPath); err != nil {
-		_ = persistCleanup(models.UploadSourceCleanupStatusPending, err.Error(), 0)
-		return err
-	}
-	return persistCleanup(models.UploadSourceCleanupStatusCompleted, "", helpers.NowUnixMilli())
-}
-
-func isSameCleanupRootPath(a string, b string) bool {
-	a = filepath.Clean(a)
-	b = filepath.Clean(b)
-	if a == b {
-		return true
-	}
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return false
-}
-
-func relativeCleanupLocalPath(rootPath string, targetPath string) (string, error) {
-	rootClean := filepath.Clean(rootPath)
-	targetClean := filepath.Clean(targetPath)
-	if runtime.GOOS == "windows" {
-		return filepath.Rel(strings.ToLower(rootClean), strings.ToLower(targetClean))
-	}
-	return filepath.Rel(rootClean, targetClean)
-}
-
-func ensureCleanupLocalPathWithinRoot(rootPath string, targetPath string) error {
-	rel, err := relativeCleanupLocalPath(rootPath, targetPath)
-	if err != nil {
-		return fmt.Errorf("计算目录监控路径边界失败：%w", err)
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("目录监控源文件路径越界：%s", filepath.Clean(targetPath))
-	}
-	return nil
-}
-
-func removeEmptyParentDirsWithinRoot(startDir string, rootPath string) error {
-	rootPath = filepath.Clean(rootPath)
-	dir := filepath.Clean(startDir)
-	for {
-		if isSameCleanupRootPath(dir, rootPath) {
-			return nil
-		}
-		rel, err := relativeCleanupLocalPath(rootPath, dir)
-		if err != nil {
-			return fmt.Errorf("计算目录监控路径边界失败：%w", err)
-		}
-		if rel == "." {
-			return nil
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("目录监控源文件路径越界：%s", dir)
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				parent := filepath.Dir(dir)
-				if isSameCleanupRootPath(parent, dir) {
-					return nil
-				}
-				dir = parent
-				continue
-			}
-			return fmt.Errorf("读取待清理目录失败：%w", err)
-		}
-		if len(entries) > 0 {
-			return nil
-		}
-		if err := os.Remove(dir); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				parent := filepath.Dir(dir)
-				if isSameCleanupRootPath(parent, dir) {
-					return nil
-				}
-				dir = parent
-				continue
-			}
-			return fmt.Errorf("删除空目录失败：%w", err)
-		}
-		parent := filepath.Dir(dir)
-		if isSameCleanupRootPath(parent, dir) {
-			return nil
-		}
-		dir = parent
+	if handled, err := models.InvokeDirectoryUploadPureUploadCleanupHook(uploadTaskID); handled && err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("[目录上传] 纯上传完成后清理源文件未完成：task_id=%d err=%s", uploadTaskID, helpers.SafeLogError(err))
 	}
 }
 
@@ -648,18 +506,6 @@ func hasStrmGenerationCompletionLocator(task *models.DbUploadTask) bool {
 	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
 		return strings.TrimSpace(task.RemoteFullPath) != "" ||
 			(task.Source == models.UploadSourceStrm && task.SyncFileId > 0)
-	default:
-		return strings.TrimSpace(task.RemoteFileId) != "" || strings.TrimSpace(task.RemotePickCode) != ""
-	}
-}
-
-func hasPureUploadCleanupLocator(task *models.DbUploadTask) bool {
-	if task == nil {
-		return false
-	}
-	switch task.SourceType {
-	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
-		return strings.TrimSpace(task.RemoteFullPath) != "" || strings.TrimSpace(task.RemoteFileId) != ""
 	default:
 		return strings.TrimSpace(task.RemoteFileId) != "" || strings.TrimSpace(task.RemotePickCode) != ""
 	}

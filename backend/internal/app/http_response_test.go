@@ -182,6 +182,95 @@ func TestJSONPanicBeforeAndAfterResponse(t *testing.T) {
 
 func triggerJSONTestPanic(value any) { panic(value) }
 
+func TestNonJSONAndNativeAPIPanicRecoveredAndSanitized(t *testing.T) {
+	oldLogger, oldLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
+	var logs bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logs, "", 0)}
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		helpers.SetGlobalLogLevel(oldLevel)
+	})
+
+	downstreamCalled := false
+	router := gin.New()
+	configureHTTPResponses(router)
+	router.GET("/115/newurl", func(c *gin.Context) {
+		triggerJSONTestPanic(errors.New("direct link failure: password=non-json-secret"))
+	}, func(c *gin.Context) {
+		downstreamCalled = true
+	})
+	router.GET("/api/logs/download", func(c *gin.Context) {
+		triggerJSONTestPanic("native download failure: token=native-panic-secret")
+	}, func(c *gin.Context) {
+		downstreamCalled = true
+	})
+	router.GET("/api/events/stream", func(c *gin.Context) {
+		c.String(http.StatusOK, "partial-stream")
+		triggerJSONTestPanic("post-write stream failure: password=stream-panic-secret")
+	}, func(c *gin.Context) {
+		downstreamCalled = true
+	})
+
+	for _, tc := range []struct {
+		name, path, detail, secret, wantBody string
+		wantStatus                           int
+	}{
+		{
+			name:       "non-api route before write",
+			path:       "/115/newurl",
+			detail:     "direct link failure",
+			secret:     "non-json-secret",
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "native api route before write",
+			path:       "/api/logs/download",
+			detail:     "native download failure",
+			secret:     "native-panic-secret",
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name:       "native api route after write",
+			path:       "/api/events/stream",
+			detail:     "post-write stream failure",
+			secret:     "stream-panic-secret",
+			wantBody:   "partial-stream",
+			wantStatus: http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			downstreamCalled = false
+			response := httptest.NewRecorder()
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("panic leaked past middleware: %v", r)
+					}
+				}()
+				router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			}()
+			if downstreamCalled {
+				t.Fatal("downstream middleware ran after recovered panic")
+			}
+			if response.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%q)", response.Code, tc.wantStatus, response.Body.String())
+			}
+			if response.Body.String() != tc.wantBody {
+				t.Fatalf("body = %q, want %q", response.Body.String(), tc.wantBody)
+			}
+			logged := logs.String()
+			if strings.Contains(logged, tc.secret) {
+				t.Fatalf("sanitized panic log leaked secret: %s", logged)
+			}
+			if strings.Count(logged, "[ERROR]") != 1 || !strings.Contains(logged, tc.detail) || !strings.Contains(logged, tc.path) {
+				t.Fatalf("unexpected panic log output: %s", logged)
+			}
+		})
+	}
+}
+
 func TestHTTPPanicCausePreservesErrorChain(t *testing.T) {
 	original := &os.PathError{Op: "open", Path: "/media/movie.mkv", Err: os.ErrPermission}
 	cause := httpPanicCause(original, []byte("test stack"))

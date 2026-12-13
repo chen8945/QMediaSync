@@ -2,6 +2,7 @@ package syncstrm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,11 +150,14 @@ func (d *localDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncF
 
 // 删除目录下的某些文件
 func (d *localDriver) DeleteFile(ctx context.Context, parentId string, fileIds []string) error {
+	var errs []error
 	for _, fileId := range fileIds {
-		if err := os.Remove(fileId); err != nil {
-			d.s.Logger.Errorf("删除文件 %s 失败，错误：%v", fileId, err)
-			continue
+		if err := os.Remove(fileId); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if d.s != nil && d.s.Logger != nil {
+				d.s.Logger.Errorf("删除文件 %s 失败，错误：%v", fileId, err)
+			}
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

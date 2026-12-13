@@ -243,12 +243,14 @@ func commitMediaLibrarySettings(kind models.MediaServerType, command mediaLibrar
 			if findErr := db.Db.WithContext(ctx).Select("id").Where("media_server_type = ?", kind).Take(&created).Error; findErr == nil {
 				values.ID = created.ID
 			}
+			models.InvalidateMediaLibraryDownloadEnabledCache()
 			PublishConfigRuntimeSnapshot(db.Db.WithContext(ctx))
 			return nil
 		}
 		if updateErr := db.Db.WithContext(ctx).Model(&models.MediaServerConfig{}).Where("id = ? AND media_server_type = ?", values.ID, kind).Updates(fields).Error; updateErr != nil {
 			return fmt.Errorf("保存配置失败：%w", updateErr)
 		}
+		models.InvalidateMediaLibraryDownloadEnabledCache()
 		PublishConfigRuntimeSnapshot(db.Db.WithContext(ctx))
 		return nil
 	})

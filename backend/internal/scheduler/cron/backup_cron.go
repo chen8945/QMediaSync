@@ -1,6 +1,7 @@
 package synccron
 
 import (
+	"errors"
 	"sync/atomic"
 
 	"qmediasync/internal/db"
@@ -34,14 +35,12 @@ func dispatchBackupCronCallback() {
 		return
 	}
 	fn := box.fn
-	go func() {
-		defer func() {
-			if r := recover(); r != nil && helpers.AppLogger != nil {
-				helpers.AppLogger.Errorf("定时备份回调执行时发生 panic：%v", r)
-			}
-		}()
-		fn()
+	defer func() {
+		if r := recover(); r != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("定时备份回调执行时发生 panic：%v", r)
+		}
 	}()
+	fn()
 }
 
 var backupCronPlan *cron.Cron
@@ -50,11 +49,17 @@ var backupCronExpression string
 
 // UpdateBackupCron 仅更新自动备份计划，保留其他任务及未变化计划的下次执行时间。
 func UpdateBackupCron() error {
-	globalCronMu.Lock()
-	defer globalCronMu.Unlock()
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用自动备份定时任务")
+	}
 	var config models.BackupConfig
 	if err := db.Db.First(&config).Error; err != nil {
 		return err
+	}
+	globalCronMu.Lock()
+	defer globalCronMu.Unlock()
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用自动备份定时任务")
 	}
 	return updateBackupCronLocked(&config)
 }
@@ -77,7 +82,9 @@ func updateBackupCronLocked(config *models.BackupConfig) error {
 	if expression != "" {
 		var err error
 		entry, err = GlobalCron.AddFunc(expression, func() {
-			helpers.AppLogger.Info("开始执行定时自动备份")
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Info("开始执行定时自动备份")
+			}
 			dispatchBackupCronCallback()
 		})
 		if err != nil {

@@ -428,6 +428,18 @@ func (c *MediaServerConfig) AfterFind(_ *gorm.DB) error {
 	return nil
 }
 
+// AfterSave 在媒体服务器配置保存或更新后使下载启用态缓存失效。
+func (c *MediaServerConfig) AfterSave(_ *gorm.DB) error {
+	InvalidateMediaLibraryDownloadEnabledCache()
+	return nil
+}
+
+// AfterDelete 在媒体服务器配置删除后使下载启用态缓存失效。
+func (c *MediaServerConfig) AfterDelete(_ *gorm.DB) error {
+	InvalidateMediaLibraryDownloadEnabledCache()
+	return nil
+}
+
 // Update 按当前媒体服务器类型更新部分字段。
 func (c *MediaServerConfig) Update(updates map[string]any) error {
 	return UpdateMediaLibraryConfig(c.MediaServerType, updates)

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -106,6 +107,17 @@ func fnosOutputRoots(ctx context.Context) ([]string, error) {
 			roots = append(roots, scrapePaths[i].DestPath)
 		}
 	}
+	if db.Db.WithContext(ctx).Migrator().HasTable(&models.DirectoryUploadRule{}) {
+		var uploadRules []models.DirectoryUploadRule
+		if err := db.Db.WithContext(ctx).Select("local_strm_path").Where("enabled = ?", true).Find(&uploadRules).Error; err != nil {
+			return nil, err
+		}
+		for i := range uploadRules {
+			if localStrmPath := strings.TrimSpace(uploadRules[i].LocalStrmPath); localStrmPath != "" {
+				roots = append(roots, localStrmPath)
+			}
+		}
+	}
 	return roots, nil
 }
 
@@ -126,6 +138,17 @@ func fnosKnownOrigins(ctx context.Context) ([]string, error) {
 	for _, path := range paths {
 		if path.StrmBaseUrl != "" {
 			origins = append(origins, path.StrmBaseUrl)
+		}
+	}
+	if db.Db.WithContext(ctx).Migrator().HasTable(&models.DirectoryUploadRule{}) {
+		var uploadRules []models.DirectoryUploadRule
+		if err := db.Db.WithContext(ctx).Select("strm_base_url").Where("enabled = ?", true).Find(&uploadRules).Error; err != nil {
+			return nil, err
+		}
+		for i := range uploadRules {
+			if strmBaseURL := strings.TrimSpace(uploadRules[i].StrmBaseURL); strmBaseURL != "" {
+				origins = append(origins, strmBaseURL)
+			}
 		}
 	}
 	return origins, nil

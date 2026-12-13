@@ -78,7 +78,7 @@
 
 ### 2. 聚合兼容易用规则 `directory_upload`
 
-- 显式传入非空 `directory_upload` 时，`enabled` 与 `rules` 均必填（`rules` 可为 `[]`），以提交集合全量替换已绑定规则（传 `{"enabled":false,"rules":[]}` 清空）；`PUT` 更新时省略或传 `null` **原样保留**全部绑定规则；`POST` 创建省略/`null` 表示不附带规则。非 115 来源在聚合接口仅允许省略、`null` 或 `enabled=false` + 空数组（百度/OpenList 请走 `/api/directory-uploads*`）。
+- 显式传入非空 `directory_upload` 时，`enabled` 与 `rules` 均必填（`rules` 可为 `[]`）：对 `115` 来源以提交集合全量替换已绑定规则（传 `{"enabled":false,"rules":[]}` 清空）；`PUT` 更新时省略或传 `null` **原样保留**全部绑定规则；`POST` 创建省略/`null` 表示不附带规则。非 115 来源在聚合接口仅允许省略、`null` 或 `{"enabled":false,"rules":[]}`——其中 `{"enabled":false,"rules":[]}` 会被归一化为 `nil` 并**原样保留既有已绑定的百度／OpenList 目录监控规则与账本**，绝不误删（百度／OpenList 规则管理请走 `/api/directory-uploads*`）。
 - 规则字段：`client_id`（仅定位暂存规则错误，不落库）、`id`（`>0` 须属当前目录）、`enabled`（默认 `true`；总开关开时至少 1 条启用）、`monitor_path`（必填）、`remote_root_path`/`remote_root_id`（必填且在同步目录远端根下）、`recursive`（默认 `true`）、`upload_metadata`（默认 `false`）、`watch_mode`（`auto`/`fsnotify`/`polling`，默认 `auto`）、`startup_scan_enabled`（默认 `true`）、`processed_cache_ttl_seconds`（非正取 `600`）、`delete_source_after_success`（默认 `false`）、`ignore_patterns`、`overwrite_mode`（`skip_same`默认/`fail_conflict`/`replace_conflict`）。规则内 `sync_path_id`/`account_id` 忽略并由服务端派生；禁止同范围（`monitor_path + remote_root_path + remote_root_id`）重复，或启用规则间监控目录重复/递归嵌套。
 
 ### 3. 独立规则体（`POST /api/directory-uploads` / `PUT /api/directory-uploads/:id`）
@@ -146,12 +146,12 @@
 |`409`|`IDEMPOTENCY_CONFLICT` / `DIRECTORY_UPLOAD_DISABLED`|创建幂等键仍在处理，或手动扫描未启用规则|
 |`500`|`DATABASE_SAVE_FAILED` / `DIRECTORY_SCAN_FAILED`|保存失败或目录扫描失败|
 
-- **不变量**：更新不得跨 `source_type` 或跨账号修改；解绑或按 `detach` 删除同步目录必须复制配置快照并保留无 `sync_path_id` 的 `v2 scope_hash`；聚合传 `directory_upload` 即全量替换规则，漏传未加载规则会导致误删；`POST /api/sync/path/scrape-paths` 只认 `sync_path_id` + `scrape_path_ids`。
+- **不变量**：更新不得跨 `source_type` 或跨账号修改；解绑或按 `detach` 删除同步目录必须复制配置快照并保留无 `sync_path_id` 的 `v2 scope_hash`；115 聚合传 `directory_upload` 即全量替换规则（漏传未加载规则会导致误删），非 115 聚合传 `{"enabled":false,"rules":[]}` 必须保留既有绑定规则不误删；`POST /api/sync/path/scrape-paths` 只认 `sync_path_id` + `scrape_path_ids`。
 - **验证**（范围见 [验证说明](../engineering/verification.md)）：
 
 ```bash
-(cd backend && go test ./internal/web/controllers/ -run 'Test(Create|Update)?SyncPathAggregate|TestSyncSaveRelScrapePath|TestDeleteSyncPath|TestDirectoryUpload|TestScanDirectoryUpload')
-(cd backend && go test ./internal/strm/upload/ ./internal/strm/config/ ./internal/scheduler/directoryops/ ./internal/cloud/browser/)
-(cd backend && go test ./internal/models/ -run 'TestDirectoryUpload|TestSaveDirectoryUpload|TestDeleteSyncPath|TestBuildDirectoryUpload')
-(cd frontend && pnpm run type-check && pnpm run test)
+(cd backend && go test -race ./internal/web/controllers ./internal/strm/upload ./internal/strm/config ./internal/scheduler/directoryops ./internal/cloud/browser ./internal/models)
+(cd frontend && pnpm run type-check && pnpm run test --maxWorkers=4)
 ```
+
+> 契约覆盖范围：覆盖同步目录聚合保存／删除与 `directory_upload_action` 处置、非 115 空 `directory_upload` 保留绑定规则、独立目录监控 9 个端点与绑定／解绑快照、创建幂等、后台目录操作异步受理及文件浏览排序／批缓存／写操作安全契约。

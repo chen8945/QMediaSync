@@ -4,12 +4,33 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 )
+
+type mediaLibraryDownloadEnabledCacheState struct {
+	mu      sync.RWMutex
+	db      *gorm.DB
+	version uint64
+	valid   bool
+	sources []DownloadSource
+}
+
+var mediaLibraryDownloadEnabledCache mediaLibraryDownloadEnabledCacheState
+
+// InvalidateMediaLibraryDownloadEnabledCache 清空媒体服务器下载启用态内存缓存。
+func InvalidateMediaLibraryDownloadEnabledCache() {
+	mediaLibraryDownloadEnabledCache.mu.Lock()
+	mediaLibraryDownloadEnabledCache.version++
+	mediaLibraryDownloadEnabledCache.valid = false
+	mediaLibraryDownloadEnabledCache.db = nil
+	mediaLibraryDownloadEnabledCache.sources = nil
+	mediaLibraryDownloadEnabledCache.mu.Unlock()
+}
 
 // ErrMediaLibraryDownloadDisabled 表示媒体信息提取开关处于关闭状态。
 var ErrMediaLibraryDownloadDisabled = errors.New("媒体信息提取已关闭")
@@ -42,20 +63,84 @@ func ReadMediaLibraryConfigTx(tx *gorm.DB, kind MediaServerType) (*MediaServerCo
 	return readMediaLibraryConfigTx(tx, kind)
 }
 
-func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
-	var enabled []DownloadSource
-	for _, kind := range []MediaServerType{MediaServerEmby, MediaServerJellyfin} {
-		config, err := readMediaLibraryConfigTx(db.Db.WithContext(query.Statement.Context), kind)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+func enabledMediaLibraryDownloadSources(ctx context.Context, conn *gorm.DB) ([]DownloadSource, error) {
+	if conn == nil {
+		return nil, errors.New("数据库未初始化")
+	}
+	mediaLibraryDownloadEnabledCache.mu.RLock()
+	if mediaLibraryDownloadEnabledCache.valid && mediaLibraryDownloadEnabledCache.db == conn {
+		cached := mediaLibraryDownloadEnabledCache.sources
+		mediaLibraryDownloadEnabledCache.mu.RUnlock()
+		return cached, nil
+	}
+	version := mediaLibraryDownloadEnabledCache.version
+	mediaLibraryDownloadEnabledCache.mu.RUnlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var rows []struct {
+		MediaServerType MediaServerType `gorm:"column:media_server_type"`
+		Enabled         bool            `gorm:"column:enabled"`
+		ServerURL       string          `gorm:"column:server_url"`
+		APIKey          string          `gorm:"column:api_key"`
+	}
+	if err := conn.WithContext(ctx).Model(&MediaServerConfig{}).
+		Select("media_server_type, enabled, server_url, api_key").
+		Where("media_server_type IN ?", []MediaServerType{MediaServerEmby, MediaServerJellyfin}).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	var hasEmby, hasJellyfin bool
+	for _, row := range rows {
+		if !row.Enabled || row.ServerURL == "" || row.APIKey == "" {
 			continue
 		}
-		if err != nil {
-			query.AddError(err)
-			return query
+		switch row.MediaServerType {
+		case MediaServerEmby:
+			hasEmby = true
+		case MediaServerJellyfin:
+			hasJellyfin = true
 		}
-		if config.Enabled && config.ServerURL != "" && config.APIKey != "" {
-			enabled = append(enabled, DownloadSource(kind+"_media"))
+	}
+	count := 0
+	if hasEmby {
+		count++
+	}
+	if hasJellyfin {
+		count++
+	}
+	var enabled []DownloadSource
+	if count > 0 {
+		enabled = make([]DownloadSource, 0, count)
+		if hasEmby {
+			enabled = append(enabled, DownloadSourceEmbyMedia)
 		}
+		if hasJellyfin {
+			enabled = append(enabled, DownloadSourceJellyfinMedia)
+		}
+	}
+
+	mediaLibraryDownloadEnabledCache.mu.Lock()
+	if mediaLibraryDownloadEnabledCache.version == version {
+		mediaLibraryDownloadEnabledCache.db = conn
+		mediaLibraryDownloadEnabledCache.sources = enabled
+		mediaLibraryDownloadEnabledCache.valid = true
+	}
+	mediaLibraryDownloadEnabledCache.mu.Unlock()
+	return enabled, nil
+}
+
+func runnableDownloadTaskQuery(query *gorm.DB) *gorm.DB {
+	var ctx context.Context
+	if query != nil && query.Statement != nil {
+		ctx = query.Statement.Context
+	}
+	enabled, err := enabledMediaLibraryDownloadSources(ctx, db.Db)
+	if err != nil {
+		query.AddError(err)
+		return query
 	}
 	return query.Where("COALESCE(source, '') NOT IN ? OR source IN ?", []DownloadSource{DownloadSourceEmbyMedia, DownloadSourceJellyfinMedia}, enabled)
 }

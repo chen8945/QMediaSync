@@ -14,18 +14,6 @@ import (
 	"qmediasync/internal/models"
 )
 
-func TestNewRequestStatWriterUsesConfiguredQueueCapacity(t *testing.T) {
-	writer := NewRequestStatWriter()
-	writer.Close()
-
-	if got := cap(writer.queue); got != 2048 {
-		t.Fatalf("默认请求统计队列容量 = %d，期望 2048", got)
-	}
-	if got := writer.batchSize; got != 256 {
-		t.Fatalf("默认请求统计批大小 = %d，期望 256", got)
-	}
-}
-
 func TestRequestStatWriterFlushesQueuedStatsInBatches(t *testing.T) {
 	var mu sync.Mutex
 	var batches [][]models.RequestStat

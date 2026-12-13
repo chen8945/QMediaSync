@@ -1346,3 +1346,160 @@ func TestBaiduPanOverflowGuardsAndPostY2038Mtime(t *testing.T) {
 		t.Fatalf("UploadResult.Mtime = %+v，期望 *int64(%d)", result, postY2038Mtime)
 	}
 }
+
+func TestDirectTransportIgnoresEnvProxy(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	tr := newDirectPooledTransport()
+	if tr.Proxy != nil {
+		t.Fatal("default direct transport must explicitly set Proxy to nil")
+	}
+
+	var envProxyHits atomic.Int32
+	envProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envProxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(envProxy.Close)
+
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0,"total":100}`)
+	}))
+	t.Cleanup(target.Close)
+
+	t.Setenv("HTTP_PROXY", envProxy.URL)
+	t.Setenv("HTTPS_PROXY", envProxy.URL)
+	t.Setenv("NO_PROXY", "")
+
+	c := NewBaiDuPanClientWithToken("tok")
+	defer c.Close()
+	c.SetAPIRateLimit(0)
+	c.SetBaseURLs(target.URL, target.URL)
+
+	if _, err := c.GetQuota(t.Context()); err != nil {
+		t.Fatalf("direct request should ignore env proxy, got err: %v", err)
+	}
+	if targetHits.Load() != 1 || envProxyHits.Load() != 0 {
+		t.Fatalf("targetHits=%d envProxyHits=%d, want 1 and 0", targetHits.Load(), envProxyHits.Load())
+	}
+}
+
+type baiduIdleCloseTracker struct {
+	closed atomic.Int32
+}
+
+func (tr *baiduIdleCloseTracker) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected round trip")
+}
+
+func (tr *baiduIdleCloseTracker) CloseIdleConnections() {
+	tr.closed.Add(1)
+}
+
+func TestEvictClientRemovesCachedInstanceAndClosesIdleConnections(t *testing.T) {
+	const accountID uint = 987652
+	t.Cleanup(func() { EvictClient(accountID) })
+
+	first := NewBaiDuPanClient(accountID, "tok-1")
+	tracker := &baiduIdleCloseTracker{}
+	first.SetTransport(tracker)
+
+	EvictClient(accountID)
+	if tracker.closed.Load() != 1 {
+		t.Fatalf("EvictClient 应关闭空闲连接，实际调用次数 = %d", tracker.closed.Load())
+	}
+	if _, ok := cachedClients.Get(accountID); ok {
+		t.Fatal("EvictClient 后缓存中不应仍存在该账号客户端")
+	}
+
+	second := GetCachedClient(accountID, "tok-2")
+	if second == first {
+		t.Fatal("EvictClient 后再次获取应创建新客户端实例")
+	}
+}
+
+func TestRenameAndCopyUsePosixPathsAndFixEmptyNewNameError(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	c := NewBaiDuPanClientWithToken("tok")
+	defer c.Close()
+	if err := c.Rename(t.Context(), "/media/old.mkv", ""); err == nil || !strings.Contains(err.Error(), "新文件名不能为空") {
+		t.Fatalf("Rename 空 newName 错误 = %v，期望包含 新文件名不能为空", err)
+	}
+
+	var seenOps []string
+	var seenFileLists []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("ParseForm failed: %v", err)
+		}
+		seenOps = append(seenOps, r.URL.Query().Get("opera"))
+		seenFileLists = append(seenFileLists, r.Form.Get("filelist"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0}`)
+	}))
+	defer server.Close()
+
+	c = newTestBaiduClient(server.URL, "tok")
+	if err := c.Rename(t.Context(), "media/sub/movie.mkv", "renamed.mkv"); err != nil {
+		t.Fatalf("Rename failed: %v", err)
+	}
+	if err := c.Copy(t.Context(), "media/sub/movie.mkv", "dest/dir/"); err != nil {
+		t.Fatalf("Copy failed: %v", err)
+	}
+	if len(seenOps) != 2 || seenOps[0] != "rename" || seenOps[1] != "copy" {
+		t.Fatalf("seenOps = %v", seenOps)
+	}
+	var renameItems []ReNameItem
+	if err := json.Unmarshal([]byte(seenFileLists[0]), &renameItems); err != nil {
+		t.Fatalf("unmarshal rename filelist failed: %v", err)
+	}
+	if len(renameItems) != 1 || renameItems[0].Path != "/media/sub/movie.mkv" || renameItems[0].NewName != "renamed.mkv" {
+		t.Fatalf("renameItems = %+v", renameItems)
+	}
+	var copyItems []MoveOrCopyItem
+	if err := json.Unmarshal([]byte(seenFileLists[1]), &copyItems); err != nil {
+		t.Fatalf("unmarshal copy filelist failed: %v", err)
+	}
+	if len(copyItems) != 1 || copyItems[0].Path != "/media/sub/movie.mkv" || copyItems[0].Dest != "/dest/dir" || copyItems[0].NewName != "movie.mkv" {
+		t.Fatalf("copyItems = %+v", copyItems)
+	}
+}
+
+func TestGetAllFilesGuardsNilResponseAndNilList(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "null_json", body: `null`, wantErr: true},
+		{name: "missing_list_normalized_to_empty", body: `{"errno":0,"has_more":0}`, wantErr: false},
+		{name: "null_list_normalized_to_empty", body: `{"errno":0,"has_more":0,"list":null}`, wantErr: false},
+		{name: "empty_list_ok", body: `{"errno":0,"has_more":0,"list":[]}`, wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			c := newTestBaiduClient(server.URL, "tok")
+			resp, err := c.GetAllFiles(t.Context(), "/media", 0, 100, 0)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("GetAllFiles(%s) 应返回错误，实际 resp=%+v", tc.body, resp)
+				}
+				return
+			}
+			if err != nil || resp == nil || resp.List == nil || len(resp.List) != 0 {
+				t.Fatalf("GetAllFiles(%s) 应返回非 nil 空数组：resp=%+v err=%v", tc.body, resp, err)
+			}
+		})
+	}
+}

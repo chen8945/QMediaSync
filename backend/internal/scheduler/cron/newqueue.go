@@ -103,10 +103,11 @@ type NewSyncTask struct {
 }
 
 type taskCompletion struct {
-	once      sync.Once
-	cancelled atomic.Bool
-	cancelCh  chan struct{}
-	closeOnce sync.Once
+	once       sync.Once
+	cancelled  atomic.Bool
+	cancelCh   chan struct{}
+	queuedDone chan struct{}
+	closeOnce  sync.Once
 }
 
 func (t *NewSyncTask) cancelSignal() <-chan struct{} {
@@ -142,15 +143,22 @@ func (t *NewSyncTask) Key() string {
 	if t.ID > 0 {
 		return fmt.Sprintf("%d-%s", t.ID, string(t.TaskType))
 	}
+	if t.AccountId > 0 {
+		return fmt.Sprintf("%d:%s-%s", t.AccountId, t.SourcePathId, string(t.TaskType))
+	}
 	return fmt.Sprintf("%s-%s", t.SourcePathId, string(t.TaskType))
 }
+
+var newScrapeWorker = scrape.NewScrape
 
 type NewSyncQueuePerType struct {
 	sourceType       models.SourceType
 	taskChan         chan *NewSyncTask
 	waitingQueue     map[string]*NewSyncTask
+	channelQueued    map[*NewSyncTask]struct{}
 	currentTask      *NewSyncTask
 	status           string
+	resumeCh         chan struct{}
 	mutex            sync.RWMutex
 	processorStartMu sync.Mutex
 	ctx              context.Context
@@ -167,12 +175,13 @@ type NewSyncQueuePerType struct {
 func NewQueuePerType(sourceType models.SourceType) *NewSyncQueuePerType {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &NewSyncQueuePerType{
-		sourceType:   sourceType,
-		taskChan:     make(chan *NewSyncTask, 50),
-		waitingQueue: make(map[string]*NewSyncTask),
-		status:       QueueStatusRunning,
-		ctx:          ctx,
-		cancelFunc:   cancel,
+		sourceType:    sourceType,
+		taskChan:      make(chan *NewSyncTask, 50),
+		waitingQueue:  make(map[string]*NewSyncTask),
+		channelQueued: make(map[*NewSyncTask]struct{}),
+		status:        QueueStatusRunning,
+		ctx:           ctx,
+		cancelFunc:    cancel,
 	}
 }
 
@@ -220,8 +229,11 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 	}
 
 	task.completion = &taskCompletion{cancelCh: make(chan struct{})}
-	q.waitingQueue[task.Key()] = task
 	shouldBroadcastQueued := task.TaskType == SyncTaskTypeStrm && task.ID > 0
+	if shouldBroadcastQueued {
+		task.completion.queuedDone = make(chan struct{})
+	}
+	q.waitingQueue[task.Key()] = task
 	shouldStartProcessor := false
 
 	if q.status == QueueStatusRunning {
@@ -230,11 +242,12 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 			q.mutex.Unlock()
 			return fmt.Errorf("任务队列已满：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 		}
-		if shouldBroadcastQueued {
-			strmTaskQueuedBroadcaster(task)
+		if q.channelQueued == nil {
+			q.channelQueued = make(map[*NewSyncTask]struct{})
 		}
 		select {
 		case q.taskChan <- task:
+			q.channelQueued[task] = struct{}{}
 			shouldStartProcessor = true
 		default:
 			delete(q.waitingQueue, task.Key())
@@ -245,8 +258,11 @@ func (q *NewSyncQueuePerType) AddTask(task *NewSyncTask) error {
 
 	q.mutex.Unlock()
 
-	if shouldBroadcastQueued && !shouldStartProcessor {
-		strmTaskQueuedBroadcaster(task)
+	if shouldBroadcastQueued {
+		func() {
+			defer close(task.completion.queuedDone)
+			strmTaskQueuedBroadcaster(task)
+		}()
 	}
 
 	if shouldStartProcessor {
@@ -310,35 +326,88 @@ func (q *NewSyncQueuePerType) process() {
 
 func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 	semAcquired := false
-	if q.execSem != nil {
-		select {
-		case <-q.ctx.Done():
-			return
-		case <-task.cancelSignal():
+	defer func() {
+		if semAcquired {
+			<-q.execSem
+		}
+	}()
+
+	for {
+		q.mutex.Lock()
+		if queued := q.waitingQueue[task.Key()]; queued != task || task.isCancelled() {
+			delete(q.channelQueued, task)
+			q.mutex.Unlock()
 			logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 			return
-		case q.execSem <- struct{}{}:
-			semAcquired = true
 		}
-		defer func() {
+		if q.status == QueueStatusPaused {
+			resumeCh := q.resumeCh
+			if resumeCh == nil {
+				resumeCh = make(chan struct{})
+				q.resumeCh = resumeCh
+			}
+			q.mutex.Unlock()
+			select {
+			case <-q.ctx.Done():
+				return
+			case <-task.cancelSignal():
+				q.mutex.Lock()
+				delete(q.channelQueued, task)
+				q.mutex.Unlock()
+				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
+				return
+			case <-resumeCh:
+				continue
+			}
+		}
+		q.mutex.Unlock()
+
+		if q.execSem != nil && !semAcquired {
+			select {
+			case <-q.ctx.Done():
+				return
+			case <-task.cancelSignal():
+				q.mutex.Lock()
+				delete(q.channelQueued, task)
+				q.mutex.Unlock()
+				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
+				return
+			case q.execSem <- struct{}{}:
+				semAcquired = true
+			}
+		}
+
+		q.mutex.Lock()
+		if queued := q.waitingQueue[task.Key()]; queued != task || task.isCancelled() {
+			delete(q.channelQueued, task)
+			q.mutex.Unlock()
+			logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
+			return
+		}
+		if q.status == QueueStatusPaused {
+			q.mutex.Unlock()
 			if semAcquired {
 				<-q.execSem
+				semAcquired = false
 			}
-		}()
+			continue
+		}
+		if task.completion == nil {
+			task.completion = &taskCompletion{cancelCh: make(chan struct{})}
+		}
+		q.currentTask = task
+		delete(q.waitingQueue, task.Key())
+		delete(q.channelQueued, task)
+		q.mutex.Unlock()
+		break
 	}
 
-	q.mutex.Lock()
-	if queued := q.waitingQueue[task.Key()]; queued != task || task.isCancelled() {
-		q.mutex.Unlock()
-		logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
-		return
+	if task.completion != nil && task.completion.queuedDone != nil {
+		select {
+		case <-task.completion.queuedDone:
+		case <-q.ctx.Done():
+		}
 	}
-	if task.completion == nil {
-		task.completion = &taskCompletion{cancelCh: make(chan struct{})}
-	}
-	q.currentTask = task
-	delete(q.waitingQueue, task.Key())
-	q.mutex.Unlock()
 
 	logInfo("开始处理任务：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 
@@ -485,12 +554,13 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) (result TaskOut
 		if strmSync := worker; strmSync != nil && strmSync.Account != nil {
 			secrets = []string{strmSync.Account.Token, strmSync.Account.RefreshToken, strmSync.Account.Password}
 		}
-		logError("STRM 同步任务执行失败：ID=%d，原因=%q，错误类型=%T", task.ID, helpers.SafeLogError(startErr, secrets...), startErr)
+		safeErr := helpers.SafeLogError(startErr, secrets...)
+		logError("STRM 同步任务执行失败：ID=%d，原因=%q，错误类型=%T", task.ID, safeErr, startErr)
 		// 触发 STRM 同步任务完成事件（失败）
 		completePayload := map[string]any{
 			"task_id": task.ID,
 			"success": false,
-			"error":   startErr.Error(),
+			"error":   safeErr,
 		}
 		if worker != nil && worker.Sync != nil {
 			completePayload["status"] = worker.Sync.Status
@@ -519,20 +589,16 @@ func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) (result TaskOutco
 
 	logInfo("开始执行刮削任务：ID=%d", task.ID)
 
-	// 触发刮削任务开始事件
-	realtime.BroadcastEvent(realtime.EventScraperTaskStart, map[string]any{
-		"task_id":   task.ID,
-		"path_name": scrapePath.SourcePath,
-	})
-
-	worker := scrape.NewScrape(scrapePath)
+	worker := newScrapeWorker(scrapePath)
 	if worker == nil {
 		logError("创建刮削任务失败")
 		return
 	}
 	q.mutex.Lock()
-	q.scrapeInstance = worker
 	cancelled := task.isCancelled() || q.ctx.Err() != nil
+	if !cancelled {
+		q.scrapeInstance = worker
+	}
 	q.mutex.Unlock()
 	if cancelled {
 		worker.Cancel()
@@ -543,6 +609,12 @@ func (q *NewSyncQueuePerType) executeScrape(task *NewSyncTask) (result TaskOutco
 		q.scrapeInstance = nil
 		q.mutex.Unlock()
 	}()
+
+	// 触发刮削任务开始事件
+	realtime.BroadcastEvent(realtime.EventScraperTaskStart, map[string]any{
+		"task_id":   task.ID,
+		"path_name": scrapePath.SourcePath,
+	})
 
 	if success := worker.Start(); success {
 		result = TaskSucceeded
@@ -736,6 +808,9 @@ func (q *NewSyncQueuePerType) Pause() {
 		return
 	}
 	q.status = QueueStatusPaused
+	if q.resumeCh == nil {
+		q.resumeCh = make(chan struct{})
+	}
 	q.mutex.Unlock()
 	logInfo("暂停队列：SourceType=%s", q.sourceType)
 }
@@ -749,17 +824,28 @@ func (q *NewSyncQueuePerType) Resume() {
 		return
 	}
 	q.status = QueueStatusRunning
+	if q.resumeCh != nil {
+		close(q.resumeCh)
+		q.resumeCh = nil
+	}
+	if q.channelQueued == nil {
+		q.channelQueued = make(map[*NewSyncTask]struct{})
+	}
 	taskCount := 0
 	for _, task := range q.waitingQueue {
+		if _, alreadyQueued := q.channelQueued[task]; alreadyQueued {
+			continue
+		}
 		select {
 		case q.taskChan <- task:
+			q.channelQueued[task] = struct{}{}
 			taskCount++
 		default:
 			goto done
 		}
 	}
 done:
-	if taskCount > 0 {
+	if len(q.waitingQueue) > 0 {
 		q.startProcessorIfNotRunningUnsafe()
 	}
 	q.mutex.Unlock()
@@ -793,8 +879,13 @@ func (q *NewSyncQueuePerType) Stop() {
 	q.mutex.Lock()
 	q.cancelFunc()
 	q.status = QueueStatusStopped
+	if q.resumeCh != nil {
+		close(q.resumeCh)
+		q.resumeCh = nil
+	}
 	pending := q.waitingQueue
 	q.waitingQueue = make(map[string]*NewSyncTask)
+	clear(q.channelQueued)
 	if q.currentTask != nil {
 		q.currentTask.cancel()
 	}
@@ -897,6 +988,7 @@ func (m *NewSyncQueueManager) getQueue(sourceType models.SourceType) *NewSyncQue
 	queue.testExecute = m.testExecute
 	if m.paused {
 		queue.status = QueueStatusPaused
+		queue.resumeCh = make(chan struct{})
 	}
 	queue.onTaskEnd = func(key string) {
 		m.removeTaskRoute(key, sourceType)
@@ -940,6 +1032,7 @@ func (m *NewSyncQueueManager) getQueueForAccount(sourceType models.SourceType, a
 	queue.testExecute = m.testExecute
 	if m.paused {
 		queue.status = QueueStatusPaused
+		queue.resumeCh = make(chan struct{})
 	}
 	queue.onTaskEnd = func(key string) {
 		m.removeAccountTaskRoute(key, sourceType, accountID)

@@ -8,7 +8,18 @@ import (
 	"qmediasync/internal/helpers"
 )
 
+func preserveSyncEventLogGlobals(t *testing.T) {
+	t.Helper()
+	oldConfigDir := helpers.ConfigDir
+	oldSyncLogDir := helpers.GlobalConfig.Log.SyncLogDir
+	t.Cleanup(func() {
+		helpers.ConfigDir = oldConfigDir
+		helpers.GlobalConfig.Log.SyncLogDir = oldSyncLogDir
+	})
+}
+
 func TestSyncLogRelativePath(t *testing.T) {
+	preserveSyncEventLogGlobals(t)
 	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
 
 	got := SyncLogRelativePath(42)
@@ -18,6 +29,7 @@ func TestSyncLogRelativePath(t *testing.T) {
 }
 
 func TestSyncLogFullPathUsesConfiguredDirectory(t *testing.T) {
+	preserveSyncEventLogGlobals(t)
 	configDir := t.TempDir()
 	helpers.ConfigDir = configDir
 	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
@@ -30,6 +42,7 @@ func TestSyncLogFullPathUsesConfiguredDirectory(t *testing.T) {
 }
 
 func TestLegacySyncLogFullPath(t *testing.T) {
+	preserveSyncEventLogGlobals(t)
 	configDir := t.TempDir()
 	helpers.ConfigDir = configDir
 
@@ -41,6 +54,7 @@ func TestLegacySyncLogFullPath(t *testing.T) {
 }
 
 func TestExistingSyncLogRelativePathUsesLegacyWhenOnlyLegacyExists(t *testing.T) {
+	preserveSyncEventLogGlobals(t)
 	configDir := t.TempDir()
 	helpers.ConfigDir = configDir
 	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
@@ -60,6 +74,7 @@ func TestExistingSyncLogRelativePathUsesLegacyWhenOnlyLegacyExists(t *testing.T)
 }
 
 func TestSyncTaskEventPayloadUsesRealSyncID(t *testing.T) {
+	preserveSyncEventLogGlobals(t)
 	helpers.GlobalConfig.Log.SyncLogDir = "logs/sync"
 
 	sync := &Sync{

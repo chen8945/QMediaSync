@@ -436,3 +436,82 @@ func TestFnosIdentityCandidatesBaiduPanUsesRemoteObjectID(t *testing.T) {
 		t.Fatalf("baidupan candidate lookup via remote_object_id failed: %+v err=%v", candidates, err)
 	}
 }
+
+func TestFnosOutputRootsAndKnownOriginsIncludeEnabledDirectoryUploadRules(t *testing.T) {
+	setupFnosStartupTest(t)
+	if err := db.Db.AutoMigrate(&models.Settings{}, &models.SyncPath{}, &models.ScrapePath{}, &models.DirectoryUploadRule{}); err != nil {
+		t.Fatal(err)
+	}
+	settings := models.Settings{SettingStrm: models.SettingStrm{StrmBaseUrl: "http://global-qms:12333"}}
+	if err := db.Db.Create(&settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := configsettings.SettingsGlobal
+	configsettings.SettingsGlobal = &settings
+	t.Cleanup(func() { configsettings.SettingsGlobal = previous })
+
+	root := t.TempDir()
+	enabledStrmDir := filepath.Join(root, "enabled-rule-strm")
+	disabledStrmDir := filepath.Join(root, "disabled-rule-strm")
+	enabledRule := models.DirectoryUploadRule{
+		Name:           "enabled-rule",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(root, "mon-enabled"),
+		RemoteRootPath: "/media/enabled",
+		LocalStrmPath:  enabledStrmDir,
+		StrmBaseURL:    "http://enabled-upload.invalid:12333/strm",
+	}
+	disabledRule := models.DirectoryUploadRule{
+		Name:           "disabled-rule",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(root, "mon-disabled"),
+		RemoteRootPath: "/media/disabled",
+		LocalStrmPath:  disabledStrmDir,
+		StrmBaseURL:    "http://disabled-upload.invalid:12333/strm",
+	}
+	if err := db.Db.Create(&enabledRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&disabledRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&disabledRule).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	roots, err := fnosOutputRoots(t.Context())
+	if err != nil {
+		t.Fatalf("fnosOutputRoots() error = %v", err)
+	}
+	hasEnabledRoot, hasDisabledRoot := false, false
+	for _, r := range roots {
+		if r == enabledStrmDir {
+			hasEnabledRoot = true
+		}
+		if r == disabledStrmDir {
+			hasDisabledRoot = true
+		}
+	}
+	if !hasEnabledRoot || hasDisabledRoot {
+		t.Fatalf("fnosOutputRoots() = %v, want enabled=%q and not disabled=%q", roots, enabledStrmDir, disabledStrmDir)
+	}
+
+	origins, err := fnosKnownOrigins(t.Context())
+	if err != nil {
+		t.Fatalf("fnosKnownOrigins() error = %v", err)
+	}
+	hasEnabledOrigin, hasDisabledOrigin := false, false
+	for _, o := range origins {
+		if o == enabledRule.StrmBaseURL {
+			hasEnabledOrigin = true
+		}
+		if o == disabledRule.StrmBaseURL {
+			hasDisabledOrigin = true
+		}
+	}
+	if !hasEnabledOrigin || hasDisabledOrigin {
+		t.Fatalf("fnosKnownOrigins() = %v, want enabled=%q and not disabled=%q", origins, enabledRule.StrmBaseURL, disabledRule.StrmBaseURL)
+	}
+}

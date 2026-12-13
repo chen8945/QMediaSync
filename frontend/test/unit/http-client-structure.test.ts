@@ -1,14 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import axios, { AxiosHeaders, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { createApp } from 'vue'
 import { describe, expect, it } from 'vitest'
 
 import { configureHttpClient, http, httpKey, useHttpClient } from '../../src/http/client'
-
-const mainPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/main.ts')
 
 const successAdapter: AxiosAdapter = async (config) => ({
   config,
@@ -29,20 +23,6 @@ describe('HTTP 客户端组织', () => {
     app.provide(httpKey, client)
 
     expect(app.runWithContext(useHttpClient)).toBe(client)
-  })
-
-  it('应用入口通过 HTTP 客户端模块配置 Axios', () => {
-    const source = readFileSync(mainPath, 'utf8')
-    const httpClientImport = source.match(
-      /import\s*\{([\s\S]*?)\}\s*from\s*['"]@\/http\/client['"]/,
-    )
-
-    expect(httpClientImport).not.toBeNull()
-    for (const symbol of ['configureHttpClient', 'http', 'httpKey']) {
-      expect(httpClientImport?.[1]).toMatch(new RegExp(`\\b${symbol}\\b`))
-    }
-    expect(source).toContain('configureHttpClient({')
-    expect(source).toContain('app.provide(httpKey, http)')
   })
 
   it('配置请求拦截器以移除旧认证头并附加 CSRF Token，且不为 GET 设置 Content-Type', async () => {

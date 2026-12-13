@@ -1,6 +1,7 @@
 package v115auth
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -110,5 +111,54 @@ func TestDeleteLegacyOAuthStatesForAccount(t *testing.T) {
 	}
 	if _, ok := GetOAuthState("other-account", ProviderMoviePilot); !ok {
 		t.Fatal("其他账号的旧 OAuth state 不应被清理")
+	}
+}
+
+func TestSaveOAuthStatePrunesExpiredAndCapsSize(t *testing.T) {
+	ResetOAuthStatesForTest()
+	oldCap := maxOAuthStates
+	maxOAuthStates = 3
+	t.Cleanup(func() {
+		maxOAuthStates = oldCap
+		ResetOAuthStatesForTest()
+	})
+
+	now := time.Now().Unix()
+	// 先写入过期项，后续 SaveOAuthState 应顺带清理。
+	SaveOAuthState(OAuthState{
+		State:     "expired-1",
+		AccountID: 1,
+		Provider:  ProviderMoviePilot,
+		CreatedAt: now - 700,
+		ExpiresAt: now - 10,
+	})
+	for i := range 5 {
+		SaveOAuthState(OAuthState{
+			State:     fmt.Sprintf("state-%d", i),
+			AccountID: uint(i + 1),
+			Provider:  ProviderMoviePilot,
+			CreatedAt: now + int64(i),
+			ExpiresAt: now + 600 + int64(i),
+		})
+	}
+
+	oauthStates.Lock()
+	count := len(oauthStates.items)
+	oauthStates.Unlock()
+	if count != 3 {
+		t.Fatalf("SaveOAuthState 后缓存条目数 = %d，期望封顶 3", count)
+	}
+	if _, ok := GetOAuthState("expired-1", ProviderMoviePilot); ok {
+		t.Fatal("过期 state 应已在保存新项时被清理")
+	}
+	for _, evicted := range []string{"state-0", "state-1"} {
+		if _, ok := GetOAuthState(evicted, ProviderMoviePilot); ok {
+			t.Fatalf("最旧 state %q 应已被超限淘汰", evicted)
+		}
+	}
+	for _, kept := range []string{"state-2", "state-3", "state-4"} {
+		if _, ok := GetOAuthState(kept, ProviderMoviePilot); !ok {
+			t.Fatalf("较新 state %q 应保留在缓存中", kept)
+		}
 	}
 }

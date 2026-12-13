@@ -2,6 +2,7 @@ package playback
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,11 +61,16 @@ func TestPreloadUAMappingsCapacityEvictsInactiveAndRejectsInvalid(t *testing.T) 
 	if len(m.entries) != preloadUAMappingCapacity || m.Lookup("0", 1) == "" || m.Lookup("1", 1) != "" || m.Lookup("new", 1) != "Player/2" {
 		t.Fatal("容量满时没有淘汰最久未活动映射")
 	}
-	for _, ua := range []string{"", "Player\r\nInjected: 1", "Player\x00bad"} {
-		m.Remember("invalid", ua, 1)
+	for _, ua := range []string{"", "Player\r\nInjected: 1", "Player\x00bad", strings.Repeat("x", 8193)} {
+		if m.Remember("invalid", ua, 1) {
+			t.Fatalf("无效UA不应写入映射：%d", len(ua))
+		}
 	}
-	if m.Lookup("invalid", 1) != "" {
-		t.Fatal("无效UA进入映射")
+	if m.Remember("", "Player/1", 1) {
+		t.Fatal("空键（弱身份）不应写入跨次映射")
+	}
+	if m.Lookup("invalid", 1) != "" || m.Lookup("", 1) != "" {
+		t.Fatal("无效UA或空键进入映射")
 	}
 }
 

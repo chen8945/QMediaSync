@@ -175,6 +175,9 @@ func (u *OSSMultipartUploader) UploadFileWithResult(ctx context.Context, input O
 		}
 	} else {
 		totalParts = int(ceilDiv(input.FileSize, partSize))
+		if totalParts < 1 {
+			totalParts = 1
+		}
 	}
 
 	if uploadId == "" {

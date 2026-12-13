@@ -86,12 +86,25 @@ func ExtList(field string, values []string, allowEmpty bool) error {
 	return nil
 }
 
-// RegexList 校验 Go 正则表达式列表，保留表达式原文并返回具体条目的错误。
+const (
+	// MaxRegexListItems 是正则规则列表允许的最大条目数。
+	MaxRegexListItems = 256
+	// MaxRegexPatternBytes 是单条正则表达式允许的最大字节长度。
+	MaxRegexPatternBytes = 1024
+)
+
+// RegexList 校验 Go 正则表达式列表，限制条目数与单条长度，保留表达式原文并返回具体条目的错误。
 func RegexList(field string, values []string) error {
+	if len(values) > MaxRegexListItems {
+		return New(field, fmt.Sprintf("正则表达式数量不能超过 %d 条", MaxRegexListItems))
+	}
 	for i, value := range values {
 		itemField := fmt.Sprintf("%s[%d]", field, i)
 		if value == "" {
 			return New(itemField, "正则表达式不能为空")
+		}
+		if len(value) > MaxRegexPatternBytes {
+			return New(itemField, fmt.Sprintf("正则表达式长度不能超过 %d 字节", MaxRegexPatternBytes))
 		}
 		if _, err := regexp.Compile(value); err != nil {
 			return New(itemField, "正则表达式无效："+err.Error())

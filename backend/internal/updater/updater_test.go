@@ -787,3 +787,121 @@ func TestVerifyUpdatePackageWithClientEnforcementAndPinnedChannel(t *testing.T) 
 		}
 	})
 }
+
+func TestUpdaterReleaseJSONAndArchiveSizeCaps(t *testing.T) {
+	oldTransport := http.DefaultTransport
+	oldLogger := helpers.AppLogger
+	oldJSONLimit := maxReleaseJSONBytes
+	oldArchiveLimit := maxReleaseArchiveBytes
+	t.Cleanup(func() {
+		http.DefaultTransport = oldTransport
+		helpers.AppLogger = oldLogger
+		maxReleaseJSONBytes = oldJSONLimit
+		maxReleaseArchiveBytes = oldArchiveLimit
+		github.UpdateNetworkConfig("", "")
+	})
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+
+	t.Run("release_json_cap", func(t *testing.T) {
+		validPayload := `[{"tag_name":"v1.0.0"}]`
+		maxReleaseJSONBytes = int64(len(validPayload))
+
+		for _, tc := range []struct {
+			name          string
+			body          string
+			contentLength int64
+			wantErr       bool
+		}{
+			{name: "exact_cap_passes", body: validPayload, contentLength: int64(len(validPayload)), wantErr: false},
+			{name: "declared_oversize_rejected", body: validPayload + " ", contentLength: int64(len(validPayload)) + 1, wantErr: true},
+			{name: "chunked_oversize_rejected", body: validPayload + " ", contentLength: -1, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				github.GetManager()
+				github.UpdateNetworkConfig("", "")
+				calls := 0
+				http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     make(http.Header),
+							Body:       io.NopCloser(strings.NewReader("[]")),
+							Request:    req,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						Header:        make(http.Header),
+						ContentLength: tc.contentLength,
+						Body:          io.NopCloser(strings.NewReader(tc.body)),
+						Request:       req,
+					}, nil
+				})
+
+				u := NewGitHubUpdater("chen8945", "QMediaSync", "v0.9.0")
+				releases, err := u.getReleasesContext(t.Context())
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("getReleasesContext() err = %v, wantErr = %v", err, tc.wantErr)
+				}
+				if tc.wantErr {
+					if !strings.Contains(err.Error(), "超出限制") {
+						t.Fatalf("oversize JSON error = %v, want size-limit error", err)
+					}
+				} else if len(releases) != 1 || releases[0].TagName != "v1.0.0" {
+					t.Fatalf("releases = %+v", releases)
+				}
+			})
+		}
+	})
+
+	t.Run("release_archive_cap", func(t *testing.T) {
+		const archiveURL = "https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz"
+		maxReleaseArchiveBytes = 64
+
+		for _, tc := range []struct {
+			name          string
+			payloadLen    int
+			contentLength int64
+			wantErr       bool
+		}{
+			{name: "exact_cap_passes", payloadLen: 64, contentLength: 64, wantErr: false},
+			{name: "declared_oversize_rejected", payloadLen: 65, contentLength: 65, wantErr: true},
+			{name: "chunked_oversize_rejected", payloadLen: 65, contentLength: -1, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := bytes.Repeat([]byte("A"), tc.payloadLen)
+				client := &http.Client{
+					Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode:    http.StatusOK,
+							Header:        make(http.Header),
+							ContentLength: tc.contentLength,
+							Body:          io.NopCloser(bytes.NewReader(payload)),
+							Request:       req,
+						}, nil
+					}),
+				}
+
+				dst := filepath.Join(t.TempDir(), "QMediaSync_linux_x86_64.tar.gz")
+				err := DownloadReleaseAssetWithClient(t.Context(), client, archiveURL, dst, "", nil)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("DownloadReleaseAssetWithClient() err = %v, wantErr = %v", err, tc.wantErr)
+				}
+				if tc.wantErr {
+					if !strings.Contains(err.Error(), "超出限制") {
+						t.Fatalf("oversize archive error = %v, want size-limit error", err)
+					}
+					if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+						t.Fatalf("超限失败后不应保留部分更新包文件，stat err=%v", statErr)
+					}
+				} else {
+					got, rerr := os.ReadFile(dst)
+					if rerr != nil || !bytes.Equal(got, payload) {
+						t.Fatalf("archive mismatch: len=%d err=%v", len(got), rerr)
+					}
+				}
+			})
+		}
+	})
+}

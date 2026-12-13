@@ -25,10 +25,8 @@ import (
 )
 
 var pauseTasks = stopAllTasks
-var resumeTasks = startAllTasks
 var zipDir = helpers.ZipDir
 var stopWebhookWorker = emby.StopWebhookWorker
-var startWebhookWorker = emby.StartWebhookWorker
 
 // StopBackgroundTasks 停止全部后台调度、队列、通知控制入口、播放预加载与媒体库任务。
 // 该方法不会等待 db.DrainRuntimeRequests HTTP 请求门禁排空，避免在持有 RestoreMaintenanceMiddleware 租约的 HTTP 处理器内死锁，且可幂等重复调用。
@@ -100,12 +98,10 @@ func stopAllTasks(ctx context.Context) error {
 			return fmt.Errorf("等待同步任务队列退出失败：%w", err)
 		}
 	}
-	if synccron.SyncCron != nil {
-		select {
-		case <-synccron.SyncCron.Stop().Done():
-		case <-ctx.Done():
-			return fmt.Errorf("等待定时任务退出失败：%w", ctx.Err())
-		}
+	select {
+	case <-synccron.StopSyncCron().Done():
+	case <-ctx.Done():
+		return fmt.Errorf("等待定时任务退出失败：%w", ctx.Err())
 	}
 	select {
 	case <-synccron.StopGlobalCron().Done():
@@ -155,37 +151,6 @@ func stopAllTasks(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("等待后台任务退出失败：%w", ctx.Err())
 	}
-}
-
-func startAllTasks() error {
-	synccron.ResumeAllNewSyncQueues()
-	synccron.InitCron()
-	synccron.InitSyncCron()
-	synccron.InitScrapeCron()
-	if transfer.DefaultDownloadQueue != nil {
-		if err := transfer.DefaultDownloadQueue.Reopen(); err != nil {
-			return fmt.Errorf("恢复下载队列失败：%w", err)
-		}
-		transfer.DefaultDownloadQueue.Start()
-	}
-	if transfer.DefaultUploadQueue != nil {
-		if err := transfer.DefaultUploadQueue.Reopen(); err != nil {
-			return fmt.Errorf("恢复上传队列失败：%w", err)
-		}
-		transfer.DefaultUploadQueue.Start()
-	}
-	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
-		if err := emby.SetMediaLibrarySyncRunning(kind, false); err != nil {
-			return err
-		}
-	}
-	emby.ResumeManualMediaLibrarySync()
-	emby.ResumeParseMediaLibraryInfo()
-	emby.InitRefreshCoordinator()
-	if err := startWebhookWorker(); err != nil {
-		return fmt.Errorf("恢复媒体服务器 Webhook 后台处理失败：%w", err)
-	}
-	return nil
 }
 
 // restoreMaintenance 只向本轮恢复暴露数据库许可；结束后必须重启进程。

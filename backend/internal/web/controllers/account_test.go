@@ -944,10 +944,7 @@ func TestOpenListVerificationFailureUsesSafeRequestDiagnostic(t *testing.T) {
 			}
 			secrets := append([]string{account.Token, account.Password}, verifiedTokens...)
 			if test.password {
-				secrets = append(secrets, password)
-				if !strings.Contains(logs.String(), username) || strings.Contains(response.Body.String(), username) {
-					t.Error("内部诊断应保留普通用户名，公开响应仍使用安全说明")
-				}
+				secrets = append(secrets, username, password, account.Username)
 			}
 			for _, secret := range secrets {
 				if secret != "" && (strings.Contains(logs.String(), secret) || strings.Contains(response.Body.String(), secret)) {
@@ -1023,5 +1020,48 @@ func TestCreateTmpAccountReturnsSafeDTOWithoutSecrets(t *testing.T) {
 		if _, exists := resp.Data[secretKey]; exists {
 			t.Fatalf("CreateTmpAccount 响应不应包含敏感字段 %q：%+v", secretKey, resp.Data)
 		}
+	}
+}
+
+func TestDeleteAccountEvictsCachedClient(t *testing.T) {
+	setupAccountControllerTest(t)
+	if err := db.Db.AutoMigrate(&models.SyncPath{}, &models.DirectoryUploadRule{}, &models.ScrapePath{}); err != nil {
+		t.Fatal(err)
+	}
+	account := &models.Account{
+		Name:       "evict-115-account",
+		SourceType: models.SourceType115,
+		AppId:      "100197849",
+		Token:      "tok-evict",
+		UserId:     "uid-evict",
+	}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		clients.EvictAccountClient(account.SourceType, account.ID)
+	})
+	before := clients.Get115Client(account)
+	if before == nil {
+		t.Fatal("expected cached 115 client before delete")
+	}
+
+	router := gin.New()
+	router.POST("/account/delete", DeleteAccount)
+	payload, err := json.Marshal(map[string]any{"id": account.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/account/delete", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("DeleteAccount failed: HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	after := clients.Get115Client(account)
+	if after == before {
+		t.Fatal("DeleteAccount must evict cached client after deletion commits")
 	}
 }

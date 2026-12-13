@@ -205,6 +205,16 @@ func (p *embyDeleteProvider) statFresh(ctx context.Context, file models.EmbyFroz
 	}
 }
 
+func embyRemoteFileMatchesObservation(observed, current models.EmbyRemoteFile) bool {
+	sameMTime := (observed.MTime == 0 && current.MTime == 0) ||
+		(observed.MTime != 0 && current.MTime != 0 && helpers.SameSecondUnixMilli(observed.MTime, current.MTime))
+	if !sameMTime {
+		return false
+	}
+	observed.MTime, current.MTime = 0, 0
+	return observed == current
+}
+
 func (p *embyDeleteProvider) statOpenListDetail(ctx context.Context, file models.EmbyFrozenFile, listed models.EmbyRemoteFile) (models.EmbyRemoteFile, error) {
 	detail, err := p.openlist.FileDetailContext(ctx, path.Join(file.Path, file.FileName))
 	if err != nil {
@@ -214,11 +224,7 @@ func (p *embyDeleteProvider) statOpenListDetail(ctx context.Context, file models
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	observed, err := embyRemoteOpenList(file.Path, openlist.FileListItemInfo{Name: detail.Name, ID: detail.ID, Size: detail.Size, IsDir: detail.IsDir, Modified: detail.Modified, HashInfoMap: detail.HashInfoMap})
-	sameMTime := (observed.MTime == 0 && listed.MTime == 0) ||
-		(observed.MTime != 0 && listed.MTime != 0 && helpers.SameSecondUnixMilli(observed.MTime, listed.MTime))
-	observedNoMTime, listedNoMTime := observed, listed
-	observedNoMTime.MTime, listedNoMTime.MTime = 0, 0
-	if err != nil || !sameMTime || observedNoMTime != listedNoMTime {
+	if err != nil || !embyRemoteFileMatchesObservation(observed, listed) {
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	return observed, nil

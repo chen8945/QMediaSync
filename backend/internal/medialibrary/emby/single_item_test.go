@@ -16,15 +16,30 @@ import (
 	"qmediasync/internal/models"
 )
 
-func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+func setupSingleItemTestDB(t *testing.T) {
+	t.Helper()
+	previousDB, previousLogger := db.Db, helpers.AppLogger
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
 	db.Db = testDb
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	SetEmbySyncRunning(false)
+	t.Cleanup(func() {
+		SetEmbySyncRunning(false)
+		db.Db, helpers.AppLogger = previousDB, previousLogger
+		_ = sqlDB.Close()
+	})
 	setupSnapshotTestTables(t)
+}
+
+func TestSyncEmbyItemByIDUpsertsSingleItemIdempotently(t *testing.T) {
+	setupSingleItemTestDB(t)
 
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
@@ -84,15 +99,8 @@ func TestSyncEmbyItemByID使用ItemsIds单条Upsert且关联幂等(t *testing.T)
 	}
 }
 
-func TestSyncEmbyItemByID使用Ancestors解析Episode真实媒体库ID(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	SetEmbySyncRunning(false)
-	setupSnapshotTestTables(t)
+func TestSyncEmbyItemByIDResolvesEpisodeLibraryFromAncestors(t *testing.T) {
+	setupSingleItemTestDB(t)
 
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
@@ -157,15 +165,8 @@ func TestSyncEmbyItemByID使用Ancestors解析Episode真实媒体库ID(t *testin
 	}
 }
 
-func TestSyncEmbyItemByID多媒体库候选不取第一个写入LibraryID(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	SetEmbySyncRunning(false)
-	setupSnapshotTestTables(t)
+func TestSyncEmbyItemByIDLeavesAmbiguousLibraryUnresolved(t *testing.T) {
+	setupSingleItemTestDB(t)
 
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
@@ -218,15 +219,8 @@ func TestSyncEmbyItemByID多媒体库候选不取第一个写入LibraryID(t *tes
 	}
 }
 
-func TestSyncEmbyItemByID跳过未选择媒体库(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	SetEmbySyncRunning(false)
-	setupSnapshotTestTables(t)
+func TestSyncEmbyItemByIDSkipsUnselectedLibrary(t *testing.T) {
+	setupSingleItemTestDB(t)
 
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
@@ -284,15 +278,8 @@ func TestSyncEmbyItemByID跳过未选择媒体库(t *testing.T) {
 	}
 }
 
-func TestSyncEmbyItemByID空结果不触发全量同步(t *testing.T) {
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	db.Db = testDb
-	SetEmbySyncRunning(false)
-	setupSnapshotTestTables(t)
+func TestSyncEmbyItemByIDEmptyResultSkipsFullSync(t *testing.T) {
+	setupSingleItemTestDB(t)
 
 	if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)

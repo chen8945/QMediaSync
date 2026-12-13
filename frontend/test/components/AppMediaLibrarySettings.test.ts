@@ -329,6 +329,9 @@ describe('媒体库标签与独立表单', () => {
       warnings: ['代理未应用，请重新保存'],
     })
     await flushPromises()
+    // 仍停留在 Jellyfin 标签时不得跨标签弹出 Emby 通知
+    expect(notifications.warning).not.toHaveBeenCalled()
+    expect(notifications.error).not.toHaveBeenCalled()
     await tab('Emby')
     expect(notifications.warning).toHaveBeenCalledTimes(1)
     const [warningCall] = notifications.warning.mock.calls[0] as NotificationSpyCall

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -976,5 +977,51 @@ func TestDirectLinkServicePreloadWithPrefixes(t *testing.T) {
 	}
 	if _, _, badOK := svc.NewPreloadWithPrefixes(raw, []string{"/other"}, "Player/1.0", true); badOK {
 		t.Fatal("未匹配的前缀不应被 NewPreloadWithPrefixes 接纳")
+	}
+}
+
+func TestDefaultDirectLinkTransportIgnoresEnvProxy(t *testing.T) {
+	var proxyHits atomic.Int32
+	trapProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "env proxy must not be used", http.StatusBadGateway)
+	}))
+	defer trapProxy.Close()
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	t.Setenv("HTTP_PROXY", trapProxy.URL)
+	t.Setenv("HTTPS_PROXY", trapProxy.URL)
+	t.Setenv("http_proxy", trapProxy.URL)
+	t.Setenv("https_proxy", trapProxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	if defaultDirectLinkTransport.Proxy != nil {
+		t.Fatal("defaultDirectLinkTransport.Proxy 必须显式为 nil，禁止继承环境变量代理")
+	}
+
+	targetAddr := target.Listener.Addr().String()
+	tr := defaultDirectLinkTransport.Clone()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+	}
+	defer tr.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://cdn.115cdn.net/video.mp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		t.Fatalf("直连请求失败: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || proxyHits.Load() != 0 {
+		t.Fatalf("直连 transport 不应走环境变量代理: status=%d proxyHits=%d", resp.StatusCode, proxyHits.Load())
 	}
 }

@@ -518,3 +518,139 @@ func TestOpen115DriverCreateDirRequiresCurrentEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestOpen115DriverRetriesOnOpenAPIRateLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "code_770004", err: v115open.NewOpenAPIError(v115open.REQUEST_RATE_LIMIT_CODE, "访问频率过高")},
+		{name: "http_429", err: &v115open.OpenAPIError{HTTPStatus: http.StatusTooManyRequests, Message: "too many requests"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			oldList := list115FilesPage
+			oldWait := wait115RateLimitRetry
+			t.Cleanup(func() {
+				list115FilesPage = oldList
+				wait115RateLimitRetry = oldWait
+			})
+
+			waits := 0
+			wait115RateLimitRetry = func(ctx context.Context) error {
+				waits++
+				return ctx.Err()
+			}
+
+			// 1. GetNetFileFiles 遇到 OpenAPIError 限流应重试并成功返回。
+			calls := 0
+			list115FilesPage = func(_ context.Context, _ *v115open.OpenClient, _ string, _, _, _ bool, _, _ int) (*v115open.FileListResp, error) {
+				calls++
+				if calls == 1 {
+					return nil, tc.err
+				}
+				return &v115open.FileListResp{
+					RespBaseBool: v115open.RespBaseBool[[]v115open.File]{
+						Data: []v115open.File{{FileId: "f1", FileName: "movie.mkv", PickCode: "p1", Aid: "1", FileCategory: v115open.TypeFile}},
+					},
+					Count:   1,
+					PathStr: "/Media",
+					Path: []v115open.FileParentPath{
+						{FileId: json.Number("0"), Name: "根目录"},
+						{FileId: json.Number("10"), Name: "Media"},
+					},
+				}, nil
+			}
+			driver := NewOpen115Driver(nil)
+			driver.SetSyncStrm(&SyncStrm{
+				threadSettings: models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
+				Sync:           &models.Sync{},
+				Logger:         &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
+			})
+			files, err := driver.GetNetFileFiles(t.Context(), "/Media", "10")
+			if err != nil || len(files) != 1 || calls != 2 || waits != 1 {
+				t.Fatalf("GetNetFileFiles rate limit retry failed: files=%d calls=%d waits=%d err=%v", len(files), calls, waits, err)
+			}
+
+			// 2. GetDirsByPath 遇到 OpenAPIError 限流应重试并成功返回。
+			calls = 0
+			waits = 0
+			list115FilesPage = func(_ context.Context, _ *v115open.OpenClient, _ string, _, _, _ bool, _, _ int) (*v115open.FileListResp, error) {
+				calls++
+				if calls == 1 {
+					return nil, tc.err
+				}
+				return &v115open.FileListResp{
+					RespBaseBool: v115open.RespBaseBool[[]v115open.File]{
+						Data: []v115open.File{{FileId: "20", Pid: "10", FileName: "Sub", Aid: "1", FileCategory: v115open.TypeDir}},
+					},
+					Count:   1,
+					PathStr: "/Media",
+					Path: []v115open.FileParentPath{
+						{FileId: json.Number("0"), Name: "根目录"},
+						{FileId: json.Number("10"), Name: "Media"},
+					},
+				}, nil
+			}
+			dirs, err := driver.GetDirsByPath(t.Context(), "/Media", "10")
+			if err != nil || len(dirs) != 1 || calls != 2 || waits != 1 {
+				t.Fatalf("GetDirsByPath rate limit retry failed: dirs=%d calls=%d waits=%d err=%v", len(dirs), calls, waits, err)
+			}
+		})
+	}
+}
+
+func TestOpen115DriverCreateDirUsesPosixRemotePaths(t *testing.T) {
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	oldLogger := helpers.V115Log
+	helpers.V115Log = logger
+	t.Cleanup(func() { helpers.V115Log = oldLogger })
+
+	target := t.TempDir()
+	var probedPaths []string
+	var createdNames []string
+	client := v115open.NewClient(9910, "fixture", "fixture-token", "")
+	client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+		switch request.URL.Path {
+		case "/open/folder/get_info":
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			p := request.Form.Get("path")
+			probedPaths = append(probedPaths, p)
+			if p == "/Media" {
+				return map[string]any{"state": true, "data": map[string]any{"file_id": "cid-media", "file_name": "Media", "file_category": "0"}}, nil
+			}
+			return map[string]any{"state": false, "code": 430004, "message": "not found"}, nil
+		case "/open/folder/add":
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			createdNames = append(createdNames, request.Form.Get("file_name"))
+			return map[string]any{"state": true, "data": v115open.MkDirData{FileId: "cid-extras", FileName: request.Form.Get("file_name")}}, nil
+		default:
+			t.Errorf("unexpected request: %s", request.URL.Path)
+			return map[string]any{"state": false}, nil
+		}
+	}))
+	driver := NewOpen115Driver(client)
+	driver.SetSyncStrm(&SyncStrm{
+		TargetPath:   target,
+		SourcePath:   "/Media",
+		Sync:         &models.Sync{},
+		Logger:       logger,
+		memSyncCache: NewMemorySyncCache(1),
+	})
+	id, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "Media", "extras"))
+	if err != nil || id != "cid-extras" || remotePath != "/Media/extras" {
+		t.Fatalf("CreateDirRecursively failed: id=%q remote=%q err=%v", id, remotePath, err)
+	}
+	for _, p := range probedPaths {
+		if strings.Contains(p, `\`) {
+			t.Fatalf("remote probe path contained OS backslash: %q", p)
+		}
+	}
+	if !slices.Equal(createdNames, []string{"extras"}) {
+		t.Fatalf("createdNames=%v, want [extras]", createdNames)
+	}
+}

@@ -43,9 +43,19 @@ func ScanRules(ctx context.Context, rules []*models.DirectoryUploadRule) (ScanRe
 }
 
 func (service *Service) executeDirectoryScan(ctx context.Context, operation *models.DirectoryOperation) (Result, error) {
-	rules, err := models.GetEnabledDirectoryUploadRulesBySyncPathId(operation.TargetID)
+	var rules []*models.DirectoryUploadRule
+	err := service.database.WithContext(ctx).
+		Model(&models.DirectoryUploadRule{}).
+		Where("sync_path_id = ? AND enabled = ?", operation.TargetID, true).
+		Order("id ASC").
+		Find(&rules).Error
 	if err != nil {
 		return Result{}, err
+	}
+	for _, rule := range rules {
+		if rule != nil {
+			rule.LoadIgnorePatterns()
+		}
 	}
 	if len(rules) == 0 {
 		return Result{Message: "目录监控上传未启用", ErrorCode: "DIRECTORY_UPLOAD_DISABLED"}, fmt.Errorf("目录监控未启用")

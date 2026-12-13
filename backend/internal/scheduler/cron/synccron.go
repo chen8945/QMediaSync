@@ -87,8 +87,11 @@ var (
 var SyncCron *cron.Cron
 var TokenCron *cron.Cron
 var (
-	tokenCronMu     sync.Mutex
-	tokenCronCancel context.CancelFunc
+	tokenCronMu           sync.Mutex
+	tokenCronCtx          context.Context
+	tokenCronCancel       context.CancelFunc
+	tokenCronInitialWG    *sync.WaitGroup
+	retiredTokenCronStops []context.Context
 )
 
 var tokenRefreshRunning int32 = 0
@@ -171,7 +174,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || db.IsMaintenance(db.Db) {
 		return
 	}
 	// 检查是否已在运行，防止并发执行
@@ -193,7 +196,7 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 	}
 	now := helpers.NowUnixMilli()
 	for _, account := range accounts {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || db.IsMaintenance(db.Db) {
 			return
 		}
 		// 上一轮轮换结果落库失败时优先补写，补写成功前不再发起刷新，
@@ -218,14 +221,15 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
+				safeErr := helpers.SafeLogError(err, expectedToken, expectedRefreshToken)
 				if !v115open.IsRefreshTokenDead(err) {
 					// 网络错误或可重试的业务失败保留凭据，等待下一轮定时刷新
-					helpers.AppLogger.Warnf("刷新 115 访问凭证失败，保留凭据等待下轮重试，账号 ID：%d，原因=%q，错误类型=%T", account.ID, helpers.SafeLogError(err, expectedToken, expectedRefreshToken), err)
+					helpers.AppLogger.Warnf("刷新 115 访问凭证失败，保留凭据等待下轮重试，账号 ID：%d，原因=%q，错误类型=%T", account.ID, safeErr, err)
 					continue
 				}
-				helpers.AppLogger.Errorf("刷新 115 访问凭证失败：账号 ID=%d，原因=%q，错误类型=%T", account.ID, helpers.SafeLogError(err, expectedToken, expectedRefreshToken), err)
+				helpers.AppLogger.Errorf("刷新 115 访问凭证失败：账号 ID=%d，原因=%q，错误类型=%T", account.ID, safeErr, err)
 				// 清空 Token
-				if !account.ClearTokenIfCurrent(err.Error()) {
+				if !account.ClearTokenIfCurrent(safeErr) {
 					continue
 				}
 				v115open.UpdateTokenIfCurrent(account.ID, expectedToken, expectedRefreshToken, "", "")
@@ -275,14 +279,15 @@ func RefreshOAuthAccessTokenContext(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
+				safeErr := helpers.SafeLogError(err, expectedToken, account.RefreshToken)
 				if !baidupan.IsRefreshTokenDead(err) {
 					// 网络错误或可重试的业务失败保留凭据，等待下一轮定时刷新
-					helpers.AppLogger.Warnf("刷新百度网盘 Token 失败，保留凭据等待下轮重试，账号 ID：%d：%s", account.ID, err.Error())
+					helpers.AppLogger.Warnf("刷新百度网盘 Token 失败，保留凭据等待下轮重试，账号 ID：%d：%s", account.ID, safeErr)
 					continue
 				}
-				helpers.AppLogger.Errorf("刷新百度网盘 Token 失败：%s", err.Error())
+				helpers.AppLogger.Errorf("刷新百度网盘 Token 失败：%s", safeErr)
 				// 清空 Token
-				if !account.ClearTokenIfCurrent(err.Error()) {
+				if !account.ClearTokenIfCurrent(safeErr) {
 					continue
 				}
 				baidupan.UpdateTokenIfCurrent(account.ID, expectedToken, "")
@@ -577,45 +582,127 @@ func markScrapeRollbackFailed(id uint, reason string) bool {
 	return res.RowsAffected > 0
 }
 
-// StopTokenCron 取消 Token 定时刷新任务上下文并停止调度器，返回等待在途回调退出的 context。
+func appendRetiredTokenCronStopLocked(stopCtx context.Context) {
+	if len(retiredTokenCronStops) > 0 {
+		active := retiredTokenCronStops[:0]
+		for _, existing := range retiredTokenCronStops {
+			if existing != nil && existing.Err() == nil {
+				active = append(active, existing)
+			}
+		}
+		for i := len(active); i < len(retiredTokenCronStops); i++ {
+			retiredTokenCronStops[i] = nil
+		}
+		retiredTokenCronStops = active
+	}
+	if stopCtx != nil && stopCtx.Err() == nil {
+		retiredTokenCronStops = append(retiredTokenCronStops, stopCtx)
+	}
+}
+
+func waitGroupDoneContext(wg *sync.WaitGroup) context.Context {
+	if wg == nil {
+		return nil
+	}
+	ctx, finish := context.WithCancel(context.Background())
+	go func() {
+		defer finish()
+		wg.Wait()
+	}()
+	return ctx
+}
+
+// StopTokenCron 取消 Token 定时刷新任务上下文并停止调度器，返回等待在途回调和首轮异步刷新退出的 context。
 func StopTokenCron() context.Context {
 	tokenCronMu.Lock()
 	cancel := tokenCronCancel
 	tokenCronCancel = nil
+	tokenCronCtx = nil
+	wg := tokenCronInitialWG
+	tokenCronInitialWG = nil
 	scheduler := TokenCron
-	tokenCronMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if scheduler != nil {
-		return scheduler.Stop()
+		appendRetiredTokenCronStopLocked(scheduler.Stop())
 	}
-	ctx, finish := context.WithCancel(context.Background())
-	finish()
-	return ctx
+	if wg != nil {
+		appendRetiredTokenCronStopLocked(waitGroupDoneContext(wg))
+	}
+	appendRetiredTokenCronStopLocked(nil)
+	waits := append([]context.Context(nil), retiredTokenCronStops...)
+	tokenCronMu.Unlock()
+
+	switch len(waits) {
+	case 0:
+		ctx, finish := context.WithCancel(context.Background())
+		finish()
+		return ctx
+	case 1:
+		return waits[0]
+	default:
+		doneCtx, finish := context.WithCancel(context.Background())
+		go func() {
+			defer finish()
+			for _, stopCtx := range waits {
+				<-stopCtx.Done()
+			}
+		}()
+		return doneCtx
+	}
 }
 
 // InitTokenCron 启动 OAuth Token 定时刷新调度，并为每轮执行绑定可取消的生命周期上下文。
 func InitTokenCron() {
 	tokenCronMu.Lock()
-	oldCancel := tokenCronCancel
-	oldScheduler := TokenCron
+	defer tokenCronMu.Unlock()
+	if db.IsMaintenance(db.Db) {
+		return
+	}
+	if tokenCronCancel != nil {
+		tokenCronCancel()
+	}
+	if TokenCron != nil {
+		appendRetiredTokenCronStopLocked(TokenCron.Stop())
+	}
+	if tokenCronInitialWG != nil {
+		appendRetiredTokenCronStopLocked(waitGroupDoneContext(tokenCronInitialWG))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
+	wg := &sync.WaitGroup{}
 	scheduler := cron.New()
 	scheduler.AddFunc("*/5 * * * *", func() {
 		// helpers.AppLogger.Info("定时刷新 115 的访问凭证")
 		RefreshOAuthAccessTokenContext(ctx)
 	})
-	TokenCron = scheduler
-	tokenCronCancel = cancel
-	tokenCronMu.Unlock()
-	if oldCancel != nil {
-		oldCancel()
-	}
-	if oldScheduler != nil {
-		oldScheduler.Stop()
-	}
 	scheduler.Start()
+	TokenCron = scheduler
+	tokenCronCtx = ctx
+	tokenCronCancel = cancel
+	tokenCronInitialWG = wg
+}
+
+// TriggerInitialOAuthRefresh 在 InitTokenCron 启动后异步触发首轮 OAuth 访问凭证刷新，
+// 绑定当前 TokenCron 生命周期上下文并由 StopTokenCron 统一取消和等待退出。
+func TriggerInitialOAuthRefresh() {
+	tokenCronMu.Lock()
+	if db.IsMaintenance(db.Db) {
+		tokenCronMu.Unlock()
+		return
+	}
+	ctx := tokenCronCtx
+	wg := tokenCronInitialWG
+	if ctx == nil || wg == nil || ctx.Err() != nil {
+		tokenCronMu.Unlock()
+		return
+	}
+	wg.Add(1)
+	tokenCronMu.Unlock()
+	go func() {
+		defer wg.Done()
+		RefreshOAuthAccessTokenContext(ctx)
+	}()
 }
 
 func ensureGlobalCronContextLocked() context.Context {
@@ -626,9 +713,6 @@ func ensureGlobalCronContextLocked() context.Context {
 }
 
 func currentGlobalStrmCron() string {
-	if configsettings.SettingsGlobal == nil {
-		return ""
-	}
 	strm, _ := configsettings.StrmSnapshot()
 	return strm.Cron
 }
@@ -734,6 +818,22 @@ func StopGlobalCron() context.Context {
 
 // 初始化定时任务
 func InitCron() {
+	if db.IsMaintenance(db.Db) {
+		return
+	}
+	type mediaConfigSnapshot struct {
+		kind   models.MediaServerType
+		config *models.MediaServerConfig
+		err    error
+	}
+	mediaKinds := []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin}
+	mediaSnapshots := make([]mediaConfigSnapshot, 0, len(mediaKinds))
+	for _, kind := range mediaKinds {
+		cfg, err := models.ReadMediaLibraryConfigSnapshot(kind)
+		mediaSnapshots = append(mediaSnapshots, mediaConfigSnapshot{kind: kind, config: cfg, err: err})
+	}
+	backupConfig := models.GetOrCreateBackupConfig()
+
 	globalCronMu.Lock()
 	defer globalCronMu.Unlock()
 	if db.IsMaintenance(db.Db) {
@@ -759,9 +859,9 @@ func InitCron() {
 		startScrapeCron()
 	})
 	mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
-	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {
-		if err := updateMediaLibraryCronLocked(kind); err != nil {
-			helpers.AppLogger.Warnf("更新 %s 定时同步失败：%v", kind.DisplayName(), err)
+	for _, snap := range mediaSnapshots {
+		if err := updateMediaLibraryCronLocked(snap.kind, snap.config, snap.err); err != nil {
+			helpers.AppLogger.Warnf("更新 %s 定时同步失败：%v", snap.kind.DisplayName(), err)
 		}
 	}
 
@@ -776,13 +876,15 @@ func InitCron() {
 		} else {
 			helpers.AppLogger.Infof("已清理 24 小时前的请求统计数据")
 		}
-		cleanup115PlaybackDirectories(context.Background())
+		cleanup115PlaybackDirectories(cronCtx)
 	})
 	GlobalCron.AddFunc("0 4 * * *", func() {
 		runDailyDatabaseMaintenance(cronCtx)
 	})
 
-	addBackupCron()
+	if err := updateBackupCronLocked(backupConfig); err != nil {
+		helpers.AppLogger.Errorf("应用自动备份定时设置失败：%v", err)
+	}
 
 	GlobalCron.Start()
 }
@@ -791,11 +893,5 @@ func InitCron() {
 func InitSyncCron() {
 	if err := InitSyncCronWithError(); err != nil {
 		helpers.AppLogger.Errorf("初始化同步目录定时任务失败：%v", err)
-	}
-}
-
-func addBackupCron() {
-	if err := updateBackupCronLocked(models.GetOrCreateBackupConfig()); err != nil {
-		helpers.AppLogger.Errorf("应用自动备份定时设置失败：%v", err)
 	}
 }

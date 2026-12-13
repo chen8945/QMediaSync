@@ -182,3 +182,93 @@ func TestPlaybackSettingsConcurrentSaveReloadAndSnapshot(t *testing.T) {
 		t.Fatal("并发重载覆盖了最后一次成功保存")
 	}
 }
+
+func TestSaveMediaLibrarySettingsInvalidatesDownloadEnabledCache(t *testing.T) {
+	originalDB, originalSettings, originalLogger := db.Db, SettingsGlobal, helpers.AppLogger
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	db.Db = testDB
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	SettingsGlobal = &models.Settings{}
+	models.InvalidateMediaLibraryDownloadEnabledCache()
+	StartMediaLibrarySettingsRuntime()
+	t.Cleanup(func() {
+		_ = StopMediaLibrarySettingsRuntime(context.Background())
+		models.InvalidateMediaLibraryDownloadEnabledCache()
+		db.Db, SettingsGlobal, helpers.AppLogger = originalDB, originalSettings, originalLogger
+		configruntime.Reset()
+		_ = sqlDB.Close()
+	})
+
+	if err := testDB.AutoMigrate(&models.Settings{}, &models.MediaServerConfig{}, &models.DbDownloadTask{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Create(SettingsGlobal).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DbDownloadTask{
+		Source:            models.DownloadSourceEmbyMedia,
+		SourceType:        models.SourceTypeEmbyMedia,
+		Status:            models.DownloadStatusPending,
+		MediaServerID:     "emby-server-1",
+		MediaServerItemId: "item-100",
+		FileName:          "movie.mkv",
+	}
+	if err := testDB.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 预热下载启用态缓存：此时尚无 Emby 配置，媒体库下载任务不可见。
+	if pending := models.GetPendingDownloadTasks(10); len(pending) != 0 {
+		t.Fatalf("未启用 Emby 前应返回 0 条待办下载，实际 %d", len(pending))
+	}
+
+	// 2. 通过 map-based Create 新建已启用的 Emby 配置，必须立即失效缓存使任务可见。
+	enabledTrue := true
+	if _, err := SaveMediaLibrarySettings(
+		context.Background(),
+		models.MediaServerEmby,
+		MediaLibrarySettingsChange{
+			Enabled: &enabledTrue,
+			Values: models.MediaServerConfig{
+				ServerURL: "http://127.0.0.1:8096",
+				APIKey:    "test-emby-key",
+			},
+		},
+		nil,
+		nil,
+	); err != nil {
+		t.Fatalf("SaveMediaLibrarySettings(create) error = %v", err)
+	}
+	if pending := models.GetPendingDownloadTasks(10); len(pending) != 1 || pending[0].ID != task.ID {
+		t.Fatalf("map-based Create 后未失效媒体库下载启用态缓存，pending=%d", len(pending))
+	}
+
+	// 3. 通过 map-based Updates 关闭 Emby，必须立即失效缓存隐藏任务。
+	enabledFalse := false
+	if _, err := SaveMediaLibrarySettings(
+		context.Background(),
+		models.MediaServerEmby,
+		MediaLibrarySettingsChange{
+			Enabled: &enabledFalse,
+			Values: models.MediaServerConfig{
+				ServerURL: "http://127.0.0.1:8096",
+				APIKey:    "test-emby-key",
+			},
+		},
+		nil,
+		nil,
+	); err != nil {
+		t.Fatalf("SaveMediaLibrarySettings(update) error = %v", err)
+	}
+	if pending := models.GetPendingDownloadTasks(10); len(pending) != 0 {
+		t.Fatalf("map-based Updates 后未失效媒体库下载启用态缓存，pending=%d", len(pending))
+	}
+}

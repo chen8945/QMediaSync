@@ -59,11 +59,7 @@ type notificationHTTPClientState struct {
 
 func (s *notificationHTTPClientState) configure(proxyURL string, checkRedirect func(*http.Request, []*http.Request) error) error {
 	proxyURL = strings.TrimSpace(proxyURL)
-	var transport *http.Transport
-	var initErr error
-	if proxyURL != "" {
-		transport, initErr = helpers.GetProxyTransport(proxyURL)
-	}
+	transport, initErr := helpers.GetProxyTransport(proxyURL)
 
 	s.mu.Lock()
 	oldTransport := s.transport
@@ -76,9 +72,7 @@ func (s *notificationHTTPClientState) configure(proxyURL string, checkRedirect f
 		client := &http.Client{
 			Timeout:       notificationHTTPTimeout,
 			CheckRedirect: checkRedirect,
-		}
-		if transport != nil {
-			client.Transport = transport
+			Transport:     transport,
 		}
 		s.client = client
 		s.transport = transport
@@ -89,6 +83,43 @@ func (s *notificationHTTPClientState) configure(proxyURL string, checkRedirect f
 		oldTransport.CloseIdleConnections()
 	}
 	return initErr
+}
+
+func (s *notificationHTTPClientState) logSecrets() []string {
+	s.mu.Lock()
+	proxyURL := s.proxyURL
+	s.mu.Unlock()
+	if proxyURL == "" {
+		return nil
+	}
+	secrets := []string{proxyURL}
+	if parsed, err := url.Parse(proxyURL); err == nil && parsed != nil && parsed.User != nil {
+		if user := parsed.User.Username(); user != "" {
+			secrets = append(secrets, user)
+		}
+		if pass, ok := parsed.User.Password(); ok && pass != "" {
+			secrets = append(secrets, pass)
+		}
+	}
+	return secrets
+}
+
+func sanitizeNotificationRequestError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	return helpers.SafeLogError(helpers.URLRequestErrorForLog(err), secrets...)
+}
+
+type channelLogSecretsProvider interface {
+	logSecrets() []string
+}
+
+func handlerLogSecrets(handler ChannelHandler) []string {
+	if provider, ok := handler.(channelLogSecretsProvider); ok {
+		return provider.logSecrets()
+	}
+	return nil
 }
 
 func (s *notificationHTTPClientState) getClient(checkRedirect func(*http.Request, []*http.Request) error) (*http.Client, error) {
@@ -184,8 +215,20 @@ func (h *MeoWChannelHandler) IsHealthy() bool {
 	return true
 }
 
+func (h *MeoWChannelHandler) logSecrets() []string {
+	secrets := h.httpClient.logSecrets()
+	if h.config != nil && h.config.Nickname != "" {
+		secrets = append(secrets, h.config.Nickname)
+		if escaped := url.PathEscape(h.config.Nickname); escaped != h.config.Nickname {
+			secrets = append(secrets, escaped)
+		}
+	}
+	return secrets
+}
+
 func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
 	endpoint := fmt.Sprintf("%s/%s", strings.TrimRight(h.config.Endpoint, "/"), url.PathEscape(h.config.Nickname))
+	secrets := h.logSecrets()
 
 	payload := map[string]any{
 		"title": notification.Title,
@@ -211,7 +254,7 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 
 	client, err := h.httpClient.getClient(nil)
 	if err != nil {
-		return fmt.Errorf("MeoW 代理配置错误：%v", err)
+		return fmt.Errorf("MeoW 代理配置错误：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	fullURL := endpoint
@@ -221,31 +264,31 @@ func (h *MeoWChannelHandler) Send(ctx context.Context, notification *notificatio
 
 	req, err := http.NewRequestWithContext(ctx, "POST", fullURL, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("MeoW 创建请求失败：%v", err)
+		return fmt.Errorf("MeoW 创建请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("MeoW 发送请求失败：%v", err)
+		return fmt.Errorf("MeoW 发送请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	defer resp.Body.Close()
 
 	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("MeoW 返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+		return fmt.Errorf("MeoW 返回错误：status=%d，body=%s", resp.StatusCode, helpers.SafeLogText(truncateNotificationSnippet(body), secrets...))
 	}
 	if readErr != nil {
-		return fmt.Errorf("MeoW 读取响应失败：%v", readErr)
+		return fmt.Errorf("MeoW 读取响应失败：%s", helpers.SafeLogError(readErr, secrets...))
 	}
 
 	var result map[string]any
 	_ = json.Unmarshal(body, &result)
 
 	if status, ok := result["status"].(float64); ok && int(status) != 200 {
-		return fmt.Errorf("MeoW 响应错误：%v", result)
+		return fmt.Errorf("MeoW 响应错误：%s", helpers.SafeLogText(fmt.Sprint(result), secrets...))
 	}
 
 	return nil
@@ -297,8 +340,17 @@ func (h *BarkChannelHandler) IsHealthy() bool {
 	return true
 }
 
+func (h *BarkChannelHandler) logSecrets() []string {
+	secrets := h.httpClient.logSecrets()
+	if h.config != nil && h.config.DeviceKey != "" {
+		secrets = append(secrets, h.config.DeviceKey)
+	}
+	return secrets
+}
+
 func (h *BarkChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
 	endpoint := fmt.Sprintf("%s/push", strings.TrimRight(h.config.ServerURL, "/"))
+	secrets := h.logSecrets()
 
 	payload := map[string]any{
 		"device_key": h.config.DeviceKey,
@@ -323,29 +375,29 @@ func (h *BarkChannelHandler) Send(ctx context.Context, notification *notificatio
 
 	client, err := h.httpClient.getClient(nil)
 	if err != nil {
-		return fmt.Errorf("Bark 代理配置错误：%v", err)
+		return fmt.Errorf("Bark 代理配置错误：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("Bark 创建请求失败：%v", err)
+		return fmt.Errorf("Bark 创建请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Bark 发送请求失败：%v", err)
+		return fmt.Errorf("Bark 发送请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	defer resp.Body.Close()
 
 	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("Bark 返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+		return fmt.Errorf("Bark 返回错误：status=%d，body=%s", resp.StatusCode, helpers.SafeLogText(truncateNotificationSnippet(body), secrets...))
 	}
 	if readErr != nil {
-		return fmt.Errorf("Bark 读取响应失败：%v", readErr)
+		return fmt.Errorf("Bark 读取响应失败：%s", helpers.SafeLogError(readErr, secrets...))
 	}
 
 	return nil
@@ -397,8 +449,20 @@ func (h *ServerChanChannelHandler) IsHealthy() bool {
 	return true
 }
 
+func (h *ServerChanChannelHandler) logSecrets() []string {
+	secrets := h.httpClient.logSecrets()
+	if h.config != nil && h.config.SCKEY != "" {
+		secrets = append(secrets, h.config.SCKEY)
+		if escaped := url.PathEscape(h.config.SCKEY); escaped != h.config.SCKEY {
+			secrets = append(secrets, escaped)
+		}
+	}
+	return secrets
+}
+
 func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notification.Notification) error {
 	endpoint := fmt.Sprintf("%s/%s.send", strings.TrimRight(h.config.Endpoint, "/"), url.PathEscape(h.config.SCKEY))
+	secrets := h.logSecrets()
 
 	payload := map[string]string{
 		"text": notification.Title,
@@ -412,36 +476,36 @@ func (h *ServerChanChannelHandler) Send(ctx context.Context, notification *notif
 
 	client, err := h.httpClient.getClient(nil)
 	if err != nil {
-		return fmt.Errorf("Server酱代理配置错误：%v", err)
+		return fmt.Errorf("Server酱代理配置错误：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("Server酱创建请求失败：%v", err)
+		return fmt.Errorf("Server酱创建请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Server酱发送请求失败：%v", err)
+		return fmt.Errorf("Server酱发送请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	defer resp.Body.Close()
 
 	body, readErr := readBoundedNotificationResponse(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Server酱返回错误：status=%d，body=%s", resp.StatusCode, truncateNotificationSnippet(body))
+		return fmt.Errorf("Server酱返回错误：status=%d，body=%s", resp.StatusCode, helpers.SafeLogText(truncateNotificationSnippet(body), secrets...))
 	}
 	if readErr != nil {
-		return fmt.Errorf("Server酱读取响应失败：%v", readErr)
+		return fmt.Errorf("Server酱读取响应失败：%s", helpers.SafeLogError(readErr, secrets...))
 	}
 
 	var result map[string]any
 	_ = json.Unmarshal(body, &result)
 
 	if code, ok := result["code"].(float64); ok && int(code) != 0 {
-		return fmt.Errorf("Server酱响应错误：%v", result)
+		return fmt.Errorf("Server酱响应错误：%s", helpers.SafeLogText(fmt.Sprint(result), secrets...))
 	}
 
 	return nil
@@ -589,7 +653,38 @@ func (h *CustomWebhookChannelHandler) Send(ctx context.Context, n *notification.
 	}
 }
 
+func (h *CustomWebhookChannelHandler) logSecrets() []string {
+	secrets := h.httpClient.logSecrets()
+	if h.config == nil {
+		return secrets
+	}
+	if h.config.AuthToken != "" {
+		secrets = append(secrets, h.config.AuthToken)
+		if escaped := url.QueryEscape(h.config.AuthToken); escaped != h.config.AuthToken {
+			secrets = append(secrets, escaped)
+		}
+	}
+	if h.config.AuthPass != "" {
+		secrets = append(secrets, h.config.AuthPass)
+	}
+	if h.config.AuthUser != "" {
+		secrets = append(secrets, h.config.AuthUser)
+	}
+	if strings.TrimSpace(h.config.Headers) != "" {
+		var m map[string]string
+		if err := json.Unmarshal([]byte(h.config.Headers), &m); err == nil {
+			for _, v := range m {
+				if v != "" {
+					secrets = append(secrets, v)
+				}
+			}
+		}
+	}
+	return secrets
+}
+
 func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notification.Notification) error {
+	secrets := h.logSecrets()
 	bodyStr, contentType, err := h.renderTemplate(n)
 	if err != nil {
 		return fmt.Errorf("模板渲染失败：%v", err)
@@ -604,7 +699,7 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 	if strings.ToLower(strings.TrimSpace(h.config.AuthType)) == "query" && strings.TrimSpace(h.config.AuthQueryKey) != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil {
-			return fmt.Errorf("解析 Endpoint 失败：%v", err)
+			return fmt.Errorf("解析 Endpoint 失败：%s", sanitizeNotificationRequestError(err, secrets...))
 		}
 		q := u.Query()
 		q.Set(h.config.AuthQueryKey, h.config.AuthToken)
@@ -614,11 +709,11 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 
 	client, err := h.httpClient.getClient(h.redirectChecker())
 	if err != nil {
-		return fmt.Errorf("Webhook 代理配置错误：%v", err)
+		return fmt.Errorf("Webhook 代理配置错误：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString(bodyStr))
 	if err != nil {
-		return fmt.Errorf("创建 POST 请求失败：%v", err)
+		return fmt.Errorf("创建 POST 请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -629,12 +724,12 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("POST 发送失败：%v", err)
+		return fmt.Errorf("POST 发送失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := readBoundedNotificationResponse(resp.Body)
-	snippet := truncateNotificationSnippet(respBody)
+	snippet := helpers.SafeLogText(truncateNotificationSnippet(respBody), secrets...)
 
 	if helpers.AppLogger != nil {
 		helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, snippet)
@@ -644,12 +739,13 @@ func (h *CustomWebhookChannelHandler) sendPOST(ctx context.Context, n *notificat
 		return fmt.Errorf("POST 返回状态异常：status=%d，body=%s", resp.StatusCode, snippet)
 	}
 	if readErr != nil {
-		return fmt.Errorf("POST 读取响应失败：%v", readErr)
+		return fmt.Errorf("POST 读取响应失败：%s", helpers.SafeLogError(readErr, secrets...))
 	}
 	return nil
 }
 
 func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notification.Notification) error {
+	secrets := h.logSecrets()
 	bodyStr, _, err := h.renderTemplate(n)
 	if err != nil {
 		return fmt.Errorf("模板渲染失败：%v", err)
@@ -661,7 +757,7 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 
 	u, err := url.Parse(h.config.Endpoint)
 	if err != nil {
-		return fmt.Errorf("解析 Endpoint 失败：%v", err)
+		return fmt.Errorf("解析 Endpoint 失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	q := u.Query()
 	param := strings.TrimSpace(h.config.QueryParam)
@@ -677,11 +773,11 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 
 	client, err := h.httpClient.getClient(h.redirectChecker())
 	if err != nil {
-		return fmt.Errorf("Webhook 代理配置错误：%v", err)
+		return fmt.Errorf("Webhook 代理配置错误：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return fmt.Errorf("创建 GET 请求失败：%v", err)
+		return fmt.Errorf("创建 GET 请求失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 
 	// 设置鉴权与额外头
@@ -689,12 +785,12 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GET 发送失败：%v", err)
+		return fmt.Errorf("GET 发送失败：%s", sanitizeNotificationRequestError(err, secrets...))
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := readBoundedNotificationResponse(resp.Body)
-	snippet := truncateNotificationSnippet(respBody)
+	snippet := helpers.SafeLogText(truncateNotificationSnippet(respBody), secrets...)
 
 	if helpers.AppLogger != nil {
 		helpers.AppLogger.Debugf("[Webhook] 响应：status=%d，body=%s", resp.StatusCode, snippet)
@@ -704,7 +800,7 @@ func (h *CustomWebhookChannelHandler) sendGET(ctx context.Context, n *notificati
 		return fmt.Errorf("GET 返回状态异常：status=%d，body=%s", resp.StatusCode, snippet)
 	}
 	if readErr != nil {
-		return fmt.Errorf("GET 读取响应失败：%v", readErr)
+		return fmt.Errorf("GET 读取响应失败：%s", helpers.SafeLogError(readErr, secrets...))
 	}
 	return nil
 }
@@ -747,7 +843,7 @@ func (h *CustomWebhookChannelHandler) renderTemplate(n *notification.Notificatio
 	}
 }
 
-// sanitizeValue 清理和限制值
+// sanitizeValue 清理控制字符并按 UTF-8 字符数安全截断，避免切破多字节字符。
 func sanitizeValue(value string, maxLen int) string {
 	// 移除控制字符（保留换行、回车、制表符）
 	value = strings.Map(func(r rune) rune {
@@ -757,9 +853,15 @@ func sanitizeValue(value string, maxLen int) string {
 		return r
 	}, value)
 
-	// 限制长度
-	if len(value) > maxLen {
-		value = value[:maxLen-3] + "..."
+	if maxLen <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(value) > maxLen {
+		runes := []rune(value)
+		if maxLen <= 3 {
+			return string(runes[:maxLen])
+		}
+		return string(runes[:maxLen-3]) + "..."
 	}
 
 	return value

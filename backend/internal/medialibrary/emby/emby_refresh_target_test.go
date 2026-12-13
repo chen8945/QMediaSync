@@ -2,6 +2,7 @@ package emby
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -1179,5 +1181,158 @@ func TestSingleSyncPathZeroBoundPartialMatchRefreshWarnsUnmatchedPaths(t *testin
 	logged := logBuf.String()
 	if !strings.Contains(logged, "[WARN]") || !strings.Contains(logged, "/strm/other/Miss/Miss.strm") {
 		t.Fatalf("期望对未命中路径输出 WARN 提示，got=%q", logged)
+	}
+}
+
+func TestResolveTargetLibraryRemoteLeaderCancelDoesNotPoisonWaiters(t *testing.T) {
+	setupEmbyRefreshTestDB(t)
+	firstStarted := make(chan struct{})
+	var ancestorsRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/System/Info/Public":
+			fmt.Fprint(w, `{"Id":"server-a","ProductName":"Emby"}`)
+		case "/emby/Items/cancel-leader-item/Ancestors":
+			reqNum := ancestorsRequests.Add(1)
+			if reqNum == 1 {
+				close(firstStarted)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+				}
+				return
+			}
+			fmt.Fprint(w, `[{"Id":"tv-folder","Path":"/media/tv"}]`)
+		case "/emby/Library/VirtualFolders":
+			fmt.Fprint(w, `[{"Id":"lib-tv","Name":"剧集","Locations":["/media/tv"]}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg := &models.MediaServerConfig{
+		MediaServerType: models.MediaServerEmby,
+		Enabled:         true,
+		ServerURL:       server.URL,
+		APIKey:          "test-key",
+	}
+	target := models.EmbyRefreshTarget{
+		MediaServerType: models.MediaServerEmby,
+		TargetType:      models.EmbyRefreshTargetTypeItem,
+		ServerID:        "server-a",
+		ItemID:          "cancel-leader-item",
+	}
+
+	leaderCtx, leaderCancel := context.WithCancel(t.Context())
+	defer leaderCancel()
+
+	leaderResCh := make(chan models.EmbyLibraryResolution, 1)
+	go func() {
+		leaderResCh <- ResolveTargetLibraryRemoteContext(leaderCtx, target, cfg)
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for leader request to start")
+	}
+
+	waiterResCh := make(chan models.EmbyLibraryResolution, 1)
+	go func() {
+		waiterResCh <- ResolveTargetLibraryRemoteContext(t.Context(), target, cfg)
+	}()
+
+	// Give waiter goroutine time to join the in-flight leader call before canceling leader.
+	time.Sleep(30 * time.Millisecond)
+	leaderCancel()
+
+	leaderRes := <-leaderResCh
+	if leaderRes.Resolved {
+		t.Fatalf("canceled leader should not resolve, got %+v", leaderRes)
+	}
+	waiterRes := <-waiterResCh
+	if !waiterRes.Resolved || waiterRes.LibraryID != "lib-tv" || waiterRes.LibraryName != "剧集" {
+		t.Fatalf("non-canceled waiter should retry and resolve lib-tv/剧集, got %+v", waiterRes)
+	}
+	if ancestorsRequests.Load() != 2 {
+		t.Fatalf("ancestorsRequests = %d, want 2 (1 canceled leader + 1 waiter retry)", ancestorsRequests.Load())
+	}
+}
+
+func TestResolveTargetLibraryRemoteCacheIsBounded(t *testing.T) {
+	setupEmbyRefreshTestDB(t)
+	embyRemoteLibraryResolutionCache.Lock()
+	oldEntries := embyRemoteLibraryResolutionCache.entries
+	embyRemoteLibraryResolutionCache.entries = make(map[string]embyRemoteLibraryResolutionCacheEntry)
+	embyRemoteLibraryResolutionCache.Unlock()
+	t.Cleanup(func() {
+		embyRemoteLibraryResolutionCache.Lock()
+		embyRemoteLibraryResolutionCache.entries = oldEntries
+		embyRemoteLibraryResolutionCache.Unlock()
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/System/Info/Public":
+			fmt.Fprint(w, `{"Id":"server-a","ProductName":"Emby"}`)
+		case strings.HasPrefix(r.URL.Path, "/emby/Items/") && strings.HasSuffix(r.URL.Path, "/Ancestors"):
+			fmt.Fprint(w, `[{"Id":"tv-folder","Path":"/media/tv"}]`)
+		case r.URL.Path == "/emby/Library/VirtualFolders":
+			fmt.Fprint(w, `[{"Id":"lib-tv","Name":"剧集","Locations":["/media/tv"]}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	now := time.Now()
+	embyRemoteLibraryResolutionCache.Lock()
+	for i := range 10 {
+		embyRemoteLibraryResolutionCache.entries[fmt.Sprintf("expired-%d", i)] = embyRemoteLibraryResolutionCacheEntry{
+			resolution: models.EmbyLibraryResolution{Resolved: true, LibraryID: "lib-old"},
+			expiresAt:  now.Add(-time.Second),
+		}
+	}
+	for i := range 1020 {
+		embyRemoteLibraryResolutionCache.entries[fmt.Sprintf("active-%d", i)] = embyRemoteLibraryResolutionCacheEntry{
+			resolution: models.EmbyLibraryResolution{Resolved: true, LibraryID: "lib-active"},
+			expiresAt:  now.Add(time.Duration(i+1) * time.Millisecond),
+		}
+	}
+	embyRemoteLibraryResolutionCache.Unlock()
+
+	cfg := &models.MediaServerConfig{
+		MediaServerType: models.MediaServerEmby,
+		Enabled:         true,
+		ServerURL:       server.URL,
+		APIKey:          "test-key",
+	}
+	for i := range 20 {
+		res := ResolveTargetLibraryRemoteContext(t.Context(), models.EmbyRefreshTarget{
+			MediaServerType: models.MediaServerEmby,
+			TargetType:      models.EmbyRefreshTargetTypeItem,
+			ServerID:        "server-a",
+			ItemID:          fmt.Sprintf("bounded-item-%d", i),
+		}, cfg)
+		if !res.Resolved || res.LibraryID != "lib-tv" {
+			t.Fatalf("item %d failed to resolve: %+v", i, res)
+		}
+	}
+
+	embyRemoteLibraryResolutionCache.Lock()
+	size := len(embyRemoteLibraryResolutionCache.entries)
+	_, hasExpired := embyRemoteLibraryResolutionCache.entries["expired-0"]
+	_, hasOldestActive := embyRemoteLibraryResolutionCache.entries["active-0"]
+	embyRemoteLibraryResolutionCache.Unlock()
+
+	if size > 1024 {
+		t.Fatalf("cache size = %d, want <= 1024", size)
+	}
+	if hasExpired {
+		t.Fatal("expired entry should have been swept on eviction")
+	}
+	if hasOldestActive {
+		t.Fatal("oldest active entry should have been evicted when over capacity")
 	}
 }

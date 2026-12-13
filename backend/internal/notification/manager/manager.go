@@ -161,7 +161,7 @@ func (m *EnhancedNotificationManager) sendToTarget(ctx context.Context, info *ch
 	defer cancel()
 	if err := info.handler.Send(sendCtx, n); err != nil {
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("渠道 [%s] 发送失败：%v", info.config.ChannelType, err)
+			helpers.AppLogger.Errorf("渠道 [%s] 发送失败：%s", info.config.ChannelType, sanitizeNotificationRequestError(err, handlerLogSecrets(info.handler)...))
 		}
 		return err
 	}

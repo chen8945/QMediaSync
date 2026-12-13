@@ -249,7 +249,7 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 		}
 		refreshErr = helpers.WithLogSecrets(refreshErr, requestLogSecrets(req)...)
 		if IsRefreshTokenDead(refreshErr) {
-			c.SetAuthToken("", "")
+			c.setAuthTokenIfCurrent(expectedAccessToken, expectedRefreshToken, "", "")
 			helpers.AppLogger.Errorf("115 开放平台刷新访问凭证失败，原因=%q，错误类型=%T",
 				helpers.SafeLogError(refreshErr), refreshErr)
 			// refresh_token 已无法使用，清空 Token，让用户重新授权
@@ -280,8 +280,8 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 	}
 	tokenData := tokenDataOrArray.Value
 	helpers.AppLogger.Debugf("115 开放平台刷新访问凭证成功")
-	// 给客户端设置新的 Token
-	c.SetAuthToken(tokenData.AccessToken, tokenData.RefreshToken)
+	// 仅当客户端仍持有发起刷新时的凭据快照时写入新 Token，避免覆盖并发重授权或更新后的凭据。
+	c.setAuthTokenIfCurrent(expectedAccessToken, expectedRefreshToken, tokenData.AccessToken, tokenData.RefreshToken)
 	// 通知修改数据库
 	return tokenData, nil
 }

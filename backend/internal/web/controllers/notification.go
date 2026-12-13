@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -301,8 +302,18 @@ func DeleteChannel(c *gin.Context) {
 // GetNotificationRules 获取通知规则。
 func GetNotificationRules(c *gin.Context) {
 	query := db.Db.WithContext(c.Request.Context())
-	if channelID := c.Query("channel_id"); channelID != "" {
-		query = query.Where("channel_id = ?", channelID)
+	if rawChannelID := strings.TrimSpace(c.Query("channel_id")); rawChannelID != "" {
+		idReq, err := requests.ParsePositiveIDRequest(rawChannelID)
+		if err != nil {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
+				Code:        "INVALID_REQUEST",
+				Message:     "无效的渠道 ID",
+				Cause:       err,
+				FieldErrors: []httpapi.FieldError{{Field: "channel_id", Message: "必须是正整数"}},
+			})
+			return
+		}
+		query = query.Where("channel_id = ?", idReq.ID)
 	}
 	rules := make([]models.NotificationRule, 0)
 	if err := query.Find(&rules).Error; err != nil {

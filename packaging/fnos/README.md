@@ -10,7 +10,7 @@
 
 安装钩子只准备目录，业务配置全部由 QMS 网页和通用后端生成；不覆盖已有 YAML、数据库或密钥。卸载默认保留数据；明确选择删除后，由 `uninstall_init` 验证单个 `qmediasync` 共享目录，只删除其 `config/`。平台目录权限、资源声明和旧目录授权回调继续保留，不使用新 SDK。
 
-主配置位于共享目录下的 `config/`；高级 `.env` 和 HTTPS 证书仍遵循程序根目录 `config/` 的原规则。该目录还含平台配置，不能整体替换为共享目录的软链接。部署和数据保留约定见[部署说明](../../docs/operations/deployment.md)。
+主配置位于共享目录下的 `config/`；高级 `.env` 和 HTTPS 证书（`server.crt` / `server.key`）统一优先从 `ConfigDir`（共享目录 `config/`）查找，缺失时回退程序根目录 `RootDir/config`，且证书与私钥成对解析、绝不跨目录混配。该目录还含平台配置，不能整体替换为共享目录的软链接。部署和数据保留约定见[部署说明](../../docs/operations/deployment.md)。
 
 本地隔离验证：
 

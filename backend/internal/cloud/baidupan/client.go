@@ -84,13 +84,14 @@ func (rt defaultFallbackRoundTripper) CloseIdleConnections() {
 func newDirectPooledTransport() *http.Transport {
 	if dt, ok := originalDefaultTransport.(*http.Transport); ok && dt != nil {
 		cloned := dt.Clone()
+		cloned.Proxy = nil
 		cloned.ResponseHeaderTimeout = cloudkit.DefaultResponseHeaderTimeout
 		cloned.IdleConnTimeout = cloudkit.DefaultIdleConnTimeout
 		cloned.MaxIdleConnsPerHost = cloudkit.DefaultMaxIdleConnsPerHost
 		return cloned
 	}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   cloudkit.DefaultMaxIdleConnsPerHost,
@@ -194,7 +195,12 @@ var (
 	refreshDispatchGrace = 3 * time.Second
 )
 
-var refreshTokenHTTPClient = &http.Client{Timeout: 60 * time.Second}
+const maxOAuthRefreshResponseBytes int64 = 1 << 20
+
+var refreshTokenHTTPClient = &http.Client{
+	Timeout:   60 * time.Second,
+	Transport: newDirectPooledTransport(),
+}
 
 // authServerURL 供单元测试覆写百度 OAuth 刷新中转地址；留空时动态读取 helpers.CurrentAuthServer()。
 var authServerURL string
@@ -233,9 +239,12 @@ func doRefreshTokenAttempt(ctx context.Context, oauthURL string) (body []byte, r
 	}
 	defer resp.Body.Close()
 
-	body, ioErr := io.ReadAll(resp.Body)
+	body, ioErr := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRefreshResponseBytes+1))
 	if ioErr != nil {
 		return nil, true, ioErr
+	}
+	if int64(len(body)) > maxOAuthRefreshResponseBytes {
+		return nil, false, fmt.Errorf("百度刷新访问凭证响应体超过最大限制")
 	}
 	return body, false, nil
 }
@@ -299,12 +308,8 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			// 非 JSON 响应（如网关错误页）重试
-			excerpt := []rune(string(body))
-			if len(excerpt) > 100 {
-				excerpt = excerpt[:100]
-			}
-			lastErr = fmt.Errorf("百度刷新访问凭证响应格式异常：%s", string(excerpt))
+			// 非 JSON 响应（如网关错误页）重试，不回显原始响应正文。
+			lastErr = fmt.Errorf("百度刷新访问凭证响应格式异常")
 			continue
 		}
 		if refreshResp.Error != "" {
@@ -350,6 +355,13 @@ func GetCachedClient(accountID uint, accessToken string) *Client {
 	return cachedClients.GetOrCreate(accountID, func() *Client {
 		return newBaiDuPanClient(accessToken)
 	})
+}
+
+// EvictClient 从共享缓存移除指定账号的百度网盘客户端，并在锁外关闭其空闲 HTTP 连接。
+func EvictClient(accountID uint) {
+	if evicted, ok := cachedClients.Evict(accountID); ok && evicted != nil {
+		_ = evicted.Close()
+	}
 }
 
 // NewBaiDuPanClientWithToken 创建不进入共享缓存的客户端，用于在授权凭据写入账号前验证新授权。
@@ -1016,14 +1028,18 @@ func (c *Client) GetAllFiles(ctx context.Context, parentPath string, start int, 
 	if err := json.Unmarshal(resp.Body, &fileList); err != nil {
 		return nil, err
 	}
-	if fileList != nil {
-		for _, item := range fileList.List {
-			if item == nil {
-				continue
-			}
-			if _, err := SafeFileSize(item.Size); err != nil {
-				return nil, err
-			}
+	if fileList == nil {
+		return nil, fmt.Errorf("百度网盘目录响应为空")
+	}
+	if fileList.List == nil {
+		fileList.List = []*FileListAllItem{}
+	}
+	for _, item := range fileList.List {
+		if item == nil {
+			continue
+		}
+		if _, err := SafeFileSize(item.Size); err != nil {
+			return nil, err
 		}
 	}
 	return fileList, nil
@@ -1628,15 +1644,16 @@ func (c *Client) Rename(ctx context.Context, path string, newName string) error 
 		return fmt.Errorf("路径不能为空")
 	}
 	if newName == "" {
-		return fmt.Errorf("旧文件名不能为空")
+		return fmt.Errorf("新文件名不能为空")
 	}
-	oldName := filepath.Base(path)
+	normPath := normalizeBaiduPath(path)
+	oldName := posixpath.Base(normPath)
 	if oldName == newName {
 		return nil
 	}
 	fileList := []ReNameItem{
 		{
-			Path:    path,
+			Path:    normPath,
 			NewName: newName,
 		},
 	}
@@ -1652,7 +1669,12 @@ func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 	if len(fileList) == 0 {
 		return fmt.Errorf("文件列表不能为空")
 	}
-	fileListStr, err := json.Marshal(fileList)
+	normalized := make([]ReNameItem, 0, len(fileList))
+	for _, item := range fileList {
+		item.Path = normalizeBaiduPath(item.Path)
+		normalized = append(normalized, item)
+	}
+	fileListStr, err := json.Marshal(normalized)
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
@@ -1722,11 +1744,13 @@ func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
 	if newPath == "" {
 		return fmt.Errorf("新路径不能为空")
 	}
-	oldName := filepath.Base(path)
+	normPath := normalizeBaiduPath(path)
+	normDestDir := normalizeBaiduPath(newPath)
+	oldName := posixpath.Base(normPath)
 	fileList := []MoveOrCopyItem{
 		{
-			Path:    path,
-			Dest:    newPath,
+			Path:    normPath,
+			Dest:    normDestDir,
 			NewName: oldName,
 		},
 	}

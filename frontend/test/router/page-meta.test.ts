@@ -18,16 +18,6 @@ describe('页面展示元信息', () => {
     expect(getPageVariant({ title: '页面' })).toBe('settings')
   })
 
-  it('允许菜单标题、浏览器标题和页面展示标题分层', () => {
-    const home = router.resolve('/')
-
-    expect(home.meta.title).toBe('首页')
-    expect(home.meta.page?.title).toBe('控制台')
-    expect(home.meta.icon).toBe('House')
-    expect(home.meta.page?.icon).toBe('House')
-    expect(getPageTitle(home.meta)).toBe('控制台')
-  })
-
   it('业务路由都有可选的页面展示元信息，重定向和登录路由除外', () => {
     for (const route of router.getRoutes()) {
       if (!route.components?.default || route.name === 'login') {

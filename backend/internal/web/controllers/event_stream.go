@@ -3,7 +3,9 @@ package controllers
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -86,7 +88,7 @@ func setSSEWriteDeadline(c *gin.Context) error {
 }
 
 func writeSSEComment(c *gin.Context, comment string) error {
-	return writeSSEFrame(func() error {
+	return writeSSEFrameContext(c.Request.Context(), func() error {
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}
@@ -103,7 +105,7 @@ func writeSSEEvent(c *gin.Context, eventType string, data any) error {
 }
 
 func writeSSEEventWithID(c *gin.Context, eventType, eventID string, data any) error {
-	return writeSSEFrame(func() error {
+	return writeSSEFrameContext(c.Request.Context(), func() error {
 		if err := setSSEWriteDeadline(c); err != nil {
 			return err
 		}
@@ -124,8 +126,25 @@ func writeSSEFrame(write func() error) error {
 	return write()
 }
 
+func writeSSEFrameContext(ctx context.Context, write func() error) error {
+	if isSSEStreamStopped(ctx) {
+		return errSSEStreamStopped
+	}
+	if err := writeSSEFrame(write); err != nil {
+		if isSSEStreamStopped(ctx) {
+			return errSSEStreamStopped
+		}
+		return err
+	}
+	return nil
+}
+
 func isSSEStreamStopError(err error) bool {
-	return errors.Is(err, errSSEStreamStopped)
+	return errors.Is(err, errSSEStreamStopped) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET)
 }
 
 func isSSEStreamStopped(streamCtx context.Context) bool {

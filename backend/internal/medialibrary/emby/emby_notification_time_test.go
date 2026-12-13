@@ -20,10 +20,8 @@ import (
 )
 
 func TestEmbyNotificationTimeFallback(t *testing.T) {
-	previousLocal := time.Local
-	time.Local = time.FixedZone("CST", 8*3600)
-	t.Cleanup(func() { time.Local = previousLocal })
-	received := time.Date(2026, 10, 18, 12, 34, 56, 0, time.Local)
+	cst := time.FixedZone("CST", 8*3600)
+	received := time.Date(2026, 10, 18, 12, 34, 56, 0, cst)
 	for _, test := range []struct {
 		name, created, event, want string
 	}{
@@ -37,12 +35,20 @@ func TestEmbyNotificationTimeFallback(t *testing.T) {
 		{"无效时间回退接收时间", "invalid", "invalid", "2026-10-18 12:34:56"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fallback := parseEmbyNotificationTime(test.event, received)
-			got := parseEmbyNotificationTime(test.created, fallback).Format("2006-01-02 15:04:05")
+			fallback := parseEmbyNotificationTimeIn(test.event, received, cst)
+			got := parseEmbyNotificationTimeIn(test.created, fallback, cst).Format("2006-01-02 15:04:05")
 			if got != test.want {
 				t.Fatalf("入库时间 = %s，期望 %s", got, test.want)
 			}
 		})
+	}
+	// 不修改全局 time.Local，直接校验默认入口返回 time.Local 时区下的同一时刻。
+	defaultGot := parseEmbyNotificationTime("2026-10-17T18:01:02.1234567Z", received)
+	if defaultGot.Location() != time.Local {
+		t.Fatalf("默认入口时区 = %v，期望 time.Local", defaultGot.Location())
+	}
+	if got := defaultGot.In(cst).Format("2006-01-02 15:04:05"); got != "2026-10-18 02:01:02" {
+		t.Fatalf("默认入口时刻转换后 = %s，期望 2026-10-18 02:01:02", got)
 	}
 }
 

@@ -185,11 +185,11 @@ func readArchiveRowTotal(t *testing.T, zipPath string) int64 {
 func TestPerfBackupRestore(t *testing.T) {
 	origConfigDir := helpers.ConfigDir
 	origService := models.GlobalBackupService
-	origPause, origResume := pauseTasks, resumeTasks
+	origPause := pauseTasks
 	origMaint := beginRestoreMaintenance
 	origResult := *GetRunningResult()
 	t.Cleanup(func() {
-		pauseTasks, resumeTasks = origPause, origResume
+		pauseTasks = origPause
 		beginRestoreMaintenance = origMaint
 		models.GlobalBackupService = origService
 		helpers.ConfigDir = origConfigDir
@@ -203,7 +203,6 @@ func TestPerfBackupRestore(t *testing.T) {
 		t.Fatalf("InitEncryptionKey failed: %v", err)
 	}
 	pauseTasks = func(context.Context) error { return nil }
-	resumeTasks = func() error { return nil }
 	progressMu.Lock()
 	runningResult = BackupOrRestoreResult{Status: "idle"}
 	progressMu.Unlock()

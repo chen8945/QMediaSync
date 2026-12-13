@@ -211,6 +211,12 @@ func TestDownloadBackupChecksFileAvailabilityAndPreservesRanges(t *testing.T) {
 	if response.Code != http.StatusPartialContent || response.Body.String() != "234" || response.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("available file range download failed: HTTP %d %s", response.Code, response.Body)
 	}
+	if got := response.Header().Get("Cache-Control"); got != "no-store, private" {
+		t.Fatalf("backup download Cache-Control = %q, want %q", got, "no-store, private")
+	}
+	if got := response.Header().Get("Pragma"); got != "" {
+		t.Fatalf("backup download Pragma = %q, want empty", got)
+	}
 	if err := os.Remove(filePath); err != nil {
 		t.Fatal(err)
 	}

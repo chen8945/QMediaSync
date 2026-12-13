@@ -2,14 +2,16 @@ package app
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"reflect"
 	"runtime/debug"
 	"strings"
 
-	"qmediasync/internal/httpapi"
-
 	"github.com/gin-gonic/gin"
+
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/httpapi"
 )
 
 // nativeAPIPath 标识成功时遵循文件或流协议的路由。
@@ -30,11 +32,15 @@ func configureHTTPResponses(r *gin.Engine) {
 	r.Use(func(c *gin.Context) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if !ownJSONRequest(c) || nativeAPIPath(c.Request.URL.Path) {
-					panic(recovered)
-				}
 				c.Abort()
 				cause := httpPanicCause(recovered, debug.Stack())
+				if !ownJSONRequest(c) || nativeAPIPath(c.Request.URL.Path) {
+					logNonJSONPanic(c, cause)
+					if !c.Writer.Written() {
+						c.AbortWithStatus(http.StatusInternalServerError)
+					}
+					return
+				}
 				httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "请求处理失败", Cause: cause})
 			}
 		}()
@@ -78,4 +84,22 @@ func httpPanicCause(recovered any, stack []byte) error {
 		}
 	}
 	return fmt.Errorf("HTTP handler panic (%T): %s\n%s", recovered, detail, stack)
+}
+
+func logNonJSONPanic(c *gin.Context, cause error) {
+	route := c.FullPath()
+	if route == "" {
+		route = "<unmatched>"
+	}
+	method := ""
+	if c.Request != nil {
+		method = c.Request.Method
+	}
+	detail := httpapi.SafeCause(cause)
+	const format = "HTTP 请求异常恢复 method=%s path=%q cause=%q"
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Errorf(format, method, route, detail)
+	} else {
+		log.Printf("[ERROR] "+format, method, route, detail)
+	}
 }

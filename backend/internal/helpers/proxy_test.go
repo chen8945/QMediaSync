@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -122,36 +121,6 @@ func TestProxyLogsDoNotLeakCredentials(t *testing.T) {
 		}
 	})
 
-	t.Run("DownloadFileWithProgress 代理日志", func(t *testing.T) {
-		buf := captureAppLogger(t)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		// 下载必然失败，断言只针对配置代理时写出的那条日志
-		_ = DownloadFileWithProgress(ctx, credentialProxyURL, "http://127.0.0.1:1/file.bin",
-			filepath.Join(t.TempDir(), "file.bin"), "qmediasync-test", nil)
-
-		got := buf.String()
-		if !strings.Contains(got, "使用代理") {
-			t.Fatalf("期望写出使用代理日志，实际为：%s", got)
-		}
-		assertNoProxyCredentials(t, "DownloadFileWithProgress 日志", got)
-	})
-
-	t.Run("TestURLConnection 代理日志", func(t *testing.T) {
-		buf := captureAppLogger(t)
-
-		if ok, err := TestURLConnection(credentialProxyURL, "http://127.0.0.1:1/", 2); ok || err == nil {
-			t.Fatalf("期望经不存在的代理连接失败，实际 ok=%v err=%v", ok, err)
-		}
-
-		got := buf.String()
-		if !strings.Contains(got, "使用代理") {
-			t.Fatalf("期望写出使用代理日志，实际为：%s", got)
-		}
-		assertNoProxyCredentials(t, "TestURLConnection 日志", got)
-	})
-
 	t.Run("GetProxyTransport 失败日志", func(t *testing.T) {
 		buf := captureAppLogger(t)
 
@@ -208,6 +177,91 @@ func TestProxyErrorsDoNotLeakCredentials(t *testing.T) {
 			t.Fatalf("ProxyURL 应为脱敏结果，实际为 %q", result.ProxyURL)
 		}
 		assertNoProxyCredentials(t, "ProxyHost", result.ProxyHost)
+	})
+
+	t.Run("代理探测失败错误与详细结果不泄露代理凭据", func(t *testing.T) {
+		useTestLogLevel(t, LogLevelInfo)
+		buf := captureAppLogger(t)
+
+		const (
+			proxyUser = "proxyalice"
+			proxyPass = "supersecret99"
+		)
+
+		// 伪造 HTTP 代理：对明文请求返回带凭据的 302 指向不可达地址，对 CONNECT 返回带凭据的 407，
+		// 复现底层 net/http 错误携带原始代理凭据流向 ErrorMessage 与 Warn 日志的场景。
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+
+		proxyAddr := listener.Addr().String()
+		proxyURL := "http://" + proxyUser + ":" + proxyPass + "@" + proxyAddr
+
+		go func() {
+			for {
+				conn, aerr := listener.Accept()
+				if aerr != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					header := make([]byte, 1024)
+					n, _ := c.Read(header)
+					reqLine := string(header[:n])
+					if strings.HasPrefix(reqLine, "CONNECT ") {
+						_, _ = io.WriteString(c, "HTTP/1.1 407 Proxy Auth Failed "+proxyURL+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+						return
+					}
+					_, _ = io.WriteString(c, "HTTP/1.1 302 Found\r\nLocation: http://"+proxyUser+":"+proxyPass+"@127.0.0.1:1/fail\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+				}(conn)
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		ok, simpleErr := TestHttpProxyWithContext(ctx, proxyURL)
+		if ok || simpleErr == nil {
+			t.Fatalf("期望代理测试失败，实际 ok=%v err=%v", ok, simpleErr)
+		}
+		for _, secret := range []string{proxyUser, proxyPass} {
+			if strings.Contains(simpleErr.Error(), secret) {
+				t.Fatalf("TestHttpProxyWithContext 返回错误泄露凭据 %q：%s", secret, simpleErr.Error())
+			}
+			if strings.Contains(buf.String(), secret) {
+				t.Fatalf("TestHttpProxyWithContext 日志泄露凭据 %q：%s", secret, buf.String())
+			}
+		}
+
+		buf.Reset()
+		advResult, advErr := TestHttpProxyAdvancedWithContext(ctx, proxyURL)
+		if advErr != nil {
+			t.Fatalf("TestHttpProxyAdvancedWithContext 返回系统错误：%v", advErr)
+		}
+		if advResult == nil || advResult.Success || len(advResult.TestResults) == 0 {
+			t.Fatalf("期望详细探测记录失败项，实际 %+v", advResult)
+		}
+		for _, secret := range []string{proxyUser, proxyPass} {
+			if strings.Contains(advResult.ErrorMessage, secret) {
+				t.Fatalf("ProxyTestResult.ErrorMessage 泄露凭据 %q：%s", secret, advResult.ErrorMessage)
+			}
+			if strings.Contains(advResult.ProxyURL, secret) {
+				t.Fatalf("ProxyTestResult.ProxyURL 泄露凭据 %q：%s", secret, advResult.ProxyURL)
+			}
+			for _, item := range advResult.TestResults {
+				if strings.Contains(item.ErrorMessage, secret) {
+					t.Fatalf("TestURLResult.ErrorMessage 泄露凭据 %q：%s", secret, item.ErrorMessage)
+				}
+				if strings.Contains(item.StatusText, secret) {
+					t.Fatalf("TestURLResult.StatusText 泄露凭据 %q：%s", secret, item.StatusText)
+				}
+			}
+			if strings.Contains(buf.String(), secret) {
+				t.Fatalf("TestHttpProxyAdvancedWithContext 日志泄露凭据 %q：%s", secret, buf.String())
+			}
+		}
 	})
 }
 

@@ -35,6 +35,7 @@ type Sync115 struct {
 	firstFile        *SyncFileCache // 复用预取详情，异常条目补全不重复请求。
 	pageMu           sync.Mutex
 	rawFileIDs       map[string]struct{}
+	rawFileCount     int
 	incompletePages  bool
 	unresolvedFiles  []*SyncFileCache
 }

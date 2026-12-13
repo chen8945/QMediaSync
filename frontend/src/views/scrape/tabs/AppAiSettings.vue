@@ -379,15 +379,9 @@ const normalizeAiTimeout = (value?: number): number => {
 
 const saveScope = 'ai-settings:save'
 const testScope = 'ai-settings:test'
-const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope])
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      close()
-    }
-  },
-)
+const { isMounted, isActive, close, notify } = useScopedSettingsFeedback([saveScope, testScope], {
+  isActive: () => props.active,
+})
 
 const http = useHttpClient()
 const { isMobile: checkIsMobile } = useDeviceType()
@@ -632,7 +626,7 @@ async function fetchAiSettings() {
     clearServerFieldErrors()
     close(saveScope)
     const settings = await getAiSettings(http)
-    if (!isActive()) return
+    if (!isMounted()) return
     formData.enableAi = normalizeAiAction(settings.enable_ai)
     formData.aiProtocol = normalizeAiProtocol(settings.ai_protocol)
     formData.aiEnableProxy = Boolean(settings.ai_enable_proxy)
@@ -644,7 +638,7 @@ async function fetchAiSettings() {
     settingsLoaded.value = true
     markSaved()
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     resetDirty()
     const parsed = parseHttpError(error, {
       fallbackMessage: '获取 AI 设置失败，请稍后重试',
@@ -697,7 +691,7 @@ async function saveSettings() {
 
     const payload = buildSettingsPayload()
     const result = await saveAiSettings(http, payload)
-    if (!isActive()) return
+    if (!isMounted()) return
     markSaved({
       enableAi: payload.enable_ai ?? 'assist',
       aiProtocol: payload.ai_protocol ?? 'openai_chat',
@@ -717,7 +711,7 @@ async function saveSettings() {
       { scope: saveScope },
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
@@ -740,7 +734,7 @@ async function testConnection() {
     close(testScope)
 
     const result = await testAiConnection(http, buildSettingsPayload())
-    if (!isActive()) return
+    if (!isMounted()) return
 
     notify(
       buildSettingsSaveFeedback(result, {
@@ -751,7 +745,7 @@ async function testConnection() {
       { scope: testScope },
     )
   } catch (error) {
-    if (!isActive()) return
+    if (!isMounted()) return
     const parsed = parseHttpError(error, {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
       publicMessages: scrapeSettingsPublicMessages,

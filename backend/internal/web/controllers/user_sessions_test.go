@@ -1,7 +1,9 @@
 package controllers
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +21,8 @@ func setupUserSessionsRouter(t *testing.T) (*gin.Engine, *models.User, *models.U
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldJwtSecret := helpers.GlobalConfig.JwtSecret
+	t.Cleanup(func() { helpers.GlobalConfig.JwtSecret = oldJwtSecret })
 	helpers.GlobalConfig.JwtSecret = "test-secret"
 	setupControllerTestDB(t, &models.User{}, &models.UserSession{})
 	user := &models.User{Username: "admin", Password: "hashed"}
@@ -82,6 +86,10 @@ func TestListUserSessionsMarksCurrentSession(t *testing.T) {
 
 func TestRevokeOtherSession(t *testing.T) {
 	r, user, current, otherSessionID, csrf := setupUserSessionsRouter(t)
+	var logBuf bytes.Buffer
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 	tokenString := buildSessionCookieTokenForTest(t, current)
 	req := httptest.NewRequest(http.MethodDelete, "/sessions/"+otherSessionID, nil)
 	req.Host = "localhost:12333"
@@ -101,5 +109,12 @@ func TestRevokeOtherSession(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].SessionID != current.SessionID {
 		t.Fatalf("应只剩当前 session: %#v", sessions)
+	}
+	auditLog := logBuf.String()
+	if !strings.Contains(auditLog, "[INFO]") || !strings.Contains(auditLog, "username=admin") {
+		t.Fatalf("expected INFO security audit log, got: %s", auditLog)
+	}
+	if strings.Contains(auditLog, tokenString) || strings.Contains(auditLog, csrf) || strings.Contains(auditLog, otherSessionID) {
+		t.Fatalf("audit log must not expose session tokens: %s", auditLog)
 	}
 }

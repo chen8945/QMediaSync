@@ -117,3 +117,14 @@ docker run --rm --log-driver none --network 原数据库网络 \
 ```
 
 Windows 退出托盘后在交互式 PowerShell 执行 `.\QMediaSync.exe --reset-admin-password`（通过系统弹窗展示新密码，不适用于无桌面会话）；终端或弹窗关闭后密码无法从应用日志找回，遗失再次重置。
+
+## 不变量
+
+- 全平台发布包坚持纯 Go `CGO_ENABLED=0` 构建且不内置或启动 PostgreSQL 服务；Docker 入口按 `GUID`/`GPID` 降权并仅修正 `/app/config` 所有者，不触碰媒体目录。
+- 在线更新在全部下载通道（直连、代理、自定义镜像、内置加速节点）统一强制执行 Ed25519 验签与 SHA-256 校验，绝无降级跳过分支；解压严格拒绝路径穿越、符号链接与硬链接，并受 `512 MiB` / `20,000` 文件硬限保护。
+- 首次配置／恢复后自动重启交接严格依赖受管运行环境标识（systemd `QMS_SYSTEMD_UPDATE=1` + `INVOCATION_ID` + `RunsInstalledBinary`、Docker 新入口 `QMS_DOCKER_RESTART=1`、fnOS 单次 `QMS_INITIAL_CONFIG_RESTART_FILE`），绝不盲目循环重启。
+- 本地管理员离线恢复必须与运行实例互斥（经 `.qmediasync.lock` 与人为停服保证），新密码仅交付终端或系统弹窗、绝不写入应用日志。
+
+## 验证方式
+
+- 按 [验证说明](../engineering/verification.md) 运行更新器、实例锁与离线恢复测试：`(cd backend && go test -race ./internal/updater/... ./internal/platform/... ./internal/helpers ./internal/app)`；涉及容器入口、Linux 初始化、恢复脚本或 fnOS 生命周期脚本时运行 `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` 与对应 `bash -n` 语法检查，真实 systemd／Docker／fnOS 升级与重启交接须在目标平台验证。

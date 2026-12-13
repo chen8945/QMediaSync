@@ -201,3 +201,56 @@ func TestSaveDirectoryUploadRequestToModelIgnorePatterns(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveDirectoryUploadRequestValidatesJSONExtLists(t *testing.T) {
+	base := SaveDirectoryUploadRequest{
+		AccountID:      1,
+		SourceType:     models.SourceType115,
+		MonitorPath:    "/inbox",
+		RemoteRootPath: "/uploads",
+		RemoteRootID:   "cid-1",
+	}
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*SaveDirectoryUploadRequest)
+		wantErr bool
+	}{
+		{
+			name: "valid_video_and_meta_exts_json",
+			mutate: func(r *SaveDirectoryUploadRequest) {
+				r.VideoExtsJSON = `[".mp4",".mkv"]`
+				r.MetaExtsJSON = `[".nfo",".srt"]`
+			},
+		},
+		{
+			name: "empty_json_array_allowed",
+			mutate: func(r *SaveDirectoryUploadRequest) {
+				r.VideoExtsJSON = `[]`
+				r.MetaExtsJSON = `[]`
+			},
+		},
+		{
+			name: "invalid_video_ext_missing_dot",
+			mutate: func(r *SaveDirectoryUploadRequest) {
+				r.VideoExtsJSON = `["mp4"]`
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid_meta_ext_with_whitespace",
+			mutate: func(r *SaveDirectoryUploadRequest) {
+				r.MetaExtsJSON = `[".n fo"]`
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			tc.mutate(&req)
+			err := req.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
+}

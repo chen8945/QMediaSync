@@ -700,10 +700,12 @@ var fnosFallbackProxyTransport = newFnosFallbackProxyTransport()
 func newFnosFallbackProxyTransport() *http.Transport {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		cloned := base.Clone()
+		cloned.Proxy = nil
 		cloned.ResponseHeaderTimeout = 60 * time.Second
 		return cloned
 	}
 	return &http.Transport{
+		Proxy:                 nil,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
 }

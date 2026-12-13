@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElInputNumber, ElMessage, ElSelect } from 'element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -5,6 +6,7 @@ import { defineComponent, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import { httpKey } from '@/http/client'
+import { HttpResponseError } from '@/http/errors'
 import type { ScrapePath } from '@/api/scrapePaths'
 import { createDeferred } from '../support/deferred'
 
@@ -738,5 +740,90 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
       expect.objectContaining({ min_video_size_bytes: 1572864 }),
       expect.any(Object),
     )
+  })
+
+  it('刮削线程数声明 precision=0 并在新增与编辑提交时统一截断为整数', async () => {
+    const created = await mountForm(undefined, [])
+    await choose(created.wrapper, 'local')
+    await choose(created.wrapper, 'copy')
+    await fillDirectories(created.wrapper)
+    const threadsInput = field(created.wrapper, '刮削线程数').getComponent(ElInputNumber)
+    expect(threadsInput.props('precision')).toBe(0)
+    threadsInput.vm.$emit('update:modelValue', 7.9)
+    await nextTick()
+    await created.submit()
+    expect(created.http.post).toHaveBeenCalledWith(
+      '/api/scrape/paths',
+      expect.objectContaining({ id: 0, max_threads: 7 }),
+      expect.any(Object),
+    )
+  })
+
+  it('保存刮削目录在无响应网络错误时复用幂等键，4xx/5xx 失败响应或修改表单后立即轮换幂等键', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { wrapper, http, router, submit } = await mountForm(undefined, [])
+    await choose(wrapper, 'local')
+    await choose(wrapper, 'copy')
+    await fillDirectories(wrapper)
+
+    // 1. 无 HTTP 响应网络错误：复用原幂等键
+    http.post.mockRejectedValueOnce(new AxiosError('network down', 'ERR_NETWORK'))
+    await submit()
+
+    // 2. 确定性 400 失败响应：之后必须轮换新键
+    http.post.mockRejectedValueOnce(
+      new HttpResponseError({
+        status: 400,
+        data: {
+          status: 400,
+          message: '源路径无效',
+          error_code: 'INVALID_REQUEST',
+          data: null,
+          instance: '/request-errors/ScrapeFailure00000000001',
+        },
+      }),
+    )
+    await submit()
+
+    // 3. 确定性 500 失败响应：之后必须轮换新键
+    http.post.mockRejectedValueOnce(
+      new HttpResponseError({
+        status: 500,
+        data: {
+          status: 500,
+          message: '数据库异常',
+          error_code: 'DATABASE_SAVE_FAILED',
+          data: null,
+          instance: '/request-errors/ScrapeFailure00000000002',
+        },
+      }),
+    )
+    await submit()
+
+    // 4. 无响应超时后未修改表单重试：复用同一键
+    http.post.mockRejectedValueOnce(new AxiosError('timeout', 'ETIMEDOUT'))
+    await submit()
+    http.post.mockRejectedValueOnce(new AxiosError('network down again', 'ERR_NETWORK'))
+    await submit()
+
+    // 5. 修改表单后即使上一次无响应，也必须轮换新键
+    await chooseDirectory(wrapper, '目标路径', '/dest-edited')
+    http.post.mockResolvedValueOnce({ status: 200, data: { status: 200, data: null } })
+    await submit()
+
+    const saveCalls = http.post.mock.calls.filter(([url]) => url === '/api/scrape/paths')
+    const keys = saveCalls.map(
+      ([, , config]) =>
+        (config as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'],
+    )
+    expect(keys).toHaveLength(6)
+    expect(keys.every(Boolean)).toBe(true)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[1])
+    expect(keys[3]).not.toBe(keys[2])
+    expect(keys[4]).toBe(keys[3])
+    expect(keys[5]).not.toBe(keys[4])
+    expect(new Set([keys[0], keys[2], keys[3], keys[5]]).size).toBe(4)
+    expect(router.currentRoute.value.path).toBe('/scrape-paths')
   })
 })

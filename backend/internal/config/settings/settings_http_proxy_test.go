@@ -213,3 +213,141 @@ func TestInitNotificationManagerProxyLogRedactsCredentials(t *testing.T) {
 		t.Fatalf("日志未使用脱敏地址：%s", logged)
 	}
 }
+
+func TestSaveHTTPProxyExcludesCloudDrivesAndPropagatesToExternalServices(t *testing.T) {
+	_, _ = setupHttpProxyTest(t)
+	if err := db.Db.AutoMigrate(&notification.NotificationChannel{}, &notification.NotificationRule{}, &notification.TelegramChannelConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	channel := notification.NotificationChannel{ChannelType: "telegram", ChannelName: "Telegram", IsEnabled: true}
+	if err := db.Db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(&notification.TelegramChannelConfig{ChannelID: channel.ID, BotToken: "bot-token", ChatID: "chat-id"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var proxyHits, baiduHits, openlistHits, tmdbDirectHits atomic.Int32
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer proxyServer.Close()
+
+	baiduServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		baiduHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"errno":0,"baidu_name":"bd-user","netdisk_name":"bd-user","uk":1001}`))
+	}))
+	defer baiduServer.Close()
+
+	openlistServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openlistHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{"id":1,"username":"ol-user"}}`))
+	}))
+	defer openlistServer.Close()
+
+	tmdbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tmdbDirectHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer tmdbServer.Close()
+
+	var notifProxyMu sync.Mutex
+	var notifProxyURL string
+	notificationmanager.GlobalEnhancedNotificationManager = notificationmanager.NewEnhancedNotificationManager(
+		db.Db,
+		GetHTTPProxy,
+		notificationmanager.ChannelFactory{
+			Telegram: func(_ *notification.TelegramChannelConfig, proxyURL string) (notificationmanager.ChannelHandler, error) {
+				notifProxyMu.Lock()
+				notifProxyURL = proxyURL
+				notifProxyMu.Unlock()
+				return notificationmanager.NewMeoWChannelHandler(&notification.MeoWChannelConfig{}), nil
+			},
+		},
+	)
+	InitNotificationManager()
+
+	const (
+		baiduAccountID    uint = 900101
+		openlistAccountID uint = 900102
+	)
+	t.Cleanup(func() {
+		baidupan.EvictClient(baiduAccountID)
+		openlist.EvictClient(openlistAccountID)
+	})
+
+	cachedBaidu := baidupan.GetCachedClient(baiduAccountID, "baidu-access-token")
+	cachedBaidu.SetBaseURLs(baiduServer.URL, baiduServer.URL)
+	cachedOpenList := openlist.NewClient(openlistAccountID, openlistServer.URL, "", "", "openlist-token")
+
+	ctx := context.Background()
+	warnings, err := SaveHTTPProxy(ctx, proxyServer.URL, nil)
+	if err != nil {
+		t.Fatalf("SaveHTTPProxy() error = %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("SaveHTTPProxy() unexpected warnings = %v", warnings)
+	}
+
+	// 1. BaiduPan 和 OpenList（含已缓存与新建客户端）均不绑定全局出站代理，保持直连。
+	if _, err := cachedBaidu.GetUserInfo(ctx); err != nil {
+		t.Fatalf("cached BaiduPan GetUserInfo failed: %v", err)
+	}
+	freshBaidu := baidupan.NewBaiDuPanClientWithToken("baidu-access-token")
+	freshBaidu.SetBaseURLs(baiduServer.URL, baiduServer.URL)
+	if _, err := freshBaidu.GetUserInfo(ctx); err != nil {
+		t.Fatalf("fresh BaiduPan GetUserInfo failed: %v", err)
+	}
+	if _, err := cachedOpenList.GetUserInfo("openlist-token"); err != nil {
+		t.Fatalf("cached OpenList GetUserInfo failed: %v", err)
+	}
+	freshOpenList := openlist.NewTemporaryClient(openlistServer.URL, "", "", "openlist-token")
+	if _, err := freshOpenList.GetUserInfo("openlist-token"); err != nil {
+		t.Fatalf("fresh OpenList GetUserInfo failed: %v", err)
+	}
+	if baiduHits.Load() != 2 || openlistHits.Load() != 2 || proxyHits.Load() != 0 {
+		t.Fatalf("BaiduPan/OpenList 误走了出站代理: baiduHits=%d openlistHits=%d proxyHits=%d",
+			baiduHits.Load(), openlistHits.Load(), proxyHits.Load())
+	}
+
+	// 2. GitHub、通知渠道、AI 和 TMDB 仍正常消费 outbound_proxy_url。
+	if got := github.CurrentHTTPProxy(); got != proxyServer.URL {
+		t.Fatalf("github.CurrentHTTPProxy() = %q, want %q", got, proxyServer.URL)
+	}
+	notifProxyMu.Lock()
+	gotNotifProxy := notifProxyURL
+	notifProxyMu.Unlock()
+	if gotNotifProxy != proxyServer.URL {
+		t.Fatalf("notification proxy = %q, want %q", gotNotifProxy, proxyServer.URL)
+	}
+
+	scrapeCfg := GetScrapeSettingsSnapshot()
+	scrapeCfg.TmdbUrl = tmdbServer.URL
+	scrapeCfg.TmdbEnableProxy = true
+	scrapeCfg.AIEnableProxy = true
+	if got := GetAIProxyURL(&scrapeCfg); got != proxyServer.URL {
+		t.Fatalf("GetAIProxyURL(enabled) = %q, want %q", got, proxyServer.URL)
+	}
+	scrapeCfg.AIEnableProxy = false
+	if got := GetAIProxyURL(&scrapeCfg); got != "" {
+		t.Fatalf("GetAIProxyURL(disabled) = %q, want empty", got)
+	}
+
+	tmdbClient, err := scrapeCfg.GetTmdbClient(GetHTTPProxy())
+	if err != nil {
+		t.Fatalf("GetTmdbClient() error = %v", err)
+	}
+	defer tmdbClient.Close()
+	if !tmdbClient.TestToken(ctx) {
+		t.Fatal("TMDB request through outbound proxy failed")
+	}
+	if proxyHits.Load() != 1 || tmdbDirectHits.Load() != 0 {
+		t.Fatalf("TMDB 未走 outbound_proxy_url: proxyHits=%d tmdbDirectHits=%d",
+			proxyHits.Load(), tmdbDirectHits.Load())
+	}
+}

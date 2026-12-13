@@ -181,7 +181,7 @@ func TestDownloadQueueRetriesAfterConfigReadError(t *testing.T) {
 			var configReads atomic.Int32
 			const callback = "test:retry_config_read_error"
 			if err := db.Db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if tx.Statement.Table == "media_server_configs" && slices.Contains(tx.Statement.Vars, any(kind)) && configReads.Add(1) == 2 {
+				if tx.Statement.Table == "media_server_configs" && slices.Contains(tx.Statement.Vars, any(kind)) && configReads.Add(1) == 1 {
 					tx.AddError(errors.New("temporary configuration query failure"))
 				}
 			}); err != nil {

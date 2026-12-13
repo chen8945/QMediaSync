@@ -252,6 +252,11 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		finishPosition = models.BeginSyncPositionMutation()
 	}
 	defer finishPosition()
+	unlockCleanup := func() {}
+	if directoryInput != nil || (command.ID != 0 && positionChanged) {
+		unlockCleanup = models.LockDirectoryUploadCleanupMutation()
+	}
+	defer unlockCleanup()
 	err = service.runTransaction(ctx, service.db, func(tx *gorm.DB) error {
 		if command.ID == 0 && idempotencyKey != "" {
 			existing, found, err := findIdempotencyRecordWithDB(tx, idempotencyKeyHash)
@@ -380,6 +385,7 @@ func (service *Service) save(ctx context.Context, command SaveSyncPathCommand, i
 		}
 		return nil
 	})
+	unlockCleanup()
 	finishPosition()
 	if errors.Is(err, ErrScopeRequired) {
 		return nil, err
@@ -447,7 +453,7 @@ func normalizeDirectoryUploadInput(sourceType models.SourceType, input *Director
 		if input.Enabled || len(input.Rules) > 0 {
 			return nil, newSaveError(ErrorCodeInvalidRequest, "非 115 来源不能配置目录监控上传", nil)
 		}
-		return &DirectoryUploadInput{Rules: []DirectoryUploadRuleInput{}}, nil
+		return nil, nil
 	}
 	normalized := &DirectoryUploadInput{
 		Enabled: input.Enabled,

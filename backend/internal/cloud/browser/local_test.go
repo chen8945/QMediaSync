@@ -110,3 +110,90 @@ func TestLocalRootUsesPlatformLogicalDrives(t *testing.T) {
 		})
 	}
 }
+
+func TestFnOSLocalAllowlistEnforcement(t *testing.T) {
+	oldFnOS := helpers.IsFnOS
+	oldFnPaths := fnOSLocalPaths
+	t.Cleanup(func() {
+		helpers.IsFnOS = oldFnOS
+		fnOSLocalPaths = oldFnPaths
+	})
+
+	base := t.TempDir()
+	allowedRoot := filepath.Join(base, "media")
+	allowedSub := filepath.Join(allowedRoot, "movies")
+	siblingPrefix := filepath.Join(base, "media2")
+	outsideDir := filepath.Join(base, "outside")
+	for _, dir := range []string{allowedSub, siblingPrefix, outsideDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fnOSLocalPaths = func() []DirEntry {
+		return []DirEntry{{Id: allowedRoot, Name: allowedRoot, Path: allowedRoot}}
+	}
+
+	t.Run("fnos_allows_inside_and_blocks_escape", func(t *testing.T) {
+		helpers.IsFnOS = true
+
+		got, err := ListLocalDirs(t.Context(), allowedRoot)
+		if err != nil || len(got) != 1 || got[0].Name != "movies" {
+			t.Fatalf("允许目录浏览失败：got=%+v err=%v", got, err)
+		}
+		if _, err := ListLocalDirs(t.Context(), allowedSub); err != nil {
+			t.Fatalf("允许子目录浏览失败：%v", err)
+		}
+
+		// 前缀混淆目录与 .. 逃逸均必须拦截。
+		for _, blocked := range []string{
+			outsideDir,
+			siblingPrefix,
+			filepath.Join(allowedRoot, "..", "outside"),
+			filepath.Join(allowedRoot, "..", "media2"),
+		} {
+			if _, err := ListLocalDirs(t.Context(), blocked); !errors.Is(err, ErrFnOSPathNotAllowed) {
+				t.Fatalf("飞牛环境下未拦截越权浏览 %q：err=%v", blocked, err)
+			}
+			if _, err := makeLocalDir(blocked, "newdir"); !errors.Is(err, ErrFnOSPathNotAllowed) {
+				t.Fatalf("飞牛环境下未拦截越权创建目录 %q：err=%v", blocked, err)
+			}
+		}
+
+		// 通过目录名中的 .. 逃逸也必须拦截。
+		if _, err := makeLocalDir(allowedRoot, filepath.Join("..", "escaped-create")); !errors.Is(err, ErrFnOSPathNotAllowed) {
+			t.Fatalf("飞牛环境下未拦截目录名 .. 逃逸创建：err=%v", err)
+		}
+
+		// 允许范围内的目录创建应成功。
+		created, err := makeLocalDir(allowedSub, "action")
+		if err != nil {
+			t.Fatalf("允许范围内创建目录失败：%v", err)
+		}
+		if _, statErr := os.Stat(filepath.FromSlash(created)); statErr != nil {
+			t.Fatalf("新建目录未落盘：%v", statErr)
+		}
+
+		// 若环境允许创建符号链接，验证指向根外的符号链接被拦截。
+		linkPath := filepath.Join(allowedRoot, "link-outside")
+		if err := os.Symlink(outsideDir, linkPath); err == nil {
+			if _, err := ListLocalDirs(t.Context(), linkPath); !errors.Is(err, ErrFnOSPathNotAllowed) {
+				t.Fatalf("飞牛环境下未拦截软链逃逸浏览：err=%v", err)
+			}
+			if _, err := makeLocalDir(linkPath, "inside-link"); !errors.Is(err, ErrFnOSPathNotAllowed) {
+				t.Fatalf("飞牛环境下未拦截软链逃逸创建：err=%v", err)
+			}
+		}
+	})
+
+	t.Run("non_fnos_host_not_restricted", func(t *testing.T) {
+		helpers.IsFnOS = false
+
+		if _, err := ListLocalDirs(t.Context(), outsideDir); err != nil {
+			t.Fatalf("非飞牛宿主不应受白名单限制：%v", err)
+		}
+		if _, err := makeLocalDir(outsideDir, "unrestricted"); err != nil {
+			t.Fatalf("非飞牛宿主创建目录不应受白名单限制：%v", err)
+		}
+	})
+}

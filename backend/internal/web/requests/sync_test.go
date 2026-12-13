@@ -113,25 +113,6 @@ func TestSyncPathRequestValidateTopLevelStrmFields(t *testing.T) {
 	}
 }
 
-func TestSyncPathRequestUpdateValidate(t *testing.T) {
-	req := UpdateSyncPathRequest{
-		ID:         1,
-		SourceType: models.SourceType115,
-		AccountID:  1,
-		BaseCid:    "123",
-		LocalPath:  "/media/strm",
-		RemotePath: "/movies",
-	}
-	if err := req.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-
-	req.ID = 0
-	if err := req.Validate(); err == nil {
-		t.Fatal("Validate() error = nil, want error")
-	}
-}
-
 func TestSyncPathRequestNormalizedRemotePath(t *testing.T) {
 	req := SyncPathRequest{SourceType: models.SourceType115, RemotePath: "\\movies\\2026"}
 	if got := req.NormalizedRemotePath(); got != "movies/2026" {

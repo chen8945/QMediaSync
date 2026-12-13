@@ -44,6 +44,10 @@ func GetBaiDuPanStatus(c *gin.Context) {
 		writeAccountLookupError(c, err)
 		return
 	}
+	if account.SourceType != models.SourceTypeBaiduPan {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "当前账号不是百度网盘账号"})
+		return
+	}
 	client := clients.GetBaiDuPanClient(account)
 	userInfo, err := client.GetUserInfo(c.Request.Context())
 	if err != nil {

@@ -1,11 +1,14 @@
 package syncstrm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -528,5 +531,91 @@ func TestStartReturnsRequiredProgressAndStatusErrors(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSyncStrmPartialCompleteDoesNotInvokeFailSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupSyncStateTestDB(t)
+		if err := db.Db.AutoMigrate(&models.DbDownloadTask{}); err != nil {
+			t.Fatal(err)
+		}
+		oldDownload, oldUpload := transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue
+		transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = transfer.NewDownloadQueue(1), transfer.NewUploadQueue(1)
+		transfer.DefaultDownloadQueue.Start()
+		transfer.DefaultUploadQueue.Start()
+		defer func() {
+			transfer.DefaultDownloadQueue.Stop()
+			transfer.DefaultUploadQueue.Stop()
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+			transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
+		}()
+
+		var logBuf bytes.Buffer
+		s := newProgressTestSync(t)
+		s.backgroundService = newSyncBackgroundService()
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.backgroundService.stop(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		s.Logger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+		s.TmpSyncPath = true
+		s.SourcePath = "/remote"
+		s.TargetPath = t.TempDir()
+		s.PathErrChan = make(chan error, 1)
+		s.PathWorkerMax = 1
+		s.memSyncCache = NewMemorySyncCache(0)
+		s.Account = &models.Account{SourceType: models.SourceTypeOpenList, BaseUrl: "https://ol.test"}
+		s.Config.VideoExt = []string{".mkv"}
+		s.SyncDriver = &failureScanDriver{
+			list: func(_ context.Context, remotePath, _ string) ([]*SyncFileCache, error) {
+				if remotePath == "/remote/bad" {
+					return nil, errors.New("sub-dir unreadable")
+				}
+				return []*SyncFileCache{
+					{FileId: "good-1", FileName: "good.mkv", Path: "/remote", ParentId: "/remote", FileType: cloudtypes.TypeFile, FileSize: 1024, SourceType: models.SourceTypeOpenList},
+					{FileId: "dir-bad", FileName: "bad", Path: "/remote", ParentId: "/remote", FileType: cloudtypes.TypeDir, SourceType: models.SourceTypeOpenList},
+				}, nil
+			},
+		}
+
+		if err := s.Start(); err == nil {
+			t.Fatal("期望部分失败同步返回 outcomeErr")
+		}
+		var row models.Sync
+		if err := db.Db.First(&row, s.Sync.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Status != models.SyncStatusIncomplete {
+			t.Fatalf("同步终态 = %v，期望 SyncStatusIncomplete", row.Status)
+		}
+		if strings.Contains(logBuf.String(), "STRM 同步结束") {
+			t.Fatalf("completeSync 已落终态后不应再触发 defer failSync：%s", logBuf.String())
+		}
+	})
+}
+
+func TestLocalDriverDeleteFileReturnsNonNotExistError(t *testing.T) {
+	driver := NewLocalDriver()
+	driver.SetSyncStrm(&SyncStrm{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}})
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist.nfo")
+	if err := driver.DeleteFile(t.Context(), "", []string{missing}); err != nil {
+		t.Fatalf("删除不存在文件应忽略 ErrNotExist：err=%v", err)
+	}
+
+	nonEmptyDir := filepath.Join(t.TempDir(), "non-empty")
+	if err := os.MkdirAll(nonEmptyDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyDir, "child.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.DeleteFile(t.Context(), "", []string{nonEmptyDir}); err == nil {
+		t.Fatal("删除非空目录失败时应返回非 ErrNotExist 错误")
 	}
 }

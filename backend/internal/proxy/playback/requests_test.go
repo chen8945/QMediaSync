@@ -2,27 +2,56 @@ package playback
 
 import "testing"
 
-func TestRemoteFileURLRequestValidate(t *testing.T) {
-	t.Run("PickCode 查询通过", func(t *testing.T) {
-		req := RemoteFileURLRequest{PickCode: "abc", Force: 1}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("Validate() error = %v", err)
-		}
-	})
-
-	t.Run("PickCode 为空失败", func(t *testing.T) {
-		req := RemoteFileURLRequest{}
-		if err := req.Validate(); err == nil {
-			t.Fatal("Validate() error = nil, want error")
-		}
-	})
-
-	t.Run("Force 枚举错误失败", func(t *testing.T) {
-		req := RemoteFileURLRequest{PickCode: "abc", Force: 2}
-		if err := req.Validate(); err == nil {
-			t.Fatal("Validate() error = nil, want error")
-		}
-	})
+func TestFileURLRequestsValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		validate func() error
+		wantErr  bool
+	}{
+		{
+			name:     "remote_pickcode_valid",
+			validate: (RemoteFileURLRequest{PickCode: "abc", Force: 1}).Validate,
+		},
+		{
+			name:     "remote_pickcode_empty",
+			validate: (RemoteFileURLRequest{}).Validate,
+			wantErr:  true,
+		},
+		{
+			name:     "remote_force_invalid",
+			validate: (RemoteFileURLRequest{PickCode: "abc", Force: 2}).Validate,
+			wantErr:  true,
+		},
+		{
+			name:     "openlist_valid",
+			validate: (OpenListFileURLRequest{AccountID: 1, Path: "/movie.mp4"}).Validate,
+		},
+		{
+			name:     "openlist_missing_account",
+			validate: (OpenListFileURLRequest{Path: "/movie.mp4"}).Validate,
+			wantErr:  true,
+		},
+		{
+			name:     "openlist_missing_path",
+			validate: (OpenListFileURLRequest{AccountID: 1}).Validate,
+			wantErr:  true,
+		},
+		{
+			name:     "openlist_blank_path",
+			validate: (OpenListFileURLRequest{AccountID: 1, Path: "   "}).Validate,
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.validate()
+			if tc.wantErr && err == nil {
+				t.Fatal("Validate() error = nil, want error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+		})
+	}
 }
 
 func TestProxy115RequestValidate(t *testing.T) {
@@ -52,11 +81,4 @@ func TestProxy115RequestValidate(t *testing.T) {
 			t.Fatal("非法短 ticket 应被拒绝")
 		}
 	})
-}
-
-func TestOpenListFileURLRequestValidate(t *testing.T) {
-	req := OpenListFileURLRequest{AccountID: 1, Path: "/movie.mp4"}
-	if err := req.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
 }

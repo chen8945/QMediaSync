@@ -46,6 +46,27 @@ func TestNotificationPersistencePostgres(t *testing.T) {
 	if err := notifconfig.DeleteNotificationChannel(context.Background(), channel.ID); err != nil {
 		t.Fatal(err)
 	}
+	disabledChannel := NotificationChannel{ChannelType: "webhook", ChannelName: "disabled-on-create", IsEnabled: false}
+	disabledCfg := CustomWebhookChannelConfig{Endpoint: "https://example.invalid/disabled", Method: "POST", Format: "text", Template: "{{content}}"}
+	if err := notifconfig.CreateNotificationChannel(context.Background(), &disabledChannel, func(tx *gorm.DB, id uint) error {
+		disabledCfg.ChannelID = id
+		return tx.Create(&disabledCfg).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if disabledChannel.IsEnabled {
+		t.Fatal("in-memory disabledChannel.IsEnabled was overwritten to true")
+	}
+	var reloadedDisabled NotificationChannel
+	if err := conn.First(&reloadedDisabled, disabledChannel.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloadedDisabled.IsEnabled {
+		t.Fatal("persisted disabledChannel.IsEnabled was overwritten to true")
+	}
+	if err := notifconfig.DeleteNotificationChannel(context.Background(), disabledChannel.ID); err != nil {
+		t.Fatal(err)
+	}
 	for _, model := range []any{&NotificationChannel{}, &CustomWebhookChannelConfig{}, &NotificationRule{}} {
 		var count int64
 		if err := conn.Model(model).Count(&count).Error; err != nil {

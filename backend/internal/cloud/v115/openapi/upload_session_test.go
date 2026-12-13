@@ -367,6 +367,39 @@ func TestWaitForRapidUpload(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("stops immediately on sign statuses 6, 7, 8 without timing out", func(t *testing.T) {
+		for _, status := range []int{
+			UploadInitStatusSignFailed,
+			UploadInitStatusNeedSign,
+			UploadInitStatusSignRejected,
+		} {
+			calls := 0
+			outcome, err := WaitForRapidUpload(
+				t.Context(),
+				first,
+				RapidUploadWaitPolicy{Enabled: true, Timeout: 5 * time.Second, Interval: time.Second, SkipUpload: true},
+				1024,
+				func(context.Context) (*UploadInitResult, error) {
+					calls++
+					return &UploadInitResult{Status: status, SignKey: "k", SignCheck: "0-1"}, nil
+				},
+				func(context.Context, time.Duration) error { return nil },
+			)
+			if err != nil {
+				t.Fatalf("status=%d 不应返回内部错误：%v", status, err)
+			}
+			if calls != 1 || outcome.Attempts != 1 {
+				t.Fatalf("status=%d 应在首次返回后立即停止等待，calls=%d attempts=%d", status, calls, outcome.Attempts)
+			}
+			if outcome.TimedOut || outcome.SkipUpload {
+				t.Fatalf("status=%d 不应标记为超时或跳过上传：%+v", status, outcome)
+			}
+			if outcome.Result == nil || outcome.Result.Status != status {
+				t.Fatalf("status=%d 返回结果异常：%+v", status, outcome.Result)
+			}
+		}
+	})
 }
 
 func decodeBase64JSON(t *testing.T, value string) map[string]string {

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestReadLinesPreservesLongLinesAndPagePositions(t *testing.T) {
@@ -360,4 +364,122 @@ func TestCalculateFileChunkMD5StreamingDeterministic(t *testing.T) {
 	if resScaled.ChunkCount > MaxChunkCount {
 		t.Fatalf("ChunkCount=%d exceeded MaxChunkCount=%d", resScaled.ChunkCount, MaxChunkCount)
 	}
+}
+
+func TestOpenRegularFileInRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	validFile := filepath.Join(root, "sub", "app.log")
+	if err := os.MkdirAll(filepath.Dir(validFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(validFile, []byte("hello-log"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("valid_relative_and_absolute_paths", func(t *testing.T) {
+		for _, target := range []string{"sub/app.log", validFile} {
+			f, info, err := OpenRegularFileInRoot(root, target)
+			if err != nil {
+				t.Fatalf("OpenRegularFileInRoot(%q) err = %v", target, err)
+			}
+			data, rerr := io.ReadAll(f)
+			_ = f.Close()
+			if rerr != nil {
+				t.Fatalf("ReadAll(%q) err = %v", target, rerr)
+			}
+			if string(data) != "hello-log" || info.Size() != int64(len("hello-log")) || !info.Mode().IsRegular() {
+				t.Fatalf("unexpected file (%q, size=%d, mode=%v)", data, info.Size(), info.Mode())
+			}
+		}
+	})
+
+	t.Run("rejects_traversal_and_outside_paths", func(t *testing.T) {
+		for _, target := range []string{
+			"../secret.txt",
+			"sub/../../secret.txt",
+			`..\secret.txt`,
+			outsideFile,
+			"/etc/passwd",
+			"",
+			"sub/app.log\x00.txt",
+		} {
+			f, _, err := OpenRegularFileInRoot(root, target)
+			if f != nil {
+				_ = f.Close()
+			}
+			if !errors.Is(err, ErrPathOutsideRoot) {
+				t.Fatalf("OpenRegularFileInRoot(%q) err = %v, want ErrPathOutsideRoot", target, err)
+			}
+		}
+	})
+
+	t.Run("rejects_root_dir_itself_and_subdirectories", func(t *testing.T) {
+		for _, target := range []string{".", root} {
+			f, _, err := OpenRegularFileInRoot(root, target)
+			if f != nil {
+				_ = f.Close()
+			}
+			if !errors.Is(err, ErrPathOutsideRoot) {
+				t.Fatalf("OpenRegularFileInRoot(root=%q, target=%q) err = %v, want ErrPathOutsideRoot", root, target, err)
+			}
+		}
+
+		f, _, err := OpenRegularFileInRoot(root, "sub")
+		if f != nil {
+			_ = f.Close()
+		}
+		if !errors.Is(err, ErrNotRegularFile) {
+			t.Fatalf("OpenRegularFileInRoot(subdir) err = %v, want ErrNotRegularFile", err)
+		}
+	})
+
+	t.Run("missing_file_returns_not_exist", func(t *testing.T) {
+		f, _, err := OpenRegularFileInRoot(root, "sub/missing.log")
+		if f != nil {
+			_ = f.Close()
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing file err = %v, want os.ErrNotExist", err)
+		}
+	})
+
+	t.Run("rejects_symlink_leaf", func(t *testing.T) {
+		insideLink := filepath.Join(root, "inside-link.log")
+		testfs.Symlink(t, validFile, insideLink)
+		outsideLink := filepath.Join(root, "outside-link.log")
+		testfs.Symlink(t, outsideFile, outsideLink)
+
+		for _, target := range []string{"inside-link.log", "outside-link.log"} {
+			f, _, err := OpenRegularFileInRoot(root, target)
+			if f != nil {
+				_ = f.Close()
+			}
+			if !errors.Is(err, ErrPathOutsideRoot) {
+				t.Fatalf("symlink leaf %q err = %v, want ErrPathOutsideRoot", target, err)
+			}
+		}
+	})
+
+	t.Run("rejects_symlink_parent_dir", func(t *testing.T) {
+		outsideDirLink := filepath.Join(root, "linked-outside")
+		testfs.Symlink(t, outside, outsideDirLink)
+		insideDirLink := filepath.Join(root, "linked-inside")
+		testfs.Symlink(t, filepath.Join(root, "sub"), insideDirLink)
+
+		for _, target := range []string{"linked-outside/secret.txt", "linked-inside/app.log"} {
+			f, _, err := OpenRegularFileInRoot(root, target)
+			if f != nil {
+				_ = f.Close()
+			}
+			if !errors.Is(err, ErrPathOutsideRoot) {
+				t.Fatalf("symlink parent %q err = %v, want ErrPathOutsideRoot", target, err)
+			}
+		}
+	})
 }

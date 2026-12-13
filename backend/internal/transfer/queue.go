@@ -488,6 +488,8 @@ func (q *Queue[T]) schedule(ctx context.Context) {
 }
 
 // DispatchOnce 在指定代次上下文内尝试抓取并派发一轮候选任务。
+// 仅在实际派发至少一个任务时返回 true；队列空载或名额已满时返回 false，避免部分并发活跃下锁死 100ms 忙轮询，
+// 新任务入队、并发调容与 worker 退出均通过 Signal() 即时唤醒调度协程。
 func (q *Queue[T]) DispatchOnce(ctx context.Context) bool {
 	if q == nil || q.fetchCandidates == nil || q.idFn == nil || q.runFn == nil {
 		return false
@@ -497,7 +499,6 @@ func (q *Queue[T]) DispatchOnce(ctx context.Context) bool {
 		q.mu.RUnlock()
 		return false
 	}
-	activeOrReserved := len(q.reserved) > 0 || q.active > 0
 	limit := q.numWorkers - len(q.reserved)
 	excluded := make([]uint, 0, len(q.reserved))
 	for id := range q.reserved {
@@ -505,11 +506,11 @@ func (q *Queue[T]) DispatchOnce(ctx context.Context) bool {
 	}
 	q.mu.RUnlock()
 	if limit <= 0 {
-		return true
+		return false
 	}
 	tasks, err := q.fetchCandidates(ctx, limit, excluded)
 	if err != nil {
-		return activeOrReserved
+		return false
 	}
 	dispatched := false
 	for _, task := range tasks {
@@ -518,7 +519,7 @@ func (q *Queue[T]) DispatchOnce(ctx context.Context) bool {
 		_, reserved := q.reserved[id]
 		if !q.running || q.generation != ctx || len(q.reserved) >= q.numWorkers {
 			q.mu.Unlock()
-			return true
+			return dispatched
 		}
 		if reserved {
 			q.mu.Unlock()
@@ -530,13 +531,7 @@ func (q *Queue[T]) DispatchOnce(ctx context.Context) bool {
 		dispatched = true
 		go q.execute(ctx, task, id)
 	}
-	if dispatched || activeOrReserved {
-		return true
-	}
-	q.mu.RLock()
-	hasActive := len(q.reserved) > 0 || q.active > 0
-	q.mu.RUnlock()
-	return hasActive
+	return dispatched
 }
 
 func (q *Queue[T]) execute(ctx context.Context, task T, id uint) {

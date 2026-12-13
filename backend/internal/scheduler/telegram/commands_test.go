@@ -360,3 +360,24 @@ func TestReceiptKeepsConfirmedResultsOnInterruptedSubmission(t *testing.T) {
 		})
 	}
 }
+
+type emptyPageScrapeOps struct {
+	commandOperations
+}
+
+func (o *emptyPageScrapeOps) List(_ context.Context, _ synccron.SyncTaskType, _, _ int, _ string) ([]taskcontrol.Path, int64, error) {
+	return nil, 5, nil
+}
+
+func TestScrapeEmptyPageDoesNotEmitStrmReturnHomeButton(t *testing.T) {
+	op := &emptyPageScrapeOps{}
+	replies, err := NewRuntime(op).command(t.Context(), "scrape_list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd := range replyButtons(replies) {
+		if strings.Contains(cmd, "#1 #") {
+			t.Fatalf("刮削空页不应生成 STRM 分页返回首页按钮：%s", cmd)
+		}
+	}
+}

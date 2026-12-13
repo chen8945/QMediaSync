@@ -1,6 +1,6 @@
 # 配置、密钥与日志
 
-> 职责：说明 QMediaSync 的引导配置、`/api/setting/*` 7 域热生效总表、TLS 证书热重载（`CertReloader`）、GitHub 4 级更新镜像、Emby 302 运行参数、日志轮转脱敏及第三方密钥优先级。
+> 职责：说明 QMediaSync 的引导配置、`/api/setting/*` 6 域热生效总表、TLS 证书热重载（`CertReloader`）、GitHub 4 级更新镜像、Emby 302 运行参数、日志轮转脱敏及第三方密钥优先级。
 >
 > 权威范围：本文档是运行配置总表、`CertReloader`、GitHub 4 级镜像、Emby 302 参数、日志策略与第三方密钥的唯一运维权威；`trusted_proxies` 信任代理模型与认证会话见 [认证会话](../architecture/authentication-sessions.md)，反向代理配置见 [反向代理与 SSE](reverse-proxy.md)。
 >
@@ -25,10 +25,10 @@
 
 | 设置域 | 持久化表与列 | 接口入口（均含相应网页设置入口） | 默认值、范围与热生效行为 |
 | --- | --- | --- | --- |
-| 1. 日志设置 | `settings.{log_level, log_max_size_bytes, log_max_backups, log_max_age_days}` | `GET/POST /api/setting/log`（`{level, max_size_bytes, max_backups, max_age_days}`） | 默认 `info` / `10485760`（`10 MiB`，范围 `1–1024 MiB`）/ `15` 份 / `7` 天；连库前受 `QMS_BOOT_LOG_LEVEL` 临时覆盖，保存调 `helpers.ApplyRuntimeLogSettings` 立即热发布 |
+| 1. 日志设置 | `settings.{log_level, log_max_size_bytes, log_max_backups, log_max_age_days}` | `GET/POST /api/setting/log`（`{level, max_size_bytes, max_backups, max_age_days}`；写接口仅浏览器会话） | 默认 `info` / `10485760`（`10 MiB`，范围 `1–1024 MiB`）/ `15` 份 / `7` 天；连库前受 `QMS_BOOT_LOG_LEVEL` 临时覆盖，保存调 `helpers.ApplyRuntimeLogSettings` 立即热发布 |
 | 2. 访问与代理 | `settings.{trusted_origins_json, trusted_proxies_json}` | `GET/POST /api/setting/access-security`（仅浏览器会话） | `trusted_proxies` 默认回环 + RFC1918/ULA 私网段（显式 `[]` 禁用），模型与解析规则见 [认证会话](../architecture/authentication-sessions.md#可信来源可信代理与下载代理) |
-| 3. 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | `GET/POST /api/setting/network`、`POST /api/setting/network/test` | 代理支持 `http`/`https`/`socks5`/`socks5h`；镜像支持前缀或 `{url}` 模板，保存即清探测缓存并热更新 GitHub 通道、网盘与通知代理 |
-| 4. 媒体服务器与代理 | `media_server_configs.*`（`proxy_options_json`、`custom_assets_json`、`path_mappings_json`）；`fnos_proxy_configs.*` | `GET/POST /api/setting/{emby-config,jellyfin-config,fnos-proxy}`（写接口仅浏览器会话） | Emby/Jellyfin 双端独立；Emby 302 `proxy_options` 与 `custom_assets` 经 `emby302.Service.Apply()` 热生效；飞牛反代保存即时重应用（不重启主站／Emby） |
+| 3. 网络代理与更新镜像 | `settings.{outbound_proxy_url, github_mirror_url}` | `GET/POST /api/setting/network`、`POST /api/setting/network/test`（读写与测试均仅浏览器会话） | 代理支持 `http`/`https`/`socks5`/`socks5h`，仅服务 GitHub 更新、TMDB/Fanart、AI 与通知渠道（115／百度网盘／OpenList 与网盘元数据下载一律直连且显式 `Proxy: nil` 隔离环境变量）；镜像支持前缀或 `{url}` 模板，保存即清探测缓存并热更新 |
+| 4. 媒体服务器与代理 | `media_server_configs.*`（`proxy_options_json`、`custom_assets_json`、`path_mappings_json`）；`fnos_proxy_configs.*` | `GET/POST /api/setting/{emby-config,jellyfin-config}`（读写均仅浏览器会话）、`GET/POST /api/setting/fnos-proxy`（写接口仅浏览器会话） | Emby/Jellyfin 双端独立；Emby 302 `proxy_options` 与 `custom_assets` 经 `emby302.Service.Apply()` 热生效；飞牛反代保存即时重应用（不重启主站／Emby） |
 | 5. 传输并发与网盘速率 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_*, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | `GET/POST /api/setting/transfer-providers` | 控制下载并发与 QPS、上传并发（`1–10`）、115 QPS（`2–10`）与分页（`100–1150`）、OpenList 并发／重试（`openlist_retry_delay_seconds`）、百度 QPS（`1–10`，调 `baidupan.SetAPIRateLimit`）与秒传等待 |
 | 6. STRM 默认与播放加速 | `settings.*`（`min_video_size_bytes` 默认 `104857600` 即 `100 MiB` 等 STRM 默认规则、扩展名、排除项 + `local_proxy_enabled`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | `GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback` | 保存更新 `configruntime`、播放原子快照与全局 Cron；多端播放、预加载与 115 链接 HEAD 检查（`1–9s`，默认 `3s`）即时切换 |
 | 补充：刮削与 AI 多协议 | `scrape_settings.*`（`ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds` 等） | `/api/scrape/tmdb`、`/api/scrape/ai-settings`、`POST /api/scrape/ai-test` | 支持 `openai_chat`/`openai_responses`/`anthropic_messages`/`gemini` 四协议与出站代理开关，单次任务／测试按快照热生效 |
@@ -136,7 +136,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 
 系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理**（`GET/POST /api/setting/network`、`POST /api/setting/network/test` 读写与测试均仅限浏览器会话）管理：
 
-- **出站代理（`settings.outbound_proxy_url`）**：支持 `http`/`https`/`socks5`/`socks5h`（可带 `user:pass@`），不读取系统环境变量。保存按顺序写库后发布完整快照：新刮削／搜索／测试按入口捕获独立客户端，GitHub 访问管理器与通知管理器同步重载（探测／重载结束释放旧私有空闲池，失败仍保留旧缓存客户端）。
+- **出站代理（`settings.outbound_proxy_url`）**：支持 `http`/`https`/`socks5`/`socks5h`（可带 `user:pass@`），不读取系统环境变量。`outbound_proxy_url` **仅**服务于 **GitHub 更新**、**TMDB/Fanart**（受 `tmdb_enable_proxy` 开关控制）、**AI 识别**（受 `ai_enable_proxy` 开关控制）与**通知渠道**（Telegram／MeoW／Bark／Server酱／自定义 Webhook）；**115、百度网盘与 OpenList（含各自 OAuth 刷新与网盘旁车元数据下载）一律直连且显式设置 `Proxy: nil`**，绝不被容器或系统 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量劫持。保存按顺序写库后发布完整快照：新刮削／搜索／测试按入口捕获独立客户端，GitHub 访问管理器与通知管理器同步重载（探测／重载结束释放旧私有空闲池，失败仍保留旧缓存客户端）。
 - **GitHub 4 级更新通道优先级（唯一权威说明）**：
   1. **用户自定义镜像（`settings.github_mirror_url`）**：非空时优先使用（支持基础路径或 `{url}` 模板，要求 `http`/`https` 且禁 userinfo 与路径穿越；`github.Manager` 仅重写官方 GitHub HTTPS 域名 `github.com`/`api.github.com`/`objects.githubusercontent.com`/`release-assets.githubusercontent.com`）；不可达时记录 `WARN` 并显式报错，**绝不静默回退**。
   2. **系统出站代理（`settings.outbound_proxy_url`）**：已配置且无自定义镜像时走代理；不可达明确报错，不擅自直连。
@@ -184,3 +184,14 @@ TMDB 与 Fanart 字段同页原子提交并在每次刮削／搜索／测试独�
 - **第三方 API 密钥优先级**：`FANART_API_KEY`、`TMDB_API_KEY`、`TMDB_ACCESS_TOKEN` 与 `SC_API_KEY`（用于 AI 默认测试，非 Server酱 `SCKEY`）遵循 **Web UI（DB）> `config/.env` > 进程环境变量 > ldflags**。
 - **OAuth 中转与百度默认 AppID 覆盖**：`OAUTH_RELAY_ENCRYPTION_KEY` 由 `config/.env` / 环境变量覆盖 `main.OAuthRelayEncryptionKey`；`AUTH_SERVER`（默认 `https://api.mqfamily.top`）、`NEW_AUTH_SERVER`（默认 `https://oauth.qmediasync.cn`）与 `BAIDUPAN_APP_ID`（默认 `QMediaSync`）已移出 DB 与 YAML，按 **`config/.env` > 进程环境变量 > 内置默认值** 解析（留空回退默认，修改需重启）。
 - **`.env` 与本机加密密钥**：`helpers.ResolveConfigFilePath(".env")` 按 `ConfigDir` 优先、`RootDir/config` 回退加载（在确定 `ConfigDir` 后执行）。`config/encryption.key` 首次启动按实例随机生成保护 TOTP 等敏感数据；`jwtSecret` 为空或为旧默认值时自动生成 32 字节随机串回写 YAML。数据库 ZIP 不打包配置文件与 `encryption.key`，迁移须随库完整拷贝原 `config/`（见 [数据库运维](database.md#备份)）。
+
+## 不变量
+
+- 最小引导 `config/config.yaml` 仅承载启动必需项并严格拒绝重复 YAML 键；全部业务配置经数据库 `/api/setting/*` 6 域热生效且保存写库提交后必须完成内部快照发布与本地应用。
+- `outbound_proxy_url` 仅作用于 GitHub 更新、TMDB/Fanart、AI 与通知渠道；115／百度网盘／OpenList 及其 OAuth 刷新和网盘元数据下载必须保持直连且显式 `Proxy: nil` 隔离环境变量；自定义镜像与已配代理不可达时严禁静默降级直连。
+- `.env` 与 TLS `server.crt`/`server.key` 必须遵守 `ConfigDir` 优先、`RootDir/config` 回退且证书私钥绝不跨目录混配；`CertReloader` 重载损坏或半写入 PEM 时必须保留上一份有效证书。
+- 日志与代理 URL 必须统一走 `internal/logging` 与 `internal/validation` 强脱敏（禁用裸 `url.URL.Redacted()` 或裸 `url.Error` 外抛）；`QMS_UNSAFE_SENSITIVE_LOG=1` 绝不解除 `INFO`/`ERROR`、播放预加载与管理员恢复密码的脱敏保护。
+
+## 验证方式
+
+- 按 [验证说明](../engineering/verification.md) 运行配置、证书重载、脱敏日志、GitHub 通道与代理测试：`(cd backend && go test -race ./internal/helpers ./internal/config/... ./internal/logging/... ./internal/validation ./internal/proxy/http ./internal/updater/github)`；涉及设置控制器与前端表单时同步运行对应 `./internal/web/...` 与前端 Vitest／Lint 检查。

@@ -17,6 +17,7 @@ import (
 	"qmediasync/internal/models"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -39,10 +40,14 @@ func setupCredentialChangeRouter(t *testing.T) *credentialChangeFixture {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldGlobalConfig := helpers.GlobalConfig
 	helpers.GlobalConfig = helpers.Config{JwtSecret: "test-secret"}
+	t.Cleanup(func() { helpers.GlobalConfig = oldGlobalConfig })
 	oldLimiter := defaultLoginRateLimiter
 	defaultLoginRateLimiter = NewLoginRateLimiter(loginFailureLimit, loginFailureWindow, loginLockDuration)
 	t.Cleanup(func() { defaultLoginRateLimiter = oldLimiter })
+	helpers.ResetTOTPReplayCacheForTest()
+	t.Cleanup(helpers.ResetTOTPReplayCacheForTest)
 	setupConcurrentControllerTestDB(t, &models.User{}, &models.UserSession{}, &models.ApiKey{})
 
 	passwordHash, err := models.HashUserPassword("old-password")
@@ -857,6 +862,53 @@ func TestChangeCredentialsTOTPRateLimitAndUnchangedPasswordCheckOrder(t *testing
 			t.Fatalf("ChangePassword 连续错误 TOTP 后应触发 429 RATE_LIMITED，实际 HTTP=%d body=%s", lockedW.Code, lockedW.Body.String())
 		}
 	})
+}
+
+type lockCheckResponseWriter struct {
+	*httptest.ResponseRecorder
+	lockedDuringWrite bool
+	checked           bool
+}
+
+func (w *lockCheckResponseWriter) Write(p []byte) (int, error) {
+	if !w.checked {
+		w.checked = true
+		if credentialSessionMu.TryLock() {
+			credentialSessionMu.Unlock()
+		} else {
+			w.lockedDuringWrite = true
+		}
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestLoginActionUpgradesLowCostPasswordAndWritesOutsideLock(t *testing.T) {
+	fixture := setupCredentialChangeRouter(t)
+	lowCostHash, err := bcrypt.GenerateFromPassword([]byte("old-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(fixture.user).Update("password_hash", string(lowCostHash)).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	writer := &lockCheckResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+	fixture.router.ServeHTTP(writer, newLoginRequest(t, "admin", "old-password"))
+
+	if writer.Code != http.StatusOK {
+		t.Fatalf("LoginAction failed: HTTP=%d body=%s", writer.Code, writer.Body.String())
+	}
+	if !writer.checked || writer.lockedDuringWrite {
+		t.Fatalf("credentialSessionMu must be released before writing HTTP response (checked=%v locked=%v)", writer.checked, writer.lockedDuringWrite)
+	}
+	var stored models.User
+	if err := db.Db.First(&stored, fixture.user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	cost, err := bcrypt.Cost([]byte(stored.Password))
+	if err != nil || cost < models.UserPasswordBcryptCost {
+		t.Fatalf("expected password hash cost >= %d, got %d (err=%v)", models.UserPasswordBcryptCost, cost, err)
+	}
 }
 
 func newLoginRequest(t *testing.T, username, password string) *http.Request {

@@ -20,17 +20,22 @@ func setupTemporarySyncRecordTestDB(t *testing.T) {
 	originalConfigDir := helpers.ConfigDir
 	originalGlobalConfig := helpers.GlobalConfig
 	originalLogger := helpers.AppLogger
+	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("获取底层数据库连接失败: %v", err)
+	}
 	t.Cleanup(func() {
 		db.Db = originalDb
 		helpers.ConfigDir = originalConfigDir
 		helpers.GlobalConfig = originalGlobalConfig
 		helpers.AppLogger = originalLogger
+		_ = sqlDB.Close()
 	})
 
-	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
 	db.Db = testDb
 	if err := db.Db.AutoMigrate(&models.Sync{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
