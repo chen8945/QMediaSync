@@ -105,7 +105,7 @@ func TestStrmResultsQuery(t *testing.T) {
 
 func TestStrmResultsCookie(t *testing.T) {
 	router, _, session, _ := setupAuthSecurityTest(t)
-	if err := db.Db.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
+	if err := db.Db.AutoMigrate(&models.Account{}, &models.SyncPath{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}, &models.StrmWebhookRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	router.GET("/api/strm/tasks", ListStrmTasks)

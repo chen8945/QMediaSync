@@ -62,7 +62,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 |高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 66 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
 |文件浏览来源排序校验|`400 / INVALID_REQUEST`|保留原 `field_errors`，不因后续访问网盘改判上游失败（[输入校验](../engineering/request-validation.md#业务域校验入口)）|
 |日志 cursor / `file_id` 失效|`409 / LOG_CURSOR_INVALID`|补读/订阅缺 `file_id` 或身份不符返回 `409`，前端重拉文件快照（[实时事件](../architecture/realtime-events.md#通用日志)）|
-|在线更新查询|`400 / UPDATE_TARGET_UNAVAILABLE`、`500 / UPDATE_RELEASE_LOOKUP_FAILED`|目标版本无当前平台包返回 `400`；拉取发布失败返回 `500`（[部署说明](../operations/deployment.md#在线更新运行态唯一权威契约)）|
+|在线更新查询与触发|`400 / UPDATE_TARGET_UNAVAILABLE`、`400 / UPDATE_SIGNING_KEY_MISSING`、`400 / UPDATE_CHECKSUM_MISSING`、`400 / UPDATE_SIGNATURE_MISSING`、`500 / UPDATE_RELEASE_LOOKUP_FAILED`|目标版本缺包、缺内置签名公钥或缺校验/签名文件均返回 `400`；拉取发布失败返回 `500`；不支持方式与源不可达返回 `503`（[部署说明](../operations/deployment.md#在线更新运行态唯一权威契约)）|
 |AI 识别连接测试|`504 / UPSTREAM_TIMEOUT`、`500 / AI_TEST_FAILED`|错误链判超时为 `504`，其余 `500`；日志保留 `error.message`/HTTP 状态并用草稿 API Key 脱敏|
 |115 直链与重新刮削|`400 / UPSTREAM_CREDENTIALS_INVALID`、`504 / UPSTREAM_TIMEOUT`、`502 / UPSTREAM_ERROR`|SDK 保留原始错误链并用当前凭据脱敏；本地配置/DB 故障仍返回 `500 / INTERNAL_ERROR`|
 |共享下载代理|`504 / UPSTREAM_TIMEOUT`、`502 / DOWNLOAD_PROXY_FAILED`|取得响应前判超时或失败（请求取消归后者）；已得上游状态/Range/HEAD 原样透传|

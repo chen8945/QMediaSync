@@ -32,9 +32,19 @@ import (
 )
 
 const (
-	testControllerOfficialArchiveURL  = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/QMediaSync_linux_x86_64.tar.gz"
-	testControllerOfficialChecksumURL = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/checksums.txt"
+	testControllerOfficialArchiveURL     = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/QMediaSync_linux_x86_64.tar.gz"
+	testControllerOfficialChecksumURL    = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/checksums.txt"
+	testControllerOfficialChecksumSigURL = "https://github.com/chen8945/QMediaSync/releases/download/v0.16.0/checksums.txt.sig"
 )
+
+func generateControllerTestSigningKey(t *testing.T) (ed25519.PrivateKey, string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return priv, hex.EncodeToString(pub)
+}
 
 func useTestUpdateService(t *testing.T, opts updater.ServiceOptions) *updater.Service {
 	t.Helper()
@@ -51,7 +61,8 @@ func newStubUpdateServiceOptions(t *testing.T) updater.ServiceOptions {
 	t.Helper()
 	oldKey := updater.ReleaseSigningPublicKeyHex
 	oldLogger := helpers.AppLogger
-	updater.ReleaseSigningPublicKeyHex = ""
+	_, pubHex := generateControllerTestSigningKey(t)
+	updater.ReleaseSigningPublicKeyHex = pubHex
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
 		updater.ReleaseSigningPublicKeyHex = oldKey
@@ -67,9 +78,10 @@ func newStubUpdateServiceOptions(t *testing.T) updater.ServiceOptions {
 		RunsInstalledBin: func(string) bool { return true },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *updater.ReleaseInfo, error) {
 			return testControllerOfficialArchiveURL, testControllerOfficialChecksumURL, &updater.ReleaseInfo{
-				Version:     versionTag,
-				DownloadURL: testControllerOfficialArchiveURL,
-				ChecksumURL: testControllerOfficialChecksumURL,
+				Version:        versionTag,
+				DownloadURL:    testControllerOfficialArchiveURL,
+				ChecksumURL:    testControllerOfficialChecksumURL,
+				ChecksumSigURL: testControllerOfficialChecksumSigURL,
 			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
@@ -82,7 +94,7 @@ func newStubUpdateServiceOptions(t *testing.T) updater.ServiceOptions {
 			callback(100, 100)
 			return nil
 		},
-		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 			return nil
 		},
 		InstallSystemd: func(archivePath, rootDir string) error { return nil },
@@ -754,8 +766,9 @@ func TestUpdateToVersionRejectsUnsupportedRuntime(t *testing.T) {
 func TestVerifyUpdatePackageChecksSha256(t *testing.T) {
 	oldKey := updater.ReleaseSigningPublicKeyHex
 	oldLogger := helpers.AppLogger
-	updater.ReleaseSigningPublicKeyHex = ""
-	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	priv, pubHex := generateControllerTestSigningKey(t)
+	updater.ReleaseSigningPublicKeyHex = pubHex
+	helpers.AppLogger = nil
 	t.Cleanup(func() {
 		updater.ReleaseSigningPublicKeyHex = oldKey
 		helpers.AppLogger = oldLogger
@@ -767,23 +780,36 @@ func TestVerifyUpdatePackageChecksSha256(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte("package"))
 	checksums := hex.EncodeToString(sum[:]) + "  qmediasync_linux_x86_64.tar.gz\n"
+	sig := ed25519.Sign(priv, []byte(checksums))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, checksums)
+		switch r.URL.Path {
+		case "/checksums.txt":
+			_, _ = io.WriteString(w, checksums)
+		case "/checksums.txt.sig":
+			_, _ = w.Write(sig)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
-	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL, "", pkg, "", true); err != nil {
-		t.Fatalf("expected checksum to match: %v", err)
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); err != nil {
+		t.Fatalf("expected signed checksum to match: %v", err)
 	}
 	checksums = strings.Repeat("0", 64) + "  qmediasync_linux_x86_64.tar.gz\n"
-	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL, "", pkg, "", true); err == nil {
-		t.Fatal("expected mismatch error")
+	sig = ed25519.Sign(priv, []byte(checksums))
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); err == nil {
+		t.Fatal("expected sha256 mismatch error")
 	}
-	if err := updater.VerifyUpdatePackage(context.Background(), "", "", "", pkg, "", true); err == nil {
-		t.Fatal("expected missing checksum to fail when required")
+	if err := updater.VerifyUpdatePackage(context.Background(), "", "", srv.URL+"/checksums.txt.sig", pkg, ""); !errors.Is(err, updater.ErrChecksumMissing) {
+		t.Fatalf("expected ErrChecksumMissing, got: %v", err)
 	}
-	if err := updater.VerifyUpdatePackage(context.Background(), "", "", "", pkg, "", false); err != nil {
-		t.Fatalf("expected missing checksum to be tolerated: %v", err)
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, ""); !errors.Is(err, updater.ErrSignatureMissing) {
+		t.Fatalf("expected ErrSignatureMissing, got: %v", err)
+	}
+	updater.ReleaseSigningPublicKeyHex = ""
+	if err := updater.VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); !errors.Is(err, updater.ErrSigningKeyMissing) {
+		t.Fatalf("expected ErrSigningKeyMissing, got: %v", err)
 	}
 }
 
@@ -886,23 +912,35 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 	}
 	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
 
-	_, _, pubHex := func() (ed25519.PublicKey, ed25519.PrivateKey, string) {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pub, priv, hex.EncodeToString(pub)
-	}()
+	_, pubHex := generateControllerTestSigningKey(t)
+	fullAssets := fmt.Sprintf(
+		`[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"},{"name":"checksums.txt","browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/checksums.txt.sig"}]`,
+		assetName, assetName,
+	)
 
 	for _, tc := range []struct {
-		name      string
-		pubKeyHex string
-		assets    string
-		wantCode  string
+		name         string
+		directGitHub bool
+		pubKeyHex    string
+		assets       string
+		wantCode     string
 	}{
 		{
-			name:      "镜像渠道缺少checksums.txt在下载前拒绝",
+			name:      "镜像渠道无内置公钥在下载前拒绝",
 			pubKeyHex: "",
+			assets:    fullAssets,
+			wantCode:  "UPDATE_SIGNING_KEY_MISSING",
+		},
+		{
+			name:         "直连渠道无内置公钥同样在下载前拒绝",
+			directGitHub: true,
+			pubKeyHex:    "",
+			assets:       fullAssets,
+			wantCode:     "UPDATE_SIGNING_KEY_MISSING",
+		},
+		{
+			name:      "嵌入公钥时缺少checksums.txt在下载前拒绝",
+			pubKeyHex: pubHex,
 			assets:    fmt.Sprintf(`[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"}]`, assetName, assetName),
 			wantCode:  "UPDATE_CHECKSUM_MISSING",
 		},
@@ -921,14 +959,23 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 
 			releaseJSON := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":%s}]`, tc.assets)
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
-					return nil, errors.New("direct github blocked")
-				}
-				if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
-					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
-				}
-				if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
-					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				if tc.directGitHub {
+					if req.URL.Host == "api.github.com" && req.URL.Path == "/repos/chen8945/QMediaSync/releases" {
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
+					}
+					if req.URL.Host == "github.com" && req.URL.Path == "/chen8945/QMediaSync/releases/latest/download/checksums.txt" {
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+					}
+				} else {
+					if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
+						return nil, errors.New("direct github blocked")
+					}
+					if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
+					}
+					if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+					}
 				}
 				t.Errorf("预检拒绝前不应发起资源下载：%s", req.URL)
 				return nil, errors.New("unexpected download")
@@ -1100,6 +1147,8 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 	})
 
 	t.Run("仅支持下载的自定义镜像与直连API分离探测并在缺校验文件时拒绝", func(t *testing.T) {
+		_, pubHex := generateControllerTestSigningKey(t)
+		updater.ReleaseSigningPublicKeyHex = pubHex
 		svc := useTestUpdateService(t, updater.ServiceOptions{})
 		downloadOnlyMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.Path, "api.github.com") {

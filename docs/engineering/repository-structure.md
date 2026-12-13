@@ -36,7 +36,7 @@ qmediasync/
 │   │   ├── providers/                # [L3]  ai/（4 协议识别）、tmdb/、fanart/
 │   │   ├── updater/                  # [L3]  root（Ed25519 在线更新）、github/（4 级镜像通道管理）
 │   │   ├── cloudkit/                 # [L2]  共享 net/http 客户端/重试与通用网盘值类型 types/
-│   │   ├── db/                       # [L2]  连接池、热调容缓存、维护门禁、database/（pgx）、sqlite/（modernc）
+│   │   ├── db/                       # [L2]  连接池、固定容量内存缓存、维护门禁、database/（pgx）、sqlite/（modernc）
 │   │   ├── helpers/                  # [L1]  引导配置、路径/加密/脱敏与跨平台重启辅助
 │   │   ├── mediautil/                # [L1]  NFO 解码与直连 ffprobe 元数据提取
 │   │   ├── logging/                  # [L0]  脱敏/轮转/归档日志核心与 stream/（fsnotify 日志流）

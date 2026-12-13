@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1649,5 +1650,221 @@ func TestStrmGenerationTaskManualSourceAndLocalTargetDir(t *testing.T) {
 	}
 	if len(pending) != 1 || pending[0].ID != created.ID || pending[0].Source != StrmGenerationSourceManual || pending[0].LocalTargetDir != "/data/manual-strm" {
 		t.Fatalf("待处理列表中的 manual 任务异常：%+v", pending)
+	}
+}
+
+func TestCancelStrmGenerationTaskLargeDirectoryExceedsSQLiteBindLimit(t *testing.T) {
+	prevDB := db.Db
+	t.Cleanup(func() { db.Db = prevDB })
+	setupStrmGenerationTaskTestDB(t)
+
+	const childCount = 33000
+	ctx := context.Background()
+
+	parent := &StrmGenerationTask{
+		Source:        StrmGenerationSourceWebhook,
+		TaskType:      StrmGenerationTaskTypeDirectoryScan,
+		SyncPathId:    10,
+		AccountId:     2,
+		DirectoryPath: "/remote/large-dir",
+		TotalItems:    childCount,
+		Status:        StrmGenerationStatusWaitingChildren,
+		RequestHash:   "cancel:large-directory:33000",
+	}
+	if err := db.Db.Create(parent).Error; err != nil {
+		t.Fatalf("创建大目录父任务失败: %v", err)
+	}
+
+	children := make([]StrmGenerationTask, childCount)
+	activePool := []StrmGenerationStatus{
+		StrmGenerationStatusPending,
+		StrmGenerationStatusRunning,
+		StrmGenerationStatusFinalizing,
+	}
+	for i := range childCount {
+		children[i] = StrmGenerationTask{
+			Source:       StrmGenerationSourceWebhook,
+			TaskType:     StrmGenerationTaskTypeFile,
+			ParentTaskId: parent.ID,
+			SyncPathId:   10,
+			AccountId:    2,
+			FileId:       fmt.Sprintf("large-f-%d", i),
+			Status:       activePool[i%len(activePool)],
+		}
+	}
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		return tx.CreateInBatches(&children, 500).Error
+	}); err != nil {
+		t.Fatalf("批量创建 %d 个子任务失败: %v", childCount, err)
+	}
+
+	gotParent, cancelledIDs, alreadyCancelled, err := CancelStrmGenerationTask(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("取消大目录父任务失败（疑似 SQL IN 参数超限）: %v", err)
+	}
+	if alreadyCancelled {
+		t.Fatal("首次取消大目录父任务不应标记 alreadyCancelled")
+	}
+	if gotParent.Status != StrmGenerationStatusCancelled {
+		t.Fatalf("父任务返回状态 = %s，期望 cancelled", gotParent.Status)
+	}
+	if len(cancelledIDs) != childCount+1 {
+		t.Fatalf("返回取消 ID 数量 = %d，期望 %d", len(cancelledIDs), childCount+1)
+	}
+	if cancelledIDs[0] != parent.ID {
+		t.Fatalf("cancelledIDs[0] = %d，期望父任务 ID %d", cancelledIDs[0], parent.ID)
+	}
+	if !slices.IsSorted(cancelledIDs[1:]) {
+		t.Fatal("返回的子任务取消 ID 列表未保持稳定升序")
+	}
+
+	reloadedParent, err := GetStrmGenerationTaskByID(parent.ID)
+	if err != nil {
+		t.Fatalf("重新读取父任务失败: %v", err)
+	}
+	if reloadedParent.Status != StrmGenerationStatusCancelled {
+		t.Fatalf("落库父任务状态 = %s，期望 cancelled", reloadedParent.Status)
+	}
+
+	var cancelledChildren int64
+	if err := db.Db.Model(&StrmGenerationTask{}).
+		Where("parent_task_id = ? AND status = ?", parent.ID, StrmGenerationStatusCancelled).
+		Count(&cancelledChildren).Error; err != nil {
+		t.Fatalf("统计已取消子任务失败: %v", err)
+	}
+	if cancelledChildren != childCount {
+		t.Fatalf("已取消子任务数量 = %d，期望 %d", cancelledChildren, childCount)
+	}
+}
+
+func TestCancelledParentOrChildRejectsChildTransitionsWithoutCorruptingParent(t *testing.T) {
+	prevDB := db.Db
+	t.Cleanup(func() { db.Db = prevDB })
+	setupStrmGenerationTaskTestDB(t)
+	ctx := context.Background()
+
+	// 场景 1：父任务已取消时，并发滞后到达的子任务 Finalizing/Failed/MarkSkipping 均返回 ErrStrmGenerationTaskCancelled，且绝不改写父终态与计数。
+	cancelledParent := &StrmGenerationTask{
+		Source:      StrmGenerationSourceWebhook,
+		TaskType:    StrmGenerationTaskTypeBatchFiles,
+		SyncPathId:  10,
+		AccountId:   2,
+		TotalItems:  3,
+		Status:      StrmGenerationStatusCancelled,
+		LastError:   "任务已取消",
+		RequestHash: "cancel-guard:parent-already-cancelled",
+	}
+	if err := db.Db.Create(cancelledParent).Error; err != nil {
+		t.Fatalf("创建已取消父任务失败: %v", err)
+	}
+	makeChild := func(parentID uint, status StrmGenerationStatus, name string) *StrmGenerationTask {
+		child := &StrmGenerationTask{
+			Source:       StrmGenerationSourceWebhook,
+			TaskType:     StrmGenerationTaskTypeFile,
+			ParentTaskId: parentID,
+			SyncPathId:   10,
+			AccountId:    2,
+			FileId:       name,
+			Status:       status,
+		}
+		if err := db.Db.Create(child).Error; err != nil {
+			t.Fatalf("创建子任务 %s 失败: %v", name, err)
+		}
+		return child
+	}
+	cFin := makeChild(cancelledParent.ID, StrmGenerationStatusRunning, "c-fin")
+	cFail := makeChild(cancelledParent.ID, StrmGenerationStatusRunning, "c-fail")
+	cSkip := makeChild(cancelledParent.ID, StrmGenerationStatusRunning, "c-skip")
+
+	if p, err := MarkStrmGenerationChildFinalizing(cFin.ID, cancelledParent.ID, StrmGenerationParentProgress{Accepted: 1, Changed: 1}); !errors.Is(err, ErrStrmGenerationTaskCancelled) || p != nil {
+		t.Fatalf("父已取消时 MarkStrmGenerationChildFinalizing 返回 parent=%+v err=%v，期望 ErrStrmGenerationTaskCancelled", p, err)
+	}
+	if p, err := MarkStrmGenerationChildFailed(cFail.ID, cancelledParent.ID, "child-err"); !errors.Is(err, ErrStrmGenerationTaskCancelled) || p != nil {
+		t.Fatalf("父已取消时 MarkStrmGenerationChildFailed 返回 parent=%+v err=%v，期望 ErrStrmGenerationTaskCancelled", p, err)
+	}
+	if p, err := cSkip.MarkSkipping("excluded"); !errors.Is(err, ErrStrmGenerationTaskCancelled) || p != nil || cSkip.Status != StrmGenerationStatusCancelled {
+		t.Fatalf("父已取消时 MarkSkipping 返回 parent=%+v status=%s err=%v，期望 ErrStrmGenerationTaskCancelled", p, cSkip.Status, err)
+	}
+
+	reloadedParent, err := GetStrmGenerationTaskByID(cancelledParent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedParent.Status != StrmGenerationStatusCancelled ||
+		reloadedParent.AcceptedItems != 0 ||
+		reloadedParent.FailedItems != 0 ||
+		reloadedParent.SkippedItems != 0 ||
+		reloadedParent.LastError != "任务已取消" {
+		t.Fatalf("已取消父任务终态或计数被篡改: %+v", reloadedParent)
+	}
+
+	// 场景 2：父任务仍活跃，但单个子任务被提前取消后，该子任务的 Finalizing/Failed/MarkSkipping 返回 ErrStrmGenerationTaskCancelled 且不重复累计。
+	activeParent := &StrmGenerationTask{
+		Source:      StrmGenerationSourceWebhook,
+		TaskType:    StrmGenerationTaskTypeBatchFiles,
+		SyncPathId:  10,
+		AccountId:   2,
+		TotalItems:  4,
+		Status:      StrmGenerationStatusWaitingChildren,
+		RequestHash: "cancel-guard:single-child-cancelled",
+	}
+	if err := db.Db.Create(activeParent).Error; err != nil {
+		t.Fatalf("创建活跃父任务失败: %v", err)
+	}
+	scFin := makeChild(activeParent.ID, StrmGenerationStatusRunning, "sc-fin")
+	scFail := makeChild(activeParent.ID, StrmGenerationStatusRunning, "sc-fail")
+	scSkip := makeChild(activeParent.ID, StrmGenerationStatusRunning, "sc-skip")
+	_ = makeChild(activeParent.ID, StrmGenerationStatusPending, "sc-pending")
+
+	for _, c := range []*StrmGenerationTask{scFin, scFail, scSkip} {
+		if _, _, _, err := CancelStrmGenerationTask(ctx, c.ID); err != nil {
+			t.Fatalf("取消单子任务 %d 失败: %v", c.ID, err)
+		}
+	}
+	if _, err := MarkStrmGenerationChildFinalizing(scFin.ID, activeParent.ID, StrmGenerationParentProgress{Accepted: 1}); !errors.Is(err, ErrStrmGenerationTaskCancelled) {
+		t.Fatalf("已取消子任务 Finalizing err=%v，期望 ErrStrmGenerationTaskCancelled", err)
+	}
+	if _, err := MarkStrmGenerationChildFailed(scFail.ID, activeParent.ID, "boom"); !errors.Is(err, ErrStrmGenerationTaskCancelled) {
+		t.Fatalf("已取消子任务 Failed err=%v，期望 ErrStrmGenerationTaskCancelled", err)
+	}
+	if _, err := scSkip.MarkSkipping("excluded"); !errors.Is(err, ErrStrmGenerationTaskCancelled) || scSkip.Status != StrmGenerationStatusCancelled {
+		t.Fatalf("已取消子任务 MarkSkipping status=%s err=%v，期望 ErrStrmGenerationTaskCancelled", scSkip.Status, err)
+	}
+
+	reloadedActive, err := GetStrmGenerationTaskByID(activeParent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedActive.Status != StrmGenerationStatusWaitingChildren ||
+		reloadedActive.AcceptedItems != 0 ||
+		reloadedActive.FailedItems != 0 ||
+		reloadedActive.SkippedItems != 3 {
+		t.Fatalf("活跃父任务计数异常: %+v", reloadedActive)
+	}
+
+	// 场景 3：父任务已处于终态（failed）时取消残留子任务，绝不篡改父计数或状态。
+	failedParent := &StrmGenerationTask{
+		Source:      StrmGenerationSourceWebhook,
+		TaskType:    StrmGenerationTaskTypeBatchFiles,
+		SyncPathId:  10,
+		TotalItems:  1,
+		FailedItems: 1,
+		Status:      StrmGenerationStatusFailed,
+		LastError:   "已失败",
+		RequestHash: "cancel-guard:terminal-parent-child-cancel",
+	}
+	if err := db.Db.Create(failedParent).Error; err != nil {
+		t.Fatal(err)
+	}
+	strayChild := makeChild(failedParent.ID, StrmGenerationStatusPending, "stray-pending")
+	if _, _, _, err := CancelStrmGenerationTask(ctx, strayChild.ID); err != nil {
+		t.Fatalf("取消残留子任务失败: %v", err)
+	}
+	reloadedFailed, err := GetStrmGenerationTaskByID(failedParent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedFailed.Status != StrmGenerationStatusFailed || reloadedFailed.FailedItems != 1 || reloadedFailed.SkippedItems != 0 {
+		t.Fatalf("终态父任务不应被子任务取消修改: %+v", reloadedFailed)
 	}
 }

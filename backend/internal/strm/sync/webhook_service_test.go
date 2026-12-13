@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,9 @@ func setupWebhookServiceTestDB(t *testing.T) (map[models.SourceType]*models.Sync
 	t.Helper()
 	account115, sp115 := setupPipelineConcurrentTestDB(t)
 	_ = account115
+	if err := db.Db.AutoMigrate(&models.StrmWebhookRequest{}); err != nil {
+		t.Fatal(err)
+	}
 
 	accountBaidu := &models.Account{SourceType: models.SourceTypeBaiduPan, Name: "baidu", UserId: "u-baidu"}
 	if err := db.Db.Create(accountBaidu).Error; err != nil {
@@ -1274,5 +1279,1139 @@ func TestWebhookServiceBatchItemNegativeSizeAndMtimeGranularRejection(t *testing
 	}
 	if afterCount != beforeCount {
 		t.Fatalf("全批拒绝不应创建任何任务记录: before=%d after=%d", beforeCount, afterCount)
+	}
+}
+
+func TestWebhookServiceIdempotencyKeyBindingOnReuseAndTerminalRelease(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	// 1. 单文件：无键提交 A -> 键 K+A（复用 A 并原子绑定 K）-> 键 K+B 必须 409 -> A 终态后键 K+B 放行。
+	singleA, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/a.mkv"},
+	})
+	if err != nil || singleA.ReusedCount != 0 {
+		t.Fatalf("无键单文件 A 提交失败: res=%+v err=%v", singleA, err)
+	}
+	singleAWithKey, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "reuse-bind-single-k",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/a.mkv"},
+	})
+	if err != nil || singleAWithKey.ReusedCount != 1 || singleAWithKey.TaskIDs[0] != singleA.TaskIDs[0] || singleAWithKey.RequestID != singleA.RequestID {
+		t.Fatalf("键 K+A 应复用原任务并保持 request_id: first=%+v withKey=%+v err=%v", singleA, singleAWithKey, err)
+	}
+	if _, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "reuse-bind-single-k",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/b.mkv"},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("复用后绑定的单文件键 K+B 应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("id = ?", singleA.TaskIDs[0]).
+		Update("status", models.StrmGenerationStatusCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	singleBAfterTerminal, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "reuse-bind-single-k",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/b.mkv"},
+	})
+	if err != nil || singleBAfterTerminal.ReusedCount != 0 || singleBAfterTerminal.TaskIDs[0] == singleA.TaskIDs[0] {
+		t.Fatalf("关联任务终态后同键 K+B 应可正常新建任务: res=%+v err=%v", singleBAfterTerminal, err)
+	}
+
+	// 2. 单文件复用活跃批量子任务时也必须原子绑定键 K，随后同键 K+其他文件返回 409。
+	batchForChild, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/reuse-bind/in-batch-1.mkv"},
+			{RemotePath: "/remote/reuse-bind/in-batch-2.mkv"},
+		},
+	})
+	if err != nil || batchForChild.AcceptedCount != 2 {
+		t.Fatalf("批量前置提交失败: res=%+v err=%v", batchForChild, err)
+	}
+	childReuse, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "reuse-bind-child-k",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/in-batch-1.mkv"},
+	})
+	if err != nil || childReuse.ReusedCount != 1 || childReuse.TaskIDs[0] != batchForChild.Results[0].TaskID {
+		t.Fatalf("单文件应复用活跃批量子任务: got=%+v want=%d err=%v", childReuse, batchForChild.Results[0].TaskID, err)
+	}
+	if _, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "reuse-bind-child-k",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/reuse-bind/other-after-child.mkv"},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("复用批量子任务后同键异参应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+
+	// 3. 批量（有父任务）：无键批次 -> 键 K+同批次（乱序复用并绑定 K）-> 键 K+异批次返 409 -> 终态后同键放行。
+	batchNoKey, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/reuse-bind/p1.mkv"},
+			{RemotePath: "/remote/reuse-bind/p2.mkv"},
+		},
+	})
+	if err != nil || batchNoKey.ParentTaskID == 0 {
+		t.Fatalf("无键批量提交失败: res=%+v err=%v", batchNoKey, err)
+	}
+	batchBindKey, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "reuse-bind-batch-k",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/reuse-bind/p2.mkv"},
+			{RemotePath: "/remote/reuse-bind/p1.mkv"},
+		},
+	})
+	if err != nil || batchBindKey.ParentTaskID != batchNoKey.ParentTaskID || batchBindKey.ReusedCount != 2 || batchBindKey.RequestID != batchNoKey.RequestID {
+		t.Fatalf("键 K+同批次应复用原父任务并绑定: first=%+v bind=%+v err=%v", batchNoKey, batchBindKey, err)
+	}
+	if _, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "reuse-bind-batch-k",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/reuse-bind/p1.mkv"},
+			{RemotePath: "/remote/reuse-bind/p3.mkv"},
+		},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("复用父任务后同键异批次应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("id = ? OR parent_task_id = ?", batchNoKey.ParentTaskID, batchNoKey.ParentTaskID).
+		Update("status", models.StrmGenerationStatusCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	batchAfterTerminal, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "reuse-bind-batch-k",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/reuse-bind/p1.mkv"},
+			{RemotePath: "/remote/reuse-bind/p3.mkv"},
+		},
+	})
+	if err != nil || batchAfterTerminal.ParentTaskID == 0 || batchAfterTerminal.ParentTaskID == batchNoKey.ParentTaskID {
+		t.Fatalf("批量任务终态后同键应可提交新批次: res=%+v err=%v", batchAfterTerminal, err)
+	}
+
+	// 4. 目录：无键目录 -> 键 K+同目录（复用并绑定 K）-> 键 K+异目录返 409 -> 终态后同键放行。
+	dirNoKey, err := svc.SubmitWebhookDirectory(context.Background(), WebhookDirectoryRequest{
+		SyncPathID:    sp.ID,
+		DirectoryPath: "/remote/reuse-bind-dir-a",
+	})
+	if err != nil || dirNoKey.ReusedCount != 0 {
+		t.Fatalf("无键目录提交失败: res=%+v err=%v", dirNoKey, err)
+	}
+	dirBindKey, err := svc.SubmitWebhookDirectory(context.Background(), WebhookDirectoryRequest{
+		SyncPathID:     sp.ID,
+		DirectoryPath:  "/remote/reuse-bind-dir-a",
+		IdempotencyKey: "reuse-bind-dir-k",
+	})
+	if err != nil || dirBindKey.ReusedCount != 1 || dirBindKey.TaskIDs[0] != dirNoKey.TaskIDs[0] || dirBindKey.RequestID != dirNoKey.RequestID {
+		t.Fatalf("键 K+同目录应复用原任务并保持 request_id: first=%+v bind=%+v err=%v", dirNoKey, dirBindKey, err)
+	}
+	if _, err := svc.SubmitWebhookDirectory(context.Background(), WebhookDirectoryRequest{
+		SyncPathID:     sp.ID,
+		DirectoryPath:  "/remote/reuse-bind-dir-b",
+		IdempotencyKey: "reuse-bind-dir-k",
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("复用目录后同键异目录应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("id = ?", dirNoKey.TaskIDs[0]).
+		Update("status", models.StrmGenerationStatusCancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	dirAfterTerminal, err := svc.SubmitWebhookDirectory(context.Background(), WebhookDirectoryRequest{
+		SyncPathID:     sp.ID,
+		DirectoryPath:  "/remote/reuse-bind-dir-b",
+		IdempotencyKey: "reuse-bind-dir-k",
+	})
+	if err != nil || dirAfterTerminal.ReusedCount != 0 || dirAfterTerminal.TaskIDs[0] == dirNoKey.TaskIDs[0] {
+		t.Fatalf("目录任务终态后同键应可提交新目录: res=%+v err=%v", dirAfterTerminal, err)
+	}
+}
+
+func TestWebhookServiceFullReuseBatchQueryableReceiptIdempotencyAndLocalPathRejection(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	// 1. 混合有效项与 items[].local_path 的批量请求在领域层必须整批拒绝为 validation.Error 且不建任务。
+	var beforeLocal int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&beforeLocal).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/good.mkv"},
+			{RemotePath: "/remote/fr/bad.mkv", LocalPath: "/tmp/evil"},
+		},
+	})
+	vErr, ok := errors.AsType[validation.Error](err)
+	if !ok || vErr.Field != "items[1].local_path" {
+		t.Fatalf("items[].local_path 应返回 items[1].local_path validation.Error，got=%v", err)
+	}
+	var afterLocal int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&afterLocal).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterLocal != beforeLocal {
+		t.Fatalf("被拒绝的 items[].local_path 请求不应写入任务表: before=%d after=%d", beforeLocal, afterLocal)
+	}
+
+	// 2. 独立提交 A、B（各自拥有不同 request_id）。
+	soloA, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/fr/a.mkv"},
+	})
+	soloB, errB := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/fr/b.mkv"},
+	})
+	if err != nil || errB != nil || soloA.RequestID == soloB.RequestID {
+		t.Fatalf("独立提交 A/B 失败或 request_id 相同: A=%+v(%v) B=%+v(%v)", soloA, err, soloB, errB)
+	}
+	var countBeforeBatch int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countBeforeBatch).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 无键批量提交 [A, B] 全复用：不建空父任务，持久化回执映射；乱序重提复用同一 request_id 不重复造行。
+	fr1, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/a.mkv"},
+			{RemotePath: "/remote/fr/b.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("全复用批量提交失败: %v", err)
+	}
+	if fr1.ReusedCount != 2 || fr1.ParentTaskID != 0 || fr1.RequestID == "" || fr1.RequestID == soloA.RequestID || fr1.RequestID == soloB.RequestID {
+		t.Fatalf("全复用批量结果异常: %+v", fr1)
+	}
+	var countAfterBatch int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countAfterBatch).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfterBatch != countBeforeBatch {
+		t.Fatalf("全复用批量不应创建空父任务: before=%d after=%d", countBeforeBatch, countAfterBatch)
+	}
+
+	fr2, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/b.mkv"},
+			{RemotePath: "/remote/fr/a.mkv"},
+		},
+	})
+	if err != nil || fr2.RequestID != fr1.RequestID || fr2.ReusedCount != 2 {
+		t.Fatalf("无键重复提交全复用批次应复用同一 request_id: fr1=%+v fr2=%+v err=%v", fr1, fr2, err)
+	}
+	var receiptCount int64
+	if err := db.Db.Model(&models.StrmWebhookRequest{}).Where("request_id = ?", fr1.RequestID).Count(&receiptCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if receiptCount != 1 {
+		t.Fatalf("无键重复提交全复用批次不应重复造行: count=%d", receiptCount)
+	}
+
+	// 4. 全复用批次绑定 Idempotency-Key K：复用同一 request_id，同键异批次返回 409。
+	frWithKey, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "fr-idem-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/a.mkv"},
+			{RemotePath: "/remote/fr/b.mkv"},
+		},
+	})
+	if err != nil || frWithKey.RequestID != fr1.RequestID || frWithKey.ParentTaskID != 0 || frWithKey.ReusedCount != 2 {
+		t.Fatalf("全复用批次带新键应复用原 request_id: fr1=%+v withKey=%+v err=%v", fr1, frWithKey, err)
+	}
+	if _, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "fr-idem-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/a.mkv"},
+			{RemotePath: "/remote/fr/c.mkv"},
+		},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("全复用批次绑定键 K 后同键异批次应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+
+	// 5. 按全复用 request_id 查详情（含子任务汇总与明细）与列表。
+	detailPending, err := svc.GetStrmTaskDetail(context.Background(), 0, StrmTaskDetailOptions{
+		RequestID:       fr1.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("按全复用 request_id 查详情失败: %v", err)
+	}
+	if detailPending.ID != 0 || detailPending.RequestID != fr1.RequestID ||
+		detailPending.TaskType != models.StrmGenerationTaskTypeBatchFiles ||
+		detailPending.Status != models.StrmGenerationStatusWaitingChildren ||
+		detailPending.TotalItems != 2 || detailPending.RefreshStatus != "pending" ||
+		detailPending.ChildSummary == nil || detailPending.ChildSummary.Total != 2 || detailPending.ChildSummary.Pending != 2 ||
+		len(detailPending.Children) != 2 {
+		t.Fatalf("全复用批次活跃详情异常: %+v", detailPending)
+	}
+
+	listRes, err := svc.ListStrmTasks(context.Background(), StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: fr1.RequestID,
+	})
+	if err != nil || listRes.Total != 2 || len(listRes.Items) != 2 {
+		t.Fatalf("按全复用 request_id 查列表应返回 2 条任务: %+v err=%v", listRes, err)
+	}
+
+	// 6. A、B 全部完成后：详情收敛为 completed + submitted，且原键 K 可被新批次重新使用。
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("id IN ?", []uint{soloA.TaskIDs[0], soloB.TaskIDs[0]}).
+		Updates(map[string]any{
+			"status":            models.StrmGenerationStatusCompleted,
+			"accepted_items":    1,
+			"changed_items":     1,
+			"refresh_submitted": true,
+		}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detailDone, err := svc.GetStrmTaskDetail(context.Background(), 0, StrmTaskDetailOptions{
+		RequestID:       fr1.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("完成后查全复用批次详情失败: %v", err)
+	}
+	if detailDone.Status != models.StrmGenerationStatusCompleted ||
+		detailDone.AcceptedItems != 2 || detailDone.ChangedItems != 2 ||
+		detailDone.RefreshStatus != "submitted" ||
+		detailDone.ChildSummary == nil || detailDone.ChildSummary.Completed != 2 {
+		t.Fatalf("完成后全复用批次聚合状态异常: %+v", detailDone)
+	}
+
+	afterDone, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "fr-idem-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/fr/a.mkv"},
+			{RemotePath: "/remote/fr/c.mkv"},
+		},
+	})
+	if err != nil || afterDone.AcceptedCount != 2 || afterDone.ParentTaskID == 0 {
+		t.Fatalf("全复用关联任务全部终态后同键应可提交新批次: res=%+v err=%v", afterDone, err)
+	}
+}
+
+func TestWebhookServiceFullReuseBatchMixedAndSingleEmptyRequestID(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+	ctx := context.Background()
+
+	assertIDSet := func(t *testing.T, label string, got []uint, want []uint) {
+		t.Helper()
+		g := slices.Clone(got)
+		w := slices.Clone(want)
+		slices.Sort(g)
+		slices.Sort(w)
+		if !slices.Equal(g, w) {
+			t.Fatalf("%s 任务 ID 集合不匹配: got=%v want=%v", label, g, w)
+		}
+	}
+
+	// 1. 混合复用：1 条 Webhook 任务（带 request_id）+ 1 条 upload_completed 非 Webhook 任务（空 request_id），
+	// 先不带 Idempotency-Key、再带 Idempotency-Key 提交，均必须走虚拟批次且绝不污染原单文件 request_id。
+	soloA, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/mix/a.mkv"},
+	})
+	if err != nil || soloA.RequestID == "" || len(soloA.TaskIDs) != 1 {
+		t.Fatalf("提交单文件 Webhook 任务 A 失败: res=%+v err=%v", soloA, err)
+	}
+	taskB, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:      models.StrmGenerationSourceUploadCompleted,
+		TaskType:    models.StrmGenerationTaskTypeFile,
+		SyncPathId:  sp.ID,
+		AccountId:   sp.AccountId,
+		RequestId:   "",
+		RefreshEmby: true,
+		Path:        "/remote/mix",
+		FileName:    "b.mkv",
+		Status:      models.StrmGenerationStatusPending,
+	})
+	if err != nil || taskB.ID == 0 || taskB.RequestId != "" {
+		t.Fatalf("创建非 Webhook 活跃任务 B 失败: task=%+v err=%v", taskB, err)
+	}
+
+	var countBefore int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	mixNoKey, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/mix/a.mkv"},
+			{RemotePath: "/remote/mix/b.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("混合全复用批量提交（无键）失败: %v", err)
+	}
+	if mixNoKey.ParentTaskID != 0 || mixNoKey.AcceptedCount != 2 || mixNoKey.ReusedCount != 2 ||
+		mixNoKey.RequestID == "" || mixNoKey.RequestID == soloA.RequestID {
+		t.Fatalf("混合全复用批量（无键）必须生成独立虚拟批次 request_id: soloA=%+v mix=%+v", soloA, mixNoKey)
+	}
+	if mixNoKey.Results[0].TaskID != soloA.TaskIDs[0] || !mixNoKey.Results[0].Reused ||
+		mixNoKey.Results[1].TaskID != taskB.ID || !mixNoKey.Results[1].Reused {
+		t.Fatalf("混合全复用批量条目映射异常: %+v", mixNoKey.Results)
+	}
+
+	var countAfter int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if countAfter != countBefore {
+		t.Fatalf("混合全复用批量不应创建空父任务: before=%d after=%d", countBefore, countAfter)
+	}
+
+	wantPairIDs := []uint{soloA.TaskIDs[0], taskB.ID}
+	detailMix, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       mixNoKey.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("按混合全复用虚拟批次 request_id 查详情失败: %v", err)
+	}
+	if detailMix.ID != 0 || detailMix.RequestID != mixNoKey.RequestID ||
+		detailMix.TaskType != models.StrmGenerationTaskTypeBatchFiles ||
+		detailMix.TotalItems != 2 || detailMix.ChildSummary == nil ||
+		detailMix.ChildSummary.Total != 2 || detailMix.ChildSummary.Pending != 2 ||
+		len(detailMix.Children) != 2 {
+		t.Fatalf("混合全复用虚拟批次详情异常: %+v", detailMix)
+	}
+	assertIDSet(t, "混合虚拟批次详情 children", []uint{detailMix.Children[0].ID, detailMix.Children[1].ID}, wantPairIDs)
+
+	listMix, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: mixNoKey.RequestID,
+	})
+	if err != nil || listMix.Total != 2 || len(listMix.Items) != 2 {
+		t.Fatalf("按混合全复用虚拟批次 request_id 查列表应返回 2 条任务: %+v err=%v", listMix, err)
+	}
+	assertIDSet(t, "混合虚拟批次列表", []uint{listMix.Items[0].ID, listMix.Items[1].ID}, wantPairIDs)
+
+	// 验证原单文件 soloA.RequestID 详情与列表均未被污染。
+	detailSoloA, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       soloA.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil || detailSoloA.ID != soloA.TaskIDs[0] || detailSoloA.TaskType != models.StrmGenerationTaskTypeFile || len(detailSoloA.Children) != 0 {
+		t.Fatalf("原单文件 soloA 详情被污染: %+v err=%v", detailSoloA, err)
+	}
+	listSoloA, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: soloA.RequestID,
+	})
+	if err != nil || listSoloA.Total != 1 || len(listSoloA.Items) != 1 || listSoloA.Items[0].ID != soloA.TaskIDs[0] {
+		t.Fatalf("原单文件 soloA 列表被污染: %+v err=%v", listSoloA, err)
+	}
+
+	// 同组合带 Idempotency-Key 乱序重提：复用同一虚拟批次 request_id，绑定幂等键且仍不污染 soloA。
+	mixWithKey, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "mix-full-reuse-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/mix/b.mkv"},
+			{RemotePath: "/remote/mix/a.mkv"},
+		},
+	})
+	if err != nil || mixWithKey.RequestID != mixNoKey.RequestID || mixWithKey.RequestID == soloA.RequestID ||
+		mixWithKey.ParentTaskID != 0 || mixWithKey.ReusedCount != 2 {
+		t.Fatalf("混合全复用批量带键提交异常: noKey=%+v withKey=%+v err=%v", mixNoKey, mixWithKey, err)
+	}
+	if mixWithKey.Results[0].TaskID != taskB.ID || mixWithKey.Results[1].TaskID != soloA.TaskIDs[0] {
+		t.Fatalf("混合全复用批量带键映射错位: %+v", mixWithKey.Results)
+	}
+	if _, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "mix-full-reuse-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/mix/a.mkv"},
+			{RemotePath: "/remote/mix/other.mkv"},
+		},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("混合全复用批量绑定幂等键后异参应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+
+	// 2. 首次即带 Idempotency-Key 提交混合全复用批次（Webhook 任务 C + upload_completed 空 request_id 任务 D）。
+	soloC, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/mix/c.mkv"},
+	})
+	if err != nil || soloC.RequestID == "" {
+		t.Fatalf("提交单文件 Webhook 任务 C 失败: res=%+v err=%v", soloC, err)
+	}
+	taskD, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:      models.StrmGenerationSourceUploadCompleted,
+		TaskType:    models.StrmGenerationTaskTypeFile,
+		SyncPathId:  sp.ID,
+		AccountId:   sp.AccountId,
+		RequestId:   "",
+		RefreshEmby: true,
+		Path:        "/remote/mix",
+		FileName:    "d.mkv",
+		Status:      models.StrmGenerationStatusPending,
+	})
+	if err != nil || taskD.ID == 0 {
+		t.Fatalf("创建非 Webhook 活跃任务 D 失败: task=%+v err=%v", taskD, err)
+	}
+	mixDirectKey, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID:          sp.ID,
+		RefreshMediaServers: true,
+		IdempotencyKey:      "mix-direct-key-k2",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/mix/c.mkv"},
+			{RemotePath: "/remote/mix/d.mkv"},
+		},
+	})
+	if err != nil || mixDirectKey.ParentTaskID != 0 || mixDirectKey.ReusedCount != 2 ||
+		mixDirectKey.RequestID == "" || mixDirectKey.RequestID == soloC.RequestID {
+		t.Fatalf("首次带键混合全复用批量应生成独立虚拟批次 request_id: soloC=%+v mix=%+v err=%v", soloC, mixDirectKey, err)
+	}
+	wantCD := []uint{soloC.TaskIDs[0], taskD.ID}
+	detailCD, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       mixDirectKey.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil || detailCD.TotalItems != 2 || len(detailCD.Children) != 2 {
+		t.Fatalf("首次带键混合全复用虚拟批次详情异常: %+v err=%v", detailCD, err)
+	}
+	assertIDSet(t, "首次带键混合详情 children", []uint{detailCD.Children[0].ID, detailCD.Children[1].ID}, wantCD)
+
+	listCD, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: mixDirectKey.RequestID,
+	})
+	if err != nil || listCD.Total != 2 || len(listCD.Items) != 2 {
+		t.Fatalf("首次带键混合全复用虚拟批次列表异常: %+v err=%v", listCD, err)
+	}
+	assertIDSet(t, "首次带键混合列表", []uint{listCD.Items[0].ID, listCD.Items[1].ID}, wantCD)
+
+	detailSoloC, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       soloC.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil || detailSoloC.ID != soloC.TaskIDs[0] || detailSoloC.TaskType != models.StrmGenerationTaskTypeFile {
+		t.Fatalf("原单文件 soloC 详情被污染: %+v err=%v", detailSoloC, err)
+	}
+	listSoloC, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: soloC.RequestID,
+	})
+	if err != nil || listSoloC.Total != 1 || listSoloC.Items[0].ID != soloC.TaskIDs[0] {
+		t.Fatalf("原单文件 soloC 列表被污染: %+v err=%v", listSoloC, err)
+	}
+
+	// 3. 仅 1 条非 Webhook 任务（RequestId == ""）被批量全复用时，必须持久化虚拟批次 request_id 供查询不返 404。
+	taskOnlyEmpty, err := models.EnqueueStrmGenerationTask(&models.StrmGenerationTask{
+		Source:     models.StrmGenerationSourceUploadCompleted,
+		TaskType:   models.StrmGenerationTaskTypeFile,
+		SyncPathId: sp.ID,
+		AccountId:  sp.AccountId,
+		RequestId:  "",
+		Path:       "/remote/mix",
+		FileName:   "only-empty.mkv",
+		Status:     models.StrmGenerationStatusPending,
+	})
+	if err != nil || taskOnlyEmpty.ID == 0 || taskOnlyEmpty.RequestId != "" {
+		t.Fatalf("创建单条非 Webhook 活跃任务失败: task=%+v err=%v", taskOnlyEmpty, err)
+	}
+	singleEmptyBatch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items:      []WebhookFileItem{{RemotePath: "/remote/mix/only-empty.mkv"}},
+	})
+	if err != nil || singleEmptyBatch.ParentTaskID != 0 || singleEmptyBatch.ReusedCount != 1 ||
+		singleEmptyBatch.RequestID == "" || singleEmptyBatch.TaskIDs[0] != taskOnlyEmpty.ID {
+		t.Fatalf("单条空 request_id 非 Webhook 全复用批量异常: %+v err=%v", singleEmptyBatch, err)
+	}
+	detailOnlyEmpty, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       singleEmptyBatch.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil || detailOnlyEmpty.ID != 0 || detailOnlyEmpty.TotalItems != 1 ||
+		detailOnlyEmpty.ChildSummary == nil || detailOnlyEmpty.ChildSummary.Total != 1 ||
+		len(detailOnlyEmpty.Children) != 1 || detailOnlyEmpty.Children[0].ID != taskOnlyEmpty.ID {
+		t.Fatalf("单条空 request_id 全复用虚拟批次查详情不应 404 且应含该任务: %+v err=%v", detailOnlyEmpty, err)
+	}
+	listOnlyEmpty, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: singleEmptyBatch.RequestID,
+	})
+	if err != nil || listOnlyEmpty.Total != 1 || len(listOnlyEmpty.Items) != 1 || listOnlyEmpty.Items[0].ID != taskOnlyEmpty.ID {
+		t.Fatalf("单条空 request_id 全复用虚拟批次查列表异常: %+v err=%v", listOnlyEmpty, err)
+	}
+	singleEmptyBatch2, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items:      []WebhookFileItem{{RemotePath: "/remote/mix/only-empty.mkv"}},
+	})
+	if err != nil || singleEmptyBatch2.RequestID != singleEmptyBatch.RequestID {
+		t.Fatalf("重复提交单条空 request_id 全复用批次应复用同一虚拟 request_id: first=%+v second=%+v err=%v", singleEmptyBatch, singleEmptyBatch2, err)
+	}
+	var onlyEmptyReceiptCount int64
+	if err := db.Db.Model(&models.StrmWebhookRequest{}).Where("request_id = ?", singleEmptyBatch.RequestID).Count(&onlyEmptyReceiptCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if onlyEmptyReceiptCount != 1 {
+		t.Fatalf("单条空 request_id 重复全复用不应重复写入回执行: count=%d", onlyEmptyReceiptCount)
+	}
+}
+
+func TestWebhookServiceVirtualBatchReceiptFiltersAndTerminalAggregations(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp115 := paths[models.SourceType115]
+	spBaidu := paths[models.SourceTypeBaiduPan]
+	ctx := context.Background()
+
+	// 1. 构造 2 条独立活跃任务与对应的虚拟全复用批次。
+	soloA, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:          sp115.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/vfilter/a.mkv"},
+	})
+	soloB, errB := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:          sp115.ID,
+		RefreshMediaServers: true,
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/vfilter/b.mkv"},
+	})
+	if err != nil || errB != nil {
+		t.Fatalf("准备独立任务失败: errA=%v errB=%v", err, errB)
+	}
+	virtualBatch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID:          sp115.ID,
+		RefreshMediaServers: true,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/vfilter/a.mkv"},
+			{RemotePath: "/remote/vfilter/b.mkv"},
+		},
+	})
+	if err != nil || virtualBatch.ParentTaskID != 0 || virtualBatch.RequestID == "" {
+		t.Fatalf("构造虚拟全复用批次失败: res=%+v err=%v", virtualBatch, err)
+	}
+
+	// 构造同 sync_path 的无关任务、真实批量父子任务以及其他 sync_path 任务，用于锁死 SQL 括号优先级。
+	other115, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:      sp115.ID,
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/vfilter/unrelated.mkv"},
+	})
+	realBatch, errRB := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID: sp115.ID,
+		Items:      []WebhookFileItem{{RemotePath: "/remote/vfilter/real-child.mkv"}},
+	})
+	otherBaidu, errOB := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:      spBaidu.ID,
+		WebhookFileItem: WebhookFileItem{RemotePath: "/baidu_media/vfilter/other.mkv"},
+	})
+	if err != nil || errRB != nil || errOB != nil || realBatch.ParentTaskID == 0 {
+		t.Fatalf("构造对照任务失败: err1=%v errRB=%v errOB=%v realBatch=%+v", err, errRB, errOB, realBatch)
+	}
+
+	// 2. 场景 A：部分 failed（soloA=completed, soloB=failed），同时将无关任务也置为 failed。
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("id = ?", soloA.TaskIDs[0]).Updates(map[string]any{
+		"status":            models.StrmGenerationStatusCompleted,
+		"accepted_items":    1,
+		"changed_items":     1,
+		"refresh_submitted": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("id = ?", soloB.TaskIDs[0]).Updates(map[string]any{
+		"status":       models.StrmGenerationStatusFailed,
+		"failed_items": 1,
+		"last_error":   "upstream failed access_token=secret-batch-token",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("id IN ?", []uint{other115.TaskIDs[0], otherBaidu.TaskIDs[0]}).
+		Update("status", models.StrmGenerationStatusFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 2a. ListStrmTasks 在虚拟批次 request_id 下联合 status / sync_path_id / parent_task_id 筛选。
+	listFailed, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: virtualBatch.RequestID,
+		Status:    models.StrmGenerationStatusFailed,
+	})
+	if err != nil || listFailed.Total != 1 || len(listFailed.Items) != 1 || listFailed.Items[0].ID != soloB.TaskIDs[0] {
+		t.Fatalf("虚拟批次 request_id + status=failed 筛选异常: %+v err=%v", listFailed, err)
+	}
+	listCompleted, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: virtualBatch.RequestID,
+		Status:    models.StrmGenerationStatusCompleted,
+	})
+	if err != nil || listCompleted.Total != 1 || len(listCompleted.Items) != 1 || listCompleted.Items[0].ID != soloA.TaskIDs[0] {
+		t.Fatalf("虚拟批次 request_id + status=completed 筛选异常: %+v err=%v", listCompleted, err)
+	}
+	listCancelled, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:      1,
+		PageSize:  20,
+		RequestID: virtualBatch.RequestID,
+		Status:    models.StrmGenerationStatusCancelled,
+	})
+	if err != nil || listCancelled.Total != 0 || len(listCancelled.Items) != 0 {
+		t.Fatalf("虚拟批次 request_id + status=cancelled 应为空: %+v err=%v", listCancelled, err)
+	}
+	listMatchSyncPath, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:       1,
+		PageSize:   20,
+		RequestID:  virtualBatch.RequestID,
+		SyncPathID: sp115.ID,
+	})
+	if err != nil || listMatchSyncPath.Total != 2 || len(listMatchSyncPath.Items) != 2 {
+		t.Fatalf("虚拟批次 request_id + 匹配 sync_path_id 应返回 2 条: %+v err=%v", listMatchSyncPath, err)
+	}
+	listOtherSyncPath, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:       1,
+		PageSize:   20,
+		RequestID:  virtualBatch.RequestID,
+		SyncPathID: spBaidu.ID,
+	})
+	if err != nil || listOtherSyncPath.Total != 0 || len(listOtherSyncPath.Items) != 0 {
+		t.Fatalf("虚拟批次 request_id + 其他 sync_path_id 必须为 0（防 OR 括号优先级泄漏）: %+v err=%v", listOtherSyncPath, err)
+	}
+	listOtherParent, err := svc.ListStrmTasks(ctx, StrmTaskListQuery{
+		Page:         1,
+		PageSize:     20,
+		RequestID:    virtualBatch.RequestID,
+		ParentTaskID: realBatch.ParentTaskID,
+	})
+	if err != nil || listOtherParent.Total != 0 || len(listOtherParent.Items) != 0 {
+		t.Fatalf("虚拟批次 request_id + 其他 parent_task_id 必须为 0（防 OR 括号优先级泄漏）: %+v err=%v", listOtherParent, err)
+	}
+
+	// 2b. 部分 failed 聚合详情断言（含脱敏错误信息与刷新状态）。
+	detailPartialFailed, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       virtualBatch.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("部分 failed 虚拟批次查详情失败: %v", err)
+	}
+	if detailPartialFailed.Status != models.StrmGenerationStatusFailed ||
+		detailPartialFailed.TotalItems != 2 || detailPartialFailed.AcceptedItems != 1 ||
+		detailPartialFailed.FailedItems != 1 || detailPartialFailed.SkippedItems != 0 ||
+		detailPartialFailed.ChangedItems != 1 || detailPartialFailed.RefreshStatus != "skipped" ||
+		detailPartialFailed.ErrorMessage == "" || strings.Contains(detailPartialFailed.ErrorMessage, "secret-batch-token") ||
+		detailPartialFailed.ChildSummary == nil || detailPartialFailed.ChildSummary.Total != 2 ||
+		detailPartialFailed.ChildSummary.Completed != 1 || detailPartialFailed.ChildSummary.Failed != 1 ||
+		len(detailPartialFailed.Children) != 2 {
+		t.Fatalf("部分 failed 虚拟批次聚合详情异常: %+v", detailPartialFailed)
+	}
+
+	// 3. 场景 B：全 cancelled 聚合详情断言。
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("id IN ?", []uint{soloA.TaskIDs[0], soloB.TaskIDs[0]}).
+		Updates(map[string]any{
+			"status":         models.StrmGenerationStatusCancelled,
+			"accepted_items": 0,
+			"failed_items":   0,
+			"skipped_items":  0,
+			"changed_items":  0,
+			"last_error":     "",
+		}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detailAllCancelled, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       virtualBatch.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("全 cancelled 虚拟批次查详情失败: %v", err)
+	}
+	if detailAllCancelled.Status != models.StrmGenerationStatusCancelled ||
+		detailAllCancelled.TotalItems != 2 || detailAllCancelled.AcceptedItems != 0 ||
+		detailAllCancelled.FailedItems != 0 || detailAllCancelled.SkippedItems != 0 ||
+		detailAllCancelled.ErrorMessage != "所有子任务均已取消" ||
+		detailAllCancelled.RefreshStatus != "skipped" ||
+		detailAllCancelled.ChildSummary == nil || detailAllCancelled.ChildSummary.Total != 2 ||
+		detailAllCancelled.ChildSummary.Cancelled != 2 || len(detailAllCancelled.Children) != 2 {
+		t.Fatalf("全 cancelled 虚拟批次聚合详情异常: %+v", detailAllCancelled)
+	}
+
+	// 4. 场景 C：全 skipped 聚合详情断言。
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("id IN ?", []uint{soloA.TaskIDs[0], soloB.TaskIDs[0]}).
+		Updates(map[string]any{
+			"status":        models.StrmGenerationStatusSkipped,
+			"skipped_items": 1,
+			"skip_reason":   "规则排除",
+		}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detailAllSkipped, err := svc.GetStrmTaskDetail(ctx, 0, StrmTaskDetailOptions{
+		RequestID:       virtualBatch.RequestID,
+		IncludeChildren: true,
+	})
+	if err != nil {
+		t.Fatalf("全 skipped 虚拟批次查详情失败: %v", err)
+	}
+	if detailAllSkipped.Status != models.StrmGenerationStatusSkipped ||
+		detailAllSkipped.TotalItems != 2 || detailAllSkipped.AcceptedItems != 0 ||
+		detailAllSkipped.FailedItems != 0 || detailAllSkipped.SkippedItems != 2 ||
+		detailAllSkipped.SkipReason != "所有子项均已跳过" ||
+		detailAllSkipped.RefreshStatus != "skipped" ||
+		detailAllSkipped.ChildSummary == nil || detailAllSkipped.ChildSummary.Total != 2 ||
+		detailAllSkipped.ChildSummary.Skipped != 2 || len(detailAllSkipped.Children) != 2 {
+		t.Fatalf("全 skipped 虚拟批次聚合详情异常: %+v", detailAllSkipped)
+	}
+}
+
+func TestWebhookServiceConcurrentIdempotencyKeyCollisionAndOrphanCleanup(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+	ctx := context.Background()
+
+	var notifyCount atomic.Int64
+	svc.notify = func() {
+		notifyCount.Add(1)
+	}
+
+	// 1. 确定性复现 Minor-1 并发撞车分支：本事务刚新建单文件任务后，BindStrmWebhookRequest 发现并发先行绑定指向另一活跃任务（如批量子任务），
+	// 必须在同一事务内删除孤儿任务且不误触发 notify。
+	const raceCallbackName = "test:webhook_file_idem_race_orphan"
+	var injected atomic.Bool
+	var winnerTaskID atomic.Uint64
+	if err := db.Db.Callback().Create().Before("gorm:create").Register(raceCallbackName, func(cbDB *gorm.DB) {
+		if cbDB.Statement == nil {
+			return
+		}
+		table := cbDB.Statement.Table
+		if table == "" && cbDB.Statement.Schema != nil {
+			table = cbDB.Statement.Schema.Table
+		}
+		if table != "strm_webhook_requests" {
+			return
+		}
+		rec, ok := cbDB.Statement.Dest.(*models.StrmWebhookRequest)
+		if !ok || rec.Scope != "file" || rec.IdempotencyHash == "" {
+			return
+		}
+		if !injected.CompareAndSwap(false, true) {
+			return
+		}
+		sess := cbDB.Session(&gorm.Session{NewDB: true})
+		winnerTask := &models.StrmGenerationTask{
+			Source:       models.StrmGenerationSourceWebhook,
+			TaskType:     models.StrmGenerationTaskTypeFile,
+			ParentTaskId: 77777,
+			SyncPathId:   rec.SyncPathId,
+			AccountId:    rec.AccountId,
+			RequestId:    "strm_race_winner",
+			Path:         "/remote/race-orphan",
+			FileName:     "target.mkv",
+			Status:       models.StrmGenerationStatusPending,
+			RequestHash:  "race-winner-child-hash",
+		}
+		if err := sess.Create(winnerTask).Error; err != nil {
+			_ = cbDB.AddError(err)
+			return
+		}
+		winnerTaskID.Store(uint64(winnerTask.ID))
+		winnerReq := &models.StrmWebhookRequest{
+			RequestId:       "strm_race_winner",
+			IdempotencyHash: rec.IdempotencyHash,
+			Scope:           "file",
+			SyncPathId:      rec.SyncPathId,
+			AccountId:       rec.AccountId,
+			DownloadMeta:    rec.DownloadMeta,
+			RefreshEmby:     rec.RefreshEmby,
+			ContentHash:     rec.ContentHash,
+		}
+		winnerReq.SetTaskIDs([]uint{winnerTask.ID})
+		if err := sess.Create(winnerReq).Error; err != nil {
+			_ = cbDB.AddError(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var removeRaceCallbackOnce sync.Once
+	removeRaceCallback := func() {
+		removeRaceCallbackOnce.Do(func() {
+			_ = db.Db.Callback().Create().Remove(raceCallbackName)
+		})
+	}
+	t.Cleanup(removeRaceCallback)
+
+	orphanRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		IdempotencyKey:  "race-orphan-k1",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/race-orphan/target.mkv"},
+	})
+	removeRaceCallback()
+	if err != nil {
+		t.Fatalf("模拟并发撞车 SubmitWebhookFile 失败: %v", err)
+	}
+	wantWinnerID := uint(winnerTaskID.Load())
+	if !injected.Load() || wantWinnerID == 0 {
+		t.Fatal("测试前置并发撞车注入未触发")
+	}
+	if orphanRes.TaskIDs[0] != wantWinnerID || orphanRes.RequestID != "strm_race_winner" ||
+		orphanRes.ReusedCount != 1 || !orphanRes.Results[0].Reused {
+		t.Fatalf("并发撞车应返回先行绑定的任务与 request_id 并标记复用: got=%+v wantTaskID=%d", orphanRes, wantWinnerID)
+	}
+	if notifyCount.Load() != 0 {
+		t.Fatalf("并发撞车回退复用时不应触发 notify，got=%d", notifyCount.Load())
+	}
+	var raceTasks []models.StrmGenerationTask
+	if err := db.Db.Where("path = ? AND file_name = ?", "/remote/race-orphan", "target.mkv").Find(&raceTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(raceTasks) != 1 || raceTasks[0].ID != wantWinnerID {
+		t.Fatalf("本事务新建的孤儿任务未被清理: rows=%+v wantOnlyID=%d", raceTasks, wantWinnerID)
+	}
+
+	// 2. 多协程同 Idempotency-Key + 同参并发（单文件 + 批量）：不产生孤儿任务且全部收敛到同一任务。
+	notifyCount.Store(0)
+	const singleWorkers = 8
+	singleResults := make([]WebhookSubmitResult, singleWorkers)
+	singleErrs := make([]error, singleWorkers)
+	startSingleSame := make(chan struct{})
+	var wgSingleSame sync.WaitGroup
+	for i := range singleWorkers {
+		wgSingleSame.Add(1)
+		go func(idx int) {
+			defer wgSingleSame.Done()
+			<-startSingleSame
+			singleResults[idx], singleErrs[idx] = svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID:      sp.ID,
+				IdempotencyKey:  "conc-same-single-k",
+				WebhookFileItem: WebhookFileItem{RemotePath: "/remote/conc-same/file.mkv"},
+			})
+		}(i)
+	}
+	close(startSingleSame)
+	wgSingleSame.Wait()
+
+	var canonicalTaskID uint
+	var canonicalReqID string
+	nonReused := 0
+	for i := range singleWorkers {
+		if singleErrs[i] != nil {
+			t.Fatalf("同参并发单文件 #%d 失败: %v", i, singleErrs[i])
+		}
+		if i == 0 {
+			canonicalTaskID = singleResults[i].TaskIDs[0]
+			canonicalReqID = singleResults[i].RequestID
+		} else if singleResults[i].TaskIDs[0] != canonicalTaskID || singleResults[i].RequestID != canonicalReqID {
+			t.Fatalf("同参并发单文件结果不一致: [0]=%+v [%d]=%+v", singleResults[0], i, singleResults[i])
+		}
+		if singleResults[i].ReusedCount == 0 {
+			nonReused++
+		}
+	}
+	if nonReused != 1 || notifyCount.Load() != 1 {
+		t.Fatalf("同参并发单文件应仅创建并唤醒 1 次: nonReused=%d notify=%d", nonReused, notifyCount.Load())
+	}
+	var sameSingleCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("path = ?", "/remote/conc-same").Count(&sameSingleCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sameSingleCount != 1 {
+		t.Fatalf("同参并发单文件产生了孤儿任务: count=%d", sameSingleCount)
+	}
+
+	const batchWorkers = 6
+	batchResults := make([]WebhookSubmitResult, batchWorkers)
+	batchErrs := make([]error, batchWorkers)
+	startBatchSame := make(chan struct{})
+	var wgBatchSame sync.WaitGroup
+	for i := range batchWorkers {
+		wgBatchSame.Add(1)
+		go func(idx int) {
+			defer wgBatchSame.Done()
+			<-startBatchSame
+			batchResults[idx], batchErrs[idx] = svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				IdempotencyKey: "conc-same-batch-k",
+				Items: []WebhookFileItem{
+					{RemotePath: "/remote/conc-batch-same/1.mkv"},
+					{RemotePath: "/remote/conc-batch-same/2.mkv"},
+				},
+			})
+		}(i)
+	}
+	close(startBatchSame)
+	wgBatchSame.Wait()
+
+	var canonicalParentID uint
+	var canonicalBatchReqID string
+	for i := range batchWorkers {
+		if batchErrs[i] != nil {
+			t.Fatalf("同参并发批量 #%d 失败: %v", i, batchErrs[i])
+		}
+		if i == 0 {
+			canonicalParentID = batchResults[i].ParentTaskID
+			canonicalBatchReqID = batchResults[i].RequestID
+		} else if batchResults[i].ParentTaskID != canonicalParentID || batchResults[i].RequestID != canonicalBatchReqID {
+			t.Fatalf("同参并发批量结果不一致: [0]=%+v [%d]=%+v", batchResults[0], i, batchResults[i])
+		}
+	}
+	var sameBatchChildCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("path = ?", "/remote/conc-batch-same").Count(&sameBatchChildCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sameBatchChildCount != 2 {
+		t.Fatalf("同参并发批量产生了孤儿子任务: count=%d", sameBatchChildCount)
+	}
+
+	// 3. 多协程同 Idempotency-Key + 异参并发（单文件 + 批量）：必有一方成功、另一方返 ErrIdempotencyKeyConflict，且无孤儿任务。
+	diffSingleReqs := []WebhookFileRequest{
+		{
+			SyncPathID:      sp.ID,
+			IdempotencyKey:  "conc-diff-single-k",
+			WebhookFileItem: WebhookFileItem{RemotePath: "/remote/conc-diff-single/a.mkv"},
+		},
+		{
+			SyncPathID:      sp.ID,
+			IdempotencyKey:  "conc-diff-single-k",
+			WebhookFileItem: WebhookFileItem{RemotePath: "/remote/conc-diff-single/b.mkv"},
+		},
+	}
+	diffSingleRes := make([]WebhookSubmitResult, 2)
+	diffSingleErr := make([]error, 2)
+	startDiffSingle := make(chan struct{})
+	var wgDiffSingle sync.WaitGroup
+	for i := range 2 {
+		wgDiffSingle.Add(1)
+		go func(idx int) {
+			defer wgDiffSingle.Done()
+			<-startDiffSingle
+			diffSingleRes[idx], diffSingleErr[idx] = svc.SubmitWebhookFile(ctx, diffSingleReqs[idx])
+		}(i)
+	}
+	close(startDiffSingle)
+	wgDiffSingle.Wait()
+
+	singleOK, singleConflict := 0, 0
+	var singleWinnerID uint
+	for i := range 2 {
+		switch {
+		case diffSingleErr[i] == nil:
+			singleOK++
+			singleWinnerID = diffSingleRes[i].TaskIDs[0]
+		case errors.Is(diffSingleErr[i], ErrIdempotencyKeyConflict):
+			singleConflict++
+		default:
+			t.Fatalf("异参并发单文件 #%d 返回非预期错误: %v", i, diffSingleErr[i])
+		}
+	}
+	if singleOK != 1 || singleConflict != 1 {
+		t.Fatalf("异参并发单文件应 1 成功 1 冲突: ok=%d conflict=%d errs=%v", singleOK, singleConflict, diffSingleErr)
+	}
+	var diffSingleTasks []models.StrmGenerationTask
+	if err := db.Db.Where("path = ?", "/remote/conc-diff-single").Find(&diffSingleTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(diffSingleTasks) != 1 || diffSingleTasks[0].ID != singleWinnerID {
+		t.Fatalf("异参并发单文件失败方不应残留孤儿任务: rows=%+v winner=%d", diffSingleTasks, singleWinnerID)
+	}
+
+	var diffBatchParentsBefore int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("task_type = ?", models.StrmGenerationTaskTypeBatchFiles).
+		Count(&diffBatchParentsBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	diffBatchReqs := []WebhookFileBatchRequest{
+		{
+			SyncPathID:     sp.ID,
+			IdempotencyKey: "conc-diff-batch-k",
+			Items: []WebhookFileItem{
+				{RemotePath: "/remote/conc-diff-batch/a1.mkv"},
+				{RemotePath: "/remote/conc-diff-batch/a2.mkv"},
+			},
+		},
+		{
+			SyncPathID:     sp.ID,
+			IdempotencyKey: "conc-diff-batch-k",
+			Items: []WebhookFileItem{
+				{RemotePath: "/remote/conc-diff-batch/b1.mkv"},
+				{RemotePath: "/remote/conc-diff-batch/b2.mkv"},
+			},
+		},
+	}
+	diffBatchRes := make([]WebhookSubmitResult, 2)
+	diffBatchErr := make([]error, 2)
+	startDiffBatch := make(chan struct{})
+	var wgDiffBatch sync.WaitGroup
+	for i := range 2 {
+		wgDiffBatch.Add(1)
+		go func(idx int) {
+			defer wgDiffBatch.Done()
+			<-startDiffBatch
+			diffBatchRes[idx], diffBatchErr[idx] = svc.SubmitWebhookFileBatch(ctx, diffBatchReqs[idx])
+		}(i)
+	}
+	close(startDiffBatch)
+	wgDiffBatch.Wait()
+
+	batchOK, batchConflict := 0, 0
+	var batchWinnerParentID uint
+	for i := range 2 {
+		switch {
+		case diffBatchErr[i] == nil:
+			batchOK++
+			batchWinnerParentID = diffBatchRes[i].ParentTaskID
+		case errors.Is(diffBatchErr[i], ErrIdempotencyKeyConflict):
+			batchConflict++
+		default:
+			t.Fatalf("异参并发批量 #%d 返回非预期错误: %v", i, diffBatchErr[i])
+		}
+	}
+	if batchOK != 1 || batchConflict != 1 {
+		t.Fatalf("异参并发批量应 1 成功 1 冲突: ok=%d conflict=%d errs=%v", batchOK, batchConflict, diffBatchErr)
+	}
+	var diffBatchParentsAfter int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("task_type = ?", models.StrmGenerationTaskTypeBatchFiles).
+		Count(&diffBatchParentsAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if diffBatchParentsAfter != diffBatchParentsBefore+1 {
+		t.Fatalf("异参并发批量失败方不应残留孤儿父任务: before=%d after=%d", diffBatchParentsBefore, diffBatchParentsAfter)
+	}
+	var diffBatchChildren []models.StrmGenerationTask
+	if err := db.Db.Where("path = ?", "/remote/conc-diff-batch").Find(&diffBatchChildren).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(diffBatchChildren) != 2 ||
+		diffBatchChildren[0].ParentTaskId != batchWinnerParentID ||
+		diffBatchChildren[1].ParentTaskId != batchWinnerParentID {
+		t.Fatalf("异参并发批量失败方不应残留孤儿子任务: rows=%+v winnerParent=%d", diffBatchChildren, batchWinnerParentID)
 	}
 }

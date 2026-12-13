@@ -68,6 +68,7 @@ func setupCleanupTestDB(t *testing.T, onDisk bool) (*gorm.DB, *CleanupService) {
 		&models.DbUploadTask{},
 		&models.UploadSession{},
 		&models.StrmGenerationTask{},
+		&models.StrmWebhookRequest{},
 		&models.DirectoryUploadProcessedFile{},
 		&models.EmbyWebhookRecord{},
 		&models.EmbyWebhookTarget{},
@@ -236,6 +237,74 @@ func TestCleanupServiceSyncAndTransfer(t *testing.T) {
 		}
 	}
 
+	// STRM webhook requests: >14d 且不关联任何活跃 STRM 任务可删；关联活跃任务或 14 天内保留。
+	oldWebhookDeletedTask := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "req-old-deleted-task",
+		IdempotencyHash: "idem-old-deleted-task",
+		Scope:           "file",
+		ContentHash:     "ch-old-deleted",
+	}
+	oldWebhookDeletedTask.SetTaskIDs([]uint{oldStrmEligible.ID})
+
+	oldWebhookTerminalTask := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "req-old-terminal-task",
+		IdempotencyHash: "idem-old-terminal-task",
+		Scope:           "file",
+		ContentHash:     "ch-old-terminal",
+	}
+	oldWebhookTerminalTask.SetTaskIDs([]uint{recentStrmDone.ID})
+
+	oldWebhookEmptyTasks := &models.StrmWebhookRequest{
+		BaseModel:   models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:   "req-old-empty",
+		Scope:       "batch",
+		ContentHash: "ch-old-empty",
+		TaskIdsJson: "[]",
+	}
+
+	oldWebhookActiveParent := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "req-old-active-parent",
+		IdempotencyHash: "idem-old-active-parent",
+		Scope:           "batch",
+		ContentHash:     "ch-old-active-parent",
+		ParentTaskId:    activeParent.ID,
+	}
+	oldWebhookActiveParent.SetTaskIDs([]uint{oldChildOfActiveParent.ID})
+
+	oldWebhookActiveTaskID := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "req-old-active-child",
+		IdempotencyHash: "idem-old-active-child",
+		Scope:           "batch",
+		ContentHash:     "ch-old-active-child",
+	}
+	oldWebhookActiveTaskID.SetTaskIDs([]uint{oldStrmEligible.ID, activeChildOfOldParent.ID})
+
+	recentWebhookTerminal := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old10d, UpdatedAt: old10d},
+		RequestId:       "req-recent-terminal",
+		IdempotencyHash: "idem-recent-terminal",
+		Scope:           "file",
+		ContentHash:     "ch-recent-terminal",
+	}
+	recentWebhookTerminal.SetTaskIDs([]uint{oldStrmEligible.ID})
+
+	for _, rec := range []*models.StrmWebhookRequest{
+		oldWebhookDeletedTask,
+		oldWebhookTerminalTask,
+		oldWebhookEmptyTasks,
+		oldWebhookActiveParent,
+		oldWebhookActiveTaskID,
+		recentWebhookTerminal,
+	} {
+		if err := conn.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// DirectoryUploadProcessedFile: 绑定到待删源/待补发 STRM 上传任务的记录保留，陈旧无活跃任务的 pending_replace 删除。
 	pendingProcessedPin := &models.DirectoryUploadProcessedFile{
 		SourceKey:    "pin-strm",
@@ -276,9 +345,9 @@ func TestCleanupServiceSyncAndTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupService.Run 失败: %v", err)
 	}
-	// 期望清理：2 syncs + 1 dl + 2 uploads + 2 upload_sessions + 2 strm_tasks + 1 processed = 10
-	if res.SyncAndTransfer != 10 || res.TotalDeleted != 10 {
-		t.Fatalf("清理计数 = %+v，期望 SyncAndTransfer=10 TotalDeleted=10", res)
+	// 期望清理：2 syncs + 1 dl + 2 uploads + 2 upload_sessions + 2 strm_tasks + 3 strm_webhook_requests + 1 processed = 13
+	if res.SyncAndTransfer != 13 || res.TotalDeleted != 13 {
+		t.Fatalf("清理计数 = %+v，期望 SyncAndTransfer=13 TotalDeleted=13", res)
 	}
 
 	assertCount(t, conn, &models.Sync{}, "id IN ?", []any{[]uint{oldSyncDone.ID, oldSyncCancelled.ID}}, 0, "过期终态 syncs")
@@ -309,6 +378,17 @@ func TestCleanupServiceSyncAndTransfer(t *testing.T) {
 		activeStrmForOldUpload.ID,
 		recentStrmDone.ID,
 	}}, 8, "受父子/待处理/待删源依赖保护的 STRM 任务")
+
+	assertCount(t, conn, &models.StrmWebhookRequest{}, "id IN ?", []any{[]uint{
+		oldWebhookDeletedTask.ID,
+		oldWebhookTerminalTask.ID,
+		oldWebhookEmptyTasks.ID,
+	}}, 0, "可清理过期终态 STRM Webhook 请求记录")
+	assertCount(t, conn, &models.StrmWebhookRequest{}, "id IN ?", []any{[]uint{
+		oldWebhookActiveParent.ID,
+		oldWebhookActiveTaskID.ID,
+		recentWebhookTerminal.ID,
+	}}, 3, "受活跃任务或留存期保护的 STRM Webhook 请求记录")
 
 	assertCount(t, conn, &models.DirectoryUploadProcessedFile{}, "source_key = ?", []any{"stale-pending-replace"}, 0, "陈旧 pending_replace")
 	assertCount(t, conn, &models.DirectoryUploadProcessedFile{}, "source_key IN ?", []any{[]string{"pin-strm", "pin-awaiting-strm", "fresh-pending-replace"}}, 3, "受保护 processed 记录")

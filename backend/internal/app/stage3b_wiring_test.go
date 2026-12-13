@@ -101,6 +101,7 @@ func setupStage3BWiringEnv(t *testing.T) *stage3BTestEnv {
 		&models.DirectoryUploadProcessedFile{},
 		&models.DbUploadTask{},
 		&models.StrmGenerationTask{},
+		&models.StrmWebhookRequest{},
 		&models.MediaServerConfig{},
 		&models.EmbyLibrary{},
 		&models.EmbyLibrarySyncPath{},

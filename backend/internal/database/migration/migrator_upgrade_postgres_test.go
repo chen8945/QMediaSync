@@ -118,6 +118,7 @@ func assertV75KeyIndexesPostgres(t *testing.T, conn *gorm.DB, schema string) {
 		"idx_sync_files_remote_object_id",
 		strmGenerationQueueIndexName,
 		"idx_strm_generation_tasks_request_hash",
+		"idx_strm_webhook_requests_idem_hash",
 		"idx_notification_rules_channel_event",
 		"idx_media_server_configs_type",
 	}
@@ -310,8 +311,8 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalencePostgres(t *testing.T) {
 		t.Fatalf("PostgreSQL 全新 v75 InitDB 失败：%v", err)
 	}
 	freshTables, freshCols := collectPostgresSchemaSnapshot(t, freshConn, freshSchema)
-	if len(freshTables) != 53 {
-		t.Fatalf("PostgreSQL 全新 v75 表数量 = %d，期望 53；表列表：%v", len(freshTables), freshTables)
+	if len(freshTables) != 54 {
+		t.Fatalf("PostgreSQL 全新 v75 表数量 = %d，期望 54；表列表：%v", len(freshTables), freshTables)
 	}
 	assertV75KeyIndexesPostgres(t, freshConn, freshSchema)
 
@@ -412,7 +413,7 @@ func TestMigratorOnlineUpgradeFloorAndNewerVersionPostgres(t *testing.T) {
 	})
 }
 
-func TestMigratorRestoreSchemaCreatesAll53TablesAndV75IndexesPostgres(t *testing.T) {
+func TestMigratorRestoreSchemaCreatesAll54TablesAndV75IndexesPostgres(t *testing.T) {
 	setupIsolatedUpgradeEnv(t)
 	conn, schema := openUpgradePostgresDB(t, "restore")
 	if err := CreateRestoreSchema(conn, models.AllTables); err != nil {
@@ -422,8 +423,8 @@ func TestMigratorRestoreSchemaCreatesAll53TablesAndV75IndexesPostgres(t *testing
 		t.Fatalf("PostgreSQL EnsureRestoreIndexes 失败：%v", err)
 	}
 	tables, _ := collectPostgresSchemaSnapshot(t, conn, schema)
-	if len(tables) != 53 {
-		t.Fatalf("PostgreSQL CreateRestoreSchema 表数量 = %d，期望 53；表清单：%v", len(tables), tables)
+	if len(tables) != 54 {
+		t.Fatalf("PostgreSQL CreateRestoreSchema 表数量 = %d，期望 54；表清单：%v", len(tables), tables)
 	}
 	assertV75KeyIndexesPostgres(t, conn, schema)
 }

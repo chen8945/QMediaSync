@@ -527,49 +527,38 @@ func fetchBoundedVerificationAssetWithClient(ctx context.Context, client *http.C
 	return data, nil
 }
 
-// VerifyUpdatePackageWithDownloadClient 通过 github.Manager.GetDownloadClient 获取校验与签名文件并完成 Ed25519 验签与 SHA-256 校验。
-func VerifyUpdatePackageWithDownloadClient(ctx context.Context, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
-	return VerifyUpdatePackageWithClient(ctx, nil, checksumURL, checksumSigURL, packagePath, userAgent, requireChecksum)
+// VerifyUpdatePackageWithDownloadClient 通过 github.Manager.GetDownloadAccess 一次性获取并固定下载通道客户端，
+// 强制完成 checksums.txt 与 checksums.txt.sig 的 Ed25519 验签与 SHA-256 校验。
+func VerifyUpdatePackageWithDownloadClient(ctx context.Context, checksumURL, checksumSigURL, packagePath, userAgent string) error {
+	return VerifyUpdatePackageWithClient(ctx, nil, checksumURL, checksumSigURL, packagePath, userAgent)
 }
 
-// VerifyUpdatePackageWithClient 使用给定下载客户端（为 nil 时通过 github.Manager.GetDownloadClient 获取）校验更新包签名与 SHA-256。
-func VerifyUpdatePackageWithClient(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+// VerifyUpdatePackageWithClient 使用给定下载客户端（为 nil 时通过 github.Manager.GetDownloadAccess 一次性获取并固定客户端）
+// 强制校验更新包 Ed25519 签名与 SHA-256，确保校验文件与签名文件始终来自同一通道。
+func VerifyUpdatePackageWithClient(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
+	if strings.TrimSpace(ReleaseSigningPublicKeyHex) == "" {
+		return ErrSigningKeyMissing
+	}
+	if checksumURL == "" {
+		return ErrChecksumMissing
+	}
+	if checksumSigURL == "" {
+		return ErrSignatureMissing
+	}
 	if userAgent == "" {
 		userAgent = defaultUpdaterUserAgent
 	}
-	pubKeyHex := strings.TrimSpace(ReleaseSigningPublicKeyHex)
-	if pubKeyHex != "" {
-		if checksumURL == "" {
-			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
-		}
-		if checksumSigURL == "" {
-			return fmt.Errorf("该版本未发布 %s，无法校验发布签名", ChecksumsSignatureAssetName)
-		}
-		checksumsData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumURL, userAgent, maxChecksumsFileBytes)
+	if client == nil {
+		access, err := github.GetManager().GetDownloadAccess(ctx)
 		if err != nil {
-			return fmt.Errorf("下载校验文件失败：%w", err)
+			return fmt.Errorf("获取 GitHub 下载客户端失败：%w", err)
 		}
-		sigData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumSigURL, userAgent, maxChecksumsSignatureBytes)
-		if err != nil {
-			return fmt.Errorf("下载签名文件失败：%w", err)
+		if access == nil || access.Client == nil {
+			return errors.New("获取 GitHub 下载客户端失败：下载通道返回空客户端")
 		}
-		if err := VerifyChecksumSignature(checksumsData, sigData, pubKeyHex); err != nil {
-			return err
-		}
-		return VerifyPackageSHA256(checksumsData, packagePath)
+		client = access.Client
 	}
-
-	helpers.AppLogger.Warnf("当前构建未嵌入发布签名公钥，跳过 %s 签名验证（仅校验 SHA-256）", ChecksumsSignatureAssetName)
-	if checksumURL == "" {
-		if requireChecksum {
-			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
-		}
-		helpers.AppLogger.Warnf("该版本未发布 %s，跳过更新包校验", ChecksumsAssetName)
-		return nil
-	}
-	checksumsData, err := fetchBoundedVerificationAssetWithClient(ctx, client, checksumURL, userAgent, maxChecksumsFileBytes)
-	if err != nil {
-		return fmt.Errorf("下载校验文件失败：%w", err)
-	}
-	return VerifyPackageSHA256(checksumsData, packagePath)
+	return verifyUpdatePackageWithFetcher(ctx, func(ctx context.Context, assetURL string, maxBytes int64) ([]byte, error) {
+		return fetchBoundedVerificationAssetWithClient(ctx, client, assetURL, userAgent, maxBytes)
+	}, checksumURL, checksumSigURL, packagePath)
 }

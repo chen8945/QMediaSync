@@ -81,6 +81,7 @@ type cleanupDetails struct {
 	uploadTasks               int64
 	uploadSessions            int64
 	strmGenerationTasks       int64
+	strmWebhookRequests       int64
 	directoryUploadProcessed  int64
 	webhookRecords            int64
 	webhookTargets            int64
@@ -244,12 +245,13 @@ func (s *CleanupService) execute(ctx context.Context, opts CleanupOptions, light
 	if helpers.AppLogger != nil {
 		helpers.AppLogger.Infof("[数据库清理] %s", result.Summary)
 		helpers.AppLogger.Debugf(
-			"[数据库清理] 明细：syncs=%d download_tasks=%d upload_tasks=%d upload_sessions=%d strm_generation_tasks=%d directory_upload_processed_files=%d webhook_records=%d webhook_targets=%d observed_evidence_indices=%d refresh_tasks=%d item_states=%d item_memberships=%d item_evidences=%d user_sessions=%d sync_path_idempotency_records=%d directory_operations=%d scrape_media_files=%d media=%d media_seasons=%d media_episodes=%d backup_records=%d compacted=%t lightweight_sqlite=%t elapsed=%s",
+			"[数据库清理] 明细：syncs=%d download_tasks=%d upload_tasks=%d upload_sessions=%d strm_generation_tasks=%d strm_webhook_requests=%d directory_upload_processed_files=%d webhook_records=%d webhook_targets=%d observed_evidence_indices=%d refresh_tasks=%d item_states=%d item_memberships=%d item_evidences=%d user_sessions=%d sync_path_idempotency_records=%d directory_operations=%d scrape_media_files=%d media=%d media_seasons=%d media_episodes=%d backup_records=%d compacted=%t lightweight_sqlite=%t elapsed=%s",
 			details.syncs,
 			details.downloadTasks,
 			details.uploadTasks,
 			details.uploadSessions,
 			details.strmGenerationTasks,
+			details.strmWebhookRequests,
 			details.directoryUploadProcessed,
 			details.webhookRecords,
 			details.webhookTargets,
@@ -359,6 +361,14 @@ func (s *CleanupService) cleanSyncAndTransfer(ctx context.Context, conn *gorm.DB
 	details.strmGenerationTasks += strmDeleted
 	total += strmDeleted
 
+	// 4b. 超过 14 天且不关联任何活跃 STRM 生成任务的 Webhook 请求映射与幂等记录。
+	strmWebhookDeleted, err := s.cleanExpiredStrmWebhookRequests(ctx, conn, strmCutoff)
+	if err != nil {
+		return total, err
+	}
+	details.strmWebhookRequests += strmWebhookDeleted
+	total += strmWebhookDeleted
+
 	// 5. 陈旧目录监控已处理记录（含无活跃上传任务的 pending_replace）。
 	if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 		if !c.Migrator().HasTable(&models.DirectoryUploadProcessedFile{}) {
@@ -434,6 +444,122 @@ func (s *CleanupService) cleanExpiredStrmGenerationTasks(ctx context.Context, co
 
 			return c.Transaction(func(tx *gorm.DB) error {
 				res := applyEligibility(tx.Where("id IN ?", candidateIDs)).Delete(&models.StrmGenerationTask{})
+				if res.Error != nil {
+					return res.Error
+				}
+				batchDeleted = res.RowsAffected
+				return nil
+			})
+		}); err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += batchDeleted
+		if batchFound < cleanupBatchSize {
+			break
+		}
+	}
+	return totalDeleted, nil
+}
+
+func (s *CleanupService) cleanExpiredStrmWebhookRequests(ctx context.Context, conn *gorm.DB, cutoff int64) (int64, error) {
+	activeStatuses := []models.StrmGenerationStatus{
+		models.StrmGenerationStatusPending,
+		models.StrmGenerationStatusRunning,
+		models.StrmGenerationStatusFinalizing,
+		models.StrmGenerationStatusWaitingChildren,
+	}
+
+	var totalDeleted int64
+	var lastID uint
+	for {
+		var batchDeleted int64
+		var batchFound int
+		if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
+			if !c.Migrator().HasTable(&models.StrmWebhookRequest{}) {
+				return nil
+			}
+			hasStrmTasks := c.Migrator().HasTable(&models.StrmGenerationTask{})
+
+			var candidates []models.StrmWebhookRequest
+			if err := c.Model(&models.StrmWebhookRequest{}).
+				Where("id > ?", lastID).
+				Where("(CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END) < ?", cutoff).
+				Order("id ASC").
+				Limit(cleanupBatchSize).
+				Find(&candidates).Error; err != nil {
+				return err
+			}
+			batchFound = len(candidates)
+			if batchFound == 0 {
+				return nil
+			}
+			lastID = candidates[batchFound-1].ID
+
+			candidateIDs := make([]uint, 0, len(candidates))
+			for i := range candidates {
+				candidateIDs = append(candidateIDs, candidates[i].ID)
+			}
+
+			return c.Transaction(func(tx *gorm.DB) error {
+				var current []models.StrmWebhookRequest
+				if err := tx.Model(&models.StrmWebhookRequest{}).
+					Where("id IN ?", candidateIDs).
+					Where("(CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END) < ?", cutoff).
+					Find(&current).Error; err != nil {
+					return err
+				}
+				if len(current) == 0 {
+					return nil
+				}
+
+				refTaskIDSet := make(map[uint]struct{})
+				refTaskIDs := make([]uint, 0, len(current))
+				for i := range current {
+					for _, taskID := range current[i].AssociatedTaskIDs() {
+						if _, ok := refTaskIDSet[taskID]; ok {
+							continue
+						}
+						refTaskIDSet[taskID] = struct{}{}
+						refTaskIDs = append(refTaskIDs, taskID)
+					}
+				}
+
+				activeTaskSet := make(map[uint]struct{})
+				if hasStrmTasks && len(refTaskIDs) > 0 {
+					for start := 0; start < len(refTaskIDs); start += cleanupBatchSize {
+						end := min(start+cleanupBatchSize, len(refTaskIDs))
+						var activeIDs []uint
+						if err := tx.Model(&models.StrmGenerationTask{}).
+							Where("id IN ? AND status IN ?", refTaskIDs[start:end], activeStatuses).
+							Pluck("id", &activeIDs).Error; err != nil {
+							return err
+						}
+						for _, id := range activeIDs {
+							activeTaskSet[id] = struct{}{}
+						}
+					}
+				}
+
+				deletableIDs := make([]uint, 0, len(current))
+				for i := range current {
+					protected := false
+					for _, taskID := range current[i].AssociatedTaskIDs() {
+						if _, active := activeTaskSet[taskID]; active {
+							protected = true
+							break
+						}
+					}
+					if !protected {
+						deletableIDs = append(deletableIDs, current[i].ID)
+					}
+				}
+				if len(deletableIDs) == 0 {
+					return nil
+				}
+
+				res := tx.Where("id IN ?", deletableIDs).
+					Where("(CASE WHEN updated_at > 0 THEN updated_at ELSE created_at END) < ?", cutoff).
+					Delete(&models.StrmWebhookRequest{})
 				if res.Error != nil {
 					return res.Error
 				}

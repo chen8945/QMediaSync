@@ -452,11 +452,11 @@ func DeleteDirectoryUploadRulesBySyncPathIDWithDB(tx *gorm.DB, syncPathID uint) 
 	}
 	if tx.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
 		if len(ruleIDs) > 0 {
-			if err := tx.Where("rule_id IN ? OR sync_path_id = ?", ruleIDs, syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+			if err := tx.Where("rule_id IN ? OR (rule_id = 0 AND sync_path_id = ?)", ruleIDs, syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
 				return 0, err
 			}
 		} else {
-			if err := tx.Where("sync_path_id = ?", syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+			if err := tx.Where("rule_id = 0 AND sync_path_id = ?", syncPathID).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
 				return 0, err
 			}
 		}

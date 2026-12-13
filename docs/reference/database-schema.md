@@ -1,6 +1,6 @@
 # 数据库 schema 与迁移
 
-> 职责：定义 QMediaSync 全量 53 张持久化表结构、字段约束、索引、存储枚举、时间策略与迁移契约。
+> 职责：定义 QMediaSync 全量 54 张持久化表结构、字段约束、索引、存储枚举、时间策略与迁移契约。
 >
 > 权威范围：本文档是持久化 schema 与版本演进的唯一参考；引擎、修复、清库与备份恢复操作见 [数据库运维](../operations/database.md)。
 >
@@ -12,13 +12,13 @@
 
 建表、默认数据与迁移由 `backend/internal/database/migration/{migrator.go,migrator_v75.go,migrator_restore.go,database_repair.go}` 实现，清单与常量在 `backend/internal/models/migrator.go`：
 
-- `models.AllTables` 注册 schema 75 全量 **53 张**持久化表，建表、修复、备份与恢复共用。
+- `models.AllTables` 注册 schema 75 全量 **54 张**持久化表，建表、修复、备份与恢复共用。
 - `InitDB()` 空库单事务初始化，与 `74 → 75` 升级等价；`Migrate()` 校验版本、升级与补齐运行索引；`BatchCreateTable()` 补缺失结构并重建派生索引；`RepairDatabase()` 校验 `schema_version == 75` 并调用 `RepairSequencesTx()` 修 PG 序列。
 - 逻辑恢复经 `CreateRestoreSchema()` 与 `EnsureRestoreIndexes()` 仅建结构与索引；`gorm:"-"` 内存字段不入库；备份按持久化列读写，不受 `json:"-"` 影响；PG 库名非空、`<= 63` 字节且无空白/控制字符。
 
 ## 时间字段策略
 
-- 全量 **53 张表**（含 46 张业务表及 7 张 `notification_*` 表，合计 **166 个绝对时间戳列**）统一以 **UTC Unix 毫秒 `int64`** 存储业务与审计时间（`0` 表示未设置；GORM `autoCreateTime:milli` / `autoUpdateTime:milli`）；仅 `74 → 75` 在线升级及 `v66–v74` 备份恢复时将旧 Unix 秒（`* 1000`）与旧通知 `time.Time` 转为 UTC Unix 毫秒 `int64`（均执行安全范围溢出前校验）。
+- 全量 **54 张表**（含 47 张业务表及 7 张 `notification_*` 表，合计 **168 个绝对时间戳列**）统一以 **UTC Unix 毫秒 `int64`** 存储业务与审计时间（`0` 表示未设置；GORM `autoCreateTime:milli` / `autoUpdateTime:milli`）；仅 `74 → 75` 在线升级及 `v66–v74` 备份恢复时将既有表的旧 Unix 秒（`* 1000`）与旧通知 `time.Time` 转为 UTC Unix 毫秒 `int64`（均执行安全范围溢出前校验）。
 - API 业务时间返回 **UTC Unix 毫秒 `int64`**，前端由 `frontend/src/utils/timeUtils.ts` 直接 `new Date(ms)` 按本地时区格式化（禁止二次 `* 1000`）；耗时字段使用 `duration_ms` / `*_duration_ms`（`int64` 毫秒）；`local_mtime_ns` 为后端内部防篡改纳秒基准（`json:"-"`，v75 绝不放大）。
 - **外部协议与边界单位**：JWT `exp`（RFC 7519 `NumericDate`）与 HTTP Cookie `MaxAge` 为秒、OAuth `expires_in` 为秒、Emby/Jellyfin `MinDateLastSaved` 为 UTC RFC3339、百度增量与 115 `upt`/`utime`（缺失／零回退 `uppt`/`ptime`）入库为秒转毫秒；跨网盘与本地 `mtime` 相等核对统一通过 `helpers.SameSecondUnixMilli` 做整秒对齐。版本接口优先 `build_time`（UTC Unix 毫秒）/`published_at`（保留 `date` 兼容）；日志文本保持原始格式。
 
@@ -28,7 +28,7 @@
 
 `migrator` 与业务表（含 v74 旧表名）均不存在时，`InitDB()` 单事务执行：
 
-1. 按 `AllTables` 建齐 53 表并补运行索引（`EnsureSyncFileLookupIndexes`、`EnsureEmbySyncFileLookupIndexes`、`EnsureEmbyMediaLookupIndexes`、`EnsureStrmGenerationQueueIndex`、`idx_accounts_*`、`idx_download_tasks_active_target`、`idx_upload_tasks_active_target`）。
+1. 按 `AllTables` 建齐 54 表并补运行索引（`EnsureSyncFileLookupIndexes`、`EnsureEmbySyncFileLookupIndexes`、`EnsureEmbyMediaLookupIndexes`、`EnsureStrmGenerationQueueIndex`、`idx_accounts_*`、`idx_download_tasks_active_target`、`idx_upload_tasks_active_target`）。
 2. 插入默认 v75 `settings`、默认 `scrape_settings`/电影剧集分类、默认关闭的 `emby`/`jellyfin` `media_server_configs`。
 3. 写入 `migrator.schema_version = 75`（`MaxVersionCode = 75`），提交后 SQLite 尽力执行 `PRAGMA optimize=0x10002`。不创建默认管理员（通过启动初始化码在登录页创建）；任一步失败全部回滚。
 
@@ -73,14 +73,15 @@
 |`api_keys(key_hash)` / `user_sessions(session_id, token_id)`|各自唯一|哈希与会话/`jti` 不可重复|
 |`upload_sessions(upload_task_id)`|唯一|单上传任务至多一个续传会话|
 |`download_tasks` / `upload_tasks` 活跃目标|部分唯一 `idx_download_tasks_active_target` (`0,1`) / `idx_upload_tasks_active_target` (`0,1,5,6`)|下载按范围与定位摘要去重；115 上传按 `id:<parent>/<name>`、余者按 `path:<full>` 去重|
-|`sync_path_idempotency_records(key_hash)` / `strm_generation_tasks(request_hash)`|唯一 / 部分唯一 `idx_strm_generation_tasks_request_hash` (`WHERE <> ''`)|幂等键与活跃 STRM 去重；队列用 `idx_strm_generation_tasks_queue`|
+|`sync_path_idempotency_records(key_hash)` / `strm_generation_tasks(request_hash)`|唯一 / 部分唯一 `idx_strm_generation_tasks_request_hash` (`WHERE <> ''`)|幂等键与活跃 STRM 内容摘要去重；队列用 `idx_strm_generation_tasks_queue`|
+|`strm_webhook_requests(idempotency_hash)`|部分唯一 `idx_strm_webhook_requests_idem_hash` (`WHERE idempotency_hash <> ''`)|活跃期 STRM Webhook `Idempotency-Key` 唯一绑定（关联任务全终态后置空释放）|
 |`media_server_library_sync_paths`|联合唯一 `idx_lib_sync_path (media_server_type, library_id, sync_path_id)`|媒体库与同步目录关联唯一|
 |`media_server_webhook_targets` / `records`|`idx_emby_webhook_target`；`idx_emby_webhook_queue`；`idx_emby_webhook_success`|每收件每目标一份结果，跨事件复用核对类型|
 |`*_channel_configs(channel_id)` / `notification_rules`|唯一 / 联合唯一 `idx_notification_rules_channel_event (channel_id, event_type)`|单渠道一份配置、同事件一条规则|
 
 ## 表结构
 
-> 公共列约定：全部 **53 张表**均含主键 `id` (`uint,PK`) 与 **UTC Unix 毫秒 `int64`** 列 `created_at`、`updated_at`（前 46 表嵌入 `models.BaseModel`，7 张 `notification_*` 表直接声明）；分表列出业务列（`migrator` 特例单列），所有业务及审计时间戳（`*_at`、`m_time`/`mtime`/`local_mtime`/`rapid_wait_until` 等，不含 `duration_ms`/`*_duration_ms` 耗时毫秒与后端内部 `local_mtime_ns` 纳秒 `json:"-"`）均存 UTC Unix 毫秒 `int64`。简记：`str`=`string`、`u`=`uint`、`i64`=`int64`、`f64`=`float64`、`enum`=枚举、`nn`=`not null`、`uniq`=唯一、`idx`=索引、`def`=默认、`←`=v75 原列名。
+> 公共列约定：全部 **54 张表**均含主键 `id` (`uint,PK`) 与 **UTC Unix 毫秒 `int64`** 列 `created_at`、`updated_at`（前 47 表嵌入 `models.BaseModel`，7 张 `notification_*` 表直接声明）；分表列出业务列（`migrator` 特例单列），所有业务及审计时间戳（`*_at`、`m_time`/`mtime`/`local_mtime`/`rapid_wait_until` 等，不含 `duration_ms`/`*_duration_ms` 耗时毫秒与后端内部 `local_mtime_ns` 纳秒 `json:"-"`）均存 UTC Unix 毫秒 `int64`。简记：`str`=`string`、`u`=`uint`、`i64`=`int64`、`f64`=`float64`、`enum`=枚举、`nn`=`not null`、`uniq`=唯一、`idx`=索引、`def`=默认、`←`=v75 原列名。
 
 ### `migrator`
 
@@ -244,7 +245,7 @@ API Key 认证表。
 |`last_sync_at`|i64|上次同步时间|
 |`is_full_sync`|bool|下次是否全量|
 
-删除联动（`models.DeleteSyncPathWithDirectoryUploadActionWithDB` / `scheduler/directoryops`）：`DELETE /api/sync/path/:id?directory_upload_action=detach|delete` 默认 `detach`（将 `sync_paths` 来源/账号/STRM 快照复制至绑定 `directory_upload_rules` 并置 `sync_path_id = NULL` 转独立规则，保留 `v2 scope_hash` 账本）；`delete` 同事务删绑定规则及 `directory_upload_processed_files` 并取消待清理源文件。同时级联删除 `sync_files`、`media_server_library_sync_paths`、`media_server_item_sync_files`、`sync_root_evidences`、`sync_path_scrape_paths`、`scrape_strm_paths`、`sync_path_idempotency_records`，保留 `syncs` 历史，入队 `ApplySyncCron`/`ApplyDirectoryUpload` 并在提交后触发 `NotifyStrmOriginsChanged()`。
+删除联动（`models.DeleteSyncPathWithDirectoryUploadActionWithDB` / `scheduler/directoryops`）：`DELETE /api/sync/path/:id?directory_upload_action=detach|delete` 默认 `detach`（将 `sync_paths` 来源/账号/STRM 快照复制至绑定 `directory_upload_rules` 并置 `sync_path_id = NULL` 转独立规则，保留 `v2 scope_hash` 账本）；`delete` 同事务删除当前绑定规则、被删除规则名下（及历史无主 `rule_id = 0 AND sync_path_id = <id>`）的 `directory_upload_processed_files` 账本并取消待清理源文件，绝不误删已解绑或已改绑到其他同步目录的规则账本。同时级联删除 `sync_files`、`media_server_library_sync_paths`、`media_server_item_sync_files`、`sync_root_evidences`、`sync_path_scrape_paths`、`scrape_strm_paths`、`sync_path_idempotency_records`，保留 `syncs` 历史，入队 `ApplySyncCron`/`ApplyDirectoryUpload` 并在提交后触发 `NotifyStrmOriginsChanged()`。
 
 ### `sync_path_scrape_paths`
 
@@ -1111,10 +1112,29 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`refresh_targets_json`|text,def:'[]'|冻结刷新目标(←`refresh_targets_str`)|
 |`refresh_submitted`|bool,def:0|已提交刷新|
 |`status`|enum(32),idx|任务状态|
-|`request_hash`|str(255),uniq*|活跃幂等摘要|
+|`request_hash`|str(255),uniq*|活跃内容幂等摘要|
 |`retry_count`|int,def:0|重试次数|
 |`last_retried_at`|i64|最近重试(←`last_retry_time`)|
 |`last_error`|text|脱敏最后错误|
+
+### `strm_webhook_requests`
+
+STRM Webhook 活跃 `Idempotency-Key` 绑定与全复用批次可查询回执映射表(v75 新增，由 [`strm_webhook_request.go`](../../backend/internal/models/strm_webhook_request.go) 维护)；契约见 [STRM Webhook 与任务查询](strm-webhook.md)。
+
+|列|类型|说明|
+|---|---|---|
+|`request_id`|str(128),idx|请求/虚拟批次标识(`strm_*` 或复用既有 `request_id`)|
+|`idempotency_hash`|str(255),uniq*|活跃幂等键哈希(`idx_strm_webhook_requests_idem_hash`，`WHERE idempotency_hash <> ''`；关联任务全终态后置空释放)|
+|`scope`|str(32),idx|作用域(`file`/`batch`/`directory`)|
+|`sync_path_id`|u,idx|同步目录 ID(独立规则无绑定可 `0`)|
+|`directory_upload_rule_id`|*u,idx|独立目录监控规则 ID|
+|`account_id`|u,idx|账号 ID|
+|`download_meta`|bool,def:0|下载同名元数据开关|
+|`refresh_media_servers`|bool,def:0|刷新媒体服务器开关|
+|`content_hash`|str(255),idx|规范内容摘要|
+|`parent_task_id`|u,idx|关联父任务 ID(独立单文件或全复用既有单任务批次为 `0`)|
+|`task_ids_json`|text,def:'[]'|关联任务 ID 有序去重数组 JSON(`json:"-"`)|
+|`snapshot_json`|text,def:''|批量规范条目映射快照 JSON(`json:"-"`)|
 
 ### `backup_configs`
 
@@ -1282,6 +1302,6 @@ Server 酱渠道配置表。
 |71|72|`syncs` 新增可空 `net_file_duration_ms`、`local_file_duration_ms`、`generation_duration_ms`、`total_duration_ms`。|
 |72|73|`strm_generation_tasks.remote_paths_str`/`sync_paths.root_paths_str` 默认空串；重建活跃上传真实目标索引与 Windows 大小写索引。|
 |73|74|新增 `directory_operations` 表持久化目录操作待办与检查点。|
-|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；全库 53 表 166 个时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 53 表/v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
+|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；新增 `strm_webhook_requests`（含部分唯一索引 `idx_strm_webhook_requests_idem_hash`）；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；既有 53 表 166 个旧时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大（新建 `strm_webhook_requests` 原生使用毫秒时间，全库共 54 表 168 个绝对时间戳列）；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 54 表/v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
 
 > **版本 61、62 升级与回退说明**：升级前须先备份；v61 删旧完成列且 v62 建部分唯一索引后，禁止回退混用不识别新约束的旧二进制。

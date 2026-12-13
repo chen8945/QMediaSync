@@ -129,6 +129,9 @@ func (r *StrmWebhookFileBatchRequest) Validate() error {
 		return validation.New("items", fmt.Sprintf("批量请求单次最多支持 %d 个文件", MaxStrmWebhookBatchSize))
 	}
 	for i, item := range r.Items {
+		if strings.TrimSpace(item.LocalPath) != "" {
+			return validation.New(fmt.Sprintf("items[%d].local_path", i), "不允许通过 local_path 指定本地写入路径")
+		}
 		if item.DownloadMeta != nil || item.RefreshMediaServers != nil {
 			return validation.New(fmt.Sprintf("items[%d]", i), "items[] 不允许设置 download_meta 或 refresh_media_servers，请使用请求顶层字段统一控制")
 		}

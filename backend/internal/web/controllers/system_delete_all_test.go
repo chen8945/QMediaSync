@@ -99,11 +99,11 @@ func setupDeleteAllTestEnv(t *testing.T) (string, *models.User, *models.UserSess
 		controllerTestDBMu.Unlock()
 	})
 
-	if len(models.AllTables) != 53 {
-		t.Fatalf("期望 models.AllTables 为全量 53 张表，实际 %d 张", len(models.AllTables))
+	if len(models.AllTables) != 54 {
+		t.Fatalf("期望 models.AllTables 为全量 54 张表，实际 %d 张", len(models.AllTables))
 	}
 	if err := database.AutoMigrate(models.AllTables...); err != nil {
-		t.Fatalf("迁移全量 53 张测试表失败: %v", err)
+		t.Fatalf("迁移全量 54 张测试表失败: %v", err)
 	}
 	seedSettings := models.DefaultV75Settings()
 	seedSettings.HttpProxy = "http://127.0.0.1:7890"
@@ -239,7 +239,7 @@ func TestDeleteAllTabbleResetsRuntimeClearsCookiesAndEngagesMaintenance(t *testi
 		t.Fatal("数据库未进入维护状态")
 	}
 
-	// 验证全量 53 张物理表均已删除（通过独立探测连接查询 sqlite_master）。
+	// 验证全量 54 张物理表均已删除（通过独立探测连接查询 sqlite_master）。
 	probeDB, err := sql.Open(sqlite.DriverName, dbFile)
 	if err != nil {
 		t.Fatalf("打开探测连接失败: %v", err)
@@ -250,7 +250,7 @@ func TestDeleteAllTabbleResetsRuntimeClearsCookiesAndEngagesMaintenance(t *testi
 		t.Fatalf("查询 sqlite_master 失败: %v", err)
 	}
 	if remainingTables != 0 {
-		t.Fatalf("数据库全量 53 张表未清空：剩余 %d 张表", remainingTables)
+		t.Fatalf("数据库全量 54 张表未清空：剩余 %d 张表", remainingTables)
 	}
 
 	// 验证普通数据库访问立即被维护门禁拒绝。

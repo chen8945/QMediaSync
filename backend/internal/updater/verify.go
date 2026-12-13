@@ -33,7 +33,7 @@ const (
 )
 
 // ReleaseSigningPublicKeyHex 编译期通过 -ldflags 注入的 Ed25519 发布签名公钥（Hex 编码，32 字节）。
-// 为空表示当前是未嵌入发布公钥的本地开发或测试构建。
+// 默认为空字符串，严禁在源码中硬编码公钥；未内置公钥的构建将拒绝执行在线更新。
 var ReleaseSigningPublicKeyHex = ""
 
 func hasReleasePathTraversal(rawPath string) bool {
@@ -225,46 +225,42 @@ func fetchBoundedVerificationAsset(ctx context.Context, httpProxy, assetURL, use
 	return data, nil
 }
 
-// VerifyUpdatePackage 校验下载更新包的签名与 SHA-256。
-// 当嵌入了 ReleaseSigningPublicKeyHex 时强制要求 checksums.txt 与 checksums.txt.sig 均存在且验签通过；
-// 未嵌入公钥时记录告警并继续校验 SHA-256（requireChecksum 为 true 时仍要求 checksums.txt）。
-func VerifyUpdatePackage(ctx context.Context, httpProxy, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
-	if userAgent == "" {
-		userAgent = defaultUpdaterUserAgent
-	}
+func verifyUpdatePackageWithFetcher(
+	ctx context.Context,
+	fetch func(ctx context.Context, assetURL string, maxBytes int64) ([]byte, error),
+	checksumURL, checksumSigURL, packagePath string,
+) error {
 	pubKeyHex := strings.TrimSpace(ReleaseSigningPublicKeyHex)
-	if pubKeyHex != "" {
-		if checksumURL == "" {
-			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
-		}
-		if checksumSigURL == "" {
-			return fmt.Errorf("该版本未发布 %s，无法校验发布签名", ChecksumsSignatureAssetName)
-		}
-		checksumsData, err := fetchBoundedVerificationAsset(ctx, httpProxy, checksumURL, userAgent, maxChecksumsFileBytes)
-		if err != nil {
-			return fmt.Errorf("下载校验文件失败：%w", err)
-		}
-		sigData, err := fetchBoundedVerificationAsset(ctx, httpProxy, checksumSigURL, userAgent, maxChecksumsSignatureBytes)
-		if err != nil {
-			return fmt.Errorf("下载签名文件失败：%w", err)
-		}
-		if err := VerifyChecksumSignature(checksumsData, sigData, pubKeyHex); err != nil {
-			return err
-		}
-		return VerifyPackageSHA256(checksumsData, packagePath)
+	if pubKeyHex == "" {
+		return ErrSigningKeyMissing
 	}
-
-	helpers.AppLogger.Warnf("当前构建未嵌入发布签名公钥，跳过 %s 签名验证（仅校验 SHA-256）", ChecksumsSignatureAssetName)
 	if checksumURL == "" {
-		if requireChecksum {
-			return fmt.Errorf("该版本未发布 %s，无法校验更新包", ChecksumsAssetName)
-		}
-		helpers.AppLogger.Warnf("该版本未发布 %s，跳过更新包校验", ChecksumsAssetName)
-		return nil
+		return ErrChecksumMissing
 	}
-	checksumsData, err := fetchBoundedVerificationAsset(ctx, httpProxy, checksumURL, userAgent, maxChecksumsFileBytes)
+	if checksumSigURL == "" {
+		return ErrSignatureMissing
+	}
+	checksumsData, err := fetch(ctx, checksumURL, maxChecksumsFileBytes)
 	if err != nil {
 		return fmt.Errorf("下载校验文件失败：%w", err)
 	}
+	sigData, err := fetch(ctx, checksumSigURL, maxChecksumsSignatureBytes)
+	if err != nil {
+		return fmt.Errorf("下载签名文件失败：%w", err)
+	}
+	if err := VerifyChecksumSignature(checksumsData, sigData, pubKeyHex); err != nil {
+		return err
+	}
 	return VerifyPackageSHA256(checksumsData, packagePath)
+}
+
+// VerifyUpdatePackage 校验直连或出站代理下载的更新包签名与 SHA-256。
+// 全通道强制要求内置 ReleaseSigningPublicKeyHex、checksums.txt 与 checksums.txt.sig 齐备且验签与摘要均通过。
+func VerifyUpdatePackage(ctx context.Context, httpProxy, checksumURL, checksumSigURL, packagePath, userAgent string) error {
+	if userAgent == "" {
+		userAgent = defaultUpdaterUserAgent
+	}
+	return verifyUpdatePackageWithFetcher(ctx, func(ctx context.Context, assetURL string, maxBytes int64) ([]byte, error) {
+		return fetchBoundedVerificationAsset(ctx, httpProxy, assetURL, userAgent, maxBytes)
+	}, checksumURL, checksumSigURL, packagePath)
 }

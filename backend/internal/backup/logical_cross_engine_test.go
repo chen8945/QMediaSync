@@ -222,6 +222,22 @@ func seedCrossEngineRecords(t *testing.T, conn *gorm.DB) []crossEngineRecord {
 		{&models.DbDownloadTask{}, 61, map[string]any{"status": int(models.DownloadStatusCompleted), "remote_download_url": "https://example.invalid/private", "media_server_item_id": "item-1", "local_source_path": "/媒体/source.nfo", "dedup_scope_hash": "scope", "dedup_locator_hash": "locator", "replace_baseline": "baseline", "published_sha256": strings.Repeat("c", 64)}},
 		{&models.DbUploadTask{}, 62, map[string]any{"status": int(models.UploadStatusCompleted), "remote_file_id": "uploaded-object", "remote_full_path": "/media/uploaded.mkv", "source_cleanup_error": strings.Repeat("原始错误", 100)}},
 		{&models.UploadSession{}, 63, map[string]any{"upload_task_id": uint(62), "upload_id": "oss-checkpoint", "uploaded_parts": 3}},
+		{&models.StrmWebhookRequest{}, 64, map[string]any{
+			"request_id":               "strm_cross_engine_req_1",
+			"idempotency_hash":         "cross-engine-idem-hash-1",
+			"scope":                    "batch",
+			"sync_path_id":             uint(12),
+			"directory_upload_rule_id": uint(7),
+			"account_id":               uint(91),
+			"download_meta":            true,
+			"refresh_media_servers":    true,
+			"content_hash":             "cross-engine-content-hash-1",
+			"parent_task_id":           uint(101),
+			"task_ids_json":            "[102,103]",
+			"snapshot_json":            `{"v":1,"content_hash":"cross-engine-content-hash-1","task_id_by_key":{"k1":102,"k2":103}}`,
+			"created_at":               when.UnixMilli(),
+			"updated_at":               when.UnixMilli(),
+		}},
 		{&models.Media{}, 81, map[string]any{"actors_json": `[{"name":"演员"}]`, "genres_json": `["剧情"]`, "subtitle_files_json": `[{"path":"/字幕/中文.srt"}]`}},
 		{&models.MediaSeason{}, 82, map[string]any{"vote_average": 7.875456789012345}},
 		{&models.NotificationChannel{}, 83, map[string]any{"channel_type": "webhook", "channel_name": "disabled notification", "is_enabled": false, "created_at": when.UnixMilli(), "updated_at": when.UnixMilli()}},
@@ -362,6 +378,7 @@ func assertCrossEngineSchemaAndCounts(t *testing.T, source, target *gorm.DB, man
 		{&models.DbDownloadTask{}, "idx_download_tasks_active_target"},
 		{&models.DbUploadTask{}, "idx_upload_tasks_active_target"},
 		{&models.StrmGenerationTask{}, "idx_strm_generation_tasks_queue"},
+		{&models.StrmWebhookRequest{}, "idx_strm_webhook_requests_idem_hash"},
 	} {
 		if !target.Migrator().HasIndex(index.model, index.name) {
 			t.Errorf("restored schema lacks index %s", index.name)

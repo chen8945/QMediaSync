@@ -228,6 +228,8 @@ func projectV75ModelToV74Models(model any) []any {
 		return []any{&v74DbUploadTask{}}
 	case models.StrmGenerationTask, *models.StrmGenerationTask:
 		return []any{&v74StrmGenerationTask{}}
+	case models.StrmWebhookRequest, *models.StrmWebhookRequest:
+		return nil
 	case models.NotificationChannel, *models.NotificationChannel:
 		return []any{&v74NotificationChannel{}}
 	case models.TelegramChannelConfig, *models.TelegramChannelConfig:

@@ -20,7 +20,7 @@
   - `panic` 仅用于不可恢复的启动错误；常规数据库和业务错误按所在模块既有的返回与日志模式处理。
   - **统一使用 Go 1.27 `errors.AsType[T](err)`**：生产与测试代码禁止新增旧式 `errors.As(err, &target)`。SQLite、OSS 等错误码能力接口应显式嵌入 `error`；迁移或包装错误时检查目标类型及自定义 `As(any)` 适配，保留错误链匹配顺序、短路判断、错误码和重试语义。
 - **数据模型**：
-  - 新增持久化表默认嵌入 `BaseModel`，业务与审计时间戳统一使用 **UTC Unix 毫秒 `int64`**（GORM `autoCreateTime:milli` / `autoUpdateTime:milli`，全局全库 53 表 166 个时间戳列与 `notification_*` 表已统一为 UTC Unix 毫秒）；耗时字段使用 `duration_ms` / `*_duration_ms`（`int64` 毫秒），字节容量／阈值列使用 `*_bytes` / `file_size`（`int64`），跨网盘整秒时间戳对齐使用 `helpers.SameSecondUnixMilli`。外部协议与特定边界保持各自原生单位（JWT `exp` 与 Cookie `MaxAge` 为秒、OAuth `expires_in` 为秒、Emby `MinDateLastSaved` 为 RFC3339、百度增量时间为秒、本地文件防篡改 `local_mtime_ns` 为 `json:"-"` 纳秒）。
+  - 新增持久化表默认嵌入 `BaseModel`，业务与审计时间戳统一使用 **UTC Unix 毫秒 `int64`**（GORM `autoCreateTime:milli` / `autoUpdateTime:milli`，全局全库 54 表 168 个时间戳列与 `notification_*` 表已统一为 UTC Unix 毫秒）；耗时字段使用 `duration_ms` / `*_duration_ms`（`int64` 毫秒），字节容量／阈值列使用 `*_bytes` / `file_size`（`int64`），跨网盘整秒时间戳对齐使用 `helpers.SameSecondUnixMilli`。外部协议与特定边界保持各自原生单位（JWT `exp` 与 Cookie `MaxAge` 为秒、OAuth `expires_in` 为秒、Emby `MinDateLastSaved` 为 RFC3339、百度增量时间为秒、本地文件防篡改 `local_mtime_ns` 为 `json:"-"` 纳秒）。
   - JSON 标签使用 `snake_case`，GORM 约束通过显式标签声明；数组字段沿用 JSON 切片与 JSON 字符串双存储模式，枚举使用 `string` 类型与常量；模型与迁移契约见 [数据库 schema 与迁移](../reference/database-schema.md)。
 
 ## 并发、上下文与脱敏日志
@@ -49,7 +49,7 @@
 | --- | --- | --- |
 | `L0` | `logging`、`platform`、`realtime`、`syncscope`、`validation` | 日志与流、跨平台 OS/testfs、SSE 事件总线、路径并发范围锁、纯校验规则 |
 | `L1` | `helpers`、`mediautil` | 引导配置/加密/路径/重启辅助、NFO 与直连 ffprobe 提取 |
-| `L2` | `cloudkit`、`db` | 共享 `net/http` 客户端与网盘值类型 `types/`、连接池/热缓存/维护门禁/`sqlite/` |
+| `L2` | `cloudkit`、`db` | 共享 `net/http` 客户端与网盘值类型 `types/`、连接池/固定容量内存缓存/维护门禁/`sqlite/` |
 | `L3` | `notification`、`providers`、`updater` | 通知配置事务与管理器、AI/TMDB/Fanart 客户端、Ed25519 在线更新与 GitHub 镜像 |
 | `L4` | `models` | 纯持久化 GORM 实体与基础查询原语 |
 | `L5` | `cloud`、`database` | 云盘 SDK/账号工厂/`browser` 浏览引擎、历史清理与数据库迁移/修复 |

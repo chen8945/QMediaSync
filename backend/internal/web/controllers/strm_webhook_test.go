@@ -36,6 +36,7 @@ func setupStrmWebhookControllerTest(t *testing.T) (*gin.Engine, string, *models.
 		&models.SyncPath{},
 		&models.DirectoryUploadRule{},
 		&models.StrmGenerationTask{},
+		&models.StrmWebhookRequest{},
 	)
 
 	user := &models.User{Username: "webhook-admin", Password: "hashed-password"}
@@ -185,12 +186,42 @@ func TestStrmWebhookFileBatchEndpoint(t *testing.T) {
 		t.Fatalf("超限批量请求状态码 = %d，期望 400", overResp.Code)
 	}
 
-	// 全部条目被拒绝返回 422 + per-item results。
+	// items[].local_path（即便混提合法项）必须整批拒绝为 400 / INVALID_REQUEST 且不创建任何任务。
+	var beforeLocalPathCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&beforeLocalPathCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	badItemLocal := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files/batch", rawKey, "", map[string]any{
+		"sync_path_id": syncPath.ID,
+		"items": []map[string]any{
+			{"remote_path": "/Movies/valid.mkv"},
+			{"remote_path": "/Movies/b.mkv", "local_path": "/tmp/bad"},
+		},
+	})
+	if badItemLocal.Code != http.StatusBadRequest {
+		t.Fatalf("items[].local_path 状态码 = %d，期望 400，body=%s", badItemLocal.Code, badItemLocal.Body.String())
+	}
+	var badItemLocalResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(badItemLocal.Body.Bytes(), &badItemLocalResp); err != nil {
+		t.Fatal(err)
+	}
+	if badItemLocalResp.ErrorCode != "INVALID_REQUEST" {
+		t.Fatalf("items[].local_path error_code = %q，期望 INVALID_REQUEST，body=%s", badItemLocalResp.ErrorCode, badItemLocal.Body.String())
+	}
+	var afterLocalPathCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&afterLocalPathCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterLocalPathCount != beforeLocalPathCount {
+		t.Fatalf("items[].local_path 整批拒绝后不应创建任务：before=%d after=%d", beforeLocalPathCount, afterLocalPathCount)
+	}
+
+	// 全部条目被逐项业务校验拒绝返回 422 + per-item results。
 	allRejected := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files/batch", rawKey, "", map[string]any{
 		"sync_path_id": syncPath.ID,
 		"items": []map[string]any{
 			{"remote_path": "/Outside/a.mkv"},
-			{"remote_path": "/Movies/b.mkv", "local_path": "/tmp/bad"},
+			{"pick_code": "pick-only-cannot-locate"},
 		},
 	})
 	if allRejected.Code != http.StatusUnprocessableEntity {
@@ -282,6 +313,96 @@ func TestStrmWebhookFileBatchEndpoint(t *testing.T) {
 	byReqRec := doStrmWebhookJSON(t, router, http.MethodGet, "/api/strm/tasks/0?request_id="+respA.Data.RequestID, rawKey, "", nil)
 	if byReqRec.Code != http.StatusOK {
 		t.Fatalf("按 request_id 查询任务详情失败：code=%d body=%s", byReqRec.Code, byReqRec.Body.String())
+	}
+
+	// 全复用既有独立单文件任务（跨不同 request_id）：不建空父任务，且返回的 request_id 在详情与列表接口均可查询。
+	soloA := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files", rawKey, "", map[string]any{
+		"sync_path_id": syncPath.ID,
+		"remote_path":  "/Movies/full-reuse-a.mkv",
+	})
+	soloB := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files", rawKey, "", map[string]any{
+		"sync_path_id": syncPath.ID,
+		"remote_path":  "/Movies/full-reuse-b.mkv",
+	})
+	if soloA.Code != http.StatusAccepted || soloB.Code != http.StatusAccepted {
+		t.Fatalf("独立提交失败：A=%d B=%d", soloA.Code, soloB.Code)
+	}
+	var soloAResp, soloBResp httpapi.APIResponse[syncstrm.WebhookSubmitResult]
+	if err := json.Unmarshal(soloA.Body.Bytes(), &soloAResp); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(soloB.Body.Bytes(), &soloBResp); err != nil {
+		t.Fatal(err)
+	}
+	var beforeFullReuseTasks int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&beforeFullReuseTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	fullReuseBatch := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files/batch", rawKey, "http-full-reuse-idem", map[string]any{
+		"sync_path_id": syncPath.ID,
+		"items": []map[string]any{
+			{"remote_path": "/Movies/full-reuse-a.mkv"},
+			{"remote_path": "/Movies/full-reuse-b.mkv"},
+		},
+	})
+	if fullReuseBatch.Code != http.StatusAccepted {
+		t.Fatalf("全复用批量提交失败：code=%d body=%s", fullReuseBatch.Code, fullReuseBatch.Body.String())
+	}
+	var fullReuseResp httpapi.APIResponse[syncstrm.WebhookSubmitResult]
+	if err := json.Unmarshal(fullReuseBatch.Body.Bytes(), &fullReuseResp); err != nil {
+		t.Fatal(err)
+	}
+	if fullReuseResp.Data.ReusedCount != 2 || fullReuseResp.Data.ParentTaskID != 0 || fullReuseResp.Data.RequestID == "" {
+		t.Fatalf("全复用批量响应异常：%+v", fullReuseResp.Data)
+	}
+	var afterFullReuseTasks int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&afterFullReuseTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterFullReuseTasks != beforeFullReuseTasks {
+		t.Fatalf("全复用批量不应创建空父任务：before=%d after=%d", beforeFullReuseTasks, afterFullReuseTasks)
+	}
+
+	// 同 Idempotency-Key 提交不同批次必须返回 409 IDEMPOTENCY_KEY_CONFLICT。
+	fullReuseConflict := doStrmWebhookJSON(t, router, http.MethodPost, "/api/strm/webhook/files/batch", rawKey, "http-full-reuse-idem", map[string]any{
+		"sync_path_id": syncPath.ID,
+		"items": []map[string]any{
+			{"remote_path": "/Movies/full-reuse-a.mkv"},
+			{"remote_path": "/Movies/full-reuse-other.mkv"},
+		},
+	})
+	if fullReuseConflict.Code != http.StatusConflict {
+		t.Fatalf("全复用批次同键异参应返回 409，实际 %d body=%s", fullReuseConflict.Code, fullReuseConflict.Body.String())
+	}
+
+	// 按全复用批次返回的 request_id 查详情（含子项与汇总）和列表均返回 200。
+	fullDetailRec := doStrmWebhookJSON(t, router, http.MethodGet, "/api/strm/tasks/0?request_id="+fullReuseResp.Data.RequestID+"&include_children=true", rawKey, "", nil)
+	if fullDetailRec.Code != http.StatusOK {
+		t.Fatalf("全复用批次详情查询失败：code=%d body=%s", fullDetailRec.Code, fullDetailRec.Body.String())
+	}
+	var fullDetailResp httpapi.APIResponse[syncstrm.StrmTaskDetail]
+	if err := json.Unmarshal(fullDetailRec.Body.Bytes(), &fullDetailResp); err != nil {
+		t.Fatal(err)
+	}
+	if fullDetailResp.Data.RequestID != fullReuseResp.Data.RequestID ||
+		fullDetailResp.Data.TaskType != models.StrmGenerationTaskTypeBatchFiles ||
+		fullDetailResp.Data.Status != models.StrmGenerationStatusWaitingChildren ||
+		fullDetailResp.Data.TotalItems != 2 ||
+		fullDetailResp.Data.ChildSummary == nil || fullDetailResp.Data.ChildSummary.Total != 2 || fullDetailResp.Data.ChildSummary.Pending != 2 ||
+		len(fullDetailResp.Data.Children) != 2 {
+		t.Fatalf("全复用批次详情响应异常：%+v", fullDetailResp.Data)
+	}
+
+	fullListRec := doStrmWebhookJSON(t, router, http.MethodGet, "/api/strm/tasks?request_id="+fullReuseResp.Data.RequestID, rawKey, "", nil)
+	if fullListRec.Code != http.StatusOK {
+		t.Fatalf("全复用批次列表查询失败：code=%d body=%s", fullListRec.Code, fullListRec.Body.String())
+	}
+	var fullListResp httpapi.APIResponse[syncstrm.StrmTaskListResult]
+	if err := json.Unmarshal(fullListRec.Body.Bytes(), &fullListResp); err != nil {
+		t.Fatal(err)
+	}
+	if fullListResp.Data.Total != 2 || len(fullListResp.Data.Items) != 2 {
+		t.Fatalf("全复用批次列表应返回 2 条复用任务：%+v", fullListResp.Data)
 	}
 }
 

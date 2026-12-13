@@ -100,6 +100,17 @@ func TestStrmWebhookFileBatchRequestValidate(t *testing.T) {
 		t.Fatal("items[] 设置 refresh_media_servers 应校验失败")
 	}
 
+	itemLocalPath := StrmWebhookFileBatchRequest{
+		SyncPathID: 1,
+		Items: []StrmWebhookFileItemRequest{
+			{RemotePath: "/Movies/good.mkv"},
+			{RemotePath: "/Movies/evil.mkv", LocalPath: "/tmp/evil"},
+		},
+	}
+	if err := itemLocalPath.Validate(); err == nil {
+		t.Fatal("items[] 设置 local_path 应整批校验失败")
+	}
+
 	negativeAttrs := StrmWebhookFileBatchRequest{
 		SyncPathID: 1,
 		Items: []StrmWebhookFileItemRequest{

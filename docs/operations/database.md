@@ -2,7 +2,7 @@
 
 > 职责：说明数据库引擎、初始化与迁移门禁、修复、清库（`delete-all-table`）、历史数据留存清理、备份与恢复维护的运行维护契约。
 >
-> 权威范围：本文档是数据库运维边界、历史留存清理策略与 `delete-all-table` 的唯一权威；53 张持久化表结构、时间字段规范、`v35→v75` 迁移历史与逻辑备份数据契约见 [数据库 schema 与迁移](../reference/database-schema.md)。
+> 权威范围：本文档是数据库运维边界、历史留存清理策略与 `delete-all-table` 的唯一权威；54 张持久化表结构、时间字段规范、`v35→v75` 迁移历史与逻辑备份数据契约见 [数据库 schema 与迁移](../reference/database-schema.md)。
 >
 > 修改时机：修改数据库连接池、SQLite/PG 方言、启动初始化与版本门禁、修复/清库/留存清理接口或备份恢复维护门禁时必须更新本文档。
 >
@@ -19,11 +19,11 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 双库均开启 GORM `SkipDefaultTransaction: true` 并忽略 `ErrRecordNotFound` 日志（保留真实 SQL 错误与 `>200ms` 慢查询）；`OpenMaintenanceSQL` 预建连接器并按需懒初始化维护等待通道，常态零额外通道／闭包分配并支持 `db.UnwrapDriverConn` 透传原生连接。
 
-- **首次初始化（`InitDB()`）**：仅当 `models.AllTables` 注册的全部 53 张表及遗留 `v74` 旧表名均不存在时，在一个事务内建表、建索引、初始化默认设置／分类／`media_server_configs`（`backup_configs` 由 `models.GetOrCreateBackupConfig()` 按需懒初始化）并写 `migrator.schema_version = 75`（失败整体回滚并停机；缺少版本表或版本异常拒绝猜测修复）。
+- **首次初始化（`InitDB()`）**：仅当 `models.AllTables` 注册的全部 54 张表及遗留 `v74` 旧表名均不存在时，在一个事务内建表、建索引、初始化默认设置／分类／`media_server_configs`（`backup_configs` 由 `models.GetOrCreateBackupConfig()` 按需懒初始化）并写 `migrator.schema_version = 75`（失败整体回滚并停机；缺少版本表或版本异常拒绝猜测修复）。
 - **启动迁移（`migration.Migrate()`）**：
   - `schema_version > 75`：拒绝启动。
   - `schema_version < 74`（低于 `MinSupportedOnlineUpgradeVersion`）：**拒绝直接在线升级**，须经最后一个 `v74` 过渡版本升级或经 `v67–v74` 逻辑备份在新 `v75` 库恢复。
-  - `schema_version == 74`：单事务原子升级 `74 → 75`（18 表重命名、双端媒体合并、清理 8 个死列、全库 53 表 166 个时间戳列含 `notification_*` 转 **UTC Unix 毫秒 `int64`** 并做溢出前校验、5 个视频/日志大小阈值列转精确字节并校验溢出、`backup_records.duration_ms` 毫秒耗时、`upload_sessions.local_signature` 与 Emby 冻结证据/身份摘要同步升级、Class A YAML 及 `custom-js/`/`custom-css/` 入库与索引重建，提交后尽力将 `config.yaml` 收敛为 `0600` 最小引导格式）。
+  - `schema_version == 74`：单事务原子升级 `74 → 75`（18 表重命名、双端媒体合并、新增 `strm_webhook_requests`、清理 8 个死列、既有 53 表 166 个旧时间戳列含 `notification_*` 转 **UTC Unix 毫秒 `int64`** 并做溢出前校验、5 个视频/日志大小阈值列转精确字节并校验溢出、`backup_records.duration_ms` 毫秒耗时、`upload_sessions.local_signature` 与 Emby 冻结证据/身份摘要同步升级、Class A YAML 及 `custom-js/`/`custom-css/` 入库与索引重建，提交后尽力将 `config.yaml` 收敛为 `0600` 最小引导格式）。
 - **启动顺序与离线恢复**：队列／数据库初始化后先恢复两端 Webhook 工作与共享管理器分支再开放 HTTP 与托盘（失败释放资源非零退出）。离线管理员恢复使用独立已有数据库连接（SQLite `mode=rw`，PG 单连接），严格校验 `schema_version == 75` 与 `users.password_hash` 后单事务提交；恢复前须停掉包含不支持 `.qmediasync.lock` 的旧版本在内的所有实例，且**严禁手动删除正在使用的 `.qmediasync.lock`**，契约见 [本地管理员恢复](../architecture/authentication-sessions.md#本地管理员恢复)。
 
 ## 旧内嵌数据库
@@ -57,6 +57,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | `clean_sync_and_transfer` | `download_tasks` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态，保留 `pending`/`downloading` |
 | `clean_sync_and_transfer` | `upload_tasks`、`upload_sessions` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态并级联清理 `upload_sessions`；保留活跃／待收尾任务、`source_cleanup_status='pending'` 及仍被待入队／活跃 STRM 任务引用的记录 |
 | `clean_sync_and_transfer` | `strm_generation_tasks` | **14 天** | 仅删终态且无活跃父子任务、无未决目录监控依赖及 `source_cleanup_status != 'pending'` |
+| `clean_sync_and_transfer` | `strm_webhook_requests` | **14 天** | 按 `updated_at`（回退 `created_at`），仅删过期且 `parent_task_id` 与 `task_ids_json` 关联任务均不在活跃态（`pending`/`running`/`finalizing`/`waiting_children`）的记录 |
 | `clean_sync_and_transfer` | `directory_upload_processed_files` | **30 天** | 清理过期 `failed`、无活跃引用过期 `pending_replace`、本地源文件已消失的成功终态及孤儿项 |
 | `clean_media_server_history` | `media_server_webhook_records`／`targets`／`observed_evidence_indices` | **30 天** | 仅删终态（`done`/`unresolved`）收件及级联／孤儿行 |
 | `clean_media_server_history` | `media_server_refresh_tasks` | **7 天** | 仅删 `item:*` 终态，保留所有 `library:*` 媒体库刷新与活跃任务 |

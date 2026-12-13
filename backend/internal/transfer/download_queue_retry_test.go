@@ -350,3 +350,251 @@ func TestDownloadQueueRetriesWithoutRemoteAuthorization(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadQueueScopeReleaseAndResetRetryTriggerDuringCountSQL(t *testing.T) {
+	t.Run("统计SQL期间释放作用域暂停后自动重试失败下载任务", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			pauseOnNthCall int
+		}{
+			{name: "CountRunnablePendingDownloadTasksExcluding期间释放", pauseOnNthCall: 1},
+			{name: "CountRunnableDownloadingTasks期间释放", pauseOnNthCall: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupDownloadRetryTestDB(t)
+				task := &models.DbDownloadTask{
+					AccountId:  9,
+					SyncPathId: 90,
+					Source:     models.DownloadSourceStrm,
+					SourceType: models.SourceType115,
+					FileName:   "failed-download.nfo",
+					Status:     models.DownloadStatusFailed,
+					Error:      "transient download error",
+					RetryCount: 0,
+				}
+				if err := db.Db.Create(task).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				dq := NewDownloadQueue(1)
+				dq.baseInterval = time.Hour
+				dq.prepareFn = nil
+				dq.runFn = func(context.Context, *models.DbDownloadTask) {}
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					if err := dq.Shutdown(ctx); err != nil {
+						t.Error(err)
+					}
+				})
+
+				var countQueries int
+				var callbackMu sync.Mutex
+				paused := make(chan struct{})
+				resume := make(chan struct{})
+				retried := make(chan struct{}, 1)
+				resumeOnce := sync.OnceFunc(func() { close(resume) })
+				const (
+					queryCallback  = "test:download_scope_release_during_count"
+					updateCallback = "test:download_scope_release_retry_observed"
+				)
+				if err := db.Db.Callback().Query().After("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "download_tasks" {
+						return
+					}
+					if _, ok := tx.Statement.Dest.(*int64); !ok {
+						return
+					}
+					callbackMu.Lock()
+					countQueries++
+					n := countQueries
+					callbackMu.Unlock()
+					if n != tc.pauseOnNthCall {
+						return
+					}
+					close(paused)
+					<-resume
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Db.Callback().Update().After("gorm:update").Register(updateCallback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "download_tasks" {
+						return
+					}
+					updates, ok := tx.Statement.Dest.(map[string]any)
+					if !ok || updates["status"] != models.DownloadStatusPending {
+						return
+					}
+					select {
+					case retried <- struct{}{}:
+					default:
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					resumeOnce()
+					_ = db.Db.Callback().Query().Remove(queryCallback)
+					_ = db.Db.Callback().Update().Remove(updateCallback)
+				})
+
+				releaseScope := dq.SuspendScope(models.TransferSuspendScope{AccountID: 9, SyncPathID: 90})
+				dq.Start()
+				dq.Signal()
+
+				select {
+				case <-paused:
+				case <-time.After(3 * time.Second):
+					t.Fatal("下载队列未进入目标统计 SQL")
+				}
+
+				releaseScope()
+				resumeOnce()
+
+				select {
+				case <-retried:
+				case <-time.After(3 * time.Second):
+					t.Fatal("解除作用域暂停后失败下载任务未被自动重试")
+				}
+
+				var stored models.DbDownloadTask
+				if err := db.Db.First(&stored, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if stored.Status != models.DownloadStatusPending || stored.RetryCount != 1 {
+					t.Fatalf("失败下载任务未正确进入重试状态：status=%d retry=%d", stored.Status, stored.RetryCount)
+				}
+			})
+		}
+	})
+
+	t.Run("统计SQL与重试SQL期间并发ResetRetryTrigger不会锁死空闲重试", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			pauseDuring string
+		}{
+			{name: "CountRunnableDownloadingTasks期间触发ResetRetryTrigger", pauseDuring: "count"},
+			{name: "RetryFailedDownloadTasksExcluding期间触发ResetRetryTrigger", pauseDuring: "retry"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupDownloadRetryTestDB(t)
+				cfg := &models.MediaServerConfig{
+					MediaServerType: models.MediaServerEmby,
+					Enabled:         false,
+					ServerURL:       "http://media.invalid",
+					APIKey:          "key",
+				}
+				if err := db.Db.Create(cfg).Error; err != nil {
+					t.Fatal(err)
+				}
+				task := &models.DbDownloadTask{
+					Source:            models.DownloadSourceEmbyMedia,
+					SourceType:        models.SourceTypeEmbyMedia,
+					MediaServerID:     "emby-1",
+					MediaServerItemId: "item-99",
+					Status:            models.DownloadStatusFailed,
+					Error:             "earlier error",
+					RetryCount:        0,
+				}
+				if err := db.Db.Create(task).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				dq := NewDownloadQueue(1)
+				dq.baseInterval = time.Hour
+				dq.prepareFn = nil
+				dq.runFn = func(context.Context, *models.DbDownloadTask) {}
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					if err := dq.Shutdown(ctx); err != nil {
+						t.Error(err)
+					}
+				})
+
+				var countQueries, retryQueries atomic.Int32
+				paused := make(chan struct{})
+				resume := make(chan struct{})
+				retried := make(chan struct{}, 1)
+				resumeOnce := sync.OnceFunc(func() { close(resume) })
+				const (
+					queryCallback  = "test:download_reset_retry_trigger_concurrent"
+					updateCallback = "test:download_reset_retry_trigger_observed"
+				)
+				if err := db.Db.Callback().Query().After("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "download_tasks" {
+						return
+					}
+					switch tx.Statement.Dest.(type) {
+					case *int64:
+						if tc.pauseDuring == "count" && countQueries.Add(1) == 2 {
+							close(paused)
+							<-resume
+						}
+					case *[]models.DbDownloadTask:
+						if tc.pauseDuring == "retry" && retryQueries.Add(1) == 1 {
+							close(paused)
+							<-resume
+						} else if tc.pauseDuring == "count" {
+							retryQueries.Add(1)
+						}
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Db.Callback().Update().After("gorm:update").Register(updateCallback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "download_tasks" {
+						return
+					}
+					updates, ok := tx.Statement.Dest.(map[string]any)
+					if !ok || updates["status"] != models.DownloadStatusPending {
+						return
+					}
+					select {
+					case retried <- struct{}{}:
+					default:
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					resumeOnce()
+					_ = db.Db.Callback().Query().Remove(queryCallback)
+					_ = db.Db.Callback().Update().Remove(updateCallback)
+				})
+
+				dq.Start()
+				dq.Signal()
+
+				select {
+				case <-paused:
+				case <-time.After(3 * time.Second):
+					t.Fatal("下载队列未进入目标 SQL 拦截点")
+				}
+
+				if err := db.Db.Model(cfg).Update("enabled", true).Error; err != nil {
+					t.Fatal(err)
+				}
+				dq.ResetRetryTrigger()
+				resumeOnce()
+
+				select {
+				case <-retried:
+				case <-time.After(3 * time.Second):
+					t.Fatal("并发 ResetRetryTrigger 后失败的 Emby 提取任务未被重新重试")
+				}
+
+				var stored models.DbDownloadTask
+				if err := db.Db.First(&stored, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if stored.Status != models.DownloadStatusPending || stored.RetryCount != 1 {
+					t.Fatalf("Emby 提取任务未进入重试状态：status=%d retry=%d", stored.Status, stored.RetryCount)
+				}
+				if tc.pauseDuring == "count" && retryQueries.Load() != 1 {
+					t.Fatalf("过期统计快照应被直接跳过，仅在新轮询执行 1 次重试查询，实际 %d 次", retryQueries.Load())
+				}
+			})
+		}
+	})
+}

@@ -268,69 +268,123 @@ func (s *WebhookService) SubmitWebhookFile(ctx context.Context, req WebhookFileR
 	requestID := newWebhookRequestID()
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	contentHash := webhookFileContentHash(target.syncPathID, target.ruleIDValue(), taskType, req.DownloadMeta, req.RefreshMediaServers, item)
-	primaryHash := contentHash
-	var altHashes []string
+	idemHash := ""
 	if idemKey != "" {
-		primaryHash = webhookFileIdempotencyHash(target.syncPathID, target.ruleIDValue(), idemKey)
-		altHashes = append(altHashes, contentHash)
+		idemHash = webhookFileIdempotencyHash(target.syncPathID, target.ruleIDValue(), idemKey)
 	}
 
-	task := &models.StrmGenerationTask{
-		Source:                models.StrmGenerationSourceWebhook,
-		TaskType:              taskType,
-		SyncPathId:            target.syncPathID,
-		DirectoryUploadRuleId: target.ruleIDPtr(),
-		RequestId:             requestID,
-		AccountId:             target.accountID,
-		DownloadMeta:          req.DownloadMeta,
-		RefreshEmby:           req.RefreshMediaServers,
-		FileId:                item.FileID,
-		ParentId:              item.ParentID,
-		PickCode:              item.PickCode,
-		Path:                  item.Path,
-		FileName:              item.FileName,
-		FileSize:              item.FileSize,
-		Sha1:                  item.Sha1,
-		Mtime:                 item.Mtime,
-		Status:                models.StrmGenerationStatusPending,
-		RequestHash:           primaryHash,
-	}
-
-	var created *models.StrmGenerationTask
+	var taskID uint
 	var reused bool
+	responseRequestID := requestID
 	err = withSQLiteLockRetry(func() error {
+		taskID = 0
+		reused = false
+		responseRequestID = requestID
 		return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if idemKey != "" {
-				activeByKey, findErr := models.FindActiveStrmGenerationTasksByHashes(tx, []string{primaryHash})
+			if idemHash != "" {
+				existingReq, found, findErr := models.FindStrmWebhookRequestByIdempotencyHash(tx, idemHash)
 				if findErr != nil {
 					return findErr
 				}
-				if existing, ok := activeByKey[primaryHash]; ok {
-					if !webhookFileTaskMatches(&existing, target.sourceType, target.syncPathID, target.ruleIDValue(), taskType, req.DownloadMeta, req.RefreshMediaServers, item) {
-						return ErrIdempotencyKeyConflict
+				if found {
+					active, activeErr := models.HasActiveStrmGenerationTasks(tx, existingReq.AssociatedTaskIDs())
+					if activeErr != nil {
+						return activeErr
 					}
-					copyTask := existing
-					created = &copyTask
-					reused = true
-					return nil
+					if active {
+						if existingReq.ContentHash != contentHash {
+							return ErrIdempotencyKeyConflict
+						}
+						ids := existingReq.GetTaskIDs()
+						if len(ids) > 0 {
+							taskID = ids[0]
+							if existingReq.RequestId != "" {
+								responseRequestID = existingReq.RequestId
+							}
+							reused = true
+							return nil
+						}
+					}
+					if relErr := models.ReleaseStrmWebhookRequestIdempotencyHash(tx, existingReq.ID, idemHash); relErr != nil {
+						return relErr
+					}
 				}
 			}
+
+			var created *models.StrmGenerationTask
 			// 先检查是否存在同一文件的活跃批量子任务。
 			if existing, ok, findErr := findActiveWebhookBatchChildByItem(tx, target.syncPathID, taskType, req.DownloadMeta, req.RefreshMediaServers, item); findErr != nil {
 				return findErr
 			} else if ok {
 				created = existing
 				reused = true
-				return nil
+			} else {
+				task := &models.StrmGenerationTask{
+					Source:                models.StrmGenerationSourceWebhook,
+					TaskType:              taskType,
+					SyncPathId:            target.syncPathID,
+					DirectoryUploadRuleId: target.ruleIDPtr(),
+					RequestId:             requestID,
+					AccountId:             target.accountID,
+					DownloadMeta:          req.DownloadMeta,
+					RefreshEmby:           req.RefreshMediaServers,
+					FileId:                item.FileID,
+					ParentId:              item.ParentID,
+					PickCode:              item.PickCode,
+					Path:                  item.Path,
+					FileName:              item.FileName,
+					FileSize:              item.FileSize,
+					Sha1:                  item.Sha1,
+					Mtime:                 item.Mtime,
+					Status:                models.StrmGenerationStatusPending,
+					RequestHash:           contentHash,
+				}
+				var enqueueErr error
+				created, reused, enqueueErr = models.EnqueueStrmGenerationTaskWithStatus(tx, task)
+				if enqueueErr != nil {
+					return enqueueErr
+				}
 			}
-			var enqueueErr error
-			created, reused, enqueueErr = models.EnqueueStrmGenerationTaskWithStatus(tx, task, altHashes...)
-			if enqueueErr != nil {
-				return enqueueErr
+
+			taskID = created.ID
+			createdByThisTx := !reused
+			if reused && created.RequestId != "" {
+				responseRequestID = created.RequestId
 			}
-			if reused && idemKey != "" && created != nil && created.RequestHash == primaryHash &&
-				!webhookFileTaskMatches(created, target.sourceType, target.syncPathID, target.ruleIDValue(), taskType, req.DownloadMeta, req.RefreshMediaServers, item) {
-				return ErrIdempotencyKeyConflict
+			if idemHash != "" {
+				rec := &models.StrmWebhookRequest{
+					RequestId:             responseRequestID,
+					IdempotencyHash:       idemHash,
+					Scope:                 "file",
+					SyncPathId:            target.syncPathID,
+					DirectoryUploadRuleId: target.ruleIDPtr(),
+					AccountId:             target.accountID,
+					DownloadMeta:          req.DownloadMeta,
+					RefreshEmby:           req.RefreshMediaServers,
+					ContentHash:           contentHash,
+				}
+				rec.SetTaskIDs([]uint{created.ID})
+				bound, existed, bindErr := models.BindStrmWebhookRequest(tx, rec)
+				if bindErr != nil {
+					return bindErr
+				}
+				if existed {
+					if bound.ContentHash != contentHash {
+						return ErrIdempotencyKeyConflict
+					}
+					if ids := bound.GetTaskIDs(); len(ids) > 0 {
+						taskID = ids[0]
+					}
+					if createdByThisTx && taskID != created.ID {
+						if delErr := tx.Delete(&models.StrmGenerationTask{}, created.ID).Error; delErr != nil {
+							return delErr
+						}
+					}
+					if bound.RequestId != "" {
+						responseRequestID = bound.RequestId
+					}
+					reused = true
+				}
 			}
 			return nil
 		})
@@ -342,17 +396,13 @@ func (s *WebhookService) SubmitWebhookFile(ctx context.Context, req WebhookFileR
 		s.notify()
 	}
 
-	responseRequestID := requestID
 	reusedCount := 0
 	if reused {
 		reusedCount = 1
-		if created != nil && created.RequestId != "" {
-			responseRequestID = created.RequestId
-		}
 	}
 	return WebhookSubmitResult{
 		RequestID:     responseRequestID,
-		TaskIDs:       []uint{created.ID},
+		TaskIDs:       []uint{taskID},
 		AcceptedCount: 1,
 		ReusedCount:   reusedCount,
 		FailedCount:   0,
@@ -361,7 +411,7 @@ func (s *WebhookService) SubmitWebhookFile(ctx context.Context, req WebhookFileR
 				Index:    0,
 				Accepted: true,
 				Reused:   reused,
-				TaskID:   created.ID,
+				TaskID:   taskID,
 			},
 		},
 	}, nil
@@ -389,6 +439,9 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 		return WebhookSubmitResult{}, err
 	}
 	for i, item := range req.Items {
+		if strings.TrimSpace(item.LocalPath) != "" {
+			return WebhookSubmitResult{}, validation.New(fmt.Sprintf("items[%d].local_path", i), "不允许通过 local_path 指定本地写入路径")
+		}
 		if item.ItemDownloadMeta != nil || item.ItemRefreshMediaFlag != nil {
 			return WebhookSubmitResult{}, validation.New(fmt.Sprintf("items[%d]", i), "items[] 不允许设置 download_meta 或 refresh_media_servers，请使用请求顶层字段统一控制")
 		}
@@ -403,10 +456,6 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 	results := make([]WebhookItemResult, len(req.Items))
 	prepared := make([]preparedBatchItem, 0, len(req.Items))
 	for i, rawItem := range req.Items {
-		if strings.TrimSpace(rawItem.LocalPath) != "" {
-			results[i] = WebhookItemResult{Index: i, Accepted: false, Error: "不允许通过 local_path 指定本地写入路径"}
-			continue
-		}
 		itemAction := defaultAction
 		itemTaskType := defaultTaskType
 		if strings.TrimSpace(rawItem.Action) != "" {
@@ -461,11 +510,9 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 
 	batchContentHash := webhookBatchContentHash(syncPath.ID, req.DownloadMeta, req.RefreshMediaServers, sortedKeys)
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
-	primaryBatchHash := batchContentHash
-	var altBatchHashes []string
+	idemHash := ""
 	if idemKey != "" {
-		primaryBatchHash = webhookIdempotencyHash("batch", syncPath.ID, idemKey)
-		altBatchHashes = append(altBatchHashes, batchContentHash)
+		idemHash = webhookIdempotencyHash("batch", syncPath.ID, idemKey)
 	}
 
 	responseRequestID := requestID
@@ -480,33 +527,101 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 			results[p.index] = WebhookItemResult{Index: p.index}
 		}
 		return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			// 1. 先检查是否命中已有活跃批量父任务（顺序无关 + Idempotency-Key）。
-			lookupHashes := append([]string{primaryBatchHash}, altBatchHashes...)
-			activeParents, findErr := models.FindActiveStrmGenerationTasksByHashes(tx, lookupHashes)
-			if findErr != nil {
-				return findErr
+			bindBatchReceipt := func(recRequestID string, recParentID uint, existingSnapshot string, cleanupNewParentID uint) (bool, error) {
+				snapshotJSON, taskIDs, snapErr := buildBatchSnapshotAndTaskIDs(existingSnapshot, batchContentHash, prepared, results)
+				if snapErr != nil {
+					return false, snapErr
+				}
+				rec := &models.StrmWebhookRequest{
+					RequestId:       recRequestID,
+					IdempotencyHash: idemHash,
+					Scope:           "batch",
+					SyncPathId:      syncPath.ID,
+					AccountId:       syncPath.AccountId,
+					DownloadMeta:    req.DownloadMeta,
+					RefreshEmby:     req.RefreshMediaServers,
+					ContentHash:     batchContentHash,
+					ParentTaskId:    recParentID,
+					SnapshotJson:    snapshotJSON,
+				}
+				rec.SetTaskIDs(taskIDs)
+				bound, existed, bindErr := models.BindStrmWebhookRequest(tx, rec)
+				if bindErr != nil {
+					return false, bindErr
+				}
+				if !existed {
+					return false, nil
+				}
+				if bound.ContentHash != batchContentHash {
+					return false, ErrIdempotencyKeyConflict
+				}
+				if cleanupNewParentID > 0 && bound.ParentTaskId != cleanupNewParentID {
+					if delErr := tx.Where("parent_task_id = ? OR id = ?", cleanupNewParentID, cleanupNewParentID).
+						Delete(&models.StrmGenerationTask{}).Error; delErr != nil {
+						return false, delErr
+					}
+				}
+				replayedParentID, replayedReqID, replayErr := replayWebhookBatchFromReceipt(tx, bound, syncPath.SourceType, req, batchContentHash, prepared, seenKeys, results)
+				if replayErr != nil {
+					return false, replayErr
+				}
+				parentTaskID = replayedParentID
+				if replayedReqID != "" {
+					responseRequestID = replayedReqID
+				}
+				return true, nil
 			}
-			var existingParent *models.StrmGenerationTask
-			for _, h := range lookupHashes {
-				if p, ok := activeParents[h]; ok {
-					copyParent := p
-					existingParent = &copyParent
-					break
+
+			// 1. 优先校验活跃 Idempotency-Key 绑定记录。
+			if idemHash != "" {
+				existingReq, found, findErr := models.FindStrmWebhookRequestByIdempotencyHash(tx, idemHash)
+				if findErr != nil {
+					return findErr
+				}
+				if found {
+					active, activeErr := models.HasActiveStrmGenerationTasks(tx, existingReq.AssociatedTaskIDs())
+					if activeErr != nil {
+						return activeErr
+					}
+					if active {
+						replayedParentID, replayedReqID, replayErr := replayWebhookBatchFromReceipt(tx, existingReq, syncPath.SourceType, req, batchContentHash, prepared, seenKeys, results)
+						if replayErr != nil {
+							return replayErr
+						}
+						parentTaskID = replayedParentID
+						if replayedReqID != "" {
+							responseRequestID = replayedReqID
+						}
+						return nil
+					}
+					if relErr := models.ReleaseStrmWebhookRequestIdempotencyHash(tx, existingReq.ID, idemHash); relErr != nil {
+						return relErr
+					}
 				}
 			}
 
-			if existingParent != nil {
-				if err := replayWebhookBatchFromParent(tx, existingParent, syncPath.SourceType, req, batchContentHash, prepared, seenKeys, results); err != nil {
+			// 2. 按纯内容哈希检查是否命中已有活跃批量父任务（顺序无关）。
+			activeParents, findErr := models.FindActiveStrmGenerationTasksByHashes(tx, []string{batchContentHash})
+			if findErr != nil {
+				return findErr
+			}
+			if existingParent, ok := activeParents[batchContentHash]; ok {
+				if err := replayWebhookBatchFromParent(tx, &existingParent, syncPath.SourceType, req, batchContentHash, prepared, seenKeys, results); err != nil {
 					return err
 				}
 				parentTaskID = existingParent.ID
 				if existingParent.RequestId != "" {
 					responseRequestID = existingParent.RequestId
 				}
+				if idemHash != "" {
+					if _, err := bindBatchReceipt(responseRequestID, existingParent.ID, existingParent.RemotePathsStr, 0); err != nil {
+						return err
+					}
+				}
 				return nil
 			}
 
-			// 2. 无活跃批量父任务：一次 SQL 批量检查是否存在活跃单文件任务（覆盖带/不带 Idempotency-Key 的活跃单任务，零 N+1）。
+			// 3. 无活跃批量父任务：一次 SQL 批量检查是否存在活跃单文件任务（零 N+1）。
 			activeStandalone, err := findActiveStandaloneTasksForBatchItems(tx, syncPath.ID, 0, syncPath.SourceType, req.DownloadMeta, req.RefreshMediaServers, prepared)
 			if err != nil {
 				return err
@@ -516,11 +631,14 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 			uniqueNewByKey := make(map[string]preparedBatchItem)
 			uniqueNewOrder := make([]string, 0, len(prepared))
 			reusedRequestIDs := make(map[string]struct{})
+			hasEmptyReusedRequestID := false
 
 			for _, p := range prepared {
 				if existing, ok := activeStandalone[p.index]; ok {
 					if existing.RequestId != "" {
 						reusedRequestIDs[existing.RequestId] = struct{}{}
+					} else {
+						hasEmptyReusedRequestID = true
 					}
 					results[p.index] = WebhookItemResult{
 						Index:    p.index,
@@ -537,16 +655,40 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 			}
 
 			if len(uniqueNewOrder) == 0 {
-				// 所有条目都复用到了已有活跃单文件任务，无需创建空父任务。
-				if len(reusedRequestIDs) == 1 {
+				// 所有条目都复用到了已有活跃单文件任务，不向 strm_generation_tasks 创建空父任务；
+				// 通过 strm_webhook_requests 持久化可查询回执映射与可选 Idempotency-Key 绑定。
+				encodedSnapshot, reusedTaskIDs, snapErr := buildBatchSnapshotAndTaskIDs("", batchContentHash, prepared, results)
+				if snapErr != nil {
+					return snapErr
+				}
+				needWriteReceipt := false
+				if !hasEmptyReusedRequestID && len(reusedRequestIDs) == 1 && len(reusedTaskIDs) == 1 {
 					for rid := range reusedRequestIDs {
 						responseRequestID = rid
+					}
+					needWriteReceipt = idemHash != ""
+				} else {
+					existingReceipt, found, receiptErr := models.FindLatestActiveStrmWebhookBatchReceipt(tx, batchContentHash)
+					if receiptErr != nil {
+						return receiptErr
+					}
+					if found && slices.Equal(existingReceipt.GetTaskIDs(), reusedTaskIDs) && existingReceipt.RequestId != "" {
+						responseRequestID = existingReceipt.RequestId
+						needWriteReceipt = idemHash != ""
+					} else {
+						responseRequestID = requestID
+						needWriteReceipt = true
+					}
+				}
+				if needWriteReceipt {
+					if _, err := bindBatchReceipt(responseRequestID, 0, encodedSnapshot, 0); err != nil {
+						return err
 					}
 				}
 				return nil
 			}
 
-			// 3. 创建新批量父任务 + 一次性批量写入所有新子任务。
+			// 4. 创建新批量父任务 + 一次性批量写入所有新子任务。
 			parentTask := &models.StrmGenerationTask{
 				Source:       models.StrmGenerationSourceWebhook,
 				TaskType:     models.StrmGenerationTaskTypeBatchFiles,
@@ -557,9 +699,9 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 				RefreshEmby:  req.RefreshMediaServers,
 				TotalItems:   len(uniqueNewOrder),
 				Status:       models.StrmGenerationStatusWaitingChildren,
-				RequestHash:  primaryBatchHash,
+				RequestHash:  batchContentHash,
 			}
-			createdParent, parentReused, err := models.EnqueueStrmGenerationTaskWithStatus(tx, parentTask, altBatchHashes...)
+			createdParent, parentReused, err := models.EnqueueStrmGenerationTaskWithStatus(tx, parentTask)
 			if err != nil {
 				return err
 			}
@@ -570,6 +712,11 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 				}
 				if createdParent.RequestId != "" {
 					responseRequestID = createdParent.RequestId
+				}
+				if idemHash != "" {
+					if _, err := bindBatchReceipt(responseRequestID, createdParent.ID, createdParent.RemotePathsStr, 0); err != nil {
+						return err
+					}
 				}
 				return nil
 			}
@@ -614,7 +761,6 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 				Update("remote_paths_json", encodedSnapshot).Error; err != nil {
 				return fmt.Errorf("保存批量 STRM 幂等快照失败：%w", err)
 			}
-			createdNewTask = true
 
 			firstSeenInBatch := make(map[string]bool, len(uniqueNewOrder))
 			for _, p := range prepared {
@@ -631,6 +777,18 @@ func (s *WebhookService) SubmitWebhookFileBatch(ctx context.Context, req Webhook
 					TaskID:   taskID,
 				}
 			}
+
+			if idemHash != "" {
+				replayed, err := bindBatchReceipt(requestID, createdParent.ID, encodedSnapshot, createdParent.ID)
+				if err != nil {
+					return err
+				}
+				if replayed {
+					return nil
+				}
+			}
+
+			createdNewTask = true
 			return nil
 		})
 	})
@@ -698,50 +856,122 @@ func (s *WebhookService) SubmitWebhookDirectory(ctx context.Context, req Webhook
 	requestID := newWebhookRequestID()
 	contentHash := webhookDirectoryContentHash(syncPath.ID, req.DownloadMeta, req.RefreshMediaServers, dirID, normDirPath)
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
-	primaryHash := contentHash
-	var altHashes []string
+	idemHash := ""
 	if idemKey != "" {
-		primaryHash = webhookIdempotencyHash("directory", syncPath.ID, idemKey)
-		altHashes = append(altHashes, contentHash)
+		idemHash = webhookIdempotencyHash("directory", syncPath.ID, idemKey)
 	}
 
-	task := &models.StrmGenerationTask{
-		Source:        models.StrmGenerationSourceWebhook,
-		TaskType:      models.StrmGenerationTaskTypeDirectoryScan,
-		SyncPathId:    syncPath.ID,
-		RequestId:     requestID,
-		AccountId:     syncPath.AccountId,
-		DownloadMeta:  req.DownloadMeta,
-		RefreshEmby:   req.RefreshMediaServers,
-		DirectoryId:   dirID,
-		DirectoryPath: normDirPath,
-		Status:        models.StrmGenerationStatusPending,
-		RequestHash:   primaryHash,
-	}
+	var taskID uint
+	var reused bool
+	responseRequestID := requestID
+	err = withSQLiteLockRetry(func() error {
+		taskID = 0
+		reused = false
+		responseRequestID = requestID
+		return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if idemHash != "" {
+				existingReq, found, findErr := models.FindStrmWebhookRequestByIdempotencyHash(tx, idemHash)
+				if findErr != nil {
+					return findErr
+				}
+				if found {
+					active, activeErr := models.HasActiveStrmGenerationTasks(tx, existingReq.AssociatedTaskIDs())
+					if activeErr != nil {
+						return activeErr
+					}
+					if active {
+						if existingReq.ContentHash != contentHash {
+							return ErrIdempotencyKeyConflict
+						}
+						if ids := existingReq.GetTaskIDs(); len(ids) > 0 {
+							taskID = ids[0]
+						} else {
+							taskID = existingReq.ParentTaskId
+						}
+						if existingReq.RequestId != "" {
+							responseRequestID = existingReq.RequestId
+						}
+						reused = true
+						return nil
+					}
+					if relErr := models.ReleaseStrmWebhookRequestIdempotencyHash(tx, existingReq.ID, idemHash); relErr != nil {
+						return relErr
+					}
+				}
+			}
 
-	created, reused, err := models.EnqueueStrmGenerationTaskWithStatus(db.Db.WithContext(ctx), task, altHashes...)
+			task := &models.StrmGenerationTask{
+				Source:        models.StrmGenerationSourceWebhook,
+				TaskType:      models.StrmGenerationTaskTypeDirectoryScan,
+				SyncPathId:    syncPath.ID,
+				RequestId:     requestID,
+				AccountId:     syncPath.AccountId,
+				DownloadMeta:  req.DownloadMeta,
+				RefreshEmby:   req.RefreshMediaServers,
+				DirectoryId:   dirID,
+				DirectoryPath: normDirPath,
+				Status:        models.StrmGenerationStatusPending,
+				RequestHash:   contentHash,
+			}
+			created, taskReused, enqueueErr := models.EnqueueStrmGenerationTaskWithStatus(tx, task)
+			if enqueueErr != nil {
+				return enqueueErr
+			}
+			taskID = created.ID
+			reused = taskReused
+			if reused && created.RequestId != "" {
+				responseRequestID = created.RequestId
+			}
+
+			if idemHash != "" {
+				rec := &models.StrmWebhookRequest{
+					RequestId:       responseRequestID,
+					IdempotencyHash: idemHash,
+					Scope:           "directory",
+					SyncPathId:      syncPath.ID,
+					AccountId:       syncPath.AccountId,
+					DownloadMeta:    req.DownloadMeta,
+					RefreshEmby:     req.RefreshMediaServers,
+					ContentHash:     contentHash,
+					ParentTaskId:    created.ID,
+				}
+				rec.SetTaskIDs([]uint{created.ID})
+				bound, existed, bindErr := models.BindStrmWebhookRequest(tx, rec)
+				if bindErr != nil {
+					return bindErr
+				}
+				if existed {
+					if bound.ContentHash != contentHash {
+						return ErrIdempotencyKeyConflict
+					}
+					if ids := bound.GetTaskIDs(); len(ids) > 0 {
+						taskID = ids[0]
+					} else {
+						taskID = bound.ParentTaskId
+					}
+					if bound.RequestId != "" {
+						responseRequestID = bound.RequestId
+					}
+					reused = true
+				}
+			}
+			return nil
+		})
+	})
 	if err != nil {
 		return WebhookSubmitResult{}, err
-	}
-	if reused && idemKey != "" && created != nil && created.RequestHash == primaryHash &&
-		!webhookDirectoryTaskMatches(created, syncPath.SourceType, syncPath.ID, req.DownloadMeta, req.RefreshMediaServers, dirID, normDirPath) {
-		return WebhookSubmitResult{}, ErrIdempotencyKeyConflict
 	}
 	if !reused {
 		s.notify()
 	}
-	responseRequestID := requestID
 	reusedCount := 0
 	if reused {
 		reusedCount = 1
-		if created != nil && created.RequestId != "" {
-			responseRequestID = created.RequestId
-		}
 	}
 	return WebhookSubmitResult{
 		RequestID:     responseRequestID,
-		ParentTaskID:  created.ID,
-		TaskIDs:       []uint{created.ID},
+		ParentTaskID:  taskID,
+		TaskIDs:       []uint{taskID},
 		AcceptedCount: 1,
 		ReusedCount:   reusedCount,
 		FailedCount:   0,
@@ -750,7 +980,7 @@ func (s *WebhookService) SubmitWebhookDirectory(ctx context.Context, req Webhook
 				Index:    0,
 				Accepted: true,
 				Reused:   reused,
-				TaskID:   created.ID,
+				TaskID:   taskID,
 			},
 		},
 	}, nil
@@ -797,7 +1027,19 @@ func (s *WebhookService) ListStrmTasks(ctx context.Context, query StrmTaskListQu
 		tx = tx.Where("t.directory_upload_rule_id = ?", query.DirectoryUploadRuleID)
 	}
 	if reqID := strings.TrimSpace(query.RequestID); reqID != "" {
-		tx = tx.Where("t.request_id = ?", reqID)
+		var receiptTaskIDs []uint
+		if rec, err := models.GetStrmWebhookRequestByRequestID(ctx, reqID); err == nil {
+			if rec != nil && rec.ParentTaskId == 0 {
+				receiptTaskIDs = rec.GetTaskIDs()
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return StrmTaskListResult{}, err
+		}
+		if len(receiptTaskIDs) > 0 {
+			tx = tx.Where("(t.request_id = ? OR t.id IN ?)", reqID, receiptTaskIDs)
+		} else {
+			tx = tx.Where("t.request_id = ?", reqID)
+		}
 	}
 	if query.Status != "" {
 		tx = tx.Where("t.status = ?", query.Status)
@@ -847,10 +1089,14 @@ func (s *WebhookService) GetStrmTaskDetail(ctx context.Context, taskID uint, opt
 	}
 	var task *models.StrmGenerationTask
 	var err error
+	reqID := strings.TrimSpace(opts.RequestID)
 	if taskID > 0 {
 		task, err = models.GetStrmGenerationTaskByID(taskID)
-	} else if reqID := strings.TrimSpace(opts.RequestID); reqID != "" {
+	} else if reqID != "" {
 		task, err = models.GetStrmGenerationTaskByRequestID(ctx, reqID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return s.getStrmTaskDetailByWebhookRequest(ctx, reqID, opts)
+		}
 	} else {
 		return nil, validation.New("id", "task_id 或 request_id 至少需要提供一个")
 	}
@@ -863,7 +1109,10 @@ func (s *WebhookService) GetStrmTaskDetail(ctx context.Context, taskID uint, opt
 	if task == nil {
 		return nil, ErrStrmTaskNotFound
 	}
+	return s.buildStrmTaskDetailFromTask(ctx, task, opts)
+}
 
+func (s *WebhookService) buildStrmTaskDetailFromTask(ctx context.Context, task *models.StrmGenerationTask, opts StrmTaskDetailOptions) (*StrmTaskDetail, error) {
 	sourceType := lookupTaskSourceType(ctx, task)
 	detail := &StrmTaskDetail{
 		StrmTaskSummary: buildStrmTaskSummary(task, sourceType),
@@ -874,25 +1123,7 @@ func (s *WebhookService) GetStrmTaskDetail(ctx context.Context, taskID uint, opt
 		if err != nil {
 			return nil, err
 		}
-		summary := &StrmTaskChildSummary{Total: len(children)}
-		for i := range children {
-			switch children[i].Status {
-			case models.StrmGenerationStatusPending:
-				summary.Pending++
-			case models.StrmGenerationStatusRunning:
-				summary.Running++
-			case models.StrmGenerationStatusFinalizing:
-				summary.Finalizing++
-			case models.StrmGenerationStatusCompleted:
-				summary.Completed++
-			case models.StrmGenerationStatusSkipped:
-				summary.Skipped++
-			case models.StrmGenerationStatusFailed:
-				summary.Failed++
-			case models.StrmGenerationStatusCancelled:
-				summary.Cancelled++
-			}
-		}
+		summary := buildStrmTaskChildSummary(children)
 		detail.ChildSummary = summary
 		if opts.IncludeChildren {
 			detail.Children = make([]StrmTaskSummary, 0, len(children))
@@ -902,6 +1133,202 @@ func (s *WebhookService) GetStrmTaskDetail(ctx context.Context, taskID uint, opt
 		}
 	}
 	return detail, nil
+}
+
+func (s *WebhookService) getStrmTaskDetailByWebhookRequest(ctx context.Context, reqID string, opts StrmTaskDetailOptions) (*StrmTaskDetail, error) {
+	rec, err := models.GetStrmWebhookRequestByRequestID(ctx, reqID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrStrmTaskNotFound
+		}
+		return nil, err
+	}
+	if rec == nil {
+		return nil, ErrStrmTaskNotFound
+	}
+	if rec.ParentTaskId > 0 {
+		parent, err := models.GetStrmGenerationTaskByID(rec.ParentTaskId)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrStrmTaskNotFound
+			}
+			return nil, err
+		}
+		if parent == nil {
+			return nil, ErrStrmTaskNotFound
+		}
+		return s.buildStrmTaskDetailFromTask(ctx, parent, opts)
+	}
+	tasks, err := models.GetStrmGenerationTasksByIDs(ctx, rec.GetTaskIDs())
+	if err != nil {
+		return nil, err
+	}
+	if len(tasks) == 0 {
+		return nil, ErrStrmTaskNotFound
+	}
+	if rec.Scope != "batch" {
+		return s.buildStrmTaskDetailFromTask(ctx, &tasks[0], opts)
+	}
+	return buildStrmTaskDetailFromBatchReceipt(ctx, rec, tasks, opts.IncludeChildren), nil
+}
+
+func buildStrmTaskChildSummary(children []models.StrmGenerationTask) *StrmTaskChildSummary {
+	summary := &StrmTaskChildSummary{Total: len(children)}
+	for i := range children {
+		switch children[i].Status {
+		case models.StrmGenerationStatusPending:
+			summary.Pending++
+		case models.StrmGenerationStatusRunning:
+			summary.Running++
+		case models.StrmGenerationStatusFinalizing:
+			summary.Finalizing++
+		case models.StrmGenerationStatusCompleted:
+			summary.Completed++
+		case models.StrmGenerationStatusSkipped:
+			summary.Skipped++
+		case models.StrmGenerationStatusFailed:
+			summary.Failed++
+		case models.StrmGenerationStatusCancelled:
+			summary.Cancelled++
+		}
+	}
+	return summary
+}
+
+func buildStrmTaskDetailFromBatchReceipt(
+	ctx context.Context,
+	rec *models.StrmWebhookRequest,
+	tasks []models.StrmGenerationTask,
+	includeChildren bool,
+) *StrmTaskDetail {
+	sourceType := lookupSourceTypeByRefs(ctx, rec.SyncPathId, rec.DirectoryUploadRuleId, rec.AccountId)
+	summary := buildStrmTaskChildSummary(tasks)
+
+	var (
+		hasActive       bool
+		hasRetrying     bool
+		anyRefSubmitted bool
+		acceptedItems   int
+		failedItems     int
+		skippedItems    int
+		changedItems    int
+		newMetaItems    int
+		firstError      string
+		createdAt       = rec.CreatedAt
+		updatedAt       = rec.UpdatedAt
+	)
+	for i := range tasks {
+		t := &tasks[i]
+		changedItems += t.ChangedItems
+		newMetaItems += t.NewMetaItems
+		if rec.CreatedAt == 0 && t.CreatedAt > 0 && (createdAt == 0 || t.CreatedAt < createdAt) {
+			createdAt = t.CreatedAt
+		}
+		if t.UpdatedAt > updatedAt {
+			updatedAt = t.UpdatedAt
+		}
+		if t.RefreshSubmitted || computeStrmRefreshStatus(t) == "submitted" {
+			anyRefSubmitted = true
+		}
+		if computeStrmRefreshStatus(t) == "retrying" {
+			hasRetrying = true
+		}
+		switch t.Status {
+		case models.StrmGenerationStatusPending,
+			models.StrmGenerationStatusRunning,
+			models.StrmGenerationStatusFinalizing,
+			models.StrmGenerationStatusWaitingChildren:
+			hasActive = true
+		case models.StrmGenerationStatusCompleted:
+			acceptedItems += max(t.AcceptedItems, 1)
+		case models.StrmGenerationStatusFailed:
+			failedItems += max(t.FailedItems, 1)
+			if firstError == "" && strings.TrimSpace(t.LastError) != "" {
+				firstError = helpers.RedactSensitiveLog(t.LastError)
+			}
+		case models.StrmGenerationStatusSkipped:
+			skippedItems += max(t.SkippedItems, 1)
+		}
+	}
+
+	var (
+		aggStatus    models.StrmGenerationStatus
+		skipReason   string
+		errorMessage string
+	)
+	switch {
+	case hasActive || summary.Pending > 0 || summary.Running > 0 || summary.Finalizing > 0:
+		aggStatus = models.StrmGenerationStatusWaitingChildren
+	case summary.Failed > 0:
+		aggStatus = models.StrmGenerationStatusFailed
+		errorMessage = firstError
+	case summary.Completed == 0 && summary.Skipped == 0 && summary.Cancelled > 0:
+		aggStatus = models.StrmGenerationStatusCancelled
+		errorMessage = "所有子任务均已取消"
+	case summary.Completed == 0 && summary.Skipped > 0:
+		aggStatus = models.StrmGenerationStatusSkipped
+		skipReason = "所有子项均已跳过"
+	default:
+		aggStatus = models.StrmGenerationStatusCompleted
+	}
+
+	refreshStatus := "not_requested"
+	if rec.RefreshEmby {
+		switch aggStatus {
+		case models.StrmGenerationStatusWaitingChildren:
+			if hasRetrying {
+				refreshStatus = "retrying"
+			} else {
+				refreshStatus = "pending"
+			}
+		case models.StrmGenerationStatusFailed, models.StrmGenerationStatusCancelled, models.StrmGenerationStatusSkipped:
+			refreshStatus = "skipped"
+		case models.StrmGenerationStatusCompleted:
+			if anyRefSubmitted {
+				refreshStatus = "submitted"
+			} else if changedItems == 0 && newMetaItems == 0 {
+				refreshStatus = "no_changes"
+			} else {
+				refreshStatus = "submitted"
+			}
+		default:
+			refreshStatus = "pending"
+		}
+	}
+
+	detail := &StrmTaskDetail{
+		StrmTaskSummary: StrmTaskSummary{
+			ID:                    0,
+			ParentTaskID:          0,
+			SyncPathID:            rec.SyncPathId,
+			DirectoryUploadRuleID: rec.DirectoryUploadRuleId,
+			RequestID:             rec.RequestId,
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeBatchFiles,
+			SourceType:            sourceType,
+			Status:                aggStatus,
+			SkipReason:            skipReason,
+			ErrorMessage:          errorMessage,
+			TotalItems:            len(tasks),
+			AcceptedItems:         acceptedItems,
+			FailedItems:           failedItems,
+			SkippedItems:          skippedItems,
+			ChangedItems:          changedItems,
+			NewMetaItems:          newMetaItems,
+			RefreshMediaServers:   rec.RefreshEmby,
+			RefreshStatus:         refreshStatus,
+			CreatedAt:             createdAt,
+			UpdatedAt:             updatedAt,
+		},
+		ChildSummary: summary,
+	}
+	if includeChildren {
+		detail.Children = make([]StrmTaskSummary, 0, len(tasks))
+		for i := range tasks {
+			detail.Children = append(detail.Children, buildStrmTaskSummary(&tasks[i], sourceType))
+		}
+	}
+	return detail
 }
 
 // CancelStrmTask 取消待执行或正在运行中的 STRM 任务（含活跃父子任务），立即中止运行中上下文。
@@ -1339,6 +1766,99 @@ func parseWebhookBatchSnapshot(raw string) (*webhookBatchIdempotencySnapshot, bo
 	return &snap, true
 }
 
+func replayWebhookBatchFromSnapshot(
+	snap *webhookBatchIdempotencySnapshot,
+	batchContentHash string,
+	prepared []preparedBatchItem,
+	results []WebhookItemResult,
+) error {
+	if snap == nil || snap.ContentHash != batchContentHash {
+		return ErrIdempotencyKeyConflict
+	}
+	for _, p := range prepared {
+		if snap.TaskIDByKey[p.canonicalKey] == 0 {
+			return ErrIdempotencyKeyConflict
+		}
+	}
+	for _, p := range prepared {
+		results[p.index] = WebhookItemResult{
+			Index:    p.index,
+			Accepted: true,
+			Reused:   true,
+			TaskID:   snap.TaskIDByKey[p.canonicalKey],
+		}
+	}
+	return nil
+}
+
+func replayWebhookBatchFromReceipt(
+	tx *gorm.DB,
+	rec *models.StrmWebhookRequest,
+	sourceType models.SourceType,
+	req WebhookFileBatchRequest,
+	batchContentHash string,
+	prepared []preparedBatchItem,
+	seenKeys map[string]struct{},
+	results []WebhookItemResult,
+) (uint, string, error) {
+	if rec == nil || rec.ContentHash != batchContentHash ||
+		rec.DownloadMeta != req.DownloadMeta || rec.RefreshEmby != req.RefreshMediaServers {
+		return 0, "", ErrIdempotencyKeyConflict
+	}
+	if snap, ok := parseWebhookBatchSnapshot(rec.SnapshotJson); ok {
+		if err := replayWebhookBatchFromSnapshot(snap, batchContentHash, prepared, results); err != nil {
+			return 0, "", err
+		}
+		return rec.ParentTaskId, rec.RequestId, nil
+	}
+	if rec.ParentTaskId > 0 {
+		var parent models.StrmGenerationTask
+		if err := tx.First(&parent, rec.ParentTaskId).Error; err != nil {
+			return 0, "", err
+		}
+		if err := replayWebhookBatchFromParent(tx, &parent, sourceType, req, batchContentHash, prepared, seenKeys, results); err != nil {
+			return 0, "", err
+		}
+		reqID := rec.RequestId
+		if reqID == "" {
+			reqID = parent.RequestId
+		}
+		return parent.ID, reqID, nil
+	}
+	return 0, "", ErrIdempotencyKeyConflict
+}
+
+func buildBatchSnapshotAndTaskIDs(
+	existingSnapshot string,
+	batchContentHash string,
+	prepared []preparedBatchItem,
+	results []WebhookItemResult,
+) (string, []uint, error) {
+	seenIDs := make(map[uint]struct{}, len(prepared))
+	taskIDs := make([]uint, 0, len(prepared))
+	taskIDByKey := make(map[string]uint, len(prepared))
+	for _, p := range prepared {
+		tid := results[p.index].TaskID
+		if tid == 0 {
+			continue
+		}
+		taskIDByKey[p.canonicalKey] = tid
+		if _, ok := seenIDs[tid]; !ok {
+			seenIDs[tid] = struct{}{}
+			taskIDs = append(taskIDs, tid)
+		}
+	}
+	slices.Sort(taskIDs)
+	if snap, ok := parseWebhookBatchSnapshot(existingSnapshot); ok && snap.ContentHash == batchContentHash {
+		return existingSnapshot, taskIDs, nil
+	}
+	encoded, err := encodeWebhookBatchSnapshot(batchContentHash, taskIDByKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("编码批量 STRM 幂等快照失败：%w", err)
+	}
+	return encoded, taskIDs, nil
+}
+
 func replayWebhookBatchFromParent(
 	tx *gorm.DB,
 	existingParent *models.StrmGenerationTask,
@@ -1353,23 +1873,7 @@ func replayWebhookBatchFromParent(
 		return ErrIdempotencyKeyConflict
 	}
 	if snap, ok := parseWebhookBatchSnapshot(existingParent.RemotePathsStr); ok {
-		if snap.ContentHash != batchContentHash {
-			return ErrIdempotencyKeyConflict
-		}
-		for _, p := range prepared {
-			if snap.TaskIDByKey[p.canonicalKey] == 0 {
-				return ErrIdempotencyKeyConflict
-			}
-		}
-		for _, p := range prepared {
-			results[p.index] = WebhookItemResult{
-				Index:    p.index,
-				Accepted: true,
-				Reused:   true,
-				TaskID:   snap.TaskIDByKey[p.canonicalKey],
-			}
-		}
-		return nil
+		return replayWebhookBatchFromSnapshot(snap, batchContentHash, prepared, results)
 	}
 	existingChildren, err := getWebhookChildrenWithDB(tx, existingParent.ID)
 	if err != nil {
@@ -1423,67 +1927,6 @@ func webhookFileIdempotencyHash(syncPathID uint, ruleID uint, idempotencyKey str
 		return models.BuildStrmRequestHash("webhook:idem", "file", fmt.Sprintf("rule:%d", ruleID), idempotencyKey)
 	}
 	return webhookIdempotencyHash("file", syncPathID, idempotencyKey)
-}
-
-func webhookFileTaskMatches(
-	existing *models.StrmGenerationTask,
-	sourceType models.SourceType,
-	syncPathID uint,
-	ruleID uint,
-	taskType models.StrmGenerationTaskType,
-	downloadMeta bool,
-	refreshMedia bool,
-	item WebhookFileItem,
-) bool {
-	if existing == nil {
-		return false
-	}
-	var existingRuleID uint
-	if existing.DirectoryUploadRuleId != nil {
-		existingRuleID = *existing.DirectoryUploadRuleId
-	}
-	if existing.SyncPathId != syncPathID || existingRuleID != ruleID {
-		return false
-	}
-	if existing.TaskType != taskType || existing.DownloadMeta != downloadMeta || existing.RefreshEmby != refreshMedia {
-		return false
-	}
-	if existing.FileId != item.FileID || existing.PickCode != item.PickCode || existing.FileName != item.FileName {
-		return false
-	}
-	existingPath := existing.Path
-	if existingPath != "" {
-		existingPath = NormalizeRemotePathForSource(sourceType, existingPath)
-	}
-	return existingPath == item.Path
-}
-
-func webhookDirectoryTaskMatches(
-	existing *models.StrmGenerationTask,
-	sourceType models.SourceType,
-	syncPathID uint,
-	downloadMeta bool,
-	refreshMedia bool,
-	directoryID string,
-	directoryPath string,
-) bool {
-	if existing == nil {
-		return false
-	}
-	if existing.SyncPathId != syncPathID || existing.TaskType != models.StrmGenerationTaskTypeDirectoryScan {
-		return false
-	}
-	if existing.DownloadMeta != downloadMeta || existing.RefreshEmby != refreshMedia {
-		return false
-	}
-	if existing.DirectoryId != directoryID {
-		return false
-	}
-	existingDirPath := existing.DirectoryPath
-	if existingDirPath != "" {
-		existingDirPath = NormalizeRemotePathForSource(sourceType, existingDirPath)
-	}
-	return existingDirPath == directoryPath
 }
 
 func webhookFileContentHash(syncPathID uint, ruleID uint, taskType models.StrmGenerationTaskType, downloadMeta, refreshMedia bool, item WebhookFileItem) string {
@@ -1783,21 +2226,25 @@ func lookupTaskSourceType(ctx context.Context, task *models.StrmGenerationTask) 
 	if task == nil {
 		return ""
 	}
-	if task.SyncPathId > 0 {
+	return lookupSourceTypeByRefs(ctx, task.SyncPathId, task.DirectoryUploadRuleId, task.AccountId)
+}
+
+func lookupSourceTypeByRefs(ctx context.Context, syncPathID uint, ruleID *uint, accountID uint) models.SourceType {
+	if syncPathID > 0 {
 		var sp models.SyncPath
-		if err := db.Db.WithContext(ctx).Select("source_type").First(&sp, task.SyncPathId).Error; err == nil {
+		if err := db.Db.WithContext(ctx).Select("source_type").First(&sp, syncPathID).Error; err == nil {
 			return sp.SourceType
 		}
 	}
-	if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
+	if ruleID != nil && *ruleID > 0 {
 		var rule models.DirectoryUploadRule
-		if err := db.Db.WithContext(ctx).Select("source_type").First(&rule, *task.DirectoryUploadRuleId).Error; err == nil {
+		if err := db.Db.WithContext(ctx).Select("source_type").First(&rule, *ruleID).Error; err == nil {
 			return rule.SourceType
 		}
 	}
-	if task.AccountId > 0 {
+	if accountID > 0 {
 		var acc models.Account
-		if err := db.Db.WithContext(ctx).Select("source_type").First(&acc, task.AccountId).Error; err == nil {
+		if err := db.Db.WithContext(ctx).Select("source_type").First(&acc, accountID).Error; err == nil {
 			return acc.SourceType
 		}
 	}

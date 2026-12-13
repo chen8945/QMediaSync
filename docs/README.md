@@ -24,7 +24,7 @@
 | 引导 YAML、`/api/setting/*` 7 域热生效、`CertReloader`、**GitHub 4 级镜像**、**AI 多协议**、Emby 302 参数与脱敏日志 | [配置、密钥与日志](operations/configuration.md) | [出站代理与 GitHub 更新镜像](operations/configuration.md#出站代理与-github-更新镜像)、[刮削服务配置](operations/configuration.md#刮削服务配置)（**AI 多协议**）与 [TLS 证书热重载](operations/configuration.md#已有-https-监听的-tls-证书热重载) |
 | Docker/二进制/systemd/FPK 部署、在线更新运行态、恢复重启交接与离线管理员恢复 | [部署与持久化](operations/deployment.md) | [在线更新运行态](operations/deployment.md#在线更新运行态唯一权威契约) 与 [管理员恢复](operations/deployment.md#管理员恢复) |
 | SQLite/PG 引擎门禁、修复、清库（`delete-all-table`）、**历史留存清理**与逻辑备份恢复 | [数据库运维](operations/database.md) | [历史数据自动留存与手动清理](operations/database.md#历史数据自动留存与手动清理) 与备份维护门禁 |
-| 53 张持久化表结构、索引、UTC Unix 毫秒时间策略、枚举、`v66–v75` 备份格式与 `v35 → v75` 迁移历史 | [数据库 schema 与迁移](reference/database-schema.md) | 持久化 schema 与版本演进唯一参考 |
+| 54 张持久化表结构、索引、UTC Unix 毫秒时间策略、枚举、`v66–v75` 备份格式与 `v35 → v75` 迁移历史 | [数据库 schema 与迁移](reference/database-schema.md) | 持久化 schema 与版本演进唯一参考 |
 | 飞牛影视反代固定端口（`9005`/`9006`）、路径映射、接管/回退与时长校正 | [飞牛影视反代运维](operations/fnos-proxy.md) | 部署/端口/映射运维；接口、接管判定与来源缓存见 [飞牛影视反代 API](reference/fnos-proxy-api.md) |
 | CI/Beta/Feature/Release 流水线、`git-cliff`、`release.sh`、Ed25519 签名与双架构 FPK | [发布流程](operations/release.md) | CI 构建发布与签名密钥配置；Wiki 发布映射见 [Wiki 用户手册维护](engineering/wiki-maintenance.md) |
 | 自有 JSON `APIResponse[T]`、HTTP 状态与机器错误码、诊断关联与前端解包 | [API 响应与请求错误](reference/api-response.md) | 公共响应契约与错误分类 |
@@ -66,7 +66,7 @@
 ## 参考资料
 
 - [API 响应与请求错误](reference/api-response.md)：自有普通 JSON API `APIResponse[T]` 包络、HTTP 状态与机器错误分类、`/api/setting/*` 7 域契约收口、`/request-errors/*` 诊断关联及前端分层解包。
-- [数据库 schema 与迁移](reference/database-schema.md)：全量 53 张持久化表结构、索引、UTC Unix 毫秒 `int64` 时间策略、稳定存储枚举、`v66–v75` 逻辑备份数据契约及 `v35 → v75` 重点迁移历史。
+- [数据库 schema 与迁移](reference/database-schema.md)：全量 54 张持久化表结构、索引、UTC Unix 毫秒 `int64` 时间策略、稳定存储枚举、`v66–v75` 逻辑备份数据契约及 `v35 → v75` 重点迁移历史。
 - [刮削命名模板与其他类型 NFO 契约](reference/scrape-rename-templates.md)：旧语法与 Pongo2 v6 模板渲染、空值回退、三层路径安全、NFO `dateadded` 格式及「其他」类型仅整理 NFO 解析契约。
 - [账号授权与更换](reference/account-authorization.md)：115 更换授权短时会话、QR/OAuth 传递与原子落库、115/百度旋转令牌定时刷新判死与内存待写补传及 OpenList 登录与 Token 回写契约。
 - [同步目录与目录监控 API](reference/sync-path-api.md)：同步目录聚合保存／删除、关联刮削目录、独立目录监控 `/api/directory-uploads*` 8 个规范端点、原子幂等及后台目录操作异步契约。

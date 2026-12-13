@@ -530,7 +530,7 @@ func TestAppStopDrainsUpdaterAndLogStream(t *testing.T) {
 
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	oldKey := updater.ReleaseSigningPublicKeyHex
-	updater.ReleaseSigningPublicKeyHex = ""
+	updater.ReleaseSigningPublicKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	defer func() { updater.ReleaseSigningPublicKeyHex = oldKey }()
 
 	logDir := t.TempDir()
@@ -553,12 +553,16 @@ func TestAppStopDrainsUpdaterAndLogStream(t *testing.T) {
 	releaseDownload := make(chan struct{})
 	const officialArchiveURL = "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/QMediaSync_linux_x86_64.tar.gz"
 	const officialChecksumURL = "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt"
+	const officialChecksumSigURL = "https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt.sig"
 
 	updater.DefaultService = updater.NewService(updater.ServiceOptions{
 		ConfigDir:      func() string { return configDir },
 		DetectPlatform: func() updater.PlatformMode { return updater.PlatformDocker },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *updater.ReleaseInfo, error) {
-			return officialArchiveURL, officialChecksumURL, &updater.ReleaseInfo{Version: versionTag}, nil
+			return officialArchiveURL, officialChecksumURL, &updater.ReleaseInfo{
+				Version:        versionTag,
+				ChecksumSigURL: officialChecksumSigURL,
+			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil

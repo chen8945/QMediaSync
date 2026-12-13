@@ -471,9 +471,11 @@ func (p *StrmGenerationPipeline) executeJob(pipelineCtx context.Context, job str
 			parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, err.Error())
 			if progressErr == nil {
 				_ = submitStrmGenerationParentRefreshIfReady(ctx, p.service, parent)
+			} else if !errors.Is(progressErr, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("标记 STRM 子任务失败时出错：task_id=%d parent_task_id=%d err=%v", task.ID, task.ParentTaskId, progressErr)
 			}
 		} else {
-			if markErr := task.MarkFailed(err.Error()); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) {
+			if markErr := task.MarkFailed(err.Error()); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
 				helpers.AppLogger.Errorf("标记 STRM 任务失败时出错：task_id=%d err=%v", task.ID, markErr)
 			}
 		}
@@ -484,6 +486,9 @@ func (p *StrmGenerationPipeline) executeJob(pipelineCtx context.Context, job str
 	}
 	if result != nil && result.SkipReason != "" {
 		if _, err := task.MarkSkipping(result.SkipReason); err != nil {
+			if !errors.Is(err, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("标记 STRM 任务跳过时出错：task_id=%d parent_task_id=%d err=%v", task.ID, task.ParentTaskId, err)
+			}
 			return
 		}
 		finish()
@@ -491,7 +496,7 @@ func (p *StrmGenerationPipeline) executeJob(pipelineCtx context.Context, job str
 	}
 	if task.TaskType == models.StrmGenerationTaskTypeDirectoryScan {
 		if err := task.MarkDirectoryScanExpanded(task.TotalItems); err != nil {
-			if !errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+			if !errors.Is(err, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
 				helpers.AppLogger.Errorf("标记目录扫描展开完成失败：task_id=%d err=%v", task.ID, err)
 			}
 			return
@@ -508,6 +513,9 @@ func (p *StrmGenerationPipeline) executeJob(pipelineCtx context.Context, job str
 	}
 	if task.ParentTaskId > 0 {
 		if _, err := markStrmGenerationChildFinalizing(task, result); err != nil {
+			if !errors.Is(err, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
+				helpers.AppLogger.Errorf("推进 STRM 子任务进入收尾状态失败：task_id=%d parent_task_id=%d err=%v", task.ID, task.ParentTaskId, err)
+			}
 			return
 		}
 	} else {

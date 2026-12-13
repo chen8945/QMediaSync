@@ -505,6 +505,223 @@ func TestDeleteSyncPathByIdDeletesDirectoryUploadProcessedFiles(t *testing.T) {
 	}
 }
 
+func TestDeleteSyncPathActionDeletePreservesUnboundAndReboundRuleProcessedFiles(t *testing.T) {
+	t.Run("解绑规则后删除原同步目录仅删除仍绑定规则及无主账本", func(t *testing.T) {
+		prevDB := db.Db
+		t.Cleanup(func() { db.Db = prevDB })
+		setupDirectoryUploadRuleTestDB(t)
+
+		syncPathX := &SyncPath{
+			AccountId:  3,
+			SourceType: SourceType115,
+			LocalPath:  filepath.Join(t.TempDir(), "strm-x"),
+			RemotePath: "/remote",
+			BaseCid:    "cid-remote",
+		}
+		if err := db.Db.Create(syncPathX).Error; err != nil {
+			t.Fatalf("创建同步目录 X 失败: %v", err)
+		}
+
+		ruleA := &DirectoryUploadRule{
+			SyncPathId:     UintPtr(syncPathX.ID),
+			AccountId:      3,
+			SourceType:     SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch-a"),
+			RemoteRootPath: "/remote/a",
+			RemoteRootId:   "cid-a",
+			Recursive:      true,
+			StrmEnabled:    true,
+		}
+		ruleB := &DirectoryUploadRule{
+			SyncPathId:     UintPtr(syncPathX.ID),
+			AccountId:      3,
+			SourceType:     SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch-b"),
+			RemoteRootPath: "/remote/b",
+			RemoteRootId:   "cid-b",
+			Recursive:      true,
+			StrmEnabled:    true,
+		}
+		for _, r := range []*DirectoryUploadRule{ruleA, ruleB} {
+			if err := CreateDirectoryUploadRule(r); err != nil {
+				t.Fatalf("创建规则失败: %v", err)
+			}
+		}
+
+		records := []*DirectoryUploadProcessedFile{
+			{RuleId: ruleA.ID, SyncPathId: syncPathX.ID, AccountId: 3, SourceKey: "unbind-a-1", SourceFingerprint: "v1:1:1", Result: DirectoryUploadProcessedResultUploaded},
+			{RuleId: ruleB.ID, SyncPathId: syncPathX.ID, AccountId: 3, SourceKey: "unbind-b-1", SourceFingerprint: "v1:2:2", Result: DirectoryUploadProcessedResultUploaded},
+			{RuleId: 0, SyncPathId: syncPathX.ID, AccountId: 3, SourceKey: "unbind-orphan-1", SourceFingerprint: "v1:3:3", Result: DirectoryUploadProcessedResultUploaded},
+		}
+		if err := db.Db.Create(&records).Error; err != nil {
+			t.Fatalf("创建处理账本失败: %v", err)
+		}
+
+		unboundA, err := UnbindDirectoryUploadRuleSyncPath(ruleA.ID)
+		if err != nil {
+			t.Fatalf("解绑规则 A 失败: %v", err)
+		}
+		if unboundA.SyncPathId != nil {
+			t.Fatalf("解绑后规则 A sync_path_id = %v，期望 nil", unboundA.SyncPathId)
+		}
+
+		if err := DeleteSyncPathWithDirectoryUploadAction(context.Background(), syncPathX.ID, DirectoryUploadDeleteActionDelete, nil); err != nil {
+			t.Fatalf("删除同步目录 X 失败: %v", err)
+		}
+
+		var ruleACount, ruleBCount int64
+		if err := db.Db.Model(&DirectoryUploadRule{}).Where("id = ?", ruleA.ID).Count(&ruleACount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(&DirectoryUploadRule{}).Where("id = ?", ruleB.ID).Count(&ruleBCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ruleACount != 1 || ruleBCount != 0 {
+			t.Fatalf("删除目录 X 后规则存活数 A=%d B=%d，期望 A=1 B=0", ruleACount, ruleBCount)
+		}
+
+		var processedA, processedB, processedOrphan int64
+		if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", ruleA.ID).Count(&processedA).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", ruleB.ID).Count(&processedB).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("source_key = ?", "unbind-orphan-1").Count(&processedOrphan).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processedA != 1 || processedB != 0 || processedOrphan != 0 {
+			t.Fatalf("删除目录 X 后账本数 A=%d B=%d orphan=%d，期望 A=1 B=0 orphan=0", processedA, processedB, processedOrphan)
+		}
+	})
+
+	for _, withRemainingRuleB := range []bool{true, false} {
+		name := "改绑规则后删除原同步目录_原目录无剩余规则"
+		if withRemainingRuleB {
+			name = "改绑规则后删除原同步目录_原目录仍有其他规则B"
+		}
+		t.Run(name, func(t *testing.T) {
+			prevDB := db.Db
+			t.Cleanup(func() { db.Db = prevDB })
+			setupDirectoryUploadRuleTestDB(t)
+
+			syncPathX := &SyncPath{
+				AccountId:  3,
+				SourceType: SourceType115,
+				LocalPath:  filepath.Join(t.TempDir(), "strm-x"),
+				RemotePath: "/remote",
+				BaseCid:    "cid-remote-x",
+			}
+			syncPathY := &SyncPath{
+				AccountId:  3,
+				SourceType: SourceType115,
+				LocalPath:  filepath.Join(t.TempDir(), "strm-y"),
+				RemotePath: "/remote/a",
+				BaseCid:    "cid-remote-y",
+			}
+			for _, sp := range []*SyncPath{syncPathX, syncPathY} {
+				if err := db.Db.Create(sp).Error; err != nil {
+					t.Fatalf("创建同步目录失败: %v", err)
+				}
+			}
+
+			ruleA := &DirectoryUploadRule{
+				SyncPathId:     UintPtr(syncPathX.ID),
+				AccountId:      3,
+				SourceType:     SourceType115,
+				Enabled:        true,
+				MonitorPath:    filepath.Join(t.TempDir(), "watch-a"),
+				RemoteRootPath: "/remote/a",
+				RemoteRootId:   "cid-a",
+				Recursive:      true,
+				StrmEnabled:    true,
+			}
+			if err := CreateDirectoryUploadRule(ruleA); err != nil {
+				t.Fatalf("创建规则 A 失败: %v", err)
+			}
+
+			records := []*DirectoryUploadProcessedFile{
+				{RuleId: ruleA.ID, SyncPathId: syncPathX.ID, AccountId: 3, SourceKey: "rebind-a-1", SourceFingerprint: "v1:10:10", Result: DirectoryUploadProcessedResultUploaded},
+				{RuleId: 0, SyncPathId: syncPathX.ID, AccountId: 3, SourceKey: "rebind-orphan-1", SourceFingerprint: "v1:30:30", Result: DirectoryUploadProcessedResultUploaded},
+			}
+			var ruleB *DirectoryUploadRule
+			if withRemainingRuleB {
+				ruleB = &DirectoryUploadRule{
+					SyncPathId:     UintPtr(syncPathX.ID),
+					AccountId:      3,
+					SourceType:     SourceType115,
+					Enabled:        true,
+					MonitorPath:    filepath.Join(t.TempDir(), "watch-b"),
+					RemoteRootPath: "/remote/b",
+					RemoteRootId:   "cid-b",
+					Recursive:      true,
+					StrmEnabled:    true,
+				}
+				if err := CreateDirectoryUploadRule(ruleB); err != nil {
+					t.Fatalf("创建规则 B 失败: %v", err)
+				}
+				records = append(records, &DirectoryUploadProcessedFile{
+					RuleId:            ruleB.ID,
+					SyncPathId:        syncPathX.ID,
+					AccountId:         3,
+					SourceKey:         "rebind-b-1",
+					SourceFingerprint: "v1:20:20",
+					Result:            DirectoryUploadProcessedResultUploaded,
+				})
+			}
+			if err := db.Db.Create(&records).Error; err != nil {
+				t.Fatalf("创建处理账本失败: %v", err)
+			}
+
+			reboundA, err := BindDirectoryUploadRuleSyncPath(ruleA.ID, syncPathY.ID)
+			if err != nil {
+				t.Fatalf("改绑规则 A 到目录 Y 失败: %v", err)
+			}
+			if reboundA.SyncPathIDValue() != syncPathY.ID {
+				t.Fatalf("改绑后规则 A sync_path_id = %d，期望 %d", reboundA.SyncPathIDValue(), syncPathY.ID)
+			}
+
+			if err := DeleteSyncPathWithDirectoryUploadAction(context.Background(), syncPathX.ID, DirectoryUploadDeleteActionDelete, nil); err != nil {
+				t.Fatalf("删除原同步目录 X 失败: %v", err)
+			}
+
+			reloadedA, err := GetDirectoryUploadRuleByID(ruleA.ID)
+			if err != nil {
+				t.Fatalf("规则 A 不应被删除: %v", err)
+			}
+			if reloadedA.SyncPathIDValue() != syncPathY.ID {
+				t.Fatalf("规则 A 绑定关系受损: got %d want %d", reloadedA.SyncPathIDValue(), syncPathY.ID)
+			}
+
+			var processedA, processedOrphan int64
+			if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", ruleA.ID).Count(&processedA).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("source_key = ?", "rebind-orphan-1").Count(&processedOrphan).Error; err != nil {
+				t.Fatal(err)
+			}
+			if processedA != 1 || processedOrphan != 0 {
+				t.Fatalf("删除原目录 X 后账本数 A=%d orphan=%d，期望 A=1 orphan=0", processedA, processedOrphan)
+			}
+
+			if ruleB != nil {
+				var ruleBCount, processedB int64
+				if err := db.Db.Model(&DirectoryUploadRule{}).Where("id = ?", ruleB.ID).Count(&ruleBCount).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Db.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", ruleB.ID).Count(&processedB).Error; err != nil {
+					t.Fatal(err)
+				}
+				if ruleBCount != 0 || processedB != 0 {
+					t.Fatalf("规则 B 及其账本应被删除，实际 ruleB=%d processedB=%d", ruleBCount, processedB)
+				}
+			}
+		})
+	}
+}
+
 func TestDirectoryUploadRuleValidateWithSyncPath(t *testing.T) {
 	tests := []struct {
 		name     string

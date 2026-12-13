@@ -79,7 +79,7 @@ func TestVerifyChecksumSignatureFormats(t *testing.T) {
 	})
 }
 
-func TestVerifyUpdatePackageWithAndWithoutPublicKey(t *testing.T) {
+func TestVerifyUpdatePackageMandatorySignatureAndChecksums(t *testing.T) {
 	oldKey := ReleaseSigningPublicKeyHex
 	oldLogger := helpers.AppLogger
 	t.Cleanup(func() {
@@ -95,7 +95,7 @@ func TestVerifyUpdatePackageWithAndWithoutPublicKey(t *testing.T) {
 	_, priv, pubHex := generateTestEd25519Keypair(t)
 	sigBody := ed25519.Sign(priv, checksumsBody)
 
-	t.Run("配置公钥时验签与SHA-256均通过", func(t *testing.T) {
+	t.Run("配置公钥时验签与SHA-256均通过且nil日志不panic", func(t *testing.T) {
 		ReleaseSigningPublicKeyHex = pubHex
 		pkg := filepath.Join(t.TempDir(), pkgName)
 		if err := os.WriteFile(pkg, archiveContent, 0600); err != nil {
@@ -114,7 +114,8 @@ func TestVerifyUpdatePackageWithAndWithoutPublicKey(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "", false); err != nil {
+		helpers.AppLogger = nil
+		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); err != nil {
 			t.Fatalf("合法签名更新包校验失败：%v", err)
 		}
 	})
@@ -139,7 +140,7 @@ func TestVerifyUpdatePackageWithAndWithoutPublicKey(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "", true); err == nil {
+		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); err == nil {
 			t.Fatal("签名不匹配的篡改 checksums.txt 必须被拒绝")
 		}
 	})
@@ -161,59 +162,46 @@ func TestVerifyUpdatePackageWithAndWithoutPublicKey(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "", true); err == nil {
+		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); err == nil {
 			t.Fatal("SHA-256 不匹配的更新包必须被拒绝")
 		}
 	})
 
-	t.Run("配置公钥时缺少签名文件必须拒绝", func(t *testing.T) {
-		ReleaseSigningPublicKeyHex = pubHex
+	t.Run("前置校验顺序：公钥优先于校验和优先于签名且不发请求", func(t *testing.T) {
 		pkg := filepath.Join(t.TempDir(), pkgName)
 		if err := os.WriteFile(pkg, archiveContent, 0600); err != nil {
 			t.Fatal(err)
 		}
+		httpCalled := false
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(checksumsBody)
+			httpCalled = true
+			w.WriteHeader(http.StatusOK)
 		}))
 		defer srv.Close()
 
-		// 即使 requireChecksum=false（如镜像或 Windows/Docker），嵌入公钥后仍必须要求签名。
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, "", false); err == nil {
-			t.Fatal("配置发布公钥后缺少签名文件应当被拒绝")
-		}
-		if err := VerifyUpdatePackage(context.Background(), "", "", srv.URL+"/checksums.txt.sig", pkg, "", false); err == nil {
-			t.Fatal("配置发布公钥后缺少 checksums.txt 应当被拒绝")
-		}
-	})
-
-	t.Run("未配置公钥的本地开发构建发出告警且不panic", func(t *testing.T) {
-		ReleaseSigningPublicKeyHex = ""
-		pkg := filepath.Join(t.TempDir(), pkgName)
-		if err := os.WriteFile(pkg, archiveContent, 0600); err != nil {
-			t.Fatal(err)
-		}
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write(checksumsBody)
-		}))
-		defer srv.Close()
-
-		var logBuf bytes.Buffer
-		helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, "", true); err != nil {
-			t.Fatalf("未嵌入公钥时 SHA-256 校验应当通过：%v", err)
-		}
-		if !strings.Contains(logBuf.String(), "未嵌入发布签名公钥") {
-			t.Fatalf("预期输出缺少发布签名公钥告警，实际日志：%s", logBuf.String())
-		}
-
-		// AppLogger 为 nil 时也不得 panic。
 		helpers.AppLogger = nil
-		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, "", true); err != nil {
-			t.Fatalf("AppLogger 为 nil 时校验失败：%v", err)
+		for _, emptyKey := range []string{"", "   \t\n"} {
+			ReleaseSigningPublicKeyHex = emptyKey
+			if err := VerifyUpdatePackage(context.Background(), "", "", "", pkg, ""); !errors.Is(err, ErrSigningKeyMissing) {
+				t.Fatalf("pubKey=%q 且缺校验/签名时期望 ErrSigningKeyMissing，实际：%v", emptyKey, err)
+			}
+			if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, ""); !errors.Is(err, ErrSigningKeyMissing) {
+				t.Fatalf("pubKey=%q 时期望 ErrSigningKeyMissing，实际：%v", emptyKey, err)
+			}
 		}
 
-		if err := VerifyUpdatePackage(context.Background(), "", "", "", pkg, "", true); err == nil {
-			t.Fatal("requireChecksum=true 时缺少 checksums.txt 应当失败")
+		ReleaseSigningPublicKeyHex = pubHex
+		if err := VerifyUpdatePackage(context.Background(), "", "", "", pkg, ""); !errors.Is(err, ErrChecksumMissing) {
+			t.Fatalf("缺 checksums.txt 与签名时期望 ErrChecksumMissing，实际：%v", err)
+		}
+		if err := VerifyUpdatePackage(context.Background(), "", "", srv.URL+"/checksums.txt.sig", pkg, ""); !errors.Is(err, ErrChecksumMissing) {
+			t.Fatalf("缺 checksums.txt 时期望 ErrChecksumMissing，实际：%v", err)
+		}
+		if err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, ""); !errors.Is(err, ErrSignatureMissing) {
+			t.Fatalf("缺 checksums.txt.sig 时期望 ErrSignatureMissing，实际：%v", err)
+		}
+		if httpCalled {
+			t.Fatal("前置条件缺失时不应发起任何 HTTP 请求")
 		}
 	})
 }
@@ -249,7 +237,7 @@ func TestVerifyUpdatePackageRejectsOversizedVerificationAssetsDuringFetch(t *tes
 				name = "chunked"
 			}
 			t.Run(name, func(t *testing.T) {
-				ReleaseSigningPublicKeyHex = ""
+				ReleaseSigningPublicKeyHex = pubHex
 				pkg := filepath.Join(t.TempDir(), pkgName)
 				if err := os.WriteFile(pkg, archiveContent, 0600); err != nil {
 					t.Fatal(err)
@@ -274,7 +262,7 @@ func TestVerifyUpdatePackageRejectsOversizedVerificationAssetsDuringFetch(t *tes
 				}))
 				defer srv.Close()
 
-				err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", "", pkg, "", true)
+				err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "")
 				if err == nil || !strings.Contains(err.Error(), "超出限制") {
 					t.Fatalf("超限 checksums.txt 应返回大小超限错误，实际：%v", err)
 				}
@@ -319,7 +307,7 @@ func TestVerifyUpdatePackageRejectsOversizedVerificationAssetsDuringFetch(t *tes
 				}))
 				defer srv.Close()
 
-				err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "", true)
+				err := VerifyUpdatePackage(context.Background(), "", srv.URL+"/checksums.txt", srv.URL+"/checksums.txt.sig", pkg, "")
 				if err == nil || !strings.Contains(err.Error(), "超出限制") {
 					t.Fatalf("超限 checksums.txt.sig 应返回大小超限错误，实际：%v", err)
 				}
@@ -651,7 +639,7 @@ func TestSplitAPIMetadataAndDownloadMirrorWithEd25519Verification(t *testing.T) 
 		t.Fatalf("进度回调已读字节 = %d，期望 %d", reportedBytes, len(archiveBytes))
 	}
 
-	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), checksumURL, info.ChecksumSigURL, dst, "", true); err != nil {
+	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), checksumURL, info.ChecksumSigURL, dst, ""); err != nil {
 		t.Fatalf("VerifyUpdatePackageWithDownloadClient 验签与校验失败：%v", err)
 	}
 	if mirrorDownloadHits < 4 {
@@ -662,7 +650,140 @@ func TestSplitAPIMetadataAndDownloadMirrorWithEd25519Verification(t *testing.T) 
 	if err := DownloadReleaseAsset(t.Context(), "https://evil.example.com/pkg.tar.gz", dst, "", nil); err == nil {
 		t.Fatal("非官方下载地址必须被拒绝")
 	}
-	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), "https://evil.example.com/checksums.txt", info.ChecksumSigURL, dst, "", true); err == nil {
+	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), "https://evil.example.com/checksums.txt", info.ChecksumSigURL, dst, ""); err == nil {
 		t.Fatal("非官方校验文件地址必须被拒绝")
 	}
+}
+
+func TestVerifyUpdatePackageWithClientEnforcementAndPinnedChannel(t *testing.T) {
+	oldKey := ReleaseSigningPublicKeyHex
+	oldLogger := helpers.AppLogger
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		ReleaseSigningPublicKeyHex = oldKey
+		helpers.AppLogger = oldLogger
+		http.DefaultTransport = oldTransport
+		github.UpdateNetworkConfig("", "")
+	})
+
+	pkgName := "QMediaSync_linux_x86_64.tar.gz"
+	archiveBytes := []byte("mirror-verified-payload")
+	sum := sha256.Sum256(archiveBytes)
+	checksumsBody := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), pkgName))
+	_, priv, pubHex := generateTestEd25519Keypair(t)
+	sigBody := ed25519.Sign(priv, checksumsBody)
+
+	pkg := filepath.Join(t.TempDir(), pkgName)
+	if err := os.WriteFile(pkg, archiveBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("无嵌入公钥或缺失校验与签名URL时直接拒绝且不发网络请求", func(t *testing.T) {
+		helpers.AppLogger = nil
+		httpCalled := false
+		client := &http.Client{
+			Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				httpCalled = true
+				return nil, errors.New("unexpected http call")
+			}),
+		}
+		http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			httpCalled = true
+			return nil, errors.New("unexpected probe call")
+		})
+		github.UpdateNetworkConfig("", "")
+
+		for _, emptyKey := range []string{"", "   \t\n"} {
+			ReleaseSigningPublicKeyHex = emptyKey
+			if err := VerifyUpdatePackageWithClient(t.Context(), client, testOfficialChecksumURL, testOfficialChecksumSigURL, pkg, ""); !errors.Is(err, ErrSigningKeyMissing) {
+				t.Fatalf("pubKey=%q 时期望 ErrSigningKeyMissing，实际：%v", emptyKey, err)
+			}
+			if err := VerifyUpdatePackageWithDownloadClient(t.Context(), testOfficialChecksumURL, testOfficialChecksumSigURL, pkg, ""); !errors.Is(err, ErrSigningKeyMissing) {
+				t.Fatalf("client=nil 且 pubKey=%q 时期望 ErrSigningKeyMissing，实际：%v", emptyKey, err)
+			}
+		}
+
+		ReleaseSigningPublicKeyHex = pubHex
+		if err := VerifyUpdatePackageWithClient(t.Context(), client, "", testOfficialChecksumSigURL, pkg, ""); !errors.Is(err, ErrChecksumMissing) {
+			t.Fatalf("缺 checksumURL 期望 ErrChecksumMissing，实际：%v", err)
+		}
+		if err := VerifyUpdatePackageWithDownloadClient(t.Context(), "", testOfficialChecksumSigURL, pkg, ""); !errors.Is(err, ErrChecksumMissing) {
+			t.Fatalf("client=nil 缺 checksumURL 期望 ErrChecksumMissing，实际：%v", err)
+		}
+		if err := VerifyUpdatePackageWithClient(t.Context(), client, testOfficialChecksumURL, "", pkg, ""); !errors.Is(err, ErrSignatureMissing) {
+			t.Fatalf("缺 checksumSigURL 期望 ErrSignatureMissing，实际：%v", err)
+		}
+		if err := VerifyUpdatePackageWithDownloadClient(t.Context(), testOfficialChecksumURL, "", pkg, ""); !errors.Is(err, ErrSignatureMissing) {
+			t.Fatalf("client=nil 缺 checksumSigURL 期望 ErrSignatureMissing，实际：%v", err)
+		}
+		if httpCalled {
+			t.Fatal("前置条件缺失拒绝校验前不应发起任何 HTTP 或通道探测请求")
+		}
+	})
+
+	t.Run("嵌入公钥且客户端合法时验签与SHA-256通过且nil日志不panic", func(t *testing.T) {
+		ReleaseSigningPublicKeyHex = pubHex
+		helpers.AppLogger = nil
+		client := &http.Client{
+			Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case testOfficialChecksumURL:
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(checksumsBody)), Request: req}, nil
+				case testOfficialChecksumSigURL:
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(sigBody)), Request: req}, nil
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				}
+			}),
+		}
+		if err := VerifyUpdatePackageWithClient(t.Context(), client, testOfficialChecksumURL, testOfficialChecksumSigURL, pkg, ""); err != nil {
+			t.Fatalf("合法签名与校验和应当通过：%v", err)
+		}
+	})
+
+	t.Run("VerifyUpdatePackageWithDownloadClient一次性钉死下载通道防止跨通道漂移", func(t *testing.T) {
+		ReleaseSigningPublicKeyHex = pubHex
+		helpers.AppLogger = nil
+		http.DefaultTransport = oldTransport
+
+		var (
+			mirror1Probes int
+			mirror1Assets int
+			mirror2Hits   int
+		)
+		mirror2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mirror2Hits++
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer mirror2.Close()
+
+		mirror1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt"):
+				mirror1Probes++
+				w.WriteHeader(http.StatusOK)
+			case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt"):
+				mirror1Assets++
+				// 模拟拉取 checksums.txt 后全局通道配置切换/缓存过期，后续拉取 .sig 仍必须复用已钉死的通道客户端。
+				github.UpdateNetworkConfig("", mirror2.URL)
+				_, _ = w.Write(checksumsBody)
+			case strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v2.0.0/checksums.txt.sig"):
+				mirror1Assets++
+				_, _ = w.Write(sigBody)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer mirror1.Close()
+
+		github.GetManager()
+		github.UpdateNetworkConfig("", mirror1.URL)
+
+		if err := VerifyUpdatePackageWithDownloadClient(t.Context(), testOfficialChecksumURL, testOfficialChecksumSigURL, pkg, ""); err != nil {
+			t.Fatalf("固定通道验签失败：%v", err)
+		}
+		if mirror1Probes != 1 || mirror1Assets != 2 || mirror2Hits != 0 {
+			t.Fatalf("校验与签名必须复用同一固定通道：mirror1Probes=%d mirror1Assets=%d mirror2Hits=%d", mirror1Probes, mirror1Assets, mirror2Hits)
+		}
+	})
 }

@@ -1459,11 +1459,16 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				return processed, err
 			}
 			if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+				task.Status = models.StrmGenerationStatusCancelled
 				continue
 			}
 			if task.ParentTaskId > 0 {
 				parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, err.Error())
 				if progressErr != nil {
+					if errors.Is(progressErr, models.ErrStrmGenerationTaskCancelled) {
+						task.Status = models.StrmGenerationStatusCancelled
+						continue
+					}
 					return processed, progressErr
 				}
 				if submitErr := submitStrmGenerationParentRefreshIfReady(ctx, service, parent); submitErr != nil {
@@ -1479,6 +1484,10 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				helpers.AppLogger.Debugf("[STRM 生成] 任务 #%d 已跳过，原因：%s", task.ID, result.SkipReason)
 			}
 			if _, err := task.MarkSkipping(result.SkipReason); err != nil {
+				if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+					task.Status = models.StrmGenerationStatusCancelled
+					continue
+				}
 				return processed, err
 			}
 			if stop, err := finish(task); stop {
@@ -1503,6 +1512,10 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 		if task.ParentTaskId > 0 {
 			_, progressErr := markStrmGenerationChildFinalizing(task, result)
 			if progressErr != nil {
+				if errors.Is(progressErr, models.ErrStrmGenerationTaskCancelled) {
+					task.Status = models.StrmGenerationStatusCancelled
+					continue
+				}
 				return processed, progressErr
 			}
 		} else {
@@ -1540,6 +1553,9 @@ func markStrmGenerationChildFinalizing(task *models.StrmGenerationTask, result *
 	progress := strmGenerationParentProgress(result, false)
 	parent, err := models.MarkStrmGenerationChildFinalizing(task.ID, task.ParentTaskId, progress)
 	if err != nil {
+		if errors.Is(err, models.ErrStrmGenerationTaskCancelled) {
+			task.Status = models.StrmGenerationStatusCancelled
+		}
 		return nil, err
 	}
 	task.Status = models.StrmGenerationStatusFinalizing

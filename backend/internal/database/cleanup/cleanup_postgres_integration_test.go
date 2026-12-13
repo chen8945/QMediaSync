@@ -119,6 +119,7 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 		&models.DbUploadTask{},
 		&models.UploadSession{},
 		&models.StrmGenerationTask{},
+		&models.StrmWebhookRequest{},
 		&models.DirectoryUploadProcessedFile{},
 		&models.EmbyWebhookRecord{},
 		&models.EmbyWebhookTarget{},
@@ -148,7 +149,7 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 	recent2d := now.AddDate(0, 0, -2).UTC().UnixMilli()
 	future2d := now.AddDate(0, 0, 2).UTC().UnixMilli()
 
-	// 1. Sync & Transfer 分类：syncs / download_tasks / upload_tasks + upload_sessions / strm_generation_tasks / directory_upload_processed_files
+	// 1. Sync & Transfer 分类：syncs / download_tasks / upload_tasks + upload_sessions / strm_generation_tasks / strm_webhook_requests / directory_upload_processed_files
 	oldSyncDone := &models.Sync{BaseModel: models.BaseModel{CreatedAt: old10d, UpdatedAt: old10d}, Status: models.SyncStatusCompleted}
 	recentSyncDone := &models.Sync{BaseModel: models.BaseModel{CreatedAt: recent2d, UpdatedAt: recent2d}, Status: models.SyncStatusCompleted}
 	oldSyncPending := &models.Sync{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, Status: models.SyncStatusPending}
@@ -193,8 +194,39 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 
 	oldStrmDone := &models.StrmGenerationTask{BaseModel: models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d}, Status: models.StrmGenerationStatusCompleted}
 	oldStrmPendingCleanup := &models.StrmGenerationTask{BaseModel: models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d}, Status: models.StrmGenerationStatusCompleted, UploadTaskId: oldUpPendingCleanup.ID}
-	for _, strmTask := range []*models.StrmGenerationTask{oldStrmDone, oldStrmPendingCleanup} {
+	oldStrmActive := &models.StrmGenerationTask{BaseModel: models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d}, Status: models.StrmGenerationStatusRunning}
+	for _, strmTask := range []*models.StrmGenerationTask{oldStrmDone, oldStrmPendingCleanup, oldStrmActive} {
 		if err := conn.Create(strmTask).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldStrmWebhookDone := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "pg-req-old-done",
+		IdempotencyHash: "pg-idem-old-done",
+		Scope:           "file",
+		ContentHash:     "pg-ch-old-done",
+	}
+	oldStrmWebhookDone.SetTaskIDs([]uint{oldStrmDone.ID})
+	oldStrmWebhookActive := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: old20d, UpdatedAt: old20d},
+		RequestId:       "pg-req-old-active",
+		IdempotencyHash: "pg-idem-old-active",
+		Scope:           "file",
+		ContentHash:     "pg-ch-old-active",
+	}
+	oldStrmWebhookActive.SetTaskIDs([]uint{oldStrmActive.ID})
+	recentStrmWebhookDone := &models.StrmWebhookRequest{
+		BaseModel:       models.BaseModel{CreatedAt: recent2d, UpdatedAt: recent2d},
+		RequestId:       "pg-req-recent",
+		IdempotencyHash: "pg-idem-recent",
+		Scope:           "file",
+		ContentHash:     "pg-ch-recent",
+	}
+	recentStrmWebhookDone.SetTaskIDs([]uint{oldStrmDone.ID})
+	for _, rec := range []*models.StrmWebhookRequest{oldStrmWebhookDone, oldStrmWebhookActive, recentStrmWebhookDone} {
+		if err := conn.Create(rec).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -406,12 +438,12 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 		t.Fatalf("PostgreSQL CleanupService.Run 失败: %v", err)
 	}
 	if !res.Compacted ||
-		res.SyncAndTransfer != 7 ||
+		res.SyncAndTransfer != 8 ||
 		res.MediaServerHistory != 8 ||
 		res.SessionsAndTemp != 3 ||
 		res.ScrapeRecords != 7 ||
 		res.FailedBackups != 1 ||
-		res.TotalDeleted != 26 {
+		res.TotalDeleted != 27 {
 		t.Fatalf("PostgreSQL 清理结果不符预期: %+v", res)
 	}
 
@@ -425,7 +457,9 @@ func TestCleanupServicePostgresAnalyzeIntegration(t *testing.T) {
 	assertCount(t, conn, &models.UploadSession{}, "id IN ?", []any{[]uint{protectedCleanupSession.ID, activeUploadSession.ID}}, 2, "PG 受保护上传会话")
 	assertCount(t, conn, &models.UploadSession{}, "", nil, 2, "PG 上传会话总数")
 	assertCount(t, conn, &models.StrmGenerationTask{}, "id = ?", []any{oldStrmDone.ID}, 0, "PG 过期 STRM 任务")
-	assertCount(t, conn, &models.StrmGenerationTask{}, "id = ?", []any{oldStrmPendingCleanup.ID}, 1, "PG 受保护 STRM 任务")
+	assertCount(t, conn, &models.StrmGenerationTask{}, "id IN ?", []any{[]uint{oldStrmPendingCleanup.ID, oldStrmActive.ID}}, 2, "PG 受保护 STRM 任务")
+	assertCount(t, conn, &models.StrmWebhookRequest{}, "id = ?", []any{oldStrmWebhookDone.ID}, 0, "PG 过期 STRM Webhook 请求")
+	assertCount(t, conn, &models.StrmWebhookRequest{}, "id IN ?", []any{[]uint{oldStrmWebhookActive.ID, recentStrmWebhookDone.ID}}, 2, "PG 受保护 STRM Webhook 请求")
 	assertCount(t, conn, &models.DirectoryUploadProcessedFile{}, "source_key = ?", []any{"pg-stale-pending-replace"}, 0, "PG 陈旧 pending_replace")
 	assertCount(t, conn, &models.DirectoryUploadProcessedFile{}, "source_key IN ?", []any{[]string{"pg-fresh-pending-replace", "pg-awaiting-strm"}}, 2, "PG 受保护 processed")
 

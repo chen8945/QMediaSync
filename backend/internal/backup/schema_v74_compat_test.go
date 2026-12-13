@@ -768,7 +768,7 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 		t.Fatalf("backup_configs mismatch: %+v err=%v", backupCfg, err)
 	}
 
-	// 9. 验证全部 53 张 v75 表存在、瞬态表已清空，以及其余 5 张业务表完整恢复。
+	// 9. 验证全部 54 张 v75 表存在、瞬态表已清空，以及其余 5 张业务表完整恢复。
 	for _, model := range registered {
 		if !conn.Migrator().HasTable(model) {
 			t.Fatalf("restored v75 schema missing table for %T", model)

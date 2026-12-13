@@ -51,6 +51,7 @@ const (
 	ErrCodeSourceUnavailable = "UPDATE_SOURCE_UNAVAILABLE"
 	ErrCodeChecksumMissing   = "UPDATE_CHECKSUM_MISSING"
 	ErrCodeSignatureMissing  = "UPDATE_SIGNATURE_MISSING"
+	ErrCodeSigningKeyMissing = "UPDATE_SIGNING_KEY_MISSING"
 )
 
 // 编排层哨兵错误，便于调用方使用 errors.Is 判定业务失败类型。
@@ -64,6 +65,7 @@ var (
 	ErrSourceUnavailable    = errors.New("无法连接 GitHub，请检查网络或代理设置后重试")
 	ErrChecksumMissing      = errors.New("该版本未发布校验文件，无法在线更新，请手动下载安装")
 	ErrSignatureMissing     = errors.New("该版本未发布签名文件，无法校验发布签名，请手动下载安装")
+	ErrSigningKeyMissing    = errors.New("当前构建未内置发布签名公钥，无法执行在线更新，请手动下载安装")
 )
 
 // OperationError 描述在线更新编排失败的结构化业务错误。
@@ -186,7 +188,7 @@ type ServiceOptions struct {
 	ResolveRelease     func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error)
 	GetDownloadAccess  func(ctx context.Context) (*github.GitHubAccess, error)
 	DownloadAsset      func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error
-	VerifyPackage      func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error
+	VerifyPackage      func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error
 	InstallWindows     func(archivePath, configDir string) error
 	TriggerWindows     func(configDir string) error
 	InstallDocker      func(archivePath, rootDir string) error
@@ -649,11 +651,16 @@ func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (
 		}
 	}
 
-	connType := downloadAccess.Type
 	downloadClient := downloadAccess.Client
-	requireSignature := strings.TrimSpace(ReleaseSigningPublicKeyHex) != ""
-	requireChecksum := requireSignature || platform == PlatformSystemd || connType == github.ConnectionTypeGitHubProxy
-	if requireChecksum && checksumURL == "" {
+	if strings.TrimSpace(ReleaseSigningPublicKeyHex) == "" {
+		return nil, &OperationError{
+			HTTPStatus: http.StatusBadRequest,
+			Code:       ErrCodeSigningKeyMissing,
+			Message:    ErrSigningKeyMissing.Error(),
+			Sentinel:   ErrSigningKeyMissing,
+		}
+	}
+	if checksumURL == "" {
 		return nil, &OperationError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       ErrCodeChecksumMissing,
@@ -661,7 +668,7 @@ func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (
 			Sentinel:   ErrChecksumMissing,
 		}
 	}
-	if requireSignature && checksumSigURL == "" {
+	if checksumSigURL == "" {
 		return nil, &OperationError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       ErrCodeSignatureMissing,
@@ -697,32 +704,30 @@ func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (
 	s.notifyPhase(PhaseDownloading, snapshot)
 
 	go s.runUpdateTask(task, cancel, updateTaskParams{
-		platform:        platform,
-		archiveName:     archiveName,
-		downloadURL:     downloadURL,
-		checksumURL:     checksumURL,
-		checksumSigURL:  checksumSigURL,
-		downloadClient:  downloadClient,
-		requireChecksum: requireChecksum,
-		configDir:       s.configDir(),
-		rootDir:         s.rootDir(),
-		userAgent:       s.userAgent(),
+		platform:       platform,
+		archiveName:    archiveName,
+		downloadURL:    downloadURL,
+		checksumURL:    checksumURL,
+		checksumSigURL: checksumSigURL,
+		downloadClient: downloadClient,
+		configDir:      s.configDir(),
+		rootDir:        s.rootDir(),
+		userAgent:      s.userAgent(),
 	})
 
 	return &snapshot, nil
 }
 
 type updateTaskParams struct {
-	platform        PlatformMode
-	archiveName     string
-	downloadURL     string
-	checksumURL     string
-	checksumSigURL  string
-	downloadClient  *http.Client
-	requireChecksum bool
-	configDir       string
-	rootDir         string
-	userAgent       string
+	platform       PlatformMode
+	archiveName    string
+	downloadURL    string
+	checksumURL    string
+	checksumSigURL string
+	downloadClient *http.Client
+	configDir      string
+	rootDir        string
+	userAgent      string
 }
 
 func (s *Service) runUpdateTask(task *updateTask, cancel context.CancelFunc, params updateTaskParams) {
@@ -803,7 +808,7 @@ func (s *Service) runUpdateTask(task *updateTask, cancel context.CancelFunc, par
 	if s.opts.VerifyPackage != nil {
 		verifyFn = s.opts.VerifyPackage
 	}
-	if err := verifyFn(task.ctx, params.downloadClient, params.checksumURL, params.checksumSigURL, updateFilename, params.userAgent, params.requireChecksum); err != nil {
+	if err := verifyFn(task.ctx, params.downloadClient, params.checksumURL, params.checksumSigURL, updateFilename, params.userAgent); err != nil {
 		failUpdate(err)
 		return
 	}

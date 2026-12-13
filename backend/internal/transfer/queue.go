@@ -38,31 +38,34 @@ type QueueConfig[T any] struct {
 // Queue 提供泛型的有界传输调度骨架，统一承载并发热调容、去重预留、
 // 暂停/恢复引用计数、事件即时唤醒、空闲指数退避及优雅停机排空。
 type Queue[T any] struct {
-	mu               sync.RWMutex
-	numWorkers       int
-	active           int
-	reserved         map[uint]struct{}
-	running          bool
-	wantRunning      bool
-	suspended        int
-	scopedSuspends   map[models.TransferSuspendScope]int
-	closed           bool
-	generation       context.Context
-	cancel           context.CancelFunc
-	execution        context.Context
-	cancelExecute    context.CancelFunc
-	wake             chan struct{}
-	workers          sync.WaitGroup
-	schedulers       sync.WaitGroup
-	shutdownDone     chan struct{}
-	baseInterval     time.Duration
-	maxIdleInterval  time.Duration
-	idFn             func(T) uint
-	fetchCandidates  func(context.Context, int, []uint) ([]T, error)
-	scopeMatchedFn   func(T, models.TransferSuspendScope) bool
-	prepareFn        func(context.Context) error
-	runFn            func(context.Context, T)
-	onRunningChanged func(bool)
+	mu                 sync.RWMutex
+	numWorkers         int
+	active             int
+	reserved           map[uint]struct{}
+	running            bool
+	wantRunning        bool
+	suspended          int
+	scopedSuspends     map[models.TransferSuspendScope]int
+	scopeEpoch         uint64
+	idleRetryTriggered bool
+	idleRetryEpoch     uint64
+	closed             bool
+	generation         context.Context
+	cancel             context.CancelFunc
+	execution          context.Context
+	cancelExecute      context.CancelFunc
+	wake               chan struct{}
+	workers            sync.WaitGroup
+	schedulers         sync.WaitGroup
+	shutdownDone       chan struct{}
+	baseInterval       time.Duration
+	maxIdleInterval    time.Duration
+	idFn               func(T) uint
+	fetchCandidates    func(context.Context, int, []uint) ([]T, error)
+	scopeMatchedFn     func(T, models.TransferSuspendScope) bool
+	prepareFn          func(context.Context) error
+	runFn              func(context.Context, T)
+	onRunningChanged   func(bool)
 }
 
 // NewQueue 根据配置创建通用传输队列实例；创建后默认处于停止态，需调用 Start 开放派发。
@@ -196,7 +199,8 @@ func (q *Queue[T]) Suspend() func() {
 }
 
 // SuspendScope 增加一次按作用域的临时挂起引用计数，返回幂等的释放函数。
-// 作用域挂起不改变队列全局 running 状态，也不广播全站暂停事件；释放后立即唤醒调度器。
+// 作用域挂起不改变队列全局 running 状态，也不广播全站暂停事件；变更时递增作用域代次，
+// 释放时同步重置空闲自动重试标记并立即唤醒调度器。
 func (q *Queue[T]) SuspendScope(scope models.TransferSuspendScope) func() {
 	if q == nil || scope.IsEmpty() {
 		return func() {}
@@ -206,6 +210,7 @@ func (q *Queue[T]) SuspendScope(scope models.TransferSuspendScope) func() {
 		q.scopedSuspends = make(map[models.TransferSuspendScope]int)
 	}
 	q.scopedSuspends[scope]++
+	q.scopeEpoch++
 	q.mu.Unlock()
 	return sync.OnceFunc(func() {
 		q.mu.Lock()
@@ -214,20 +219,23 @@ func (q *Queue[T]) SuspendScope(scope models.TransferSuspendScope) func() {
 		} else {
 			q.scopedSuspends[scope] = count - 1
 		}
+		q.scopeEpoch++
+		q.idleRetryTriggered = false
 		q.mu.Unlock()
 		q.Signal()
 	})
 }
 
-// SuspendedScopes 返回当前生效的作用域暂停排除条件快照，供锁外 SQL 查询过滤使用。
-func (q *Queue[T]) SuspendedScopes() models.TransferScopeExclusions {
+// SuspendedScopesWithEpoch 原子返回当前生效的作用域暂停排除条件快照及对应的作用域代次。
+func (q *Queue[T]) SuspendedScopesWithEpoch() (models.TransferScopeExclusions, uint64) {
 	if q == nil {
-		return models.TransferScopeExclusions{}
+		return models.TransferScopeExclusions{}, 0
 	}
 	q.mu.RLock()
 	defer q.mu.RUnlock()
+	epoch := q.scopeEpoch
 	if len(q.scopedSuspends) == 0 {
-		return models.TransferScopeExclusions{}
+		return models.TransferScopeExclusions{}, epoch
 	}
 	var accountSet map[uint]struct{}
 	var syncPathSet map[uint]struct{}
@@ -277,7 +285,73 @@ func (q *Queue[T]) SuspendedScopes() models.TransferScopeExclusions {
 		}
 		slices.Sort(exclusions.SourceTypes)
 	}
+	return exclusions, epoch
+}
+
+// SuspendedScopes 返回当前生效的作用域暂停排除条件快照，供锁外 SQL 查询过滤使用。
+func (q *Queue[T]) SuspendedScopes() models.TransferScopeExclusions {
+	exclusions, _ := q.SuspendedScopesWithEpoch()
 	return exclusions
+}
+
+// ResetIdleRetry 在观察到可派发待处理任务时重置空闲自动重试标记，不改变作用域代次也不主动唤醒。
+func (q *Queue[T]) ResetIdleRetry() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.idleRetryTriggered = false
+	q.mu.Unlock()
+}
+
+// TriggerIdleRetryCheck 递增作用域代次、清除空闲自动重试标记并立即唤醒调度器重新检查失败任务。
+func (q *Queue[T]) TriggerIdleRetryCheck() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	q.scopeEpoch++
+	q.idleRetryTriggered = false
+	q.mu.Unlock()
+	q.Signal()
+}
+
+// TryClaimIdleRetry 在指定调度代次空闲且作用域快照未过期时抢占一次空闲自动重试资格。
+// 若 SQL 查询期间作用域已释放或触发重置，不置位 idleRetryTriggered，立即唤醒调度器并返回 (false, true)。
+func (q *Queue[T]) TryClaimIdleRetry(ctx context.Context, snapshotEpoch uint64) (claimed bool, stale bool) {
+	if q == nil {
+		return false, false
+	}
+	q.mu.Lock()
+	if !q.running || q.generation != ctx || q.active != 0 {
+		q.mu.Unlock()
+		return false, false
+	}
+	if q.scopeEpoch != snapshotEpoch {
+		q.mu.Unlock()
+		q.Signal()
+		return false, true
+	}
+	if q.idleRetryTriggered {
+		q.mu.Unlock()
+		return false, false
+	}
+	q.idleRetryTriggered = true
+	q.idleRetryEpoch = snapshotEpoch
+	q.mu.Unlock()
+	return true, false
+}
+
+// ReleaseIdleRetry 在自动重试 SQL 执行失败时回滚对应快照代次的抢占标记，允许后续轮询再次重试。
+func (q *Queue[T]) ReleaseIdleRetry(snapshotEpoch uint64) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	if q.idleRetryTriggered && q.idleRetryEpoch == snapshotEpoch {
+		q.idleRetryTriggered = false
+	}
+	q.mu.Unlock()
 }
 
 func (q *Queue[T]) isScopeSuspendedLocked(task T) bool {

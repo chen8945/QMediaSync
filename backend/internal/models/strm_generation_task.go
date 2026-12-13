@@ -533,6 +533,20 @@ func isActiveStrmGenerationStatus(status StrmGenerationStatus) bool {
 		status == StrmGenerationStatusWaitingChildren
 }
 
+// lockStrmGenerationTaskRow 锁定并读取单条 STRM 生成任务行；PostgreSQL 下加行级 FOR UPDATE，SQLite 下直接读取。
+// 所有涉及父子两行的事务必须先锁父行、再改子行，防止 PostgreSQL 并发互锁死锁。
+func lockStrmGenerationTaskRow(tx *gorm.DB, taskID uint) (*StrmGenerationTask, error) {
+	var row StrmGenerationTask
+	q := tx
+	if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.First(&row, taskID).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 func archivedStrmGenerationRequestHash(requestHash string, taskID uint) string {
 	const maxRequestHashLength = 255
 	suffix := fmt.Sprintf(":history:%d", taskID)
@@ -628,12 +642,23 @@ func RetireStrmGenerationTasksForMissingSyncPath(ctx context.Context, syncPathID
 				return err
 			}
 			for _, task := range tasks {
+				var lockedParent *StrmGenerationTask
+				if task.ParentTaskId > 0 {
+					var err error
+					lockedParent, err = lockStrmGenerationTaskRow(tx, task.ParentTaskId)
+					if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						lockedParent = nil
+					}
+				}
 				result := tx.Model(&StrmGenerationTask{}).Where("id = ? AND status = ?", task.ID, task.Status).
 					Updates(map[string]any{"status": StrmGenerationStatusFailed, "last_error": message})
 				if result.Error != nil {
 					return result.Error
 				}
-				if result.RowsAffected == 0 || task.ParentTaskId == 0 {
+				if result.RowsAffected == 0 || task.ParentTaskId == 0 || lockedParent == nil {
 					continue
 				}
 				// finalizing 已累计生成或跳过结果，只记录收尾失败，不能再累计一次。
@@ -667,11 +692,19 @@ func MarkStrmGenerationChildFailed(childTaskID uint, parentTaskID uint, message 
 	now := helpers.NowUnixMilli()
 	var parent *StrmGenerationTask
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		parentRow, err := lockStrmGenerationTaskRow(tx, parentTaskID)
+		if err != nil {
+			return err
+		}
+		if parentRow.Status == StrmGenerationStatusCancelled {
+			return ErrStrmGenerationTaskCancelled
+		}
+
 		result := tx.Model(&StrmGenerationTask{}).
 			Where("id = ? AND status = ?", childTaskID, StrmGenerationStatusRunning).
 			Updates(map[string]any{
 				"status":          StrmGenerationStatusFailed,
-				"retry_count":     gorm.Expr("retry_count + ?", 1),
+				"retry_count":     gorm.Expr("COALESCE(retry_count, 0) + ?", 1),
 				"last_retried_at": now,
 				"last_error":      message,
 			})
@@ -679,9 +712,12 @@ func MarkStrmGenerationChildFailed(childTaskID uint, parentTaskID uint, message 
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
+			var current StrmGenerationTask
+			if err := tx.Select("status").First(&current, childTaskID).Error; err == nil && current.Status == StrmGenerationStatusCancelled {
+				return ErrStrmGenerationTaskCancelled
+			}
 			return errors.New("STRM 子任务状态不可标记失败")
 		}
-		var err error
 		parent, err = updateStrmGenerationParentProgressWithDB(tx, parentTaskID, StrmGenerationParentProgress{Failed: 1})
 		return err
 	})
@@ -792,17 +828,14 @@ func (task *StrmGenerationTask) MarkDirectoryScanExpandedWithDB(tx *gorm.DB, tot
 		totalItems = 0
 	}
 
-	var current StrmGenerationTask
-	q := tx
-	if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
-		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	if err := q.First(&current, task.ID).Error; err != nil {
+	lockedCurrent, err := lockStrmGenerationTaskRow(tx, task.ID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("STRM 生成任务不存在")
 		}
 		return err
 	}
+	current := *lockedCurrent
 	if current.Status == StrmGenerationStatusCancelled {
 		*task = current
 		return ErrStrmGenerationTaskCancelled
@@ -860,19 +893,33 @@ func CancelStrmGenerationTask(ctx context.Context, taskID uint) (*StrmGeneration
 	var target StrmGenerationTask
 	var cancelledIDs []uint
 	alreadyCancelled := false
-	activeStatuses := []StrmGenerationStatus{
-		StrmGenerationStatusPending,
-		StrmGenerationStatusRunning,
-		StrmGenerationStatusFinalizing,
-		StrmGenerationStatusWaitingChildren,
-	}
 	err := db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var probe StrmGenerationTask
+		if err := tx.Select("id", "parent_task_id").First(&probe, taskID).Error; err != nil {
+			return err
+		}
+
+		// 涉及父子两行时严格先锁父行再锁子行，与子任务收尾/失败/跳过事务保持同一锁序。
+		var lockedParent *StrmGenerationTask
+		if probe.ParentTaskId > 0 {
+			var err error
+			lockedParent, err = lockStrmGenerationTaskRow(tx, probe.ParentTaskId)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				lockedParent = nil
+			}
+		}
+
 		var prevStatus StrmGenerationStatus
 		updated := false
 		for range 4 {
-			if err := tx.First(&target, taskID).Error; err != nil {
+			lockedTarget, err := lockStrmGenerationTaskRow(tx, taskID)
+			if err != nil {
 				return err
 			}
+			target = *lockedTarget
 			if target.Status == StrmGenerationStatusCancelled {
 				alreadyCancelled = true
 				return nil
@@ -902,10 +949,12 @@ func CancelStrmGenerationTask(ctx context.Context, taskID uint) (*StrmGeneration
 		target.Status = StrmGenerationStatusCancelled
 		target.LastError = "任务已取消"
 
-		// 取消尚未计入父进度的单个子任务（pending/running）时，原子更新父任务进度；
+		// 取消尚未计入父进度的单个子任务（pending/running）时，在父行仍未终态的前提下原子更新父任务进度；
 		// finalizing 子任务已累计父进度，不重复计入。
 		if target.ParentTaskId > 0 &&
-			(prevStatus == StrmGenerationStatusPending || prevStatus == StrmGenerationStatusRunning) {
+			(prevStatus == StrmGenerationStatusPending || prevStatus == StrmGenerationStatusRunning) &&
+			lockedParent != nil &&
+			isActiveStrmGenerationStatus(lockedParent.Status) {
 			if _, err := updateStrmGenerationParentProgressWithDB(tx, target.ParentTaskId, StrmGenerationParentProgress{Skipped: 1}); err != nil {
 				if !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
@@ -914,28 +963,25 @@ func CancelStrmGenerationTask(ctx context.Context, taskID uint) (*StrmGeneration
 		}
 
 		if target.TaskType == StrmGenerationTaskTypeBatchFiles || target.TaskType == StrmGenerationTaskTypeDirectoryScan {
-			var activeChildren []StrmGenerationTask
-			if err := tx.Select("id").
-				Where("parent_task_id = ? AND status IN ?", target.ID, activeStatuses).
-				Order("id ASC").
-				Find(&activeChildren).Error; err != nil {
+			var cancelledChildren []uint
+			if err := tx.Raw(
+				`UPDATE strm_generation_tasks
+				 SET status = ?, last_error = ?, updated_at = ?
+				 WHERE parent_task_id = ? AND status IN (?, ?, ?, ?)
+				 RETURNING id`,
+				StrmGenerationStatusCancelled,
+				"父任务已取消",
+				helpers.NowUnixMilli(),
+				target.ID,
+				StrmGenerationStatusPending,
+				StrmGenerationStatusRunning,
+				StrmGenerationStatusFinalizing,
+				StrmGenerationStatusWaitingChildren,
+			).Scan(&cancelledChildren).Error; err != nil {
 				return err
 			}
-			if len(activeChildren) > 0 {
-				childIDs := make([]uint, 0, len(activeChildren))
-				for _, child := range activeChildren {
-					childIDs = append(childIDs, child.ID)
-				}
-				if err := tx.Model(&StrmGenerationTask{}).
-					Where("id IN ? AND status IN ?", childIDs, activeStatuses).
-					Updates(map[string]any{
-						"status":     StrmGenerationStatusCancelled,
-						"last_error": "父任务已取消",
-					}).Error; err != nil {
-					return err
-				}
-				cancelledIDs = append(cancelledIDs, childIDs...)
-			}
+			slices.Sort(cancelledChildren)
+			cancelledIDs = append(cancelledIDs, cancelledChildren...)
 		}
 		return nil
 	})
@@ -1152,6 +1198,14 @@ func MarkStrmGenerationChildFinalizing(childTaskId uint, parentTaskId uint, prog
 	}
 	var updated *StrmGenerationTask
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		parentRow, err := lockStrmGenerationTaskRow(tx, parentTaskId)
+		if err != nil {
+			return err
+		}
+		if parentRow.Status == StrmGenerationStatusCancelled {
+			return ErrStrmGenerationTaskCancelled
+		}
+
 		result := tx.Model(&StrmGenerationTask{}).
 			Where("id = ? AND status = ?", childTaskId, StrmGenerationStatusRunning).
 			Updates(map[string]any{
@@ -1166,6 +1220,10 @@ func MarkStrmGenerationChildFinalizing(childTaskId uint, parentTaskId uint, prog
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
+			var current StrmGenerationTask
+			if err := tx.Select("status").First(&current, childTaskId).Error; err == nil && current.Status == StrmGenerationStatusCancelled {
+				return ErrStrmGenerationTaskCancelled
+			}
 			return errors.New("STRM 子任务状态不可收尾")
 		}
 
@@ -1311,6 +1369,9 @@ func (task *StrmGenerationTask) SaveRefreshSubmissionProgress(ctx context.Contex
 
 // MarkSkipping 保存跳过原因并累计父任务，随后完成刷新等收尾。
 func (task *StrmGenerationTask) MarkSkipping(reason string) (*StrmGenerationTask, error) {
+	if task == nil {
+		return nil, errors.New("STRM 生成任务为空")
+	}
 	skipped := 1
 	// 未展开的目录没有已枚举子项，不猜测跳过的文件数量。
 	if task.TaskType == StrmGenerationTaskTypeDirectoryScan {
@@ -1318,12 +1379,25 @@ func (task *StrmGenerationTask) MarkSkipping(reason string) (*StrmGenerationTask
 	}
 	var parent *StrmGenerationTask
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		if task.ParentTaskId > 0 {
+			parentRow, err := lockStrmGenerationTaskRow(tx, task.ParentTaskId)
+			if err != nil {
+				return err
+			}
+			if parentRow.Status == StrmGenerationStatusCancelled {
+				return ErrStrmGenerationTaskCancelled
+			}
+		}
 		result := tx.Model(&StrmGenerationTask{}).Where("id = ? AND status = ?", task.ID, StrmGenerationStatusRunning).
 			Updates(map[string]any{"status": StrmGenerationStatusFinalizing, "skip_reason": reason, "skipped_items": skipped, "last_error": ""})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
+			var current StrmGenerationTask
+			if err := tx.Select("status").First(&current, task.ID).Error; err == nil && current.Status == StrmGenerationStatusCancelled {
+				return ErrStrmGenerationTaskCancelled
+			}
 			return errors.New("STRM 任务状态不可跳过")
 		}
 		if task.ParentTaskId > 0 {
@@ -1338,6 +1412,8 @@ func (task *StrmGenerationTask) MarkSkipping(reason string) (*StrmGenerationTask
 		task.SkipReason = reason
 		task.SkippedItems = skipped
 		task.LastError = ""
+	} else if errors.Is(err, ErrStrmGenerationTaskCancelled) {
+		task.Status = StrmGenerationStatusCancelled
 	}
 	return parent, err
 }

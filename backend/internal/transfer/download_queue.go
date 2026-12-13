@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -16,9 +15,7 @@ import (
 // DownloadQueue 封装基于泛型 Queue[*models.DbDownloadTask] 的持久化下载队列与启动速率限制器。
 type DownloadQueue struct {
 	*Queue[*models.DbDownloadTask]
-	limiter        *rate.Limiter
-	retryMu        sync.Mutex
-	retryTriggered bool
+	limiter *rate.Limiter
 }
 
 // DefaultDownloadQueue 全局下载队列实例。
@@ -64,7 +61,7 @@ func NewDownloadQueue(maxConcurrency int) *DownloadQueue {
 }
 
 func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*models.DbDownloadTask, error) {
-	exclusions := dq.SuspendedScopes()
+	exclusions, epoch := dq.SuspendedScopesWithEpoch()
 	total, err := models.CountRunnablePendingDownloadTasksExcluding(ctx, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("查询待下载任务失败：%v", err)
@@ -75,17 +72,12 @@ func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded [
 		if err != nil {
 			return nil, err
 		}
-		dq.retryMu.Lock()
-		retry := dq.IsIdleGeneration(ctx) && downloading == 0 && !dq.retryTriggered
-		if retry {
-			dq.retryTriggered = true
+		if downloading != 0 {
+			return nil, nil
 		}
-		dq.retryMu.Unlock()
-		if retry {
+		if claimed, _ := dq.TryClaimIdleRetry(ctx, epoch); claimed {
 			if err := models.RetryFailedDownloadTasksExcluding(ctx, models.DefaultQueueRetryMax, exclusions); err != nil {
-				dq.retryMu.Lock()
-				dq.retryTriggered = false
-				dq.retryMu.Unlock()
+				dq.ReleaseIdleRetry(epoch)
 				helpers.AppLogger.Errorf("下载队列自动重试失败任务失败：%v", err)
 				return nil, err
 			}
@@ -93,9 +85,7 @@ func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded [
 		}
 		return nil, nil
 	}
-	dq.retryMu.Lock()
-	dq.retryTriggered = false
-	dq.retryMu.Unlock()
+	dq.ResetIdleRetry()
 	tasks, err := models.FindRunnablePendingDownloadTasksExcluding(ctx, limit, excluded, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待下载任务失败：%v", err)
@@ -149,24 +139,7 @@ func (dq *DownloadQueue) ResetRetryTrigger() {
 	if dq == nil {
 		return
 	}
-	dq.retryMu.Lock()
-	dq.retryTriggered = false
-	dq.retryMu.Unlock()
-	dq.Signal()
-}
-
-// SuspendScope 按作用域临时挂起下载队列，释放时重置空闲自动重试标记并唤醒调度。
-func (dq *DownloadQueue) SuspendScope(scope models.TransferSuspendScope) func() {
-	if dq == nil || scope.IsEmpty() {
-		return func() {}
-	}
-	release := dq.Queue.SuspendScope(scope)
-	return sync.OnceFunc(func() {
-		dq.retryMu.Lock()
-		dq.retryTriggered = false
-		dq.retryMu.Unlock()
-		release()
-	})
+	dq.TriggerIdleRetryCheck()
 }
 
 // SignalDownloadQueue 立即唤醒全局下载队列。

@@ -31,13 +31,14 @@
   - `release-scripts`（`scripts/**`、`packaging/**`）：执行 `scripts/tests/test_*.py` 隔离单元测试与发布／fnOS 脚本 `bash -n` 语法检查。
   - `windows-restart`（`backend/**`）：在 `windows-latest` 原生运行 `internal/helpers` 首次配置重启、参数/工作目录与实例锁回归。
 - **`beta.yaml`（推送 `dev` 或手动运行）**：
-  - `metadata` 调用 `scripts/release/beta-metadata.py` 校验两份源码 manifest 一致并生成 `<基础版本>-beta.<UTC年月日时分秒>.g<7位提交号>`，同时按 `输入 retention_days > 仓库变量 BETA_ARTIFACT_RETENTION_DAYS > 90 天` 解析保留天数（输入与变量均**仅在被选中时校验**，须为 `1–90` 整数，非法值立即停止构建、不静默回退）。
-  - `frontend` 仅构建一次并上传 `web-statics`；`packages` 复用 `web-statics` 按矩阵编译 `windows/linux × amd64/arm64` 安装包及 `linux-binary-{amd64,arm64}`（含 `.build.json` 哈希元数据）；`fpk` 复用前述二进制构建双架构 FPK；**`docker` 复用 `web-statics` 与 `linux-binary-*` 组装隔离的 `docker-context/` 并调用 `docker/release.Dockerfile`**（不再重复编译第二遍前后端）构建推送 `ghcr.io/<owner>/qmediasync:beta`。
+  - `metadata` 调用 `scripts/release/beta-metadata.py` 校验两份源码 manifest 一致并生成 `<基础版本>-beta.<UTC年月日时分秒>.g<7位提交号>`，同时按 `输入 retention_days > 仓库变量 BETA_ARTIFACT_RETENTION_DAYS > 90 天` 解析保留天数（输入与变量均**仅在被选中时校验**，须为 `1–90` 整数，非法值立即停止构建、不静默回退）；随后与 `release.yaml` 一致**强制校验 `secrets.RELEASE_SIGNING_PRIVATE_KEY` 非空**，调用 `backend/tools/release-sign derive-pubkey` 派生 64 位小写 Hex 公钥（配置了 `vars.RELEASE_SIGNING_PUBLIC_KEY` 时比对一致性）输出 `release_pub_hex`。
+  - `frontend` 仅构建一次并上传 `web-statics`；`packages` 复用 `web-statics` 按矩阵编译 `windows/linux × amd64/arm64` 安装包及 `linux-binary-{amd64,arm64}`（含 `.build.json` 哈希元数据），编译期通过 `-X qmediasync/internal/updater.ReleaseSigningPublicKeyHex=${RELEASE_PUB_HEX}` 注入发布公钥（自动覆盖 Windows、Linux、Docker `:beta` 与 fnOS FPK 全部二进制）；`fpk` 复用前述二进制构建双架构 FPK；**`docker` 复用 `web-statics` 与 `linux-binary-*` 组装隔离的 `docker-context/` 并调用 `docker/release.Dockerfile`**（不再重复编译第二遍前后端）构建推送 `ghcr.io/<owner>/qmediasync:beta`。
+  - `sign`（依赖 `metadata`、`packages`、`fpk`）下载并校验全部 6 个 Beta 安装包后生成 `checksums.txt`，再次校验 `RELEASE_SIGNING_PRIVATE_KEY` 非空并调用 `backend/tools/release-sign sign` 生成与自检 `checksums.txt.sig`，最终分别以 `archive: false` 上传至本次运行 Artifacts。
 - **`feature.yaml`（推送 `feature/**`）**：将分支名去掉 `feature/` 前缀转小写并替换非法字符（最长 120 字符），通过 `docker/source.Dockerfile` 构建推送 `ghcr.io/<owner>/qmediasync:<branch-tag>`。
 
 ### Beta 安装包命名
 
-`<版本>` 为上述完整 Beta 版本，通过 `upload-artifact`（`archive: false`）单独上传至对应运行 Artifacts 供有权限成员下载（Beta 不创建 Git tag 或 GitHub Release）：
+`<版本>` 为上述完整 Beta 版本，全部 6 个安装包及 `sign` 产出的 `checksums.txt`、`checksums.txt.sig` 均通过 `upload-artifact`（`archive: false`）单独上传至对应运行 Artifacts 供有权限成员下载（Beta 不创建 Git tag 或 GitHub Release）：
 
 | 平台 | x86-64 | ARM64 |
 | --- | --- | --- |
@@ -73,10 +74,10 @@ scripts/release/release.sh --simulate patch
 
 推送 `v*` 标签（或手动输入 `tag` 触发 `release.yaml`）执行正式发布流水线：
 
-1. **`metadata` 早期校验与公钥派生**：校验 `refs/tags/${TAG}`、`.changes/${TAG}.md`、两份源码 manifest 版本与 tag 一致且无重复 GitHub Release；若配置了 `RELEASE_SIGNING_PRIVATE_KEY`，在 `metadata` 阶段即调用 `backend/tools/release-sign derive-pubkey` 派生 64 位小写 Hex 公钥（并在同时配置 `RELEASE_SIGNING_PUBLIC_KEY` 时比对一致性）输出 `release_pub_hex`（未配私钥而单配公钥立即失败）。
+1. **`metadata` 早期校验与公钥派生**：校验 `refs/tags/${TAG}`、`.changes/${TAG}.md`、两份源码 manifest 版本与 tag 一致且无重复 GitHub Release；**强制校验必填 Secret `RELEASE_SIGNING_PRIVATE_KEY` 非空**（缺失即中止发布），调用 `backend/tools/release-sign derive-pubkey` 派生 64 位小写 Hex 公钥（并在同时配置 `RELEASE_SIGNING_PUBLIC_KEY` 时比对一致性）输出 `release_pub_hex`。
 2. **`frontend` & `packages` 编译注入**：`frontend` 产出 `web-statics`；`packages` 注入 `main.Version`、`main.PublishDate`、默认业务密钥及 `-X qmediasync/internal/updater.ReleaseSigningPublicKeyHex=${RELEASE_PUB_HEX}`，使用纯 Go `CGO_ENABLED=0`（`modernc.org/sqlite`、`internal/platform` 与标准库 HTTP/SSE）编译 4 端二进制并打包。Linux `.tar.gz` 包将仓库 `docker/entrypoint.sh` 与 `docker/watch-update.sh` 打包为压缩包内路径 `scripts/docker-entrypoint.sh` 与 `scripts/watch_update.sh` 供 Docker 更新复用（systemd 仅替换 `QMediaSync` 与 `web_statics/`）；Windows `.zip` 只含 `QMediaSync.exe`、`web_statics/` 与 `icon.ico`（存在时）。
 3. **`docker` & `fpk` 交付**：`docker` 准备隔离 `docker-context/` 通过 `docker/release.Dockerfile` 推送多架构 `ghcr.io/<owner>/qmediasync:<tag>` 与 `:latest`；`fpk` 打包验证双架构 FPK。
-4. **`github-release` 校验与签名**：对全部附件生成 `checksums.txt`；若配置了签名私钥，调用 `backend/tools/release-sign sign` 生成并自检 64 字节原始 Ed25519 签名 `checksums.txt.sig`，随 `.changes/${TAG}.md` 发布说明一并创建 GitHub Release（标题直接使用 `vX.Y.Z`）。
+4. **`github-release` 校验与签名**：对全部附件生成 `checksums.txt`；再次校验 `RELEASE_SIGNING_PRIVATE_KEY` 非空后调用 `backend/tools/release-sign sign` 生成并自检 64 字节原始 Ed25519 签名 `checksums.txt.sig`（缺失私钥或签名产物为空即中止发布），随 `.changes/${TAG}.md` 发布说明一并创建 GitHub Release（标题直接使用 `vX.Y.Z`）。
 
 在线更新运行期下载、解压限流（禁止符号／硬链接、`512 MiB` / `20000` 文件上限）与签名强制校验行为统一由 [部署与持久化](deployment.md#在线更新运行态唯一权威契约) 维护。
 
@@ -84,9 +85,9 @@ scripts/release/release.sh --simulate patch
 
 `backend/tools/release-sign` 提供 `derive-pubkey` 与 `sign <checksums-path> <sig-path>` 两个子命令：
 
-- **`RELEASE_SIGNING_PRIVATE_KEY`（Secret，可选）**：支持 5 种 Ed25519 私钥格式——OpenSSH 私钥（支持口令）、加密 PKCS#8 PEM（经环境变量 `QMS_PKCS8_PASSPHRASE` 调 `openssl pkey` 解密）、未加密 PKCS#8 PEM、原始 Hex（32/64 字节）与原始 Base64（32/64 字节）。自动规范化 `\r\n` 并去首尾空白。
+- **`RELEASE_SIGNING_PRIVATE_KEY`（Secret，正式发布与 Beta 构建必填）**：`release.yaml`（`metadata` 与 `github-release`）与 `beta.yaml`（`metadata` 与 `sign`）均强制要求非空（缺失即中止构建／发布）；支持 5 种 Ed25519 私钥格式——OpenSSH 私钥（支持口令）、加密 PKCS#8 PEM（经环境变量 `QMS_PKCS8_PASSPHRASE` 调 `openssl pkey` 解密）、未加密 PKCS#8 PEM、原始 Hex（32/64 字节）与原始 Base64（32/64 字节）。自动规范化 `\r\n` 并去首尾空白。
 - **`RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE`（Secret，可选）**：加密私钥解密口令；原样保留不裁剪空格以兼容含空格口令（**填写 Secret 时末尾切勿附带多余换行符**；未加密私钥配了口令时输出告警继续，加密私钥缺口令或错口令直接失败）。口令与私钥绝不经命令行参数或日志输出。
-- **`RELEASE_SIGNING_PUBLIC_KEY`（Variable，可选）**：64 位 Hex 公钥，用于构建／签名前防配错校验；不可无私钥单独配置。
+- **`RELEASE_SIGNING_PUBLIC_KEY`（Variable，可选）**：64 位 Hex 公钥，用于派生／签名前防配错校验（须与 `RELEASE_SIGNING_PRIVATE_KEY` 派生结果一致）。
 
 本地生成带口令密钥及核验公钥示例：
 

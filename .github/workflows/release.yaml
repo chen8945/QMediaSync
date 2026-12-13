@@ -78,20 +78,15 @@ jobs:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
           RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE }}
         run: |
-          configured_pub_hex="$(printf '%s' "${RELEASE_SIGNING_PUBLIC_KEY:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          release_pub_hex=""
-          if [ -n "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
-            (cd backend && go mod download)
-            release_pub_hex="$(cd backend && env -u GOOS -u GOARCH CGO_ENABLED=0 go run ./tools/release-sign derive-pubkey)"
-          elif [ -n "$configured_pub_hex" ]; then
-            echo "::error::RELEASE_SIGNING_PUBLIC_KEY is set without RELEASE_SIGNING_PRIVATE_KEY"
+          if [ -z "$(printf '%s' "${RELEASE_SIGNING_PRIVATE_KEY:-}" | tr -d '[:space:]')" ]; then
+            echo "::error::RELEASE_SIGNING_PRIVATE_KEY secret is required for official releases"
             exit 1
           fi
-          if [ -n "$release_pub_hex" ]; then
-            if ! printf '%s' "$release_pub_hex" | grep -Eq '^[0-9a-f]{64}$'; then
-              echo "::error::Invalid Ed25519 release signing public key hex length or format"
-              exit 1
-            fi
+          (cd backend && go mod download)
+          release_pub_hex="$(cd backend && env -u GOOS -u GOARCH CGO_ENABLED=0 go run ./tools/release-sign derive-pubkey)"
+          if [ -z "$release_pub_hex" ] || [ "${#release_pub_hex}" -ne 64 ] || ! printf '%s' "$release_pub_hex" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::Invalid Ed25519 release signing public key hex length or format"
+            exit 1
           fi
           echo "release_pub_hex=${release_pub_hex}" >> "$GITHUB_OUTPUT"
 
@@ -389,18 +384,14 @@ jobs:
           RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE }}
           RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
         run: |
-          configured_pub_hex="$(printf '%s' "${RELEASE_SIGNING_PUBLIC_KEY:-}" | tr -d '[:space:]')"
-          if [ -z "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
-            if [ -n "$configured_pub_hex" ]; then
-              echo "::error::RELEASE_SIGNING_PUBLIC_KEY is set without RELEASE_SIGNING_PRIVATE_KEY"
-              exit 1
-            fi
-            echo "RELEASE_SIGNING_PRIVATE_KEY is not configured; skipping checksums.txt.sig generation"
-            exit 0
+          if [ -z "$(printf '%s' "${RELEASE_SIGNING_PRIVATE_KEY:-}" | tr -d '[:space:]')" ]; then
+            echo "::error::RELEASE_SIGNING_PRIVATE_KEY secret is required to sign checksums.txt"
+            exit 1
           fi
           cd backend
           go mod download
           CGO_ENABLED=0 go run ./tools/release-sign sign "$GITHUB_WORKSPACE/release-assets/checksums.txt" "$GITHUB_WORKSPACE/release-assets/checksums.txt.sig"
+          test -s "$GITHUB_WORKSPACE/release-assets/checksums.txt.sig"
 
       - name: Prepare release notes
         env:

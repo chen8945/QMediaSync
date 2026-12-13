@@ -953,3 +953,224 @@ func TestQueueReopenAllowsRestartAfterShutdown(t *testing.T) {
 		}
 	})
 }
+
+func TestQueueIdleRetryEpochInvariants(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fetched := make(chan struct{}, 8)
+		q := NewQueue(QueueConfig[uint]{
+			Concurrency:  1,
+			BaseInterval: time.Hour,
+			ID:           func(id uint) uint { return id },
+			FetchCandidates: func(context.Context, int, []uint) ([]uint, error) {
+				select {
+				case fetched <- struct{}{}:
+				default:
+				}
+				return nil, nil
+			},
+			Run: func(context.Context, uint) {},
+		})
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := q.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		drainFetched := func() int {
+			synctest.Wait()
+			count := 0
+			for len(fetched) > 0 {
+				<-fetched
+				count++
+			}
+			return count
+		}
+
+		q.Start()
+		synctest.Wait()
+		gen := q.Generation()
+
+		scope := models.TransferSuspendScope{AccountID: 11, SyncPathID: 110}
+		release := q.SuspendScope(scope)
+		exclusions, epoch1 := q.SuspendedScopesWithEpoch()
+		if !slices.Equal(exclusions.AccountIDs, []uint{11}) || !slices.Equal(exclusions.SyncPathIDs, []uint{110}) {
+			t.Fatalf("SuspendedScopesWithEpoch exclusions = %+v", exclusions)
+		}
+
+		// 释放作用域会递增 epoch 并唤醒一次调度；消耗这次唤醒后再验证过期 TryClaimIdleRetry 也会唤醒。
+		release()
+		if got := drainFetched(); got != 1 {
+			t.Fatalf("释放作用域暂停应唤醒 1 次调度，实际 %d", got)
+		}
+		claimed, stale := q.TryClaimIdleRetry(gen, epoch1)
+		if claimed || !stale {
+			t.Fatalf("过期 epoch TryClaimIdleRetry = (%v, %v)，期望 (false, true)", claimed, stale)
+		}
+		if got := drainFetched(); got != 1 {
+			t.Fatalf("TryClaimIdleRetry 发现过期快照后必须唤醒调度器，实际唤醒 %d 次", got)
+		}
+
+		// 新 epoch 应成功抢占一次，同代次二次抢占返回 (false, false)。
+		exclusions2, epoch2 := q.SuspendedScopesWithEpoch()
+		if !exclusions2.IsEmpty() || epoch2 <= epoch1 {
+			t.Fatalf("释放后快照异常：exclusions=%+v epoch1=%d epoch2=%d", exclusions2, epoch1, epoch2)
+		}
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch2); !claimed || stale {
+			t.Fatalf("当前 epoch 首次抢占 = (%v, %v)，期望 (true, false)", claimed, stale)
+		}
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch2); claimed || stale {
+			t.Fatalf("当前 epoch 重复抢占 = (%v, %v)，期望 (false, false)", claimed, stale)
+		}
+
+		// 旧 epoch 的 ReleaseIdleRetry 不得覆盖新 epoch 已抢占状态；当前 epoch 的 ReleaseIdleRetry 应回滚。
+		q.ReleaseIdleRetry(epoch1)
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch2); claimed || stale {
+			t.Fatalf("旧 epoch ReleaseIdleRetry 不应清除新 epoch 标记：(%v, %v)", claimed, stale)
+		}
+		q.ReleaseIdleRetry(epoch2)
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch2); !claimed || stale {
+			t.Fatalf("当前 epoch ReleaseIdleRetry 后应允许再次抢占：(%v, %v)", claimed, stale)
+		}
+
+		// ResetIdleRetry 只清标记不改 epoch 且不主动唤醒；TriggerIdleRetryCheck 递增 epoch、清标记并唤醒。
+		q.ResetIdleRetry()
+		if got := drainFetched(); got != 0 {
+			t.Fatalf("ResetIdleRetry 不应主动唤醒调度器，实际唤醒 %d 次", got)
+		}
+		_, epochAfterReset := q.SuspendedScopesWithEpoch()
+		if epochAfterReset != epoch2 {
+			t.Fatalf("ResetIdleRetry 不应修改 scopeEpoch：%d != %d", epochAfterReset, epoch2)
+		}
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch2); !claimed || stale {
+			t.Fatalf("ResetIdleRetry 后应允许重新抢占：(%v, %v)", claimed, stale)
+		}
+		q.TriggerIdleRetryCheck()
+		_, epoch3 := q.SuspendedScopesWithEpoch()
+		if epoch3 <= epoch2 {
+			t.Fatalf("TriggerIdleRetryCheck 必须递增 scopeEpoch：%d <= %d", epoch3, epoch2)
+		}
+		if got := drainFetched(); got != 1 {
+			t.Fatalf("TriggerIdleRetryCheck 必须唤醒调度器 1 次，实际 %d", got)
+		}
+		if claimed, stale = q.TryClaimIdleRetry(gen, epoch3); !claimed || stale {
+			t.Fatalf("TriggerIdleRetryCheck 后新 epoch 应允许抢占：(%v, %v)", claimed, stale)
+		}
+	})
+}
+
+func TestUploadQueueScopeReleaseDuringCountSQLStillRetriesFailedTasks(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		pauseOnNthCall int
+	}{
+		{name: "CountPendingUploadTasksExcluding期间释放作用域暂停", pauseOnNthCall: 1},
+		{name: "GetUploadingCount期间释放作用域暂停", pauseOnNthCall: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTransferTestDB(t)
+			task := &models.DbUploadTask{
+				AccountId:  7,
+				SyncPathId: 70,
+				SourceType: models.SourceType115,
+				Source:     models.UploadSourceDirectoryMonitor,
+				FileName:   "failed-scoped.mkv",
+				Status:     models.UploadStatusFailed,
+				Error:      "transient upload error",
+				RetryCount: 0,
+			}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			uq := NewUploadQueue(1)
+			uq.baseInterval = time.Hour
+			uq.runFn = func(context.Context, *models.DbUploadTask) {}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := uq.Shutdown(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+
+			var countQueries int
+			var callbackMu sync.Mutex
+			paused := make(chan struct{})
+			resume := make(chan struct{})
+			retried := make(chan struct{}, 1)
+			resumeOnce := sync.OnceFunc(func() { close(resume) })
+			const (
+				queryCallback  = "test:upload_scope_release_during_count"
+				updateCallback = "test:upload_scope_release_retry_observed"
+			)
+			if err := db.Db.Callback().Query().After("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+				if tx.Statement.Table != "upload_tasks" {
+					return
+				}
+				if _, ok := tx.Statement.Dest.(*int64); !ok {
+					return
+				}
+				callbackMu.Lock()
+				countQueries++
+				n := countQueries
+				callbackMu.Unlock()
+				if n != tc.pauseOnNthCall {
+					return
+				}
+				close(paused)
+				<-resume
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Callback().Update().After("gorm:update").Register(updateCallback, func(tx *gorm.DB) {
+				if tx.Statement.Table != "upload_tasks" {
+					return
+				}
+				updates, ok := tx.Statement.Dest.(map[string]any)
+				if !ok || updates["status"] != models.UploadStatusPending {
+					return
+				}
+				select {
+				case retried <- struct{}{}:
+				default:
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				resumeOnce()
+				_ = db.Db.Callback().Query().Remove(queryCallback)
+				_ = db.Db.Callback().Update().Remove(updateCallback)
+			})
+
+			releaseScope := uq.SuspendScope(models.TransferSuspendScope{AccountID: 7, SyncPathID: 70})
+			uq.Start()
+			uq.Signal()
+
+			select {
+			case <-paused:
+			case <-time.After(3 * time.Second):
+				t.Fatal("上传队列未进入目标统计 SQL")
+			}
+
+			// 在统计 SQL 尚未提交空闲重试判断前释放作用域暂停，旧快照绝不能把 idleRetryTriggered 锁死。
+			releaseScope()
+			resumeOnce()
+
+			select {
+			case <-retried:
+			case <-time.After(3 * time.Second):
+				t.Fatal("解除作用域暂停后失败上传任务未被自动重试")
+			}
+
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, task.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stored.Status != models.UploadStatusPending || stored.RetryCount != 1 {
+				t.Fatalf("失败上传任务未正确进入重试状态：status=%s retry=%d", stored.Status.String(), stored.RetryCount)
+			}
+		})
+	}
+}

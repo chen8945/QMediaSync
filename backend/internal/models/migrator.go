@@ -26,7 +26,7 @@ const (
 	accountUserIDUniqueIndexName      = AccountUserIDUniqueIndexName
 )
 
-// AllTables 注册 v75 全量 53 张持久化表模型。
+// AllTables 注册 v75 全量 54 张持久化表模型。
 var AllTables = []any{
 	Migrator{}, DirectoryOperation{},
 	BackupConfig{}, BackupRecord{},
@@ -36,7 +36,7 @@ var AllTables = []any{
 	ScrapeMediaFile{}, Media{}, MediaSeason{}, MediaEpisode{}, ScrapeStrmPath{},
 	RequestStat{}, MediaServerConfig{}, EmbyMediaItem{}, EmbyMediaSyncFile{}, EmbyLibrary{}, EmbyLibrarySyncPath{}, EmbyLibraryRefreshTask{},
 	EmbyIndexState{}, EmbyItemState{}, EmbyItemEvidence{}, EmbyWebhookRecord{}, EmbyWebhookTarget{}, EmbyObservedEvidenceIndex{}, EmbyItemMembership{},
-	DbDownloadTask{}, DbUploadTask{}, UploadSession{}, StrmGenerationTask{}, NotificationChannel{}, TelegramChannelConfig{}, MeoWChannelConfig{}, BarkChannelConfig{},
+	DbDownloadTask{}, DbUploadTask{}, UploadSession{}, StrmGenerationTask{}, StrmWebhookRequest{}, NotificationChannel{}, TelegramChannelConfig{}, MeoWChannelConfig{}, BarkChannelConfig{},
 	ServerChanChannelConfig{}, CustomWebhookChannelConfig{}, NotificationRule{},
 }
 

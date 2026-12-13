@@ -2018,6 +2018,7 @@ func assertV75KeyIndexesSQLite(t *testing.T, conn *gorm.DB) {
 		syncFileDirectoryNameIndexName,
 		syncFileDirectoryPickCodeIndexName,
 		syncFileDirectoryRemoteObjectIndexName,
+		"idx_strm_webhook_requests_idem_hash",
 		"idx_notification_rules_channel_event",
 		"idx_media_server_configs_type",
 	}
@@ -2066,8 +2067,8 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		t.Fatalf("全新 v75 InitDB 失败：%v", err)
 	}
 	freshTables, freshCols := collectSQLiteSchemaSnapshot(t, freshConn)
-	if len(freshTables) != 53 {
-		t.Fatalf("全新 v75 表数量 = %d，期望 53；表列表：%v", len(freshTables), freshTables)
+	if len(freshTables) != 54 {
+		t.Fatalf("全新 v75 表数量 = %d，期望 54；表列表：%v", len(freshTables), freshTables)
 	}
 	assertV75KeyIndexesSQLite(t, freshConn)
 
@@ -2400,7 +2401,7 @@ func TestMigratorOnlineUpgradeFloorAndNewerVersionSQLite(t *testing.T) {
 	})
 }
 
-func TestMigratorRestoreSchemaCreatesAll53TablesAndV75IndexesSQLite(t *testing.T) {
+func TestMigratorRestoreSchemaCreatesAll54TablesAndV75IndexesSQLite(t *testing.T) {
 	setupIsolatedUpgradeEnv(t)
 	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "restore.db"))
 	if err := CreateRestoreSchema(conn, models.AllTables); err != nil {
@@ -2410,8 +2411,8 @@ func TestMigratorRestoreSchemaCreatesAll53TablesAndV75IndexesSQLite(t *testing.T
 		t.Fatalf("EnsureRestoreIndexes 失败：%v", err)
 	}
 	tables, _ := collectSQLiteSchemaSnapshot(t, conn)
-	if len(tables) != 53 {
-		t.Fatalf("CreateRestoreSchema 表数量 = %d，期望 53；表清单：%v", len(tables), tables)
+	if len(tables) != 54 {
+		t.Fatalf("CreateRestoreSchema 表数量 = %d，期望 54；表清单：%v", len(tables), tables)
 	}
 	assertV75KeyIndexesSQLite(t, conn)
 }

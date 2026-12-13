@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	configsettings "qmediasync/internal/config/settings"
@@ -14,8 +13,6 @@ import (
 // UploadQueue 封装基于泛型 Queue[*models.DbUploadTask] 的持久化上传队列调度器。
 type UploadQueue struct {
 	*Queue[*models.DbUploadTask]
-	retryMu        sync.Mutex
-	retryTriggered bool
 }
 
 // DefaultUploadQueue 全局上传队列实例。
@@ -58,7 +55,7 @@ func NewUploadQueue(limit int) *UploadQueue {
 }
 
 func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*models.DbUploadTask, error) {
-	exclusions := uq.SuspendedScopes()
+	exclusions, epoch := uq.SuspendedScopesWithEpoch()
 	total, err := models.CountPendingUploadTasksExcluding(ctx, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("查询待上传任务失败：%v", err)
@@ -69,26 +66,19 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		if err != nil {
 			return nil, err
 		}
-		uq.retryMu.Lock()
-		retry := uq.IsIdleGeneration(ctx) && uploading == 0 && !uq.retryTriggered
-		if retry {
-			uq.retryTriggered = true
+		if uploading != 0 {
+			return nil, nil
 		}
-		uq.retryMu.Unlock()
-		if retry {
+		if claimed, _ := uq.TryClaimIdleRetry(ctx, epoch); claimed {
 			if err := models.RetryFailedUploadTasksExcluding(ctx, models.DefaultQueueRetryMax, exclusions); err != nil {
-				uq.retryMu.Lock()
-				uq.retryTriggered = false
-				uq.retryMu.Unlock()
+				uq.ReleaseIdleRetry(epoch)
 				helpers.AppLogger.Errorf("上传队列自动重试失败任务失败：%v", err)
 				return nil, err
 			}
 		}
 		return nil, nil
 	}
-	uq.retryMu.Lock()
-	uq.retryTriggered = false
-	uq.retryMu.Unlock()
+	uq.ResetIdleRetry()
 	tasks, err := models.FindPendingUploadTasksExcluding(ctx, limit, excluded, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待上传任务失败：%v", err)
@@ -110,20 +100,6 @@ func (uq *UploadQueue) Restart() {
 	if uq != nil {
 		uq.Start()
 	}
-}
-
-// SuspendScope 按作用域临时挂起上传队列，释放时重置空闲自动重试标记并唤醒调度。
-func (uq *UploadQueue) SuspendScope(scope models.TransferSuspendScope) func() {
-	if uq == nil || scope.IsEmpty() {
-		return func() {}
-	}
-	release := uq.Queue.SuspendScope(scope)
-	return sync.OnceFunc(func() {
-		uq.retryMu.Lock()
-		uq.retryTriggered = false
-		uq.retryMu.Unlock()
-		release()
-	})
 }
 
 // SignalUploadQueue 立即唤醒全局上传队列。

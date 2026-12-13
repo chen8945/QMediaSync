@@ -70,6 +70,15 @@ func silenceUpdaterLogger(t *testing.T) {
 	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 }
 
+func useTestReleaseSigningKey(t *testing.T) (ed25519.PrivateKey, string) {
+	t.Helper()
+	oldKey := ReleaseSigningPublicKeyHex
+	_, priv, pubHex := generateTestEd25519Keypair(t)
+	ReleaseSigningPublicKeyHex = pubHex
+	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	return priv, pubHex
+}
+
 func TestServiceGetLastReleasesFilteringAndCache(t *testing.T) {
 	silenceUpdaterLogger(t)
 
@@ -165,9 +174,7 @@ func TestServiceGetLastReleasesFilteringAndCache(t *testing.T) {
 
 func TestServiceProgressTransitionsAndSystemdCompletion(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	configDir := t.TempDir()
 	rootDir := t.TempDir()
@@ -204,9 +211,9 @@ func TestServiceProgressTransitionsAndSystemdCompletion(t *testing.T) {
 			callback(100, 100)
 			return nil
 		},
-		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
-			if !requireChecksum {
-				return errors.New("systemd 必须要求校验和")
+		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
+			if checksumURL != testOfficialChecksumURL || checksumSigURL != testOfficialChecksumSigURL {
+				return fmt.Errorf("unexpected verify URLs: checksum=%q sig=%q", checksumURL, checksumSigURL)
 			}
 			return nil
 		},
@@ -279,9 +286,7 @@ func TestServiceProgressTransitionsAndSystemdCompletion(t *testing.T) {
 
 func TestServiceConcurrentStartRejection(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	configDir := t.TempDir()
 	rootDir := t.TempDir()
@@ -294,7 +299,10 @@ func TestServiceConcurrentStartRejection(t *testing.T) {
 		RootDir:        func() string { return rootDir },
 		DetectPlatform: func() PlatformMode { return PlatformDocker },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+				Version:        versionTag,
+				ChecksumSigURL: testOfficialChecksumSigURL,
+			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -304,7 +312,7 @@ func TestServiceConcurrentStartRejection(t *testing.T) {
 			<-releaseDownload
 			return os.WriteFile(fileName, []byte("ok"), 0o600)
 		},
-		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+		VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 			return nil
 		},
 		InstallDocker: func(archivePath, rootDir string) error {
@@ -350,9 +358,7 @@ func TestServiceConcurrentStartRejection(t *testing.T) {
 
 func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	t.Run("下载中途取消清理部分文件并在退出后释放槽位", func(t *testing.T) {
 		configDir := t.TempDir()
@@ -365,7 +371,10 @@ func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 			RootDir:        func() string { return rootDir },
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -436,7 +445,10 @@ func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 			RootDir:        func() string { return rootDir },
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -444,7 +456,7 @@ func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 			DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
 				return os.WriteFile(fileName, []byte("complete-archive"), 0o600)
 			},
-			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 				verifyEntered <- packagePath
 				<-ctx.Done()
 				return ctx.Err()
@@ -483,7 +495,10 @@ func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 			RootDir:        func() string { return rootDir },
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -491,7 +506,7 @@ func TestServiceCancelMidDownloadAndMidVerifyAndInstallExclusion(t *testing.T) {
 			DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
 				return os.WriteFile(fileName, []byte("archive"), 0o600)
 			},
-			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 				return nil
 			},
 			InstallDocker: func(archivePath, rootDir string) error {
@@ -640,9 +655,7 @@ func TestServiceVerificationFailureCleansUpArchiveAndSanitizesError(t *testing.T
 
 func TestServiceHandoffStateWindowsAndDocker(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	for _, platform := range []PlatformMode{PlatformWindows, PlatformDocker} {
 		t.Run(string(platform), func(t *testing.T) {
@@ -655,7 +668,10 @@ func TestServiceHandoffStateWindowsAndDocker(t *testing.T) {
 				RootDir:        func() string { return rootDir },
 				DetectPlatform: func() PlatformMode { return platform },
 				ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-					return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+					return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+						Version:        versionTag,
+						ChecksumSigURL: testOfficialChecksumSigURL,
+					}, nil
 				},
 				GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 					return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -664,7 +680,7 @@ func TestServiceHandoffStateWindowsAndDocker(t *testing.T) {
 					callback(100, 100)
 					return os.WriteFile(fileName, []byte("pkg"), 0o600)
 				},
-				VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+				VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 					return nil
 				},
 				InstallWindows: func(archivePath, cfg string) error {
@@ -711,7 +727,10 @@ func TestServiceHandoffStateWindowsAndDocker(t *testing.T) {
 			ConfigDir:      func() string { return configDir },
 			DetectPlatform: func() PlatformMode { return PlatformWindows },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -719,7 +738,7 @@ func TestServiceHandoffStateWindowsAndDocker(t *testing.T) {
 			DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
 				return os.WriteFile(fileName, []byte("pkg"), 0o600)
 			},
-			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 				return nil
 			},
 			InstallWindows: func(archivePath, cfg string) error {
@@ -783,9 +802,10 @@ func TestServicePreflightPlatformAndSecurityGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("镜像渠道缺校验文件与嵌入公钥缺签名文件在下载前拒绝", func(t *testing.T) {
+	t.Run("统一预检顺序：公钥优先于校验文件优先于签名文件在下载前拒绝", func(t *testing.T) {
+		// 1. 无公钥即使同时缺校验和与签名，也先返 UPDATE_SIGNING_KEY_MISSING。
 		ReleaseSigningPublicKeyHex = ""
-		mirrorMissingChecksum := NewService(ServiceOptions{
+		noKey := NewService(ServiceOptions{
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
 				return testOfficialArchiveURL, "", &ReleaseInfo{Version: versionTag}, nil
@@ -794,14 +814,31 @@ func TestServicePreflightPlatformAndSecurityGuards(t *testing.T) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeGitHubProxy, Client: &http.Client{}}, nil
 			},
 		})
-		_, err := mirrorMissingChecksum.StartUpdate(t.Context(), "v2.0.0", "github")
+		_, err := noKey.StartUpdate(t.Context(), "v2.0.0", "github")
 		opErr, ok := errors.AsType[*OperationError](err)
-		if !ok || !errors.Is(err, ErrChecksumMissing) || opErr.Code != ErrCodeChecksumMissing || opErr.HTTPStatus != http.StatusBadRequest {
-			t.Fatalf("镜像缺校验错误 = %v", err)
+		if !ok || !errors.Is(err, ErrSigningKeyMissing) || opErr.Code != ErrCodeSigningKeyMissing || opErr.HTTPStatus != http.StatusBadRequest {
+			t.Fatalf("无公钥错误 = %v，期望 400 %s", err, ErrCodeSigningKeyMissing)
 		}
 
+		// 2. 有公钥但缺校验文件时返 UPDATE_CHECKSUM_MISSING。
 		_, _, pubHex := generateTestEd25519Keypair(t)
 		ReleaseSigningPublicKeyHex = pubHex
+		missingChecksum := NewService(ServiceOptions{
+			DetectPlatform: func() PlatformMode { return PlatformDocker },
+			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+				return testOfficialArchiveURL, "", &ReleaseInfo{Version: versionTag}, nil
+			},
+			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
+			},
+		})
+		_, err = missingChecksum.StartUpdate(t.Context(), "v2.0.0", "github")
+		opErr, ok = errors.AsType[*OperationError](err)
+		if !ok || !errors.Is(err, ErrChecksumMissing) || opErr.Code != ErrCodeChecksumMissing || opErr.HTTPStatus != http.StatusBadRequest {
+			t.Fatalf("缺校验错误 = %v，期望 400 %s", err, ErrCodeChecksumMissing)
+		}
+
+		// 3. 有公钥与校验文件但缺签名文件时返 UPDATE_SIGNATURE_MISSING。
 		missingSig := NewService(ServiceOptions{
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
@@ -814,7 +851,7 @@ func TestServicePreflightPlatformAndSecurityGuards(t *testing.T) {
 		_, err = missingSig.StartUpdate(t.Context(), "v2.0.0", "github")
 		opErr, ok = errors.AsType[*OperationError](err)
 		if !ok || !errors.Is(err, ErrSignatureMissing) || opErr.Code != ErrCodeSignatureMissing || opErr.HTTPStatus != http.StatusBadRequest {
-			t.Fatalf("缺签名错误 = %v", err)
+			t.Fatalf("缺签名错误 = %v，期望 400 %s", err, ErrCodeSignatureMissing)
 		}
 	})
 
@@ -853,9 +890,7 @@ func TestServicePreflightPlatformAndSecurityGuards(t *testing.T) {
 
 func TestServiceBaseContextCancelsDownloadOnShutdown(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	configDir := t.TempDir()
 	appCtx, stopApp := context.WithCancel(t.Context())
@@ -865,7 +900,10 @@ func TestServiceBaseContextCancelsDownloadOnShutdown(t *testing.T) {
 		ConfigDir:      func() string { return configDir },
 		DetectPlatform: func() PlatformMode { return PlatformDocker },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+				Version:        versionTag,
+				ChecksumSigURL: testOfficialChecksumSigURL,
+			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -941,14 +979,13 @@ func TestTriggerWindowsUpdate(t *testing.T) {
 // 避免 httptest 未被引用告警的验证用例：验证 Service 与 httptest 下载服务器配合工作。
 func TestServiceDownloadsFromHTTPServerWithProgress(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	priv, _ := useTestReleaseSigningKey(t)
 
 	payload := strings.Repeat("Q", 64*1024)
 	sum := sha256.Sum256([]byte(payload))
 	archiveName := "QMediaSync_linux_x86_64.tar.gz"
 	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName)
+	sig := ed25519.Sign(priv, []byte(checksums))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -957,6 +994,8 @@ func TestServiceDownloadsFromHTTPServerWithProgress(t *testing.T) {
 			_, _ = io.WriteString(w, payload)
 		case "/checksums":
 			_, _ = io.WriteString(w, checksums)
+		case "/checksums.sig":
+			_, _ = w.Write(sig)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -977,6 +1016,11 @@ func TestServiceDownloadsFromHTTPServerWithProgress(t *testing.T) {
 				u, _ := http.NewRequestWithContext(req.Context(), http.MethodGet, target, nil)
 				cloned.URL = u.URL
 				cloned.Host = u.Host
+			case testOfficialChecksumSigURL:
+				target := srv.URL + "/checksums.sig"
+				u, _ := http.NewRequestWithContext(req.Context(), http.MethodGet, target, nil)
+				cloned.URL = u.URL
+				cloned.Host = u.Host
 			}
 			return srv.Client().Transport.RoundTrip(cloned)
 		}),
@@ -990,7 +1034,10 @@ func TestServiceDownloadsFromHTTPServerWithProgress(t *testing.T) {
 		RootDir:        func() string { return rootDir },
 		DetectPlatform: func() PlatformMode { return PlatformDocker },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+				Version:        versionTag,
+				ChecksumSigURL: testOfficialChecksumSigURL,
+			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: rewriteClient}, nil
@@ -1021,9 +1068,7 @@ func TestServiceDownloadsFromHTTPServerWithProgress(t *testing.T) {
 
 func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t *testing.T) {
 	silenceUpdaterLogger(t)
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
-	t.Cleanup(func() { ReleaseSigningPublicKeyHex = oldKey })
+	useTestReleaseSigningKey(t)
 
 	t.Run("下载完成瞬间取消baseCtx在进入校验前转为cancelled", func(t *testing.T) {
 		configDir := t.TempDir()
@@ -1041,7 +1086,10 @@ func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t
 			ConfigDir:      func() string { return configDir },
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -1055,7 +1103,7 @@ func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t
 				cancelApp()
 				return nil
 			},
-			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 				verifyCalled.Store(true)
 				return nil
 			},
@@ -1113,7 +1161,10 @@ func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t
 			ConfigDir:      func() string { return configDir },
 			DetectPlatform: func() PlatformMode { return PlatformDocker },
 			ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+				return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+					Version:        versionTag,
+					ChecksumSigURL: testOfficialChecksumSigURL,
+				}, nil
 			},
 			GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 				return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -1126,7 +1177,7 @@ func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t
 				callback(100, 100)
 				return nil
 			},
-			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string, requireChecksum bool) error {
+			VerifyPackage: func(ctx context.Context, client *http.Client, checksumURL, checksumSigURL, packagePath, userAgent string) error {
 				cancelApp()
 				return nil
 			},
@@ -1172,16 +1223,14 @@ func TestServiceBaseContextCancellationAtPhaseBoundariesTransitionsToCancelled(t
 
 func TestServiceFailUpdateRedactsErrorLogWhilePreservingInternalError(t *testing.T) {
 	oldLogger, oldLevel := helpers.AppLogger, helpers.ConfiguredLogLevel()
-	oldKey := ReleaseSigningPublicKeyHex
-	ReleaseSigningPublicKeyHex = ""
 	var logBuf bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 	t.Cleanup(func() {
 		helpers.AppLogger = oldLogger
 		helpers.SetGlobalLogLevel(oldLevel)
-		ReleaseSigningPublicKeyHex = oldKey
 	})
+	useTestReleaseSigningKey(t)
 
 	secret := "updater-fixture-secret-token"
 	rawErr := fmt.Errorf("download failed: access_token=%s", secret)
@@ -1189,7 +1238,10 @@ func TestServiceFailUpdateRedactsErrorLogWhilePreservingInternalError(t *testing
 		ConfigDir:      func() string { return t.TempDir() },
 		DetectPlatform: func() PlatformMode { return PlatformDocker },
 		ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
-			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{Version: versionTag}, nil
+			return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+				Version:        versionTag,
+				ChecksumSigURL: testOfficialChecksumSigURL,
+			}, nil
 		},
 		GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
 			return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
@@ -1210,4 +1262,211 @@ func TestServiceFailUpdateRedactsErrorLogWhilePreservingInternalError(t *testing
 	if got := svc.InternalError(); got != rawErr.Error() {
 		t.Fatalf("InternalError = %q，期望保留原始错误 %q", got, rawErr.Error())
 	}
+}
+
+func TestServiceMandatorySignatureEnforcementAllChannels(t *testing.T) {
+	oldKey := ReleaseSigningPublicKeyHex
+	oldLogger := helpers.AppLogger
+	t.Cleanup(func() {
+		ReleaseSigningPublicKeyHex = oldKey
+		helpers.AppLogger = oldLogger
+	})
+
+	archiveName := "QMediaSync_linux_x86_64.tar.gz"
+	archivePayload := []byte("signed-release-archive")
+	sum := sha256.Sum256(archivePayload)
+	checksumsBody := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), archiveName))
+	_, priv, pubHex := generateTestEd25519Keypair(t)
+	sigBody := ed25519.Sign(priv, checksumsBody)
+
+	newMockReleaseClient := func() *http.Client {
+		return &http.Client{
+			Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case testOfficialArchiveURL:
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						ContentLength: int64(len(archivePayload)),
+						Header:        make(http.Header),
+						Body:          io.NopCloser(bytes.NewReader(archivePayload)),
+						Request:       req,
+					}, nil
+				case testOfficialChecksumURL:
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(bytes.NewReader(checksumsBody)),
+						Request:    req,
+					}, nil
+				case testOfficialChecksumSigURL:
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(bytes.NewReader(sigBody)),
+						Request:    req,
+					}, nil
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+				}
+			}),
+		}
+	}
+
+	channels := []struct {
+		name           string
+		connType       github.ConnectionType
+		isCustomMirror bool
+	}{
+		{name: "直连", connType: github.ConnectionTypeDirect},
+		{name: "出站代理", connType: github.ConnectionTypeProxy},
+		{name: "内置加速节点", connType: github.ConnectionTypeGitHubProxy, isCustomMirror: false},
+		{name: "自定义镜像", connType: github.ConnectionTypeGitHubProxy, isCustomMirror: true},
+	}
+
+	t.Run("全通道无嵌入公钥均在下载前拒绝", func(t *testing.T) {
+		helpers.AppLogger = nil
+		for _, ch := range channels {
+			for _, emptyKey := range []string{"", "   \t"} {
+				t.Run(ch.name+"/"+fmt.Sprintf("len=%d", len(emptyKey)), func(t *testing.T) {
+					ReleaseSigningPublicKeyHex = emptyKey
+					var downloadCalled atomic.Bool
+					svc := NewService(ServiceOptions{
+						ConfigDir:      func() string { return t.TempDir() },
+						DetectPlatform: func() PlatformMode { return PlatformDocker },
+						ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+							return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+								Version:        versionTag,
+								DownloadURL:    testOfficialArchiveURL,
+								ChecksumURL:    testOfficialChecksumURL,
+								ChecksumSigURL: testOfficialChecksumSigURL,
+							}, nil
+						},
+						GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+							return &github.GitHubAccess{
+								Type:           ch.connType,
+								IsCustomMirror: ch.isCustomMirror,
+								Client:         &http.Client{},
+							}, nil
+						},
+						DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+							downloadCalled.Store(true)
+							return nil
+						},
+					})
+
+					_, err := svc.StartUpdate(t.Context(), "v2.0.0", "github")
+					opErr, ok := errors.AsType[*OperationError](err)
+					if !ok || !errors.Is(err, ErrSigningKeyMissing) || opErr.Code != ErrCodeSigningKeyMissing || opErr.HTTPStatus != http.StatusBadRequest {
+						t.Fatalf("channel=%s 无公钥错误 = %v，期望 400 %s", ch.name, err, ErrCodeSigningKeyMissing)
+					}
+					if strings.Contains(opErr.Message, "改用直连") {
+						t.Fatalf("无公钥提示不应引导降级直连：%q", opErr.Message)
+					}
+					if downloadCalled.Load() || svc.Snapshot() != nil {
+						t.Fatalf("预检拒绝后不应下载或创建任务：downloadCalled=%v snapshot=%+v", downloadCalled.Load(), svc.Snapshot())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("全通道嵌入公钥但缺校验或签名文件均在下载前拒绝", func(t *testing.T) {
+		ReleaseSigningPublicKeyHex = pubHex
+		helpers.AppLogger = nil
+		for _, ch := range channels {
+			for _, tc := range []struct {
+				name        string
+				checksumURL string
+				sigURL      string
+				wantCode    string
+				wantErr     error
+			}{
+				{name: "缺checksums.txt", checksumURL: "", sigURL: testOfficialChecksumSigURL, wantCode: ErrCodeChecksumMissing, wantErr: ErrChecksumMissing},
+				{name: "缺checksums.txt.sig", checksumURL: testOfficialChecksumURL, sigURL: "", wantCode: ErrCodeSignatureMissing, wantErr: ErrSignatureMissing},
+			} {
+				t.Run(ch.name+"/"+tc.name, func(t *testing.T) {
+					var downloadCalled atomic.Bool
+					svc := NewService(ServiceOptions{
+						ConfigDir:      func() string { return t.TempDir() },
+						DetectPlatform: func() PlatformMode { return PlatformDocker },
+						ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+							return testOfficialArchiveURL, tc.checksumURL, &ReleaseInfo{
+								Version:        versionTag,
+								DownloadURL:    testOfficialArchiveURL,
+								ChecksumURL:    tc.checksumURL,
+								ChecksumSigURL: tc.sigURL,
+							}, nil
+						},
+						GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+							return &github.GitHubAccess{
+								Type:           ch.connType,
+								IsCustomMirror: ch.isCustomMirror,
+								Client:         &http.Client{},
+							}, nil
+						},
+						DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+							downloadCalled.Store(true)
+							return nil
+						},
+					})
+
+					_, err := svc.StartUpdate(t.Context(), "v2.0.0", "github")
+					opErr, ok := errors.AsType[*OperationError](err)
+					if !ok || !errors.Is(err, tc.wantErr) || opErr.Code != tc.wantCode || opErr.HTTPStatus != http.StatusBadRequest {
+						t.Fatalf("channel=%s %s 错误 = %v，期望 400 %s", ch.name, tc.name, err, tc.wantCode)
+					}
+					if downloadCalled.Load() || svc.Snapshot() != nil {
+						t.Fatalf("预检拒绝后不应下载或创建任务：downloadCalled=%v snapshot=%+v", downloadCalled.Load(), svc.Snapshot())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("全通道嵌入公钥且签名与校验和合法时通过且nil日志不panic", func(t *testing.T) {
+		ReleaseSigningPublicKeyHex = pubHex
+		helpers.AppLogger = nil
+		for _, ch := range channels {
+			t.Run(ch.name, func(t *testing.T) {
+				var installed atomic.Bool
+				svc := NewService(ServiceOptions{
+					ConfigDir:      func() string { return t.TempDir() },
+					RootDir:        func() string { return t.TempDir() },
+					DetectPlatform: func() PlatformMode { return PlatformDocker },
+					ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+						return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+							Version:        versionTag,
+							DownloadURL:    testOfficialArchiveURL,
+							ChecksumURL:    testOfficialChecksumURL,
+							ChecksumSigURL: testOfficialChecksumSigURL,
+						}, nil
+					},
+					GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+						return &github.GitHubAccess{
+							Type:           ch.connType,
+							IsCustomMirror: ch.isCustomMirror,
+							Client:         newMockReleaseClient(),
+						}, nil
+					},
+					InstallDocker: func(archivePath, rootDir string) error {
+						installed.Store(true)
+						CleanupUpdatePath(archivePath)
+						return nil
+					},
+				})
+
+				if _, err := svc.StartUpdate(t.Context(), "v2.0.0", "github"); err != nil {
+					t.Fatalf("channel=%s StartUpdate 失败：%v", ch.name, err)
+				}
+				svc.Wait()
+
+				if !installed.Load() {
+					t.Fatalf("channel=%s 合法签名校验应进入安装阶段，内部错误：%q", ch.name, svc.InternalError())
+				}
+				if snap := svc.Progress(); snap.Status != string(StatusInstall) || snap.Phase != PhaseHandedOff {
+					t.Fatalf("完成交付快照 = %+v", snap)
+				}
+			})
+		}
+	})
 }

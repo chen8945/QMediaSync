@@ -48,7 +48,7 @@ type v75TimestampTableSpec struct {
 //   - media_server_configs 全部 7 个时间戳列（7 列）：在 buildMergedMediaServerConfigs 中直接转换或写入毫秒；
 //   - migrator.updated_at（1 列）：升级收尾写入 helpers.NowUnixMilli()。
 //
-// 合计覆盖全库 53 张表全部 166 个绝对时间戳列；纳秒指纹列（local_mtime_ns）、毫秒耗时列（*_duration_ms / duration_ms）与配置周期列（*_seconds / *_days / *_minutes）绝不放大。
+// 合计覆盖由 v74 升级转换的既有 53 张表全部 166 个绝对时间戳列（v75 新建空表 strm_webhook_requests 的 created_at / updated_at 直接以毫秒建表，全库共 54 张表 168 个绝对时间戳列）；纳秒指纹列（local_mtime_ns）、毫秒耗时列（*_duration_ms / duration_ms）与配置周期列（*_seconds / *_days / *_minutes）绝不放大。
 var v75UnixSecTimestampColumns = []v75TimestampTableSpec{
 	{table: "migrator", columns: []string{"created_at"}},
 	{table: "directory_operations", columns: []string{"created_at", "updated_at"}},
@@ -2693,7 +2693,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		return err
 	}
 
-	// 8. 补齐全部 53 张表定义与全部 v75 索引（含派生索引与 2 列 idx_sync_files_directory_name）。
+	// 8. 补齐全部 54 张表定义与全部 v75 索引（含派生索引与 2 列 idx_sync_files_directory_name）。
 	if err := tx.AutoMigrate(models.AllTables...); err != nil {
 		return fmt.Errorf("补齐 v75 表结构与索引失败：%w", err)
 	}
