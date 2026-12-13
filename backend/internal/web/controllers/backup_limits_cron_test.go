@@ -27,7 +27,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	"qmediasync/internal/scheduler/cron"
+	synccron "qmediasync/internal/scheduler/cron"
 )
 
 func TestUpdateBackupConfigRemovesDisabledSchedule(t *testing.T) {

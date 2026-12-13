@@ -138,7 +138,7 @@ func (s *SyncStrm) saveRootEvidence() error {
 	failed := len(s.scanFailures) > 0
 	s.scanMu.Unlock()
 	if failed || s.rootEvidenceConflict || s.sync115 != nil && s.sync115.pathConflict {
-		s.Sync.Logger.Warnf("本轮目录扫描未完整确认，保留上次保存的同步根目录资料")
+		s.Logger.Warnf("本轮目录扫描未完整确认，保留上次保存的同步根目录资料")
 		return nil
 	}
 	if err := syncPositionTransaction(db.Db.WithContext(s.Context), s.rootEvidenceBaseID != s.rootEvidence.RootFileID, func(tx *gorm.DB) error {

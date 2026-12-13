@@ -574,13 +574,17 @@ func TestDoAuthRequestPreservesAuthenticationErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
 		code, status int
+		useErrno     bool
 		emptyToken   bool
+		wantMessage  string
 	}{
 		{name: "missing_credentials", code: ACCESS_AUTH_INVALID, emptyToken: true},
-		{name: "expired", code: ACCESS_TOKEN_EXPIRY_CODE},
-		{name: "invalid_access", code: ACCESS_AUTH_INVALID},
-		{name: "auth_failed", code: ACCESS_TOKEN_AUTH_FAIL},
-		{name: "invalid_refresh", code: REFRESH_TOKEN_INVALID},
+		{name: "expired", code: ACCESS_TOKEN_EXPIRY_CODE, wantMessage: "访问凭证（Token）过期"},
+		{name: "expired_via_errno", code: ACCESS_TOKEN_EXPIRY_CODE, useErrno: true, wantMessage: "访问凭证（Token）过期"},
+		{name: "invalid_access", code: ACCESS_AUTH_INVALID, wantMessage: "访问凭证（Token）过期"},
+		{name: "auth_failed", code: ACCESS_TOKEN_AUTH_FAIL, wantMessage: "访问凭证（Token）过期"},
+		{name: "invalid_refresh", code: REFRESH_TOKEN_INVALID, wantMessage: "访问凭证（Token）无效，请重新登录"},
+		{name: "invalid_refresh_via_errno", code: REFRESH_TOKEN_INVALID, useErrno: true, wantMessage: "访问凭证（Token）无效，请重新登录"},
 		{name: "http_unauthorized", status: http.StatusUnauthorized},
 		{name: "directory_unavailable", code: 430004},
 	} {
@@ -593,6 +597,9 @@ func TestDoAuthRequestPreservesAuthenticationErrors(t *testing.T) {
 					status = http.StatusOK
 				}
 				body := fmt.Sprintf(`{"state":false,"code":%d,"message":"fixture failure"}`, tt.code)
+				if tt.useErrno {
+					body = fmt.Sprintf(`{"state":false,"code":0,"errno":%d,"error":"fixture failure"}`, tt.code)
+				}
 				if tt.status == http.StatusUnauthorized {
 					body = "unauthorized"
 				}
@@ -603,10 +610,13 @@ func TestDoAuthRequestPreservesAuthenticationErrors(t *testing.T) {
 				client.SetAuthToken("", "")
 			}
 			_, _, err := client.doAuthRequest(t.Context(), OPEN_BASE_URL+"/open/ufile/files", newOpenAPIRequest(http.MethodGet),
-				&RequestConfig{BypassRateLimit: true, Timeout: time.Second}, nil)
+				&RequestConfig{BypassRateLimit: true, Timeout: time.Second, MaxRetries: 2, RetryDelay: time.Millisecond}, nil)
 			apiErr, ok := errors.AsType[*OpenAPIError](err)
 			if !ok || apiErr.Code != tt.code || apiErr.HTTPStatus != tt.status {
 				t.Fatalf("error=%+v; want code=%d status=%d", err, tt.code, tt.status)
+			}
+			if tt.wantMessage != "" && apiErr.Message != tt.wantMessage {
+				t.Fatalf("message=%q; want %q", apiErr.Message, tt.wantMessage)
 			}
 			want := int64(1)
 			if tt.emptyToken {
@@ -747,4 +757,159 @@ func TestReadOperationsShortCircuitBusinessErrorAndRetryTransientError(t *testin
 			}
 		})
 	}
+}
+
+func TestOpenAPIExplicitStateFalseErrnoAndUnmarshalErrors(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+
+	t.Run("doAuthRequest_state_false_and_errno_fail_without_retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantCode int
+		}{
+			{name: "bool false zero code", body: `{"state":false,"code":0,"message":"业务失败"}`},
+			{name: "bool false empty message", body: `{"state":false}`},
+			{name: "numeric zero state", body: `{"state":0,"message":"数字零失败"}`},
+			{name: "state true with errno", body: `{"state":true,"errno":20018,"error":"无权访问"}`, wantCode: 20018},
+			{name: "missing state with errno", body: `{"errno":430004,"error":"不存在"}`, wantCode: 430004},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				client := NewClient(31, "app", "token", "refresh")
+				t.Cleanup(func() { _ = client.client.Close() })
+				client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					return playbackTestResponse(req, http.StatusOK, tc.body), nil
+				}))
+				info, err := client.UserInfo()
+				if info != nil || err == nil {
+					t.Fatalf("期望业务失败返回错误，实际 info=%+v err=%v", info, err)
+				}
+				if got := calls.Load(); got != 1 {
+					t.Fatalf("显式业务失败不应重试，实际请求 %d 次", got)
+				}
+				apiErr, ok := errors.AsType[*OpenAPIError](err)
+				if !ok {
+					t.Fatalf("期望返回 *OpenAPIError，实际 %T: %v", err, err)
+				}
+				if tc.wantCode != 0 && apiErr.Code != tc.wantCode {
+					t.Fatalf("错误码不匹配：got=%d want=%d", apiErr.Code, tc.wantCode)
+				}
+			})
+		}
+	})
+
+	t.Run("doAuthRequest_missing_state_zero_codes_remains_compatible", func(t *testing.T) {
+		client := NewClient(32, "app", "token", "refresh")
+		t.Cleanup(func() { _ = client.client.Close() })
+		client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+			return playbackTestResponse(req, http.StatusOK, `{"code":0,"data":{"user_id":9,"user_name":"compat"}}`), nil
+		}))
+		info, err := client.UserInfo()
+		if err != nil || info == nil || info.UserName != "compat" {
+			t.Fatalf("缺失 state 且无错误码应兼容解析，实际 info=%+v err=%v", info, err)
+		}
+	})
+
+	t.Run("doAuthRequest_unmarshal_failure_returns_error", func(t *testing.T) {
+		var calls atomic.Int32
+		client := NewClient(33, "app", "token", "refresh")
+		t.Cleanup(func() { _ = client.client.Close() })
+		client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return playbackTestResponse(req, http.StatusOK, `{"state":true,"code":0,"data":[]}`), nil
+		}))
+		info, err := client.UserInfo()
+		if info != nil || err == nil {
+			t.Fatalf("解包失败不应吞错，实际 info=%+v err=%v", info, err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("解包失败不应重复请求，实际 %d 次", got)
+		}
+	})
+
+	t.Run("doRequest_rejects_state_false_and_errno", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantErr  bool
+			wantCode int
+		}{
+			{name: "state false", body: `{"state":false,"code":0,"message":"denied"}`, wantErr: true},
+			{name: "state zero", body: `{"state":0,"message":"denied"}`, wantErr: true},
+			{name: "errno nonzero", body: `{"state":1,"errno":40140116,"error":"expired"}`, wantErr: true, wantCode: 40140116},
+			{name: "missing state zero codes", body: `{"code":0,"data":{"ok":true}}`, wantErr: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client := NewClient(34, "app", "token", "refresh")
+				t.Cleanup(func() { _ = client.client.Close() })
+				client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+					return playbackTestResponse(req, http.StatusOK, tc.body), nil
+				}))
+				_, _, err := client.doRequest("https://passportapi.115.com/open/authDeviceCode", newOpenAPIRequest(http.MethodPost), MakeRequestConfig(0, 0, 5))
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("doRequest err=%v, wantErr=%v", err, tc.wantErr)
+				}
+				if tc.wantCode != 0 {
+					apiErr, ok := errors.AsType[*OpenAPIError](err)
+					if !ok || apiErr.Code != tc.wantCode {
+						t.Fatalf("错误码不匹配：got=%v want=%d", err, tc.wantCode)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("GetDownloadURLWithError_checks_code_and_errno", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantCode int
+		}{
+			{name: "state false", body: `{"state":false,"code":0,"message":"denied"}`},
+			{name: "state true with errno", body: `{"state":true,"errno":50003,"error":"missing"}`, wantCode: 50003},
+			{name: "state true with code", body: `{"state":true,"code":50015,"message":"deleted"}`, wantCode: 50015},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client := NewClient(35, "app", "token", "refresh")
+				t.Cleanup(func() { _ = client.client.Close() })
+				client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+					return playbackTestResponse(req, http.StatusOK, tc.body), nil
+				}))
+				res, err := client.GetDownloadURLWithError(t.Context(), "pick-1", DEFAULTUA, false)
+				if res != nil || err == nil {
+					t.Fatalf("GetDownloadURLWithError 应返回错误：res=%+v err=%v", res, err)
+				}
+				if tc.wantCode != 0 {
+					apiErr, ok := errors.AsType[*OpenAPIError](err)
+					if !ok || apiErr.Code != tc.wantCode {
+						t.Fatalf("错误码不匹配：got=%v want=%d", err, tc.wantCode)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("GetToken_checks_state_and_errno", func(t *testing.T) {
+		for _, body := range []string{
+			`{"state":0,"code":0,"data":{"access_token":"a","refresh_token":"r"}}`,
+			`{"state":1,"errno":40140116,"error":"invalid","data":{"access_token":"a","refresh_token":"r"}}`,
+			`{"code":0,"data":{"access_token":"a","refresh_token":"r"}}`,
+		} {
+			client := NewClient(36, "app", "old-token", "old-refresh")
+			t.Cleanup(func() { _ = client.client.Close() })
+			client.SetTransport(playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+				return playbackTestResponse(req, http.StatusOK, body), nil
+			}))
+			tokenData, err := client.GetToken(&QrCodeDataReturn{QrCodeData: QrCodeData{Uid: "u"}, CodeVerifier: "v"})
+			if tokenData != nil || err == nil {
+				t.Fatalf("GetToken(%s) 应返回错误：data=%+v err=%v", body, tokenData, err)
+			}
+			cred := client.credentialSnapshot()
+			if cred.accessToken != "old-token" || cred.refreshToken != "old-refresh" {
+				t.Fatalf("GetToken 失败不应覆写客户端凭据：%+v", cred)
+			}
+		}
+	})
 }

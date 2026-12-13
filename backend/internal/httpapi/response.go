@@ -43,6 +43,9 @@ type Error struct {
 
 // InvalidRequest 投影已知字段校验错误，未知绑定原因使用安全的通用说明。
 func InvalidRequest(err error) Error {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return Error{Code: "REQUEST_TOO_LARGE", Message: "请求内容过大", Cause: err}
+	}
 	failure := Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err}
 	if fieldError, ok := errors.AsType[validation.Error](err); ok {
 		failure.Message = fieldError.Error()
@@ -65,6 +68,15 @@ func Success(c *gin.Context, status int, data any, message string, warnings ...s
 
 // Failure 写出请求失败；已发生的部分执行结果由调用方放入 Data。
 func Failure(c *gin.Context, status int, failure Error) {
+	if _, ok := errors.AsType[*http.MaxBytesError](failure.Cause); ok {
+		status = http.StatusRequestEntityTooLarge
+		if code := strings.TrimSpace(failure.Code); code == "" || code == "INVALID_REQUEST" || code == "INTERNAL_ERROR" {
+			failure.Code = "REQUEST_TOO_LARGE"
+		}
+		if msg := strings.TrimSpace(failure.Message); msg == "" || msg == "请求参数错误" || msg == "请求处理失败" {
+			failure.Message = "请求内容过大"
+		}
+	}
 	writeResponse(c, errorResponse(c, status, failure), failure.Cause, failure.Secrets)
 }
 

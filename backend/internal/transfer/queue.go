@@ -2,19 +2,24 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
+
+	"qmediasync/internal/models"
 )
 
 // QueueMetrics 描述通用传输队列的实时运行状态与并发占用快照。
 type QueueMetrics struct {
-	Running     bool
-	Concurrency int
-	Active      int
-	Reserved    int
-	Suspended   int
-	Closed      bool
+	Running         bool
+	Concurrency     int
+	Active          int
+	Reserved        int
+	Suspended       int
+	ScopedSuspended int
+	Closed          bool
 }
 
 // QueueConfig 定义通用有界传输队列 Queue[T] 的调度与执行回调。
@@ -24,6 +29,7 @@ type QueueConfig[T any] struct {
 	MaxIdleInterval  time.Duration
 	ID               func(T) uint
 	FetchCandidates  func(ctx context.Context, limit int, excluded []uint) ([]T, error)
+	ScopeMatched     func(task T, scope models.TransferSuspendScope) bool
 	Prepare          func(ctx context.Context) error
 	Run              func(ctx context.Context, task T)
 	OnRunningChanged func(running bool)
@@ -39,6 +45,7 @@ type Queue[T any] struct {
 	running          bool
 	wantRunning      bool
 	suspended        int
+	scopedSuspends   map[models.TransferSuspendScope]int
 	closed           bool
 	generation       context.Context
 	cancel           context.CancelFunc
@@ -52,6 +59,7 @@ type Queue[T any] struct {
 	maxIdleInterval  time.Duration
 	idFn             func(T) uint
 	fetchCandidates  func(context.Context, int, []uint) ([]T, error)
+	scopeMatchedFn   func(T, models.TransferSuspendScope) bool
 	prepareFn        func(context.Context) error
 	runFn            func(context.Context, T)
 	onRunningChanged func(bool)
@@ -75,6 +83,7 @@ func NewQueue[T any](cfg QueueConfig[T]) *Queue[T] {
 	return &Queue[T]{
 		numWorkers:       concurrency,
 		reserved:         make(map[uint]struct{}),
+		scopedSuspends:   make(map[models.TransferSuspendScope]int),
 		execution:        ctx,
 		cancelExecute:    cancel,
 		wake:             make(chan struct{}, 1),
@@ -82,6 +91,7 @@ func NewQueue[T any](cfg QueueConfig[T]) *Queue[T] {
 		maxIdleInterval:  maxIdle,
 		idFn:             cfg.ID,
 		fetchCandidates:  cfg.FetchCandidates,
+		scopeMatchedFn:   cfg.ScopeMatched,
 		prepareFn:        cfg.Prepare,
 		runFn:            cfg.Run,
 		onRunningChanged: cfg.OnRunningChanged,
@@ -185,6 +195,103 @@ func (q *Queue[T]) Suspend() func() {
 	})
 }
 
+// SuspendScope 增加一次按作用域的临时挂起引用计数，返回幂等的释放函数。
+// 作用域挂起不改变队列全局 running 状态，也不广播全站暂停事件；释放后立即唤醒调度器。
+func (q *Queue[T]) SuspendScope(scope models.TransferSuspendScope) func() {
+	if q == nil || scope.IsEmpty() {
+		return func() {}
+	}
+	q.mu.Lock()
+	if q.scopedSuspends == nil {
+		q.scopedSuspends = make(map[models.TransferSuspendScope]int)
+	}
+	q.scopedSuspends[scope]++
+	q.mu.Unlock()
+	return sync.OnceFunc(func() {
+		q.mu.Lock()
+		if count := q.scopedSuspends[scope]; count <= 1 {
+			delete(q.scopedSuspends, scope)
+		} else {
+			q.scopedSuspends[scope] = count - 1
+		}
+		q.mu.Unlock()
+		q.Signal()
+	})
+}
+
+// SuspendedScopes 返回当前生效的作用域暂停排除条件快照，供锁外 SQL 查询过滤使用。
+func (q *Queue[T]) SuspendedScopes() models.TransferScopeExclusions {
+	if q == nil {
+		return models.TransferScopeExclusions{}
+	}
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	if len(q.scopedSuspends) == 0 {
+		return models.TransferScopeExclusions{}
+	}
+	var accountSet map[uint]struct{}
+	var syncPathSet map[uint]struct{}
+	var sourceTypeSet map[models.SourceType]struct{}
+	for scope, count := range q.scopedSuspends {
+		if count <= 0 {
+			continue
+		}
+		if scope.AccountID > 0 {
+			if accountSet == nil {
+				accountSet = make(map[uint]struct{})
+			}
+			accountSet[scope.AccountID] = struct{}{}
+		}
+		if scope.SyncPathID > 0 {
+			if syncPathSet == nil {
+				syncPathSet = make(map[uint]struct{})
+			}
+			syncPathSet[scope.SyncPathID] = struct{}{}
+		}
+		if scope.AccountID == 0 && scope.SyncPathID == 0 && scope.SourceType != "" {
+			if sourceTypeSet == nil {
+				sourceTypeSet = make(map[models.SourceType]struct{})
+			}
+			sourceTypeSet[scope.SourceType] = struct{}{}
+		}
+	}
+	var exclusions models.TransferScopeExclusions
+	if len(accountSet) > 0 {
+		exclusions.AccountIDs = make([]uint, 0, len(accountSet))
+		for id := range accountSet {
+			exclusions.AccountIDs = append(exclusions.AccountIDs, id)
+		}
+		slices.Sort(exclusions.AccountIDs)
+	}
+	if len(syncPathSet) > 0 {
+		exclusions.SyncPathIDs = make([]uint, 0, len(syncPathSet))
+		for id := range syncPathSet {
+			exclusions.SyncPathIDs = append(exclusions.SyncPathIDs, id)
+		}
+		slices.Sort(exclusions.SyncPathIDs)
+	}
+	if len(sourceTypeSet) > 0 {
+		exclusions.SourceTypes = make([]models.SourceType, 0, len(sourceTypeSet))
+		for sourceType := range sourceTypeSet {
+			exclusions.SourceTypes = append(exclusions.SourceTypes, sourceType)
+		}
+		slices.Sort(exclusions.SourceTypes)
+	}
+	return exclusions
+}
+
+func (q *Queue[T]) isScopeSuspendedLocked(task T) bool {
+	if q.scopeMatchedFn == nil || len(q.scopedSuspends) == 0 {
+		return false
+	}
+	for scope, count := range q.scopedSuspends {
+		if count > 0 && q.scopeMatchedFn(task, scope) {
+			return true
+		}
+	}
+	return false
+}
+
 // UpdateConcurrency 热更新并发工作上限并立即唤醒调度器尝试补位，不改变暂停状态。
 func (q *Queue[T]) UpdateConcurrency(limit int) {
 	if q == nil || limit <= 0 {
@@ -224,12 +331,13 @@ func (q *Queue[T]) Metrics() QueueMetrics {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
 	return QueueMetrics{
-		Running:     q.running,
-		Concurrency: q.numWorkers,
-		Active:      q.active,
-		Reserved:    len(q.reserved),
-		Suspended:   q.suspended,
-		Closed:      q.closed,
+		Running:         q.running,
+		Concurrency:     q.numWorkers,
+		Active:          q.active,
+		Reserved:        len(q.reserved),
+		Suspended:       q.suspended,
+		ScopedSuspended: len(q.scopedSuspends),
+		Closed:          q.closed,
 	}
 }
 
@@ -376,7 +484,7 @@ func (q *Queue[T]) execute(ctx context.Context, task T, id uint) {
 	}
 	q.mu.Lock()
 	// 预留或限速等待不等于在途；此处按最新并发上限做最终准入判定。
-	if !q.running || q.generation != ctx || ctx.Err() != nil || q.active >= q.numWorkers {
+	if !q.running || q.generation != ctx || ctx.Err() != nil || q.active >= q.numWorkers || q.isScopeSuspendedLocked(task) {
 		q.mu.Unlock()
 		return
 	}
@@ -384,6 +492,46 @@ func (q *Queue[T]) execute(ctx context.Context, task T, id uint) {
 	accepted = true
 	q.mu.Unlock()
 	q.runFn(q.execution, task)
+}
+
+// Reopen 在队列已完全 Shutdown 排空后重新开放执行上下文，供维护回滚恢复使用。
+// 普通 Start 不会自动解除 Shutdown，避免停机竞态期间意外重启。
+func (q *Queue[T]) Reopen() error {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	if !q.closed {
+		q.mu.Unlock()
+		return nil
+	}
+	done := q.shutdownDone
+	q.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		default:
+			return errors.New("传输队列仍在停机排空中，无法重新开放")
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.closed {
+		return nil
+	}
+	if q.shutdownDone != nil {
+		select {
+		case <-q.shutdownDone:
+		default:
+			return errors.New("传输队列仍在停机排空中，无法重新开放")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	q.execution = ctx
+	q.cancelExecute = cancel
+	q.shutdownDone = nil
+	q.closed = false
+	return nil
 }
 
 // Shutdown 终止新任务准入、取消在途执行上下文并等待调度与 worker 排空；超时返回错误且不伪报已退出。
@@ -395,14 +543,18 @@ func (q *Queue[T]) Shutdown(ctx context.Context) error {
 	first := !q.closed
 	q.closed = true
 	cancel, changed := q.reconcileLocked()
+	var cancelExecute context.CancelFunc
 	if first {
+		cancelExecute = q.cancelExecute
 		q.shutdownDone = make(chan struct{})
 	}
 	done := q.shutdownDone
 	q.mu.Unlock()
 	q.notify(cancel, changed)
 	if first {
-		q.cancelExecute()
+		if cancelExecute != nil {
+			cancelExecute()
+		}
 		go func() {
 			q.schedulers.Wait()
 			q.workers.Wait()

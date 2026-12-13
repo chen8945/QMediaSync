@@ -59,10 +59,10 @@ func TestCreateChannelHandlerRedactsProxyLog(t *testing.T) {
 	if strings.Contains(logged, "secret") {
 		t.Fatalf("渠道重载日志泄露了密码：%s", logged)
 	}
-	if strings.Contains(logged, "user:") {
+	if strings.Contains(logged, "user:") || strings.Contains(logged, "//user@") {
 		t.Fatalf("渠道重载日志泄露了用户名：%s", logged)
 	}
-	if !strings.Contains(logged, "xxxxx") {
-		t.Fatalf("渠道重载日志应包含脱敏占位符，实际：%s", logged)
+	if !strings.Contains(logged, "socks5://******@10.0.0.5:1080") {
+		t.Fatalf("渠道重载日志应包含脱敏后的代理地址，实际：%s", logged)
 	}
 }

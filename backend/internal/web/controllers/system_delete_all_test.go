@@ -67,7 +67,7 @@ func setupDeleteAllTestEnv(t *testing.T) (string, *models.User, *models.UserSess
 	realtime.GlobalLifecycle = realtime.NewLifecycle()
 	playback.DefaultPreloader = playback.NewPreloader()
 	configsettings.SettingsGlobal = &models.Settings{}
-	db.Cache.InitWithSize(db.MinCacheSizeBytes)
+	db.Cache.InitWithSize(db.DefaultCacheSizeBytes)
 	deleteAllTablesInProgress.Store(false)
 	stopDeleteAllBackgroundTasks = func(ctx context.Context) error {
 		bgStopCalls.Add(1)

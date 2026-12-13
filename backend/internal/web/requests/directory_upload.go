@@ -2,6 +2,7 @@ package requests
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"qmediasync/internal/models"
@@ -212,7 +213,7 @@ func (r *SaveDirectoryUploadRequest) ToModel(existing *models.DirectoryUploadRul
 		rule.DeleteSourceAfterSuccess = *r.DeleteSourceAfterSuccess
 	}
 	if r.IgnorePatterns != nil {
-		rule.IgnorePatterns = append([]string(nil), r.IgnorePatterns...)
+		rule.IgnorePatterns = slices.Clone(r.IgnorePatterns)
 	} else if existing == nil {
 		rule.IgnorePatterns = []string{}
 	}

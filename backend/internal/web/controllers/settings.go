@@ -9,7 +9,6 @@ import (
 
 	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/medialibrary/emby"
@@ -639,51 +638,4 @@ func TestNetworkSettings(c *gin.Context) {
 		return
 	}
 	httpapi.Success(c, http.StatusOK, result, "网络连接测试成功")
-}
-
-// AdvancedSettingsResponse 高级系统参数响应。
-type AdvancedSettingsResponse struct {
-	CacheSizeBytes        int    `json:"cache_size_bytes"`
-	CacheSizeMB           int    `json:"cache_size_mb"`
-	MinCacheSizeBytes     int    `json:"min_cache_size_bytes"`
-	MaxCacheSizeBytes     int    `json:"max_cache_size_bytes"`
-	DefaultCacheSizeBytes int    `json:"default_cache_size_bytes"`
-	LogLevel              string `json:"log_level"`
-}
-
-func advancedSettingsResponse(state configsettings.AdvancedSettingsState) AdvancedSettingsResponse {
-	return AdvancedSettingsResponse{
-		CacheSizeBytes:        state.CacheSizeBytes,
-		CacheSizeMB:           state.CacheSizeBytes / (1024 * 1024),
-		MinCacheSizeBytes:     db.MinCacheSizeBytes,
-		MaxCacheSizeBytes:     db.MaxCacheSizeBytes,
-		DefaultCacheSizeBytes: db.DefaultCacheSizeBytes,
-		LogLevel:              state.LogLevel,
-	}
-}
-
-// GetAdvancedSettings 获取高级系统参数配置。
-func GetAdvancedSettings(c *gin.Context) {
-	c.Header("Cache-Control", "no-store, private")
-	httpapi.Success(c, http.StatusOK, advancedSettingsResponse(configsettings.GetAdvancedSettingsState()), "获取高级设置成功")
-}
-
-// UpdateAdvancedSettings 更新高级系统参数（内存缓存容量与日志等级），保存即热生效。
-func UpdateAdvancedSettings(c *gin.Context) {
-	c.Header("Cache-Control", "no-store, private")
-	var req requests.UpdateAdvancedSettingsRequest
-	if err := c.ShouldBind(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	if err := req.Validate(); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
-		return
-	}
-	saved, warnings, err := configsettings.SaveAdvancedSettings(c.Request.Context(), req.ToUpdate())
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存高级设置失败", Cause: err})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, advancedSettingsResponse(saved), "高级设置已更新", warnings...)
 }

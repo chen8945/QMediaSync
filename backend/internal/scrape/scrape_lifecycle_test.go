@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,8 +72,8 @@ func TestRollbackDoesNotMarkScrapePathRunningOrLeakContext(t *testing.T) {
 	if err := db.Db.First(&refreshed, path.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if refreshed.IsScraping || path.IsRunning() {
-		t.Fatalf("Rollback() left scrape path running: db=%v mem=%v", refreshed.IsScraping, path.IsRunning())
+	if refreshed.IsScraping || scraper.IsRunning() {
+		t.Fatalf("Rollback() left scrape path running: db=%v mem=%v", refreshed.IsScraping, scraper.IsRunning())
 	}
 	select {
 	case <-scraper.ctx.Done():
@@ -152,14 +153,14 @@ func TestCanceledScrapeDrainsPendingWorkBeforeReturning(t *testing.T) {
 			entered := make(chan struct{})
 			var impl scrapeImpl
 			if mediaType == models.MediaTypeMovie {
-				movie, err := NewMovieScrapeImpl(path, ctx, nil, nil, nil)
+				movie, err := NewMovieScrapeImpl(path, &CategoryState{}, ctx, nil, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				movie.identifyImpl = cancelIdentify{ctx, entered}
 				impl = movie
 			} else {
-				show, err := NewTvShowScrapeImpl(path, ctx, nil, nil, nil)
+				show, err := NewTvShowScrapeImpl(path, &CategoryState{}, ctx, nil, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -185,4 +186,90 @@ func TestCanceledScrapeDrainsPendingWorkBeforeReturning(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScrapeConcurrentStartAndStopNoRace(t *testing.T) {
+	t.Run("concurrent_start_and_stop_leaves_not_scraping", func(t *testing.T) {
+		setupRenameTemplateTestDB(t)
+		sqlDB, err := db.Db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+
+		root := t.TempDir()
+		path := &models.ScrapePath{
+			SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie,
+			SourcePath: root, SourcePathId: root, DestPath: root, DestPathId: root,
+			ScrapeType: models.ScrapeTypeOnlyRename, MaxThreads: 1,
+		}
+		if err := db.Db.Create(path).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		for range 15 {
+			scraper := NewScrape(path)
+			ready := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				<-ready
+				scraper.Start()
+			}()
+			go func() {
+				defer wg.Done()
+				<-ready
+				scraper.Stop()
+			}()
+			go func() {
+				defer wg.Done()
+				<-ready
+				_ = scraper.IsRunning()
+			}()
+			close(ready)
+			wg.Wait()
+
+			var refreshed models.ScrapePath
+			if err := db.Db.First(&refreshed, path.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if refreshed.IsScraping || scraper.IsRunning() || path.IsScraping {
+				t.Fatalf("并发 Start/Stop 后状态应收敛为未刮削：db=%v mem=%v field=%v", refreshed.IsScraping, scraper.IsRunning(), path.IsScraping)
+			}
+		}
+	})
+
+	t.Run("stop_before_start_clears_db_and_prevents_start", func(t *testing.T) {
+		setupRenameTemplateTestDB(t)
+		root := t.TempDir()
+		path := &models.ScrapePath{
+			SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie,
+			SourcePath: root, SourcePathId: root, DestPath: root, DestPathId: root,
+			ScrapeType: models.ScrapeTypeOnlyRename, MaxThreads: 1, IsScraping: true,
+		}
+		if err := db.Db.Create(path).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		scraper := NewScrape(path)
+		scraper.Stop()
+
+		var refreshed models.ScrapePath
+		if err := db.Db.First(&refreshed, path.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if refreshed.IsScraping || scraper.IsRunning() || path.IsScraping {
+			t.Fatalf("Stop 后应立即置为未刮削：db=%v mem=%v field=%v", refreshed.IsScraping, scraper.IsRunning(), path.IsScraping)
+		}
+		if scraper.Start() {
+			t.Fatal("已 Stop 的 Scrape 不应再成功启动")
+		}
+		if err := db.Db.First(&refreshed, path.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if refreshed.IsScraping || scraper.IsRunning() || path.IsScraping {
+			t.Fatalf("Stop 后再次 Start 不应把状态写回刮削中：db=%v mem=%v field=%v", refreshed.IsScraping, scraper.IsRunning(), path.IsScraping)
+		}
+	})
 }

@@ -62,11 +62,13 @@
 ### API Key 与浏览器会话路由分层
 
 - **API Key 校验边界**：接受 `X-API-Key` 或 `?api_key=`，免除 CSRF；`JWTAuthMiddleware()` 校验 `key_hash` 后同步核验归属用户仍存在。创建时生成 `qms_` + 24 位随机串，仅创建响应返回一次明文，库内仅存 SHA-256 `key_hash` 与前 8 位 `key_prefix`。`/emby/webhook` 与 `/jellyfin/webhook` 保留查询参数兼容媒体服务器插件；`/api/strm/webhook/*` 与 `/api/strm/tasks*` 走主 `/api` 认证分组。鉴权通过后按 `(apiKeyID, keyHash)` 在进程内以 `30s` 时间窗节流异步刷新 `last_used_at`（首次立即异步写入，`30s` 内跳过重复 `UPDATE`，缓存上限 `1024` 项，满容先淘汰过期项再清空防无界增长，对齐浏览器会话 `last_seen_at` 的 `60s` 节流策略）。
-- **43 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）：
+- **68 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）：
   - **退出与登录设备（4 条）**：`POST /api/logout`、`GET /api/user/sessions`、`DELETE /api/user/sessions/:session_id`、`POST /api/user/sessions/revoke-others`。
   - **凭据与两步验证（5 条）**：`POST /api/user/change`、`GET /api/user/two-factor/status`、`POST /api/user/two-factor/{setup,enable,disable}`。
   - **API Key 管理（4 条）**：`POST/GET /api/api-keys`、`PUT /api/api-keys/:id/status`、`DELETE /api/api-keys/:id`。
-  - **安全、媒体库与代理配置（11 条）**：`GET/POST /api/setting/{access-security,advanced}`、`POST /api/setting/{emby-config,jellyfin-config,fnos-proxy,network,network/test,http-proxy,test-http-proxy}`（注：列表／状态读取仍按各自路由边界开放）。
+  - **安全、媒体库与代理配置（12 条）**：`GET/POST /api/setting/{access-security,emby-config,jellyfin-config,network}`、`POST /api/setting/{fnos-proxy,network/test,http-proxy,test-http-proxy}`（注：不含明文凭据的脱敏配置与列表／状态读取仍按各自路由边界开放）。
+  - **通知渠道凭据与管理（18 条）**：`POST/PUT /api/setting/notification/channels/{telegram,meow,bark,serverchan,webhook}`、`GET /api/setting/notification/channels/{telegram,meow,bark,serverchan,webhook}/:id`、`POST /api/setting/notification/channels/{status,test}`、`DELETE /api/setting/notification/channels/:id`（不含凭据的渠道列表 `GET /api/setting/notification/channels` 与通知规则 `GET/PUT /api/setting/notification/rules` 仍允许 API Key 访问）。
+  - **刮削凭据与连接测试（6 条）**：`GET/POST /api/scrape/{tmdb,ai-settings}`、`POST /api/scrape/{tmdb-test,ai-test}`。
   - **数据库维护与危险操作（3 条）**：`POST /api/database/{delete-all-table,cleanup,repair}`。
   - **备份恢复（11 条）**：`GET /api/backup/{list,files,records/:id,download/:id,config,status}`、`POST /api/backup/{create,restore,upload-restore}`、`PUT /api/backup/config`、`DELETE /api/backup/records/:id`（`POST /api/backup/restart` 走独立恢复回执中间件）。
   - **在线更新（5 条）**：`GET /api/update/{last,channel,progress}`、`POST /api/update/{to-version,cancel}`。
@@ -99,7 +101,7 @@
 ## 不变量
 
 - 浏览器认证以 HttpOnly Cookie 与服务端 `user_sessions` 为准；登录失败不区分账号、密码或 TOTP 错误，限流同时保留 `(IP, 规范化用户名)` 主表与跨 IP 兜底表。
-- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；高危 43 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
+- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；高危 68 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
 - 全部 5 处 Gin 路由装配点在启动期必须设置 `SetTrustedProxies(nil)`；IP 与协议解析只能经 `httpapi` 读取 `configruntime` 预解析的 `trusted_proxies` 前缀，非受信任直连来源的转发头一律忽略。
 - 未认证 `/api/session` 必须返回 `200` 与 `authenticated=false`；API Key 明文只在创建响应出现一次；`User.Password` 与 `Account.{Token,RefreshToken,Password}` 不进入普通 JSON 序列化。
 - QMS 浏览器会话 Cookie 绝不经 `/proxy-115` 或 Emby 302 出站转发，上游亦不得覆盖 QMS Cookie；Emby 302 鉴权必须 fail-closed，百度 302 重定向必须签发 `ProxyTicketStore` 不透明票据，Emby `direct` 下载绝不绕过实时 `CanDownload` 校验。

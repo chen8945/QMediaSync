@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/proxy/emby302/config"
 	"qmediasync/internal/proxy/emby302/web/cache"
 	"qmediasync/internal/proxy/playback"
 )
@@ -200,6 +201,9 @@ func TestExternalPreloadSuccessfulResolutionLearnsUA(t *testing.T) {
 				h.nodes[id] = item
 			}
 			streamRouter, _, session := newSTRMRedirectTestRouter(t, h.nodes["20"].MediaSources[0].Path, false)
+			if test.cacheHit || test.noExpiry {
+				config.C.Cache.Enable = true
+			}
 			streamRouter.Use(h.session.PreloadObserver())
 			if test.cacheHit {
 				streamRouter.Use(cache.CacheableRouteMarker(), session.Cache.RequestCacher())

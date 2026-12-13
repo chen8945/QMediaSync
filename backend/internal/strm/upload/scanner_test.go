@@ -1462,6 +1462,13 @@ func TestServiceStopConcurrentWithReloadRuleAndGlobalExtensionsChanged(t *testin
 	monitorA := t.TempDir()
 	monitorB := t.TempDir()
 	_, ruleA := createDirectoryUploadRuleForTest(t, monitorA)
+	if err := db.Db.FirstOrCreate(&models.Account{
+		BaseModel:  models.BaseModel{ID: ruleA.AccountId},
+		Name:       "test-115-account",
+		SourceType: models.SourceType115,
+	}, models.Account{BaseModel: models.BaseModel{ID: ruleA.AccountId}}).Error; err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
 	ruleB := &models.DirectoryUploadRule{
 		AccountId:           ruleA.AccountId,
 		SourceType:          models.SourceType115,

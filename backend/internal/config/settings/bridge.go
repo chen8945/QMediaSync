@@ -106,8 +106,6 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 		MaxAgeDays: s.LogMaxAgeDays,
 	})
 
-	cacheSize, _ := db.ClampCacheSizeBytes(s.CacheSizeBytes)
-
 	uploadThreads := s.UploadThreads
 	if uploadThreads < 1 || uploadThreads > models.MaxUploadThreads {
 		uploadThreads = models.DefaultUploadThreads
@@ -158,7 +156,6 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 			UploadRapidWaitSkipUpload:      s.UploadRapidWaitSkipUpload == 1,
 		},
 		Advanced: configruntime.AdvancedSnapshot{
-			CacheSizeBytes:   cacheSize,
 			OutboundProxyURL: s.HttpProxy,
 			GitHubMirrorURL:  s.GithubMirrorURL,
 		},
@@ -364,45 +361,6 @@ func UpdateLogSettingPatchInDB(ctx context.Context, patch helpers.LogSettingPatc
 		return helpers.ConfigLog{}, err
 	}
 	return applied, nil
-}
-
-// UpdateCacheSizeBytes 校验并持久化内存缓存大小，同时在缓存可用时热迁移调整容量。
-func UpdateCacheSizeBytes(ctx context.Context, sizeBytes int) error {
-	if err := db.ValidateCacheSizeBytes(sizeBytes); err != nil {
-		return err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
-		writeErr := withSettingsWriteLock(func() error {
-			id, err := resolveSettingsRowIDLocked()
-			if err != nil {
-				return err
-			}
-			result := db.Db.WithContext(admitCtx).Model(&models.Settings{}).Where("id = ?", id).Update("cache_size_bytes", sizeBytes)
-			if result.Error != nil {
-				return errors.Join(result.Error, admitCtx.Err())
-			}
-			if result.RowsAffected == 0 {
-				return errors.New("没有找到要更新的设置记录")
-			}
-			if SettingsGlobal == nil {
-				SettingsGlobal = &models.Settings{}
-			}
-			SettingsGlobal.ID = id
-			SettingsGlobal.CacheSizeBytes = sizeBytes
-			publishCurrentConfigRuntimeSnapshotLocked()
-			if db.Cache != nil && db.Cache.Available() {
-				if resizeErr := db.Cache.Resize(sizeBytes); resizeErr != nil && helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
-					helpers.AppLogger.Warnf("调整内存缓存容量失败（配置已保存，重启后生效）：%v", resizeErr)
-				}
-			}
-			return nil
-		})
-		return nil, writeErr
-	})
-	return err
 }
 
 func currentStrmDefaultsForSyncPath() configruntime.StrmDefaultsSnapshot {
@@ -767,97 +725,4 @@ func SaveAccessSecuritySettings(ctx context.Context, update AccessSecuritySettin
 		return AccessSecuritySettingsState{}, err
 	}
 	return GetAccessSecuritySettingsState(), nil
-}
-
-// AdvancedSettingsUpdate 表示高级系统参数的可选补丁。
-type AdvancedSettingsUpdate struct {
-	CacheSizeBytes *int
-	LogLevel       *string
-}
-
-// AdvancedSettingsState 表示当前生效的高级系统参数视图。
-type AdvancedSettingsState struct {
-	CacheSizeBytes int    `json:"cache_size_bytes"`
-	LogLevel       string `json:"log_level"`
-}
-
-// GetAdvancedSettingsState 读取当前生效的高级系统参数。
-func GetAdvancedSettingsState() AdvancedSettingsState {
-	snap := configruntime.Current()
-	return AdvancedSettingsState{
-		CacheSizeBytes: snap.Advanced.CacheSizeBytes,
-		LogLevel:       snap.LogPolicy.Level,
-	}
-}
-
-// SaveAdvancedSettings 校验、持久化并热应用高级系统参数（含缓存容量热调容与日志等级）。
-func SaveAdvancedSettings(ctx context.Context, update AdvancedSettingsUpdate) (AdvancedSettingsState, []string, error) {
-	if update.CacheSizeBytes != nil {
-		if err := db.ValidateCacheSizeBytes(*update.CacheSizeBytes); err != nil {
-			return AdvancedSettingsState{}, nil, err
-		}
-	}
-	if update.LogLevel != nil {
-		if _, ok := helpers.ParseLogLevel(*update.LogLevel); !ok {
-			return AdvancedSettingsState{}, nil, errors.New("日志等级必须是 debug、info、warn 或 error")
-		}
-	}
-
-	warnings, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
-		var localWarnings []string
-		writeErr := withSettingsWriteLock(func() error {
-			fields := make(map[string]any, 2)
-			if update.CacheSizeBytes != nil {
-				fields["cache_size_bytes"] = *update.CacheSizeBytes
-			}
-			var nextLogLevel string
-			if update.LogLevel != nil {
-				nextLogLevel = helpers.NormalizeLogLevel(*update.LogLevel)
-				fields["log_level"] = nextLogLevel
-			}
-			if len(fields) == 0 {
-				return nil
-			}
-			id, err := resolveSettingsRowIDLocked()
-			if err != nil {
-				return err
-			}
-			result := db.Db.WithContext(admitCtx).Model(&models.Settings{}).Where("id = ?", id).Updates(fields)
-			if result.Error != nil {
-				return errors.Join(result.Error, admitCtx.Err())
-			}
-			if result.RowsAffected == 0 {
-				return errors.New("没有找到要更新的设置记录")
-			}
-			if SettingsGlobal == nil {
-				SettingsGlobal = &models.Settings{}
-			}
-			SettingsGlobal.ID = id
-			if update.CacheSizeBytes != nil {
-				SettingsGlobal.CacheSizeBytes = *update.CacheSizeBytes
-			}
-			if update.LogLevel != nil {
-				SettingsGlobal.LogLevel = nextLogLevel
-			}
-			publishCurrentConfigRuntimeSnapshotLocked()
-
-			if update.CacheSizeBytes != nil && db.Cache != nil && db.Cache.Available() {
-				if resizeErr := db.Cache.Resize(*update.CacheSizeBytes); resizeErr != nil {
-					if helpers.AppLogger != nil && helpers.AppLogger.Logger != nil {
-						helpers.AppLogger.Warnf("调整内存缓存容量失败（配置已保存，重启后生效）：%v", resizeErr)
-					}
-					localWarnings = append(localWarnings, "设置已保存，内存缓存热调整失败，重启后生效")
-				}
-			}
-			if update.LogLevel != nil {
-				helpers.ApplyRuntimeLogSettings(SettingsGlobal.LogLevel, SettingsGlobal.LogMaxSizeMB, SettingsGlobal.LogMaxBackups, SettingsGlobal.LogMaxAgeDays)
-			}
-			return nil
-		})
-		return localWarnings, writeErr
-	})
-	if err != nil {
-		return AdvancedSettingsState{}, nil, err
-	}
-	return GetAdvancedSettingsState(), warnings, nil
 }

@@ -16,12 +16,6 @@ export const AI_TIMEOUT_LIMITS = {
   default: 60,
 } as const
 
-export const CACHE_SIZE_MB_LIMITS = {
-  min: 8,
-  max: 512,
-  default: 20,
-} as const
-
 export const SCRAPE_THREAD_LIMITS = {
   localMax: 20,
   remoteMax: 5,

@@ -39,7 +39,8 @@ func standaloneFinalizationFixture(t *testing.T, account *models.Account, sp *mo
 	service.buildSyncer = func(path *models.SyncPath, a *models.Account, config *SyncStrmConfig) (*SyncStrm, error) {
 		syncer, err := build(path, a, config)
 		if err == nil {
-			syncer.Sync = &models.Sync{Logger: helpers.AppLogger}
+			syncer.Sync = &models.Sync{}
+			syncer.Logger = helpers.AppLogger
 			syncer.SyncDriver = &fakeDirectoryScanDriver{strmContent: "http://qms.local/finalize-file"}
 		}
 		return syncer, err

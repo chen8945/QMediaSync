@@ -17,9 +17,13 @@ func TestStrmResultsPagination(t *testing.T) {
 	}
 }
 
-func TestStrmResultsAcceptsWaitingChildrenStatus(t *testing.T) {
-	req := StrmResultsRequest{Status: "waiting_children"}
-	if err := req.Validate(); err != nil {
-		t.Fatalf("status=waiting_children 应通过校验，got=%v", err)
+func TestStrmResultsFilterEnums(t *testing.T) {
+	for _, req := range []StrmResultsRequest{
+		{Status: "waiting_children"},
+		{Source: "manual"},
+	} {
+		if err := req.Validate(); err != nil {
+			t.Fatalf("%+v 应通过校验，got=%v", req, err)
+		}
 	}
 }

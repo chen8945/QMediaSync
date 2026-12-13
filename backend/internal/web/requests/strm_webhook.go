@@ -132,12 +132,6 @@ func (r *StrmWebhookFileBatchRequest) Validate() error {
 		if item.DownloadMeta != nil || item.RefreshMediaServers != nil {
 			return validation.New(fmt.Sprintf("items[%d]", i), "items[] 不允许设置 download_meta 或 refresh_media_servers，请使用请求顶层字段统一控制")
 		}
-		if item.FileSize < 0 {
-			return validation.New(fmt.Sprintf("items[%d].file_size", i), "不能为负数")
-		}
-		if item.Mtime < 0 {
-			return validation.New(fmt.Sprintf("items[%d].mtime", i), "不能为负数")
-		}
 	}
 	return nil
 }

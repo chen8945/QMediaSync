@@ -31,12 +31,14 @@ type uploadFile struct {
 
 type ScrapeBase struct {
 	scrapePath        *models.ScrapePath
+	categoryState     *CategoryState
 	ctx               context.Context
 	fileTasks         chan *models.ScrapeMediaFile
 	identifyImpl      IdentifyImpl
 	categoryImpl      categoryImpl
 	renameImpl        renameImpl
 	settings          models.ScrapeSettings
+	httpProxy         string
 	aiClient          *ai.Client
 	fanartClient      *fanart.Client
 	tmdbClient        *tmdb.Client
@@ -47,6 +49,13 @@ type ScrapeBase struct {
 	ffprobeFunc       func(ctx context.Context, target string, opts mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error)
 	generateStrmFunc  func(ctx context.Context, req syncstrm.DirectStrmGenerationRequest) (*syncstrm.DirectStrmGenerationResult, error)
 	refreshCollector  func() *syncstrm.RefreshCollector
+}
+
+func (s *ScrapeBase) categoryMap() map[uint]string {
+	if s == nil || s.categoryState == nil {
+		return nil
+	}
+	return s.categoryState.CategoryMap
 }
 
 func (s *ScrapeBase) context() context.Context {
@@ -84,13 +93,14 @@ func (s *ScrapeBase) newRefreshCollector() *syncstrm.RefreshCollector {
 	return syncstrm.NewRefreshCollector()
 }
 
-func newScrapeBase(scrapePath *models.ScrapePath, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (ScrapeBase, error) {
+func newScrapeBase(scrapePath *models.ScrapePath, categoryState *CategoryState, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (ScrapeBase, error) {
 	settings := configsettings.GetScrapeSettingsSnapshot()
-	tmdbClient, err := settings.GetTmdbClient()
+	httpProxy := configsettings.GetHTTPProxy()
+	tmdbClient, err := settings.GetTmdbClient(httpProxy)
 	if err != nil {
 		return ScrapeBase{}, err
 	}
-	fanartClient, err := fanart.NewClient(settings.GetFanartApiKey(), settings.GetProxyUrl())
+	fanartClient, err := fanart.NewClient(settings.GetFanartApiKey(), settings.GetProxyUrl(httpProxy))
 	if err != nil {
 		_ = tmdbClient.Close()
 		return ScrapeBase{}, err
@@ -111,8 +121,8 @@ func newScrapeBase(scrapePath *models.ScrapePath, ctx context.Context, v115Clien
 		}
 	}
 	return ScrapeBase{
-		scrapePath: scrapePath, ctx: ctx,
-		settings: settings, tmdbClient: tmdbClient,
+		scrapePath: scrapePath, categoryState: categoryState, ctx: ctx,
+		settings: settings, httpProxy: httpProxy, tmdbClient: tmdbClient,
 		aiClient: aiClient, fanartClient: fanartClient,
 		v115Client: v115Client, openlistClient: openlistClient, baiduPanClient: baiduPanClient,
 	}, nil

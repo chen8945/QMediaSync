@@ -13,7 +13,7 @@
 ## 账号关联语义
 
 - `accounts.id` 为本地稳定关联主键；同步目录、刮削目录、任务历史与 `sync_files` 均绑定该 `id`，更换授权复用原账号且不迁移关联记录。
-- 删除账号前必须成功读取并核实无关联 `sync_paths`：存在关联目录返回 `409 / ACCOUNT_HAS_SYNC_PATHS` 并保留二者；查询或删除失败保留账号且不撤销有效 STRM 预加载作业。
+- 删除账号前必须在同一短事务中成功核实无关联 `sync_paths` 与 `directory_upload_rules`：存在关联同步目录返回 `409 / ACCOUNT_HAS_SYNC_PATHS`，存在关联独立目录监控规则返回 `409 / ACCOUNT_HAS_DIRECTORY_UPLOAD_RULES`，并保留账号与关联配置；查询或删除失败保留账号且不撤销有效 STRM 预加载作业。
 - **同源限定**：更换授权仅允许在原 `source_type` 内进行（当前 UI 覆盖 `115`，可选有效 115 APP ID、内置中转或受支持第三方服务，禁切百度/OpenList/其他）；历史 `115`/`baidupan` 账号保留不带 `authorization_id` 的普通授权/重授权入口；OpenList 使用账密/令牌直连认证；其他不支持来源仅提示「不支持该网盘类型的授权」。
 - **唯一性**：更换授权不要求新 `user_id` 等于旧值，但 `name` 与非空 `user_id`（`provider_user_id` 部分唯一索引 `idx_accounts_provider_user_id`）全局唯一；未完成临时账号允许空串，已有账号按 `account_id` 复用而不按 `user_id` 自动合并。
 

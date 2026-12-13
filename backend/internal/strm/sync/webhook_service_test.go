@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -755,5 +756,523 @@ func TestWebhookServiceListUnboundSourceTypeAndPersistedCompletionStats(t *testi
 		detail.TotalItems != 1 || detail.AcceptedItems != 1 || detail.ChangedItems != 1 ||
 		detail.RefreshStatus != "submitted" {
 		t.Fatalf("单文件完成后统计与刷新状态异常: %+v", detail)
+	}
+}
+
+func TestWebhookServiceIdempotencyConflictIsolationAndBatchChildOrder(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp115 := paths[models.SourceType115]
+
+	// 1. 单文件（绑定同步目录）：同 Idempotency-Key 不同参数必须返回 ErrIdempotencyKeyConflict。
+	f1, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:          sp115.ID,
+		DownloadMeta:        false,
+		RefreshMediaServers: false,
+		IdempotencyKey:      "single-conflict-k1",
+		WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/h4/one.mkv"},
+	})
+	if err != nil {
+		t.Fatalf("首次单文件提交失败: %v", err)
+	}
+	conflictSingleCases := []struct {
+		name string
+		req  WebhookFileRequest
+	}{
+		{
+			name: "不同文件路径",
+			req: WebhookFileRequest{
+				SyncPathID:      sp115.ID,
+				IdempotencyKey:  "single-conflict-k1",
+				WebhookFileItem: WebhookFileItem{RemotePath: "/remote/h4/two.mkv"},
+			},
+		},
+		{
+			name: "不同 action",
+			req: WebhookFileRequest{
+				SyncPathID:      sp115.ID,
+				IdempotencyKey:  "single-conflict-k1",
+				WebhookFileItem: WebhookFileItem{Action: WebhookFileActionDelete, RemotePath: "/remote/h4/one.mkv"},
+			},
+		},
+		{
+			name: "不同 download_meta",
+			req: WebhookFileRequest{
+				SyncPathID:      sp115.ID,
+				DownloadMeta:    true,
+				IdempotencyKey:  "single-conflict-k1",
+				WebhookFileItem: WebhookFileItem{RemotePath: "/remote/h4/one.mkv"},
+			},
+		},
+		{
+			name: "不同 refresh_media_servers",
+			req: WebhookFileRequest{
+				SyncPathID:          sp115.ID,
+				RefreshMediaServers: true,
+				IdempotencyKey:      "single-conflict-k1",
+				WebhookFileItem:     WebhookFileItem{RemotePath: "/remote/h4/one.mkv"},
+			},
+		},
+	}
+	for _, tc := range conflictSingleCases {
+		t.Run("single_"+tc.name, func(t *testing.T) {
+			if _, err := svc.SubmitWebhookFile(context.Background(), tc.req); !errors.Is(err, ErrIdempotencyKeyConflict) {
+				t.Fatalf("单文件 %s 应返回 ErrIdempotencyKeyConflict，got=%v", tc.name, err)
+			}
+		})
+	}
+
+	// 2. 活跃批量子任务顺序校验：先有带 Idempotency-Key 的活跃单文件任务 f1，再创建另一文件的活跃批量子任务，
+	// 用同一 Idempotency-Key 请求该批量子文件时必须先触发 Idempotency-Key 冲突，而不能静默复用批量子任务。
+	batchRes, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp115.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/h4/in-batch.mkv"},
+		},
+	})
+	if err != nil || batchRes.AcceptedCount != 1 {
+		t.Fatalf("批量提交失败: res=%+v err=%v", batchRes, err)
+	}
+	if _, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp115.ID,
+		IdempotencyKey:  "single-conflict-k1",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/h4/in-batch.mkv"},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("命中活跃 Idempotency-Key 且参数不匹配时应先返回 ErrIdempotencyKeyConflict，而非复用批量子任务，got=%v", err)
+	}
+	// 确认原单文件任务仍可被相同参数重放。
+	f1Replay, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp115.ID,
+		IdempotencyKey:  "single-conflict-k1",
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/h4/one.mkv"},
+	})
+	if err != nil || f1Replay.ReusedCount != 1 || f1Replay.TaskIDs[0] != f1.TaskIDs[0] {
+		t.Fatalf("单文件相同参数重放应复用原任务: %+v err=%v", f1Replay, err)
+	}
+
+	// 3. 未绑定规则（sync_path_id = 0）幂等隔离：不同独立规则使用同一 Idempotency-Key 互不碰撞，同规则不同参数报 409。
+	ruleA := &models.DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      sp115.AccountId,
+		Name:           "未绑定规则A",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/unbound_a",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	ruleB := &models.DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      sp115.AccountId,
+		Name:           "未绑定规则B",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/unbound_b",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(ruleA).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(ruleB).Error; err != nil {
+		t.Fatal(err)
+	}
+	resRuleA, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(ruleA.ID),
+		IdempotencyKey:        "shared-unbound-key",
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_a/ep1.mkv"},
+	})
+	if err != nil || resRuleA.ReusedCount != 0 {
+		t.Fatalf("未绑定规则 A 首次提交失败: res=%+v err=%v", resRuleA, err)
+	}
+	resRuleB, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(ruleB.ID),
+		IdempotencyKey:        "shared-unbound-key",
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_b/ep1.mkv"},
+	})
+	if err != nil || resRuleB.ReusedCount != 0 || resRuleB.TaskIDs[0] == resRuleA.TaskIDs[0] {
+		t.Fatalf("不同未绑定规则使用同一 Idempotency-Key 应独立建任务: ruleA=%+v ruleB=%+v err=%v", resRuleA, resRuleB, err)
+	}
+	// 同规则相同参数重放复用，不同参数报冲突。
+	resRuleAReplay, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(ruleA.ID),
+		IdempotencyKey:        "shared-unbound-key",
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_a/ep1.mkv"},
+	})
+	if err != nil || resRuleAReplay.ReusedCount != 1 || resRuleAReplay.TaskIDs[0] != resRuleA.TaskIDs[0] {
+		t.Fatalf("未绑定规则 A 同参数重放应复用: %+v err=%v", resRuleAReplay, err)
+	}
+	if _, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(ruleA.ID),
+		IdempotencyKey:        "shared-unbound-key",
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_a/ep2.mkv"},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("未绑定规则 A 同 Idempotency-Key 不同文件应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+
+	// 4. 目录 Webhook：同 Idempotency-Key 不同参数必须返回 ErrIdempotencyKeyConflict。
+	d1, err := svc.SubmitWebhookDirectory(context.Background(), WebhookDirectoryRequest{
+		SyncPathID:          sp115.ID,
+		DirectoryPath:       "/remote/h4-dir-a",
+		DownloadMeta:        false,
+		RefreshMediaServers: false,
+		IdempotencyKey:      "dir-conflict-k1",
+	})
+	if err != nil || d1.AcceptedCount != 1 {
+		t.Fatalf("目录首次提交失败: res=%+v err=%v", d1, err)
+	}
+	conflictDirCases := []struct {
+		name string
+		req  WebhookDirectoryRequest
+	}{
+		{
+			name: "不同 directory_path",
+			req: WebhookDirectoryRequest{
+				SyncPathID:     sp115.ID,
+				DirectoryPath:  "/remote/h4-dir-b",
+				IdempotencyKey: "dir-conflict-k1",
+			},
+		},
+		{
+			name: "不同 directory_id",
+			req: WebhookDirectoryRequest{
+				SyncPathID:     sp115.ID,
+				DirectoryID:    "cid-other",
+				DirectoryPath:  "/remote/h4-dir-a",
+				IdempotencyKey: "dir-conflict-k1",
+			},
+		},
+		{
+			name: "不同 download_meta",
+			req: WebhookDirectoryRequest{
+				SyncPathID:     sp115.ID,
+				DirectoryPath:  "/remote/h4-dir-a",
+				DownloadMeta:   true,
+				IdempotencyKey: "dir-conflict-k1",
+			},
+		},
+		{
+			name: "不同 refresh_media_servers",
+			req: WebhookDirectoryRequest{
+				SyncPathID:          sp115.ID,
+				DirectoryPath:       "/remote/h4-dir-a",
+				RefreshMediaServers: true,
+				IdempotencyKey:      "dir-conflict-k1",
+			},
+		},
+	}
+	for _, tc := range conflictDirCases {
+		t.Run("dir_"+tc.name, func(t *testing.T) {
+			if _, err := svc.SubmitWebhookDirectory(context.Background(), tc.req); !errors.Is(err, ErrIdempotencyKeyConflict) {
+				t.Fatalf("目录 %s 应返回 ErrIdempotencyKeyConflict，got=%v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestWebhookServiceUnboundRuleRejectsDownloadMeta(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp115 := paths[models.SourceType115]
+
+	unboundRule := &models.DirectoryUploadRule{
+		SyncPathId:     nil,
+		AccountId:      sp115.AccountId,
+		Name:           "未绑定规则拒绝元数据下载",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/unbound_meta",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	boundRule := &models.DirectoryUploadRule{
+		SyncPathId:     models.UintPtr(sp115.ID),
+		AccountId:      sp115.AccountId,
+		Name:           "绑定规则允许元数据下载",
+		SourceType:     models.SourceType115,
+		Enabled:        true,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/remote/bound_meta",
+		StrmEnabled:    true,
+		LocalStrmPath:  t.TempDir(),
+	}
+	if err := db.Db.Create(unboundRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(boundRule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 未绑定规则 + download_meta=true 必须返回 validation.Error（HTTP 400 / INVALID_REQUEST）且不入队。
+	_, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unboundRule.ID),
+		DownloadMeta:          true,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_meta/movie.mkv"},
+	})
+	vErr, ok := errors.AsType[validation.Error](err)
+	if !ok || vErr.Field != "download_meta" {
+		t.Fatalf("未绑定规则开启 download_meta=true 应返回 download_meta validation.Error，got=%v", err)
+	}
+	var unboundCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Where("directory_upload_rule_id = ?", unboundRule.ID).Count(&unboundCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if unboundCount != 0 {
+		t.Fatalf("被拒绝的未绑定规则请求不应写入任务表，count=%d", unboundCount)
+	}
+
+	// 2. 未绑定规则 + download_meta=false 保持正常受理。
+	unboundOK, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(unboundRule.ID),
+		DownloadMeta:          false,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/unbound_meta/movie.mkv"},
+	})
+	if err != nil || unboundOK.AcceptedCount != 1 {
+		t.Fatalf("未绑定规则 download_meta=false 应正常受理: res=%+v err=%v", unboundOK, err)
+	}
+
+	// 3. 绑定同步目录的规则仍允许 download_meta=true。
+	boundOK, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		DirectoryUploadRuleID: models.UintPtr(boundRule.ID),
+		DownloadMeta:          true,
+		WebhookFileItem:       WebhookFileItem{RemotePath: "/remote/bound_meta/movie.mkv"},
+	})
+	if err != nil || boundOK.AcceptedCount != 1 {
+		t.Fatalf("绑定规则开启 download_meta=true 应正常受理: res=%+v err=%v", boundOK, err)
+	}
+	boundTask, err := models.GetStrmGenerationTaskByID(boundOK.TaskIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !boundTask.DownloadMeta || boundTask.SyncPathId != sp115.ID {
+		t.Fatalf("绑定规则任务字段异常: %+v", boundTask)
+	}
+}
+
+func TestWebhookServiceBatchIdempotencySnapshotIndependentOfExternalTaskState(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	// 1. 先创建独立活跃单文件任务 A。
+	standaloneA, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/r6/reused.mkv"},
+	})
+	if err != nil || len(standaloneA.TaskIDs) != 1 {
+		t.Fatalf("创建独立单文件任务 A 失败: res=%+v err=%v", standaloneA, err)
+	}
+
+	// 2. 首次带 Idempotency-Key 提交批量 [A, B]：A 复用独立任务，B 创建为新父任务子项。
+	firstBatch, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "r6-batch-snapshot-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r6/reused.mkv"},
+			{RemotePath: "/remote/r6/new.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("首次批量提交失败: %v", err)
+	}
+	if firstBatch.ParentTaskID == 0 || firstBatch.AcceptedCount != 2 || firstBatch.ReusedCount != 1 {
+		t.Fatalf("首次批量提交结果异常: %+v", firstBatch)
+	}
+	if !firstBatch.Results[0].Reused || firstBatch.Results[0].TaskID != standaloneA.TaskIDs[0] {
+		t.Fatalf("条目 A 应复用独立任务 ID=%d，got=%+v", standaloneA.TaskIDs[0], firstBatch.Results[0])
+	}
+	childBID := firstBatch.Results[1].TaskID
+	if firstBatch.Results[1].Reused || childBID == 0 || childBID == standaloneA.TaskIDs[0] {
+		t.Fatalf("条目 B 应新建独立子任务，got=%+v", firstBatch.Results[1])
+	}
+
+	// 3. 将原复用的独立任务 A 推进到终态 completed（父任务及子任务 B 仍处于活跃态）。
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("id = ?", standaloneA.TaskIDs[0]).
+		Update("status", models.StrmGenerationStatusCompleted).Error; err != nil {
+		t.Fatalf("更新独立任务 A 为完成态失败: %v", err)
+	}
+
+	// 4. 相同 Idempotency-Key 重放（换序 [B, A]）必须依据首次快照成功返回原任务映射，不得误报 409。
+	replay, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "r6-batch-snapshot-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r6/new.mkv"},
+			{RemotePath: "/remote/r6/reused.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("原复用独立任务完成后同键重放不应失败，got=%v", err)
+	}
+	if replay.ParentTaskID != firstBatch.ParentTaskID || replay.RequestID != firstBatch.RequestID {
+		t.Fatalf("重放应返回原父任务与原 request_id: first=%+v replay=%+v", firstBatch, replay)
+	}
+	if replay.AcceptedCount != 2 || replay.ReusedCount != 2 {
+		t.Fatalf("重放计数异常: %+v", replay)
+	}
+	if replay.Results[0].TaskID != childBID || replay.Results[1].TaskID != standaloneA.TaskIDs[0] {
+		t.Fatalf("重放任务 ID 映射不匹配: want=[%d,%d] got=%+v", childBID, standaloneA.TaskIDs[0], replay.Results)
+	}
+
+	// 5. 外部额外新建活跃独立单文件任务 C，再用同一 Idempotency-Key 提交不同成员集合必须严格返回 409。
+	externalC, err := svc.SubmitWebhookFile(context.Background(), WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		WebhookFileItem: WebhookFileItem{RemotePath: "/remote/r6/external.mkv"},
+	})
+	if err != nil || len(externalC.TaskIDs) != 1 {
+		t.Fatalf("创建外部活跃独立任务 C 失败: res=%+v err=%v", externalC, err)
+	}
+	if _, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "r6-batch-snapshot-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r6/reused.mkv"},
+			{RemotePath: "/remote/r6/new.mkv"},
+			{RemotePath: "/remote/r6/external.mkv"},
+		},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("外部存在活跃独立任务时追加新成员的同键批量请求应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+	if _, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "r6-batch-snapshot-k1",
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r6/new.mkv"},
+			{RemotePath: "/remote/r6/external.mkv"},
+		},
+	}); !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("外部存在活跃独立任务时替换成员的同键批量请求应返回 ErrIdempotencyKeyConflict，got=%v", err)
+	}
+}
+
+func TestWebhookServiceBatchPipeInPathNoCollision(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	key1 := canonicalWebhookItemKey(models.SourceType115, WebhookFileActionUpsert, WebhookFileItem{
+		Path:     "/remote/film|cut",
+		FileName: "x.mkv",
+	})
+	key2 := canonicalWebhookItemKey(models.SourceType115, WebhookFileActionUpsert, WebhookFileItem{
+		Path:     "/remote/film",
+		FileName: "cut|x.mkv",
+	})
+	if key1 == key2 {
+		t.Fatalf("含竖线的不同路径/文件名不应产生相同 canonicalWebhookItemKey: %q", key1)
+	}
+
+	batchRes, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/film|cut/x.mkv"},
+			{RemotePath: "/remote/film/cut|x.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("含竖线路径的批量提交失败: %v", err)
+	}
+	if batchRes.AcceptedCount != 2 || batchRes.ReusedCount != 0 || len(batchRes.TaskIDs) != 2 {
+		t.Fatalf("两条含竖线路径应分别独立受理，不应发生批内去重碰撞: %+v", batchRes)
+	}
+	if batchRes.Results[0].TaskID == batchRes.Results[1].TaskID {
+		t.Fatalf("两个不同文件不应复用同一个子任务 ID: %+v", batchRes.Results)
+	}
+
+	child0, err := models.GetStrmGenerationTaskByID(batchRes.Results[0].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child1, err := models.GetStrmGenerationTaskByID(batchRes.Results[1].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child0.Path != "/remote/film|cut" || child0.FileName != "x.mkv" {
+		t.Fatalf("子任务 0 路径或文件名异常: path=%q name=%q", child0.Path, child0.FileName)
+	}
+	if child1.Path != "/remote/film" || child1.FileName != "cut|x.mkv" {
+		t.Fatalf("子任务 1 路径或文件名异常: path=%q name=%q", child1.Path, child1.FileName)
+	}
+
+	// 反向顺序重放应命中同一父任务并映射回各自独立子任务。
+	replay, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/film/cut|x.mkv"},
+			{RemotePath: "/remote/film|cut/x.mkv"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("反向重放失败: %v", err)
+	}
+	if replay.ParentTaskID != batchRes.ParentTaskID || replay.ReusedCount != 2 {
+		t.Fatalf("反向重放应复用原父任务: first=%+v replay=%+v", batchRes, replay)
+	}
+	if replay.Results[0].TaskID != child1.ID || replay.Results[1].TaskID != child0.ID {
+		t.Fatalf("反向重放任务映射错误: want=[%d,%d] got=%+v", child1.ID, child0.ID, replay.Results)
+	}
+}
+
+func TestWebhookServiceBatchItemNegativeSizeAndMtimeGranularRejection(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	// 1. 混合有效项与负 file_size / 负 mtime：部分受理成功（HTTP 202）且逐项返回清晰错误。
+	partial, err := svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r8/neg-size.mkv", FileSize: -1},
+			{RemotePath: "/remote/r8/valid.mkv", FileSize: 1024, Mtime: 1700000000},
+			{RemotePath: "/remote/r8/neg-mtime.mkv", Mtime: -5},
+		},
+	})
+	if err != nil {
+		t.Fatalf("含合法项的批量提交应部分受理而非整批报错，got=%v", err)
+	}
+	if partial.AcceptedCount != 1 || partial.FailedCount != 2 || len(partial.TaskIDs) != 1 {
+		t.Fatalf("部分受理统计异常: %+v", partial)
+	}
+	if partial.Results[0].Accepted || !strings.Contains(partial.Results[0].Error, "file_size") {
+		t.Fatalf("负 file_size 项应逐项失败并返回清晰消息: %+v", partial.Results[0])
+	}
+	if !partial.Results[1].Accepted || partial.Results[1].TaskID == 0 {
+		t.Fatalf("合法项应正常受理: %+v", partial.Results[1])
+	}
+	if partial.Results[2].Accepted || !strings.Contains(partial.Results[2].Error, "mtime") {
+		t.Fatalf("负 mtime 项应逐项失败并返回清晰消息: %+v", partial.Results[2])
+	}
+	parent, err := models.GetStrmGenerationTaskByID(partial.ParentTaskID)
+	if err != nil || parent.TotalItems != 1 {
+		t.Fatalf("部分受理父任务 TotalItems 应为 1: parent=%+v err=%v", parent, err)
+	}
+
+	// 2. 全部条目均为负 file_size / 负 mtime：返回 WebhookBatchAllRejectedError（HTTP 422）。
+	var beforeCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&beforeCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SubmitWebhookFileBatch(context.Background(), WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{RemotePath: "/remote/r8/all-bad-1.mkv", FileSize: -10},
+			{RemotePath: "/remote/r8/all-bad-2.mkv", Mtime: -20},
+		},
+	})
+	batchErr, ok := errors.AsType[*WebhookBatchAllRejectedError](err)
+	if !ok {
+		t.Fatalf("全批无效时应返回 *WebhookBatchAllRejectedError，got=%v", err)
+	}
+	if batchErr.Result.AcceptedCount != 0 || batchErr.Result.FailedCount != 2 || len(batchErr.Result.Results) != 2 {
+		t.Fatalf("全批拒绝结果结构异常: %+v", batchErr.Result)
+	}
+	if !strings.Contains(batchErr.Result.Results[0].Error, "file_size") || !strings.Contains(batchErr.Result.Results[1].Error, "mtime") {
+		t.Fatalf("全批拒绝逐项错误信息不清晰: %+v", batchErr.Result.Results)
+	}
+	var afterCount int64
+	if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&afterCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterCount != beforeCount {
+		t.Fatalf("全批拒绝不应创建任何任务记录: before=%d after=%d", beforeCount, afterCount)
 	}
 }

@@ -39,7 +39,7 @@ func newBackgroundTestSync(t *testing.T) *SyncStrm {
 		if err := s.backgroundService.stop(ctx); err != nil {
 			t.Error(err)
 		}
-		s.Sync.Logger.Close()
+		s.Logger.Close()
 	})
 	file := &SyncFileCache{SourceType: models.SourceType115, FileId: "file", ParentId: "root", Path: "/media", FileName: "movie.mkv", FileType: cloudtypes.TypeFile, IsVideo: true, PickCode: "pick"}
 	file.GetLocalFilePath(s.TargetPath, s.SourcePath)

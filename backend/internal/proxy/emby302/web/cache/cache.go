@@ -102,6 +102,16 @@ func CacheableRouteMarker() gin.HandlerFunc {
 	}
 }
 
+// StripInternalHeaders 兜底剥离所有内部缓存控制头，避免缓存禁用或前置中间件早退时泄露给客户端。
+func StripInternalHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		stripWriter := &respCacheWriter{ResponseWriter: c.Writer, stripOnly: true}
+		c.Writer = stripWriter
+		c.Next()
+		stripWriter.captureAndStripInternalHeaders()
+	}
+}
+
 // RequestCacher 请求缓存中间件
 func (scope *Scope) RequestCacher() gin.HandlerFunc {
 	streamRoute := regexp.MustCompile(constant.Reg_ResourceStream + "$")

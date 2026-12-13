@@ -255,7 +255,7 @@ func new115DirectoryListingDriver(t *testing.T) *open115Driver {
 	driver.SetSyncStrm(&SyncStrm{
 		SourcePath: "Media", SourcePathId: "10",
 		threadSettings: models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
-		Sync:           &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+		Sync:           &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 	})
 	return driver
 }

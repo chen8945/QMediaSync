@@ -57,13 +57,17 @@ func (upstream *Session) TransferPlaybackInfo(c *gin.Context) {
 
 	// 如果是远程资源, 直接代理到源服务器
 	if upstream.handleSpecialPlayback(c, itemInfo) {
-		c.Header(cache.HeaderKeyExpired, "-1")
+		if upstream.cacheEnabled() {
+			c.Header(cache.HeaderKeyExpired, "-1")
+		}
 		return
 	}
 
 	// 如果是指定 MediaSourceId 的 PlaybackInfo 信息, 就从缓存空间中获取
 	if upstream.useCacheSpacePlaybackInfo(c, itemInfo) {
-		c.Header(cache.HeaderKeyExpired, "-1")
+		if upstream.cacheEnabled() {
+			c.Header(cache.HeaderKeyExpired, "-1")
+		}
 		return
 	}
 

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -745,4 +748,217 @@ func TestPublishUploadQueueChangedIncludesSourceDeletedAt(t *testing.T) {
 	if got, ok := fields["source_deleted_at"].(float64); !ok || got != 1_700_000_000 {
 		t.Fatalf("source_deleted_at = %#v，期望 1700000000", fields["source_deleted_at"])
 	}
+}
+
+func TestUploadTaskCleanupsDeleteParentBeforeOrphanSessionsAndKeepActiveCheckpoints(t *testing.T) {
+	t.Run("ClearPendingUploadTasks先删父表并保留并发领取活跃断点", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		pendingToDelete := &DbUploadTask{AccountId: 1, FileName: "pending-delete.mkv", Status: UploadStatusPending}
+		claimedConcurrently := &DbUploadTask{AccountId: 1, FileName: "pending-claimed.mkv", Status: UploadStatusPending}
+		alreadyUploading := &DbUploadTask{AccountId: 1, FileName: "uploading.mkv", Status: UploadStatusUploading}
+		for _, task := range []*DbUploadTask{pendingToDelete, claimedConcurrently, alreadyUploading} {
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Create(&UploadSession{
+				UploadTaskId: task.ID,
+				AccountId:    task.AccountId,
+				UploadId:     fmt.Sprintf("oss-%d", task.ID),
+				Status:       UploadSessionStatusMultipart,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		orphan := &UploadSession{UploadTaskId: 99999, AccountId: 1, UploadId: "oss-orphan", Status: UploadSessionStatusMultipart}
+		if err := db.Db.Create(orphan).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		var deleteOrder []string
+		simulated := false
+		const cbName = "test:d6_clear_pending_order"
+		if err := db.Db.Callback().Delete().Before("gorm:delete").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Schema == nil {
+				return
+			}
+			table := tx.Statement.Schema.Table
+			deleteOrder = append(deleteOrder, table)
+			if table == (DbUploadTask{}).TableName() && !simulated {
+				simulated = true
+				if err := tx.Session(&gorm.Session{NewDB: true}).Model(&DbUploadTask{}).
+					Where("id = ?", claimedConcurrently.ID).
+					Update("status", UploadStatusUploading).Error; err != nil {
+					tx.AddError(err)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = db.Db.Callback().Delete().Remove(cbName)
+		})
+
+		if err := ClearPendingUploadTasks(); err != nil {
+			t.Fatalf("ClearPendingUploadTasks 失败：%v", err)
+		}
+		wantOrder := []string{(DbUploadTask{}).TableName(), "upload_sessions"}
+		if !slices.Equal(deleteOrder, wantOrder) {
+			t.Fatalf("删除顺序 = %v，期望先删父表再删无主会话 %v", deleteOrder, wantOrder)
+		}
+
+		var remainingTasks []DbUploadTask
+		if err := db.Db.Order("id ASC").Find(&remainingTasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		var gotTaskIDs []uint
+		for _, task := range remainingTasks {
+			gotTaskIDs = append(gotTaskIDs, task.ID)
+		}
+		if !slices.Equal(gotTaskIDs, []uint{claimedConcurrently.ID, alreadyUploading.ID}) {
+			t.Fatalf("剩余任务 = %v，期望保留并发领取与活跃任务 [%d %d]", gotTaskIDs, claimedConcurrently.ID, alreadyUploading.ID)
+		}
+
+		var remainingSessions []UploadSession
+		if err := db.Db.Order("upload_task_id ASC").Find(&remainingSessions).Error; err != nil {
+			t.Fatal(err)
+		}
+		var gotSessionTaskIDs []uint
+		for _, sess := range remainingSessions {
+			gotSessionTaskIDs = append(gotSessionTaskIDs, sess.UploadTaskId)
+		}
+		if !slices.Equal(gotSessionTaskIDs, []uint{claimedConcurrently.ID, alreadyUploading.ID}) {
+			t.Fatalf("剩余会话所属任务 = %v，期望完整保留活跃断点 [%d %d]", gotSessionTaskIDs, claimedConcurrently.ID, alreadyUploading.ID)
+		}
+	})
+
+	t.Run("ClearUploadSuccessAndFailed先删父表并保留并发重试活跃断点", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		completedTask := &DbUploadTask{AccountId: 1, FileName: "done.mkv", Status: UploadStatusCompleted}
+		retriedFailedTask := &DbUploadTask{AccountId: 1, FileName: "retried.mkv", Status: UploadStatusFailed}
+		uploadingTask := &DbUploadTask{AccountId: 1, FileName: "active.mkv", Status: UploadStatusUploading}
+		for _, task := range []*DbUploadTask{completedTask, retriedFailedTask, uploadingTask} {
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Create(&UploadSession{
+				UploadTaskId: task.ID,
+				AccountId:    task.AccountId,
+				UploadId:     fmt.Sprintf("oss-%d", task.ID),
+				Status:       UploadSessionStatusMultipart,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var deleteOrder []string
+		simulated := false
+		const cbName = "test:d6_clear_success_failed_order"
+		if err := db.Db.Callback().Delete().Before("gorm:delete").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Schema == nil {
+				return
+			}
+			table := tx.Statement.Schema.Table
+			deleteOrder = append(deleteOrder, table)
+			if table == (DbUploadTask{}).TableName() && !simulated {
+				simulated = true
+				if err := tx.Session(&gorm.Session{NewDB: true}).Model(&DbUploadTask{}).
+					Where("id = ?", retriedFailedTask.ID).
+					Update("status", UploadStatusUploading).Error; err != nil {
+					tx.AddError(err)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = db.Db.Callback().Delete().Remove(cbName)
+		})
+
+		if err := ClearUploadSuccessAndFailed(); err != nil {
+			t.Fatalf("ClearUploadSuccessAndFailed 失败：%v", err)
+		}
+		wantOrder := []string{(DbUploadTask{}).TableName(), "upload_sessions"}
+		if !slices.Equal(deleteOrder, wantOrder) {
+			t.Fatalf("删除顺序 = %v，期望 %v", deleteOrder, wantOrder)
+		}
+
+		var remainingSessions []UploadSession
+		if err := db.Db.Order("upload_task_id ASC").Find(&remainingSessions).Error; err != nil {
+			t.Fatal(err)
+		}
+		var gotSessionTaskIDs []uint
+		for _, sess := range remainingSessions {
+			gotSessionTaskIDs = append(gotSessionTaskIDs, sess.UploadTaskId)
+		}
+		if !slices.Equal(gotSessionTaskIDs, []uint{retriedFailedTask.ID, uploadingTask.ID}) {
+			t.Fatalf("剩余会话所属任务 = %v，期望保留并发重试与活跃断点 [%d %d]", gotSessionTaskIDs, retriedFailedTask.ID, uploadingTask.ID)
+		}
+	})
+
+	t.Run("ClearExpiredUploadTasksWithDB先删父表再清无主会话", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		cutoff := time.Now().Unix()
+		oldEnded := cutoff - 3600
+		expiredTask := &DbUploadTask{AccountId: 1, FileName: "expired.mkv", Status: UploadStatusCompleted, EndTime: oldEnded}
+		retriedExpired := &DbUploadTask{AccountId: 1, FileName: "expired-retried.mkv", Status: UploadStatusFailed, EndTime: oldEnded}
+		for _, task := range []*DbUploadTask{expiredTask, retriedExpired} {
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Create(&UploadSession{
+				UploadTaskId: task.ID,
+				AccountId:    task.AccountId,
+				UploadId:     fmt.Sprintf("oss-%d", task.ID),
+				Status:       UploadSessionStatusMultipart,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Db.Create(&UploadSession{UploadTaskId: 88888, AccountId: 1, UploadId: "oss-orphan", Status: UploadSessionStatusMultipart}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		var deleteOrder []string
+		simulated := false
+		const cbName = "test:d6_clear_expired_order"
+		if err := db.Db.Callback().Delete().Before("gorm:delete").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Schema == nil {
+				return
+			}
+			table := tx.Statement.Schema.Table
+			deleteOrder = append(deleteOrder, table)
+			if table == (DbUploadTask{}).TableName() && !simulated {
+				simulated = true
+				if err := tx.Session(&gorm.Session{NewDB: true}).Model(&DbUploadTask{}).
+					Where("id = ?", retriedExpired.ID).
+					Update("status", UploadStatusUploading).Error; err != nil {
+					tx.AddError(err)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = db.Db.Callback().Delete().Remove(cbName)
+		})
+
+		tasksDeleted, sessionsDeleted, err := ClearExpiredUploadTasksWithDB(db.Db, cutoff)
+		if err != nil {
+			t.Fatalf("ClearExpiredUploadTasksWithDB 失败：%v", err)
+		}
+		wantOrder := []string{(DbUploadTask{}).TableName(), "upload_sessions"}
+		if !slices.Equal(deleteOrder, wantOrder) {
+			t.Fatalf("删除顺序 = %v，期望 %v", deleteOrder, wantOrder)
+		}
+		if tasksDeleted != 1 || sessionsDeleted != 2 {
+			t.Fatalf("删除统计 = (tasks=%d, sessions=%d)，期望 (1, 2)", tasksDeleted, sessionsDeleted)
+		}
+		var remainingSessions []UploadSession
+		if err := db.Db.Find(&remainingSessions).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(remainingSessions) != 1 || remainingSessions[0].UploadTaskId != retriedExpired.ID {
+			t.Fatalf("剩余会话 = %+v，期望仅保留并发重试活跃任务 %d 的断点", remainingSessions, retriedExpired.ID)
+		}
+	})
 }

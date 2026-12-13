@@ -51,7 +51,7 @@ func newProgressTestSync(t *testing.T) *SyncStrm {
 	t.Helper()
 	setupSyncStateTestDB(t)
 	record := &models.Sync{
-		Status: models.SyncStatusInProgress, Logger: helpers.AppLogger,
+		Status:     models.SyncStatusInProgress,
 		SyncPathId: 42, FileOffset: 7, IsFullSync: true,
 		RemotePath: "/remote", LocalPath: "/target", BaseCid: "root",
 	}
@@ -60,7 +60,7 @@ func newProgressTestSync(t *testing.T) *SyncStrm {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	return &SyncStrm{Sync: record, Context: ctx, Cancel: cancel, Account: &models.Account{SourceType: models.SourceTypeLocal}}
+	return &SyncStrm{Sync: record, Logger: helpers.AppLogger, Context: ctx, Cancel: cancel, Account: &models.Account{SourceType: models.SourceTypeLocal}}
 }
 
 func TestPublishProgressHasOnePublisher(t *testing.T) {
@@ -483,9 +483,14 @@ func TestStartReturnsRequiredProgressAndStatusErrors(t *testing.T) {
 					synctest.Wait()
 					transfer.DefaultDownloadQueue, transfer.DefaultUploadQueue = oldDownload, oldUpload
 				}()
-				s.IsFile, s.TmpSyncPath = true, true
-				s.SyncDriver = &fakeDirectoryScanDriver{detailsByID: map[string]*SyncFileCache{
-					"": {FileName: "excluded.txt", IsVideo: true},
+				s.TmpSyncPath = true
+				s.SourcePath = "/remote"
+				s.TargetPath = t.TempDir()
+				s.PathErrChan = make(chan error, 1)
+				s.PathWorkerMax = 1
+				s.memSyncCache = NewMemorySyncCache(0)
+				s.SyncDriver = &fakeDirectoryScanDriver{filesByID: map[string][]*SyncFileCache{
+					"": {{FileId: "file-1", FileName: "excluded.txt", Path: "/remote", FileType: cloudtypes.TypeFile, IsVideo: true}},
 				}}
 				wantErr := errors.New("required state write failed")
 				if failing == "cancelled" {

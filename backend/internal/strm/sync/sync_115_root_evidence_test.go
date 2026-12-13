@@ -26,7 +26,7 @@ func newRootEvidenceTestSync(t *testing.T) *SyncStrm {
 		t.Fatal(err)
 	}
 	s := newSyncStrm(account, root.ID, root.RemotePath, root.BaseCid, root.LocalPath, SyncStrmConfig{}, false, 0, false, true)
-	t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+	t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
 	return s
 }
 

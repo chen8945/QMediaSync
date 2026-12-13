@@ -359,8 +359,8 @@ func runSTRMPerformanceScan(t *testing.T, root *models.SyncPath, wantNewSTRM int
 	if syncer == nil {
 		t.Fatal("failed to create normal STRM scanner")
 	}
-	syncer.Sync.Logger.Close()
-	syncer.Sync.Logger, syncer.ownsLogger = helpers.AppLogger, false
+	syncer.Logger.Close()
+	syncer.Logger, syncer.ownsLogger = helpers.AppLogger, false
 	service := newSyncBackgroundService()
 	syncer.backgroundService = service
 	t.Cleanup(func() {

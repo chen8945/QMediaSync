@@ -8,6 +8,7 @@ import (
 	"time"
 
 	configruntime "qmediasync/internal/config/runtime"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/providers/ai"
@@ -46,7 +47,7 @@ func resolveAIProxyURL(settings models.ScrapeSettings) string {
 	if !settings.AIEnableProxy {
 		return ""
 	}
-	if proxyURL := strings.TrimSpace(settings.HttpProxy); proxyURL != "" {
+	if proxyURL := strings.TrimSpace(configsettings.GetHTTPProxy()); proxyURL != "" {
 		return proxyURL
 	}
 	return strings.TrimSpace(configruntime.Current().Advanced.OutboundProxyURL)

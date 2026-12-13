@@ -46,7 +46,7 @@ func (s *SyncStrm) removeLocalFile(filePath string, removedFileParents map[strin
 	if removedFileParents != nil {
 		removedFileParents[filepath.ToSlash(filepath.Dir(filePath))] = true
 	}
-	s.Sync.Logger.Infof("删除文件成功：%s", filePath)
+	s.Logger.Infof("删除文件成功：%s", filePath)
 	return nil
 }
 
@@ -55,7 +55,7 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 	var nonEmptyDirs int
 	defer func() {
 		if nonEmptyDirs > 0 {
-			s.Sync.Logger.Infof("已保留非空目录：%d 个", nonEmptyDirs)
+			s.Logger.Infof("已保留非空目录：%d 个", nonEmptyDirs)
 		}
 	}()
 	for i := len(dirs) - 1; i >= 0; i-- {
@@ -64,7 +64,7 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 		}
 		dir := dirs[i]
 		if !s.Config.DelEmptyLocalDir || s.missingCleanupReason != "" {
-			s.Sync.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", dir)
+			s.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", dir)
 			continue
 		}
 		if s.cleanupProtected(dir, true) {
@@ -72,13 +72,13 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			s.Sync.Logger.Warnf("读取目录 %s 的文件列表失败：%v", dir, err)
+			s.Logger.Warnf("读取目录 %s 的文件列表失败：%v", dir, err)
 			s.recordScanFailure(s.remotePathForLocal(dir), err)
 			continue
 		}
 		if len(entries) != 0 {
 			nonEmptyDirs++
-			s.Sync.Logger.Debugf("本地目录 %s 不是空目录，跳过删除", dir)
+			s.Logger.Debugf("本地目录 %s 不是空目录，跳过删除", dir)
 			continue
 		}
 		if err := s.Context.Err(); err != nil {
@@ -88,22 +88,22 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 			continue
 		}
 		if err := os.Remove(dir); err != nil {
-			s.Sync.Logger.Warnf("删除空目录失败：local_path=%s，错误=%v", dir, err)
+			s.Logger.Warnf("删除空目录失败：local_path=%s，错误=%v", dir, err)
 			s.recordScanFailure(s.remotePathForLocal(dir), err)
 			continue
 		}
-		s.Sync.Logger.Infof("删除空目录成功：%s", dir)
+		s.Logger.Infof("删除空目录成功：%s", dir)
 		// 原本已空或仅因子目录删除变空的目录，保留本轮确认的远端账本。
 		if !removedFileParents[dir] {
 			continue
 		}
 		file, err := s.memSyncCache.GetByLocalPath(dir)
 		if err != nil || file == nil {
-			s.Sync.Logger.Warnf("查询空目录对应的网盘记录失败：%s，%v", dir, err)
+			s.Logger.Warnf("查询空目录对应的网盘记录失败：%s，%v", dir, err)
 			continue
 		}
 		if err := s.memSyncCache.DeleteByFileId(file.GetFileId()); err != nil {
-			s.Sync.Logger.Warnf("删除空目录对应的网盘记录失败：%s，%v", file.GetFileId(), err)
+			s.Logger.Warnf("删除空目录对应的网盘记录失败：%s，%v", file.GetFileId(), err)
 		}
 	}
 	return s.Context.Err()

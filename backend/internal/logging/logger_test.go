@@ -35,6 +35,7 @@ func TestRedactSensitiveLog(t *testing.T) {
 		"AccessKeySecret=aliyun-secret",
 		"SecurityToken=security-secret",
 		"proxy=http://user:pass@proxy.local:8080",
+		"plain_proxy=http://proxy.local:8080",
 	}, " ")
 
 	got := RedactSensitiveLog(input)
@@ -49,6 +50,7 @@ func TestRedactSensitiveLog(t *testing.T) {
 		"refresh-secret",
 		"aliyun-secret",
 		"security-secret",
+		"user:pass",
 	}
 	for _, secret := range secrets {
 		if strings.Contains(got, secret) {
@@ -58,8 +60,11 @@ func TestRedactSensitiveLog(t *testing.T) {
 	if !strings.Contains(got, "******") {
 		t.Fatalf("脱敏结果缺少占位符: %s", got)
 	}
-	if !strings.Contains(got, "http://user:pass@proxy.local:8080") {
-		t.Fatalf("普通代理地址不应被脱敏: %s", got)
+	if !strings.Contains(got, "proxy=http://******@proxy.local:8080") {
+		t.Fatalf("带凭据代理地址应脱敏 userinfo: %s", got)
+	}
+	if !strings.Contains(got, "plain_proxy=http://proxy.local:8080") {
+		t.Fatalf("无凭据代理地址不应被脱敏: %s", got)
 	}
 }
 
@@ -634,4 +639,153 @@ func TestRedactSensitiveLogExtendedPatterns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRedactSensitiveLogURLUserinfoAndFastPath(t *testing.T) {
+	t.Run("非 HTTP 与 HTTP URI 凭据脱敏", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			input   string
+			want    string
+			secrets []string
+		}{
+			{
+				name:    "PostgreSQL DSN",
+				input:   "连接数据库失败: postgres://admin:pg-secret@db.local:5432/qmediasync?sslmode=disable",
+				want:    "连接数据库失败: postgres://******@db.local:5432/qmediasync?sslmode=disable",
+				secrets: []string{"admin", "pg-secret"},
+			},
+			{
+				name:    "PostgreSQL 全称协议",
+				input:   "dsn=postgresql://dbuser:dbpass@10.0.0.2:5432/app",
+				want:    "dsn=postgresql://******@10.0.0.2:5432/app",
+				secrets: []string{"dbuser", "dbpass"},
+			},
+			{
+				name:    "SOCKS5 代理",
+				input:   "dial proxy socks5://proxyuser:proxypass@127.0.0.1:1080 failed",
+				want:    "dial proxy socks5://******@127.0.0.1:1080 failed",
+				secrets: []string{"proxyuser", "proxypass"},
+			},
+			{
+				name:    "SOCKS5H 代理",
+				input:   "proxy=socks5h://u1:p1@proxy.internal:1080",
+				want:    "proxy=socks5h://******@proxy.internal:1080",
+				secrets: []string{"u1:p1"},
+			},
+			{
+				name:    "Redis 无用户名密码",
+				input:   "redis://:redis-secret@127.0.0.1:6379/0",
+				want:    "redis://******@127.0.0.1:6379/0",
+				secrets: []string{"redis-secret"},
+			},
+			{
+				name:    "HTTP 与 HTTPS 带 userinfo",
+				input:   "from http://u1:p1@a.test:8080 to https://u2:p2@b.test/movie.mkv?sign=keep",
+				want:    "from http://******@a.test:8080 to https://******@b.test/movie.mkv?sign=keep",
+				secrets: []string{"u1:p1", "u2:p2"},
+			},
+			{
+				name:    "复合 scheme 含加号",
+				input:   "mongodb+srv://mongo-user:mongo-pass@cluster.example.net/media",
+				want:    "mongodb+srv://******@cluster.example.net/media",
+				secrets: []string{"mongo-user", "mongo-pass"},
+			},
+			{
+				name:    "触发 Unicode 慢路径时仍脱敏 URI 凭据",
+				input:   "paſſword=kv-secret dsn=postgres://slow-user:slow-pass@db.local:5432/qms",
+				want:    "paſſword=****** dsn=postgres://******@db.local:5432/qms",
+				secrets: []string{"kv-secret", "slow-user", "slow-pass"},
+			},
+			{
+				name:    "PostgreSQL 密码含 @ 完整脱敏",
+				input:   "连接数据库失败: postgres://user:p@ssword@db.local:5432/qms?sslmode=disable",
+				want:    "连接数据库失败: postgres://******@db.local:5432/qms?sslmode=disable",
+				secrets: []string{"user", "p@ssword", "ssword"},
+			},
+			{
+				name:    "SOCKS5 密码含 @ 完整脱敏",
+				input:   "dial proxy socks5://admin:sec@ret123@127.0.0.1:1080 failed",
+				want:    "dial proxy socks5://******@127.0.0.1:1080 failed",
+				secrets: []string{"admin", "sec@ret123", "ret123"},
+			},
+			{
+				name:    "密码含多个 @ 且查询串含 @ 仅脱敏 userinfo",
+				input:   "https://u:p@@ss@word@example.com/path?email=alice@example.com",
+				want:    "https://******@example.com/path?email=alice@example.com",
+				secrets: []string{"u:p", "ss@word"},
+			},
+			{
+				name:    "无路径根 URL 凭据含 @ 且查询串含 @ 仅脱敏 userinfo",
+				input:   "https://user:p@ss@example.com?email=alice@example.com",
+				want:    "https://******@example.com?email=alice@example.com",
+				secrets: []string{"user", "p@ss"},
+			},
+			{
+				name:  "无路径根 URL 查询串含 @ 不误脱敏",
+				input: "https://example.com?email=alice@example.com",
+				want:  "https://example.com?email=alice@example.com",
+			},
+			{
+				name:  "无路径根 URL 片段含 @ 不误脱敏",
+				input: "https://example.com#section@1",
+				want:  "https://example.com#section@1",
+			},
+			{
+				name:  "路径中的 @ 不误脱敏",
+				input: "https://example.com/@channel/video.mkv",
+				want:  "https://example.com/@channel/video.mkv",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got := RedactSensitiveLog(tt.input)
+				for _, secret := range tt.secrets {
+					if strings.Contains(got, secret) {
+						t.Fatalf("脱敏结果仍包含凭据 %q: %s", secret, got)
+					}
+				}
+				if got != tt.want {
+					t.Fatalf("RedactSensitiveLog() = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("通过 QLogger 与 SafeLogError 端到端脱敏非 HTTP URI", func(t *testing.T) {
+		useTestLogLevel(t, LogLevelInfo)
+		var buf bytes.Buffer
+		logger := &QLogger{Logger: log.New(&buf, "", 0)}
+		logger.Errorf("代理连接失败: %s", SafeLogError(errors.New("dial socks5://alice:s3cr3t@127.0.0.1:1080: refused")))
+		got := buf.String()
+		if strings.Contains(got, "alice") || strings.Contains(got, "s3cr3t") {
+			t.Fatalf("日志输出仍包含明文凭据: %s", got)
+		}
+		if !strings.Contains(got, "socks5://******@127.0.0.1:1080") {
+			t.Fatalf("日志输出未保留脱敏后 URI: %s", got)
+		}
+	})
+
+	t.Run("不含凭据日志保持零正则快路径", func(t *testing.T) {
+		fastPathInputs := []string{
+			"本地文件 /media/动漫/S01E01.strm 同步完成",
+			"仅含协议头 https://example.com/media/video.mkv 无 userinfo",
+			"仅含数据库地址 postgres://db.local:5432/qmediasync 无 userinfo",
+			"仅含邮箱地址 notify=ops@example.com 无协议头",
+			"邮箱在协议头之前 ops@example.com visited https://example.com/status",
+		}
+		for _, input := range fastPathInputs {
+			if hints := scanSensitiveLogHints(input); hints != 0 {
+				t.Fatalf("快路径输入 %q 不应命中任何 hints，got=%b", input, hints)
+			}
+			if got := RedactSensitiveLog(input); got != input {
+				t.Fatalf("快路径输入不应被修改: got=%q, want=%q", got, input)
+			}
+			if allocs := testing.AllocsPerRun(100, func() {
+				_ = RedactSensitiveLog(input)
+			}); allocs != 0 {
+				t.Fatalf("快路径输入 %q 应保持零分配，got=%.2f allocs", input, allocs)
+			}
+		}
+	})
 }

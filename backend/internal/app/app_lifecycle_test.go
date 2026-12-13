@@ -19,7 +19,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/scheduler/cron"
+	synccron "qmediasync/internal/scheduler/cron"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgproto3"

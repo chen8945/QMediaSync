@@ -416,29 +416,6 @@ func TestDomainSettingsRequestsValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("AdvancedSettings validates cache size bounds and consistency", func(t *testing.T) {
-		mb := 32
-		req := UpdateAdvancedSettingsRequest{CacheSizeMB: &mb}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("valid cache_size_mb failed: %v", err)
-		}
-		if got := req.EffectiveCacheSizeBytes(); got == nil || *got != 32*1024*1024 {
-			t.Fatalf("EffectiveCacheSizeBytes = %v", got)
-		}
-		tooSmall := 4
-		if err := (UpdateAdvancedSettingsRequest{CacheSizeMB: &tooSmall}).Validate(); err == nil {
-			t.Fatal("cache_size_mb=4 should fail")
-		}
-		tooLarge := 513
-		if err := (UpdateAdvancedSettingsRequest{CacheSizeMB: &tooLarge}).Validate(); err == nil {
-			t.Fatal("cache_size_mb=513 should fail")
-		}
-		bytesVal := 16 * 1024 * 1024
-		if err := (UpdateAdvancedSettingsRequest{CacheSizeBytes: &bytesVal, CacheSizeMB: &mb}).Validate(); err == nil {
-			t.Fatal("mismatched cache_size_bytes and cache_size_mb should fail")
-		}
-	})
-
 	t.Run("PlaybackSettings validates flags and URL check timeout", func(t *testing.T) {
 		valid := UpdatePlaybackSettingsRequest{
 			LocalProxy:                     new(1),

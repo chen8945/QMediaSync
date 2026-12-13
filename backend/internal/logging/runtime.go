@@ -90,7 +90,7 @@ func (r *Runtime) NewLogger(path string, console io.Writer, rotate bool) *QLogge
 			break
 		}
 	} else {
-		f, err := openAppendLogFile(path, 0666)
+		f, err := openAppendLogFile(path, defaultLogFileMode)
 		if err != nil {
 			log.Printf("Failed to open log file: %v", err)
 			output = os.Stdout

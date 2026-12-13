@@ -516,4 +516,36 @@ func TestSyncPathAggregateUpdateNullDirectoryUploadPreservesBoundRules(t *testin
 	}
 }
 
+func TestSyncPathAggregateBodyLimitReturns413(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = previousLogger })
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128)
+		c.Next()
+	})
+	router.POST("/sync/paths", CreateSyncPathAggregate)
+
+	oversized := `{"sync_path":{"local_path":"` + strings.Repeat("a", 256) + `"}}`
+	req := httptest.NewRequest(http.MethodPost, "/sync/paths", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	var body httpapi.APIResponse[any]
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应失败：%v，body=%s", err, rec.Body)
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge ||
+		body.Status != http.StatusRequestEntityTooLarge ||
+		body.ErrorCode != "REQUEST_TOO_LARGE" ||
+		body.Message != "请求内容过大" ||
+		body.Instance == "" {
+		t.Fatalf("超限请求体应返回 413 REQUEST_TOO_LARGE 且文案为请求内容过大：HTTP=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
 func directoryExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }

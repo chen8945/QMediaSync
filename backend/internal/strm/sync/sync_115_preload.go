@@ -19,7 +19,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 	// 查询第一个文件的详情，拿到路径
 	firstFile, detailErr := s.SyncDriver.DetailByFileId(s.Context, firstFileId)
 	if detailErr != nil {
-		s.Sync.Logger.Errorf("查询第一个文件详情失败：file_id=%s，错误类型=%T", firstFileId, detailErr)
+		s.Logger.Errorf("查询第一个文件详情失败：file_id=%s，错误类型=%T", firstFileId, detailErr)
 		return detailErr
 	}
 	if firstFile == nil {
@@ -29,7 +29,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 
 	depth := s.GetDepth(firstFile.Paths)
 	if depth < 1 || depth > 2 {
-		s.Sync.Logger.Warnf("计算出的预取目录深度小于 1 或大于 2，无需预取目录")
+		s.Logger.Warnf("计算出的预取目录深度小于 1 或大于 2，无需预取目录")
 		return nil
 	}
 
@@ -104,7 +104,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 		pathItems, err := s.list115Directories(ctx, item.Path, item.PathId)
 		if err != nil {
 			reason := "查询路径下的子目录失败"
-			s.Sync.Logger.Warnf("%s：目录=%s，错误类型=%T", reason, item.Path, err)
+			s.Logger.Warnf("%s：目录=%s，错误类型=%T", reason, item.Path, err)
 			s.recordScanFailure(item.Path, err)
 			if isFatalSyncError(err) {
 				return err
@@ -140,7 +140,7 @@ func (s *SyncStrm) Preload115Dirs(firstFileId string) error {
 					PathId: pathItem.PathId,
 					Depth:  item.Depth + 1,
 				}
-				s.Sync.Logger.Debugf("预取 115 目录，递归处理子目录：%s", subItem.Path)
+				s.Logger.Debugf("预取 115 目录，递归处理子目录：%s", subItem.Path)
 				enqueue(subItem)
 			}
 		}
@@ -206,11 +206,11 @@ func (s *SyncStrm) GetDepth(pathes []cloudtypes.PathSegment) uint {
 		}
 	}
 	if depth < 0 {
-		s.Sync.Logger.Debugf("115 首文件父链未包含同步根，不预取目录：root_id=%q", s.SourcePathId)
+		s.Logger.Debugf("115 首文件父链未包含同步根，不预取目录：root_id=%q", s.SourcePathId)
 		return 3
 	}
 	depth = max(1, depth)
-	s.Sync.Logger.Debugf("按真实目录组件计算预取深度：root_id=%q，depth=%d", s.SourcePathId, depth)
+	s.Logger.Debugf("按真实目录组件计算预取深度：root_id=%q，depth=%d", s.SourcePathId, depth)
 	return uint(depth)
 }
 

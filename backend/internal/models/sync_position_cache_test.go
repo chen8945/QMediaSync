@@ -692,3 +692,34 @@ func TestSyncPositionCacheConcurrentReadersAndWriters(t *testing.T) {
 		t.Fatalf("DB reloads not effectively coalesced: reads=%d queries=%d writerRounds=%d", reads, dbQueries, writerRounds)
 	}
 }
+
+func TestSyncPositionCacheRejectsActiveTransactionHandle(t *testing.T) {
+	sp := setupSyncScopeTest(t)
+	file := &SyncFile{
+		SyncPathId:    sp.ID,
+		SourceType:    sp.SourceType,
+		AccountId:     sp.AccountId,
+		FileId:        "tx-guard-file",
+		RemoteDirPath: "/remote/tx-guard",
+		LocalFilePath: SyncFileLocalPathForWrite(filepath.Join(sp.GetFullLocalPath(), "tx-guard.strm")),
+	}
+
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		if _, err := readSyncLogicalPositions(t.Context(), tx, sp.ID, false, file.FileId, ""); !errors.Is(err, ErrSyncPositionCacheActiveTx) {
+			t.Fatalf("readSyncLogicalPositions(allFiles=false) 传入事务句柄返回 %v，期望 ErrSyncPositionCacheActiveTx", err)
+		}
+		if _, err := readSyncLogicalPositions(t.Context(), tx, sp.ID, true, "", ""); !errors.Is(err, ErrSyncPositionCacheActiveTx) {
+			t.Fatalf("readSyncLogicalPositions(allFiles=true) 传入事务句柄返回 %v，期望 ErrSyncPositionCacheActiveTx", err)
+		}
+		if _, err := readAllSyncLogicalPositions(t.Context(), tx, sp.ID); !errors.Is(err, ErrSyncPositionCacheActiveTx) {
+			t.Fatalf("readAllSyncLogicalPositions 传入事务句柄返回 %v，期望 ErrSyncPositionCacheActiveTx", err)
+		}
+		if err := SaveSyncFilePosition(tx, file); !errors.Is(err, ErrSyncPositionCacheActiveTx) {
+			t.Fatalf("SaveSyncFilePosition 传入事务句柄返回 %v，期望 ErrSyncPositionCacheActiveTx", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("事务执行失败: %v", err)
+	}
+}

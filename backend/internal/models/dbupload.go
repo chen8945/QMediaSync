@@ -104,8 +104,6 @@ type DbUploadTask struct {
 	SourceCleanupError    string                    `json:"source_cleanup_error" gorm:"type:text"`                                           // 源文件清理错误
 	SourceDeletedAt       int64                     `json:"source_deleted_at" gorm:"default:0"`                                              // 源文件删除时间
 	IsSeasonOrTvshowFile  bool                      `json:"is_season_or_tvshow_file"`                                                        // 是否是剧集或电视剧文件
-	SyncFile              *SyncFile                 `json:"-" gorm:"-"`                                                                      // 同步文件
-	ScrapeMediaFile       *ScrapeMediaFile          `json:"-" gorm:"-"`                                                                      // 刮削文件
 	Account               *Account                  `json:"-" gorm:"-"`                                                                      // 账户
 	UploadPhase           string                    `json:"upload_phase" gorm:"-"`                                                           // 上传阶段，仅用于队列展示
 	UploadSpeedBytes      int64                     `json:"upload_speed_bytes" gorm:"-"`                                                     // 上传速度，仅用于队列展示
@@ -913,6 +911,44 @@ func GetUploadingCount(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+// CountPendingUploadTasksExcluding 统计排除指定暂停作用域后的待上传与待收尾任务总数。
+func CountPendingUploadTasksExcluding(ctx context.Context, exclusions TransferScopeExclusions) (int64, error) {
+	var total int64
+	statuses := []UploadStatus{UploadStatusPending, UploadStatusRemoteCompletedPendingFinalize}
+	err := applyTransferScopeExclusions(
+		db.Db.WithContext(ctx).Model(&DbUploadTask{}),
+		exclusions,
+	).Where("status IN ?", statuses).Count(&total).Error
+	return total, err
+}
+
+// FindPendingUploadTasksExcluding 按 ID 升序查询排除指定暂停作用域后的待上传与待收尾候选任务并补齐展示字段。
+func FindPendingUploadTasksExcluding(ctx context.Context, limit int, excluded []uint, exclusions TransferScopeExclusions) ([]*DbUploadTask, error) {
+	var tasks []*DbUploadTask
+	statuses := []UploadStatus{UploadStatusPending, UploadStatusRemoteCompletedPendingFinalize}
+	query := applyTransferScopeExclusions(
+		db.Db.WithContext(ctx).Model(&DbUploadTask{}),
+		exclusions,
+	).Where("status IN ?", statuses)
+	if len(excluded) > 0 {
+		query = query.Where("id NOT IN ?", excluded)
+	}
+	if err := query.Order("id ASC").Limit(limit).Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	hydrateUploadTaskQueueFields(tasks)
+	return tasks, nil
+}
+
+func deleteOrphanUploadSessionsWithDB(tx *gorm.DB) (int64, error) {
+	if tx == nil || !tx.Migrator().HasTable(&UploadSession{}) {
+		return 0, nil
+	}
+	res := tx.Where("NOT EXISTS (SELECT 1 FROM upload_tasks t WHERE t.id = upload_sessions.upload_task_id)").
+		Delete(&UploadSession{})
+	return res.RowsAffected, res.Error
+}
+
 // 查询上传队列任务列表
 func GetUploadTaskList(ctx context.Context, status UploadStatus, page, pageSize int) ([]*DbUploadTask, int64, error) {
 	var tasks []*DbUploadTask
@@ -935,15 +971,13 @@ func GetUploadTaskList(ctx context.Context, status UploadStatus, page, pageSize 
 
 func ClearPendingUploadTasks() error {
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
-		if tx.Migrator().HasTable(&UploadSession{}) {
-			if err := tx.Where("upload_task_id IN (?)", tx.Model(&DbUploadTask{}).Select("id").Where("status = ?", UploadStatusPending)).
-				Delete(&UploadSession{}).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Model(&DbUploadTask{}).
+		if err := tx.Model(&DbUploadTask{}).
 			Where("status = ?", UploadStatusPending).
-			Delete(&DbUploadTask{}).Error
+			Delete(&DbUploadTask{}).Error; err != nil {
+			return err
+		}
+		_, err := deleteOrphanUploadSessionsWithDB(tx)
+		return err
 	})
 	if err != nil {
 		if helpers.AppLogger != nil {
@@ -974,7 +1008,6 @@ func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted in
 		StrmGenerationStatusCancelled,
 	}
 	err = conn.Transaction(func(tx *gorm.DB) error {
-		hasSessions := tx.Migrator().HasTable(&UploadSession{})
 		hasProcessed := tx.Migrator().HasTable(&DirectoryUploadProcessedFile{})
 		hasStrmTasks := tx.Migrator().HasTable(&StrmGenerationTask{})
 
@@ -997,33 +1030,17 @@ func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted in
 			return q
 		}
 
-		var txSessionsDeleted int64
-		if hasSessions {
-			res := tx.Where(
-				"upload_task_id IN (?)",
-				applyEligibility(tx.Model(&DbUploadTask{}).Select("id")),
-			).Delete(&UploadSession{})
-			if res.Error != nil {
-				return res.Error
-			}
-			txSessionsDeleted += res.RowsAffected
-		}
-
 		taskRes := applyEligibility(tx.Model(&DbUploadTask{})).Delete(&DbUploadTask{})
 		if taskRes.Error != nil {
 			return taskRes.Error
 		}
 
-		if hasSessions {
-			orphanRes := tx.Where("NOT EXISTS (SELECT 1 FROM upload_tasks t WHERE t.id = upload_sessions.upload_task_id)").
-				Delete(&UploadSession{})
-			if orphanRes.Error != nil {
-				return orphanRes.Error
-			}
-			txSessionsDeleted += orphanRes.RowsAffected
+		orphanDeleted, err := deleteOrphanUploadSessionsWithDB(tx)
+		if err != nil {
+			return err
 		}
 		tasksDeleted = taskRes.RowsAffected
-		sessionsDeleted = txSessionsDeleted
+		sessionsDeleted = orphanDeleted
 		return nil
 	})
 	if err != nil {
@@ -1050,15 +1067,13 @@ func ClearExpireUploadTasks() error {
 func ClearUploadSuccessAndFailed() error {
 	statuses := []UploadStatus{UploadStatusCompleted, UploadStatusFailed}
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
-		if tx.Migrator().HasTable(&UploadSession{}) {
-			if err := tx.Where("upload_task_id IN (?)", tx.Model(&DbUploadTask{}).Select("id").Where("status IN ?", statuses)).
-				Delete(&UploadSession{}).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Model(&DbUploadTask{}).
+		if err := tx.Model(&DbUploadTask{}).
 			Where("status IN ?", statuses).
-			Delete(&DbUploadTask{}).Error
+			Delete(&DbUploadTask{}).Error; err != nil {
+			return err
+		}
+		_, err := deleteOrphanUploadSessionsWithDB(tx)
+		return err
 	})
 	if err != nil {
 		if helpers.AppLogger != nil {
@@ -1092,12 +1107,24 @@ func UpdateUploadingToPending() error {
 }
 
 func RetryFailedUploadTasks(maxRetry int) error {
-	return retryFailedUploadTasks(context.Background(), maxRetry)
+	return retryFailedUploadTasksExcluding(context.Background(), maxRetry, TransferScopeExclusions{})
+}
+
+// RetryFailedUploadTasksExcluding 在给定上下文内重试排除指定暂停作用域后的失败上传任务。
+func RetryFailedUploadTasksExcluding(ctx context.Context, maxRetry int, exclusions TransferScopeExclusions) error {
+	return retryFailedUploadTasksExcluding(ctx, maxRetry, exclusions)
 }
 
 func retryFailedUploadTasks(ctx context.Context, maxRetry int) error {
+	return retryFailedUploadTasksExcluding(ctx, maxRetry, TransferScopeExclusions{})
+}
+
+func retryFailedUploadTasksExcluding(ctx context.Context, maxRetry int, exclusions TransferScopeExclusions) error {
 	var failedTasks []DbUploadTask
-	if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+	if err := applyTransferScopeExclusions(
+		db.Db.WithContext(ctx).Model(&DbUploadTask{}),
+		exclusions,
+	).
 		Select("id, source, source_type, account_id, remote_full_path, remote_parent_id, file_name").
 		Where("status = ? AND retry_count < ?", UploadStatusFailed, maxRetry).
 		Find(&failedTasks).Error; err != nil {

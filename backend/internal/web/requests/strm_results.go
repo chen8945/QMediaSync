@@ -62,7 +62,8 @@ func (r *StrmResultsRequest) Validate() error {
 		case models.StrmGenerationSourceUploadCompleted,
 			models.StrmGenerationSourceWebhook,
 			models.StrmGenerationSourceRemoteExists,
-			models.StrmGenerationSourceScrape:
+			models.StrmGenerationSourceScrape,
+			models.StrmGenerationSourceManual:
 		default:
 			return validation.New("source", "不支持的任务来源")
 		}

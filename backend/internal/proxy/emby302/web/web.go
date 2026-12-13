@@ -19,7 +19,7 @@ func NewRouter(session *emby.Session, guard gin.HandlerFunc, playlists *m3u8.Sto
 			port = webport.HTTPS
 		}
 		c.Set(webport.GinKey, port)
-	}, referrerPolicySetter())
+	}, referrerPolicySetter(), cache.StripInternalHeaders())
 	if guard != nil {
 		r.Use(guard)
 	}

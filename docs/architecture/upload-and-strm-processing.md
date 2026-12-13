@@ -27,8 +27,8 @@
 | --- | --- |
 | **候选取领与竞态防护** | 候选查询、限速等待与数据库领取均在共享状态锁外执行；候选预留不等于已执行，最终准入再次核对最新并发上限，再通过数据库条件更新领取。已被清空、取消或被他人领取的任务不会重跑；查询失败不伪装为空队列。 |
 | **并发热调容** | 调大并发允许后续候选立即补位；调小并发放行已在途任务，待活跃数降至新上限以下后才接受新任务（已预留或等待速率的候选不得越过新上限）。下载由 `download_threads` 同时控制并发与启动 QPS；保存设置不重建队列实例也不解除暂停。 |
-| **暂停与恢复引用计数** | 网页手动暂停只撤销尚未准入的候选，在途任务继续完成；同步和恢复维护的临时暂停使用独立引用计数并幂等释放，仅当计数归零且用户仍意图运行时恢复派发（不解除用户手动暂停或数据库维护门禁）。 |
-| **优雅停机排空** | `Shutdown(ctx)` 拒绝新任务、取消执行上下文并将取消传递到下载／上传、HTTP、取链与媒体提取，锁外等待在途 worker 真正退出；由本执行者持有且确认取消的进行中任务退回等待态并保留重试预算。超时须明确返回未退出错误，不得先关闭数据库。 |
+| **暂停与恢复引用计数** | 网页手动暂停与全局挂起（`Suspend`）只撤销尚未准入的候选，在途任务继续完成，仅当全局挂起计数归零且用户仍意图运行时恢复派发（不解除用户手动暂停或数据库维护门禁）。单目录同步采用**作用域暂停引用计数**（`SuspendScope`），按受影响的账号 `account_id`、同步目录 `sync_path_id`（或无账号无目录 ID 时的 `source_type`）登记，并将排除条件下推到候选领取与失败重试的 SQL `WHERE NOT (...)`（防队头阻塞、放行其他账号与媒体提取等无关任务、不修改全局 `running` 状态、不推送全站暂停 SSE，释放时立即唤醒队列）。 |
+| **优雅停机排空** | `Shutdown(ctx)` 拒绝新任务、取消执行上下文并将取消传递到下载／上传、HTTP、取链与媒体提取，锁外等待在途 worker 真正退出；由本执行者持有且确认取消的进行中任务退回等待态并保留重试预算。超时须明确返回未退出错误，不得先关闭数据库。普通 `Start()` 不会自动解除 `Shutdown`；仅维护回滚恢复等显式路径可在确认排空后调用 `Reopen()` 重建执行上下文并 `Start()` 恢复派发。 |
 
 ## 115 上传增强
 
@@ -46,7 +46,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
 
 ## 目录监控上传
 
-目录监控上传引擎（`backend/internal/strm/upload/`）支持 **`115`、`baidupan`、`openlist`** 三类账号与两种运行模式：
+目录监控上传引擎（`backend/internal/strm/upload/`）强制仅支持 **`115`、`baidupan`、`openlist`** 三类账号（规则校验强制要求 `account.source_type == rule.source_type`，拒绝 `local` 等来源）与两种运行模式：
 
 - **绑定模式（`sync_path_id` 非空）**：关联已有同步目录，上传完成后生成 STRM 并更新 `sync_files`；同步目录删除选用 `detach` 时自动复制快照转为独立规则。
 - **独立模式（`sync_path_id IS NULL`）**：无需绑定同步目录即可运行——`strm_enabled=false` 时走**纯上传模式**（上传成功后经 `DirectoryUploadPureUploadCleanupHook` 触发 `directoryupload.CleanupPureUploadSourceTask` 直接清理源文件）；`strm_enabled=true` 时按规则 `local_strm_path` 与独立 STRM 配置生成 STRM，**零写入 `sync_files`**，并经双轨路径映射触发媒体库刷新。自 schema `75` 起已删除 `sync_paths.directory_upload_enabled` 列，运行时直接加载 `directory_upload_rules.enabled = true`。
@@ -71,7 +71,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
    - **内存 TTL 去重**：fsnotify 候选按 `rule_id + relative_path + source_fingerprint` 做 `recently queued` 缓存；已确认终态按同键做终态缓存，均复用 `processed_cache_ttl_seconds` 减少事件风暴（强制重扫绕过内存缓存）。
    - **持久化账本（`directory_upload_processed_files`）**：`scope_hash` 采用 `v2` 摘要（仅含 `rule_id + account_id + monitor_path + remote_root_path + remote_root_id`，不含 `sync_path_id`，保证绑定／解绑切换零重复上传并兼容 `v1` 回填）。
    - **DB 活跃查询 + 部分唯一索引**：创建上传任务前按调用方 context 检查 `source=directory_monitor + local_full_path + active`（`pending`/`uploading`/`remote_completed_*`）的本地活跃上传，DB 查询失败或取消时必须返回错误停止入队，绝不可将查询失败解释为“无活跃任务”；表级部分唯一索引按 `source + source_type + account_id + 真实目标身份`（115 优先父 ID + 原名，其余按完整路径）兜底防并发重插。
-2. **远端同名处理**：先检查同目录同名文件，仅当大小与 SHA1 完全一致时创建已完成态任务（`upload_result=remote_exists`）并直接进入 STRM 后处理；不一致时按 `overwrite_mode` 执行：`skip_same` 跳过并记 `skipped_existing`、`fail_conflict` 报错停止、`replace_conflict` 先写账本 `pending_replace` → 删除远端旧文件（仅成功后写 `replaced_remote_file_id`）→ 创建上传任务并推进为 `queued`。执行上传前复核当前源文件 fingerprint，变化则取消以防过期上传。
+2. **远端同名处理**：先检查同目录同名文件，在大小一致基础上兼容明确可靠的 `SHA1`/`MD5` 校验，确认一致时创建已完成态任务（`upload_result=remote_exists`）并直接进入 STRM 后处理；无可靠哈希（含百度云端非真实 MD5 与 OpenList 缺失 `hash_info`）或校验不一致时不判相同，统一交由 `overwrite_mode` 决策：`skip_same` 跳过并记 `skipped_existing`、`fail_conflict` 报错停止、`replace_conflict` 先写账本 `pending_replace` → 删除远端旧文件（仅成功后写 `replaced_remote_file_id`）→ 创建上传任务并推进为 `queued`。执行上传前复核当前源文件 fingerprint，变化则取消以防过期上传。
 
 ```text
 discovery/stability ─▶ [replace_conflict: pending_replace] ─▶ queued (待上传/上传中)
@@ -103,7 +103,7 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 - **最小存储驱动与可选能力接口（`driver_interface.go`）**：`StorageDriver` 仅定义 7 个核心方法（`115`、`baidupan`、`openlist`、`local` 全实现）；按特性拆分 4 个可选接口：`Flat115Scanner`、`IncrementalScanner`（百度）、`PathDetailResolver`（115）与 `DirByPathLister`（115）。
 - **双执行管道**：
   - **批量同步管道（Bulk Sync，`SyncStrm`）**：承接保存型与临时同步的全量／增量目录对账、缺项清理及后台 `SyncFile` 更新（见 [同步编排](sync-orchestration.md)）。
-  - **事件驱动多 worker 生成管道（`StrmGenerationPipeline`，`generation_pipeline.go`）**：承接上传完成、远端已存在、STRM Webhook（含 `upsert`/`delete`）与刮削整理（`source=scrape`）等文件／批量／目录任务；默认 `2` 路（有界支持 `2–4` 路）worker，入队通过 `models.NotifyStrmGenerationEnqueued()` → `syncstrm.NotifyStrmGenerationQueue` 即时唤醒（保留兜底轮询），支持 `POST /api/strm/tasks/:id/cancel` 实时取消在途任务与子任务。不创建 `syncs` 记录、不进入按来源同步队列；对未绑定同步目录的独立规则**零写入 `sync_files`**。
+  - **事件驱动多 worker 生成管道（`StrmGenerationPipeline`，`generation_pipeline.go`）**：承接上传完成、远端已存在、STRM Webhook（含 `upsert`/`delete`）、刮削整理（`source=scrape`）与手动单文件同步（`source=manual`，通过 `local_target_dir` 持久化本地输出根目录并复用 `GenerateDirect`）等文件／批量／目录任务；默认 `2` 路（有界支持 `2–4` 路）worker，入队通过 `models.NotifyStrmGenerationEnqueued()` → `syncstrm.NotifyStrmGenerationQueue` 即时唤醒（保留兜底轮询），支持 `POST /api/strm/tasks/:id/cancel` 实时取消在途任务与子任务。不创建 `syncs` 记录、不进入按来源同步队列；对未绑定同步目录的独立规则与手动单文件任务**零写入 `sync_files`**（手动单文件同步亦不触发媒体库刷新）。
 
 ### 单文件后处理、元数据复制与刷新提交规则
 
@@ -131,7 +131,7 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 
 目录监控规则 `delete_source_after_success` 默认关闭；开启时**必须同时满足全部条件**才删除本地源文件并逐级向上删除空父目录（绝不删除 `monitor_path` 根目录）：
 
-1. 上传任务 `source = directory_monitor`、`source_cleanup_status = pending`、`status = completed` 且 `upload_result` 为 `rapid_upload`、`multipart_uploaded` 或已确认签名的 `remote_exists`（`skipped_after_rapid_wait` 不触发）。
+1. 上传任务 `source = directory_monitor`、`source_cleanup_status = pending`、`status = completed` 且 `upload_result` 为 `rapid_upload`、`multipart_uploaded` 或已确认签名的 `remote_exists`（`skipped_after_rapid_wait` 不触发）；远端完成定位校验按来源区分：115 仍要求非空 `remote_file_id` 或 `remote_pick_code`，百度／OpenList 路径型来源在纯上传与 STRM 后源文件清理阶段允许以非空 `remote_full_path` 作为远端完成定位依据。
 2. 若规则开启 STRM（`strm_enabled=true`），同一 `upload_task_id` 最新（按 ID）的 STRM 任务须为 `completed` 文件任务且无其它活跃／待收尾关联任务（新任务跳过、失败或取消均不清理）；若规则为纯上传（`strm_enabled=false`），上传完成即触发 `CleanupPureUploadSourceTask` 校验。
 3. 源文件路径仍在规则 `monitor_path` 内（symlink 保留原路径删除且要求真实目标在监控根内），且当前路径文件重新计算的 `source_fingerprint` 与任务记录一致（缺失或已替换则拒绝删除并记清理失败）。
 
@@ -139,9 +139,9 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 
 ## 不变量
 
-- 上传／下载队列的条件领取必须幂等；并发热调容与普通暂停不得重复执行或打断已准入任务；最终停止必须取消并等待实际执行退出。
+- 上传／下载队列的条件领取必须幂等；并发热调容、普通暂停与作用域暂停不得重复执行或打断已准入任务，单目录同步的作用域暂停必须下推 SQL `WHERE NOT (...)` 放行无关账号与媒体提取任务且不触发全站暂停；最终停止必须取消并等待实际执行退出，维护回滚仅允许在确认排空后经 `Reopen()` 恢复。
 - 断点续传必须同时恢复 115 调度与 OSS 分片 checkpoint；本地文件变更或 OSS 会话失效时同次清理重启，不得伪装续传或复用过期分片；`callback`/`callback_var` 必须原样透传给 OSS，STS 凭据不得泄露至日志。
-- 115 上传后的本地时间同步必须使用远端详情官方修改时间；`remote_full_path`、`remote_file_id`、`remote_pick_code`、`remote_sha1` 与执行直链语义互不复用，远端 `remote_exists` 仅限大小与 SHA1 完全一致。
+- 115 上传后的本地时间同步必须使用远端详情官方修改时间；`remote_full_path`、`remote_file_id`、`remote_pick_code`、`remote_sha1` 与执行直链语义互不复用；远端 `remote_exists` 兼容明确可靠的 `SHA1`/`MD5` 校验，无可靠哈希（含百度云端非真实 MD5 与 OpenList 缺失 `hash_info`）时不判相同、统一交由 `overwrite_mode` 决策；纯上传与 STRM 后源文件清理对 115 要求 `remote_file_id` 或 `remote_pick_code`，对百度／OpenList 路径型来源允许以非空 `remote_full_path` 作为远端完成定位依据。
 - 文件级 STRM 补齐按驱动能力路由：115 用 `file_id`，百度／OpenList 用完整远端路径（仅同进程具备完整创建响应元数据的百度新上传可跳过补查）。
 - 目录监控不得在 fsnotify／扫描协程直接上传；稳定性复核、持久化 `v2` `scope_hash` 账本与数据库部分唯一索引共同保证幂等；STRM 入队与目录账本更新必须在事务外备齐数据后于同一事务内提交。
 - 源文件仅在所属模式条件、最新 STRM 终态、监控根边界与 `source_fingerprint` 全部成立时删除，清理失败不得回滚远端或 STRM。

@@ -558,6 +558,7 @@ func buildRulesWithDB(tx *gorm.DB, syncPath *models.SyncPath, inputs []Directory
 		}
 		rule.SyncPathId = models.UintPtr(syncPath.ID)
 		rule.AccountId = syncPath.AccountId
+		rule.SourceType = syncPath.SourceType
 		rule.Enabled = input.Enabled
 		rule.MonitorPath = strings.TrimSpace(input.MonitorPath)
 		rule.RemoteRootPath = strings.TrimSpace(input.RemoteRootPath)

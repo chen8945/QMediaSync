@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ const (
 	StrmGenerationSourceWebhook         StrmGenerationSource = "webhook"
 	StrmGenerationSourceRemoteExists    StrmGenerationSource = "remote_exists"
 	StrmGenerationSourceScrape          StrmGenerationSource = "scrape"
+	StrmGenerationSourceManual          StrmGenerationSource = "manual"
 )
 
 // StrmGenerationTaskType 是 STRM 生成任务类型。
@@ -90,6 +92,7 @@ type StrmGenerationTask struct {
 	DirectoryUploadRuleId *uint                  `json:"directory_upload_rule_id,omitempty" gorm:"column:directory_upload_rule_id;index"`
 	RequestId             string                 `json:"request_id,omitempty" gorm:"column:request_id;size:128;index"`
 	AccountId             uint                   `json:"account_id" gorm:"index"`
+	LocalTargetDir        string                 `json:"local_target_dir,omitempty" gorm:"column:local_target_dir;type:text;default:''"`
 
 	DownloadMeta bool `json:"download_meta" gorm:"default:false"`
 	RefreshEmby  bool `json:"refresh_emby" gorm:"column:refresh_media_servers;default:false"`
@@ -98,7 +101,7 @@ type StrmGenerationTask struct {
 	ParentId       string `json:"parent_id" gorm:"size:128"`
 	PickCode       string `json:"pick_code" gorm:"size:128;index"`
 	Path           string `json:"path" gorm:"type:text;size:1024"`
-	RemotePathsStr string `json:"-" gorm:"column:remote_paths_json;type:text;default:''"` // 115 特殊目录的原始父链，避免路径组件边界丢失。
+	RemotePathsStr string `json:"-" gorm:"column:remote_paths_json;type:text;default:''"` // 115 特殊目录的原始父链，避免路径组件边界丢失；在 batch_files 父任务上复用于持久化批量幂等快照 JSON。
 	FileName       string `json:"file_name" gorm:"size:512"`
 	FileSize       int64  `json:"file_size"`
 	Sha1           string `json:"sha1" gorm:"size:64"`
@@ -392,7 +395,7 @@ func normalizeEmbyRefreshTargets(targets []EmbyRefreshTarget) []EmbyRefreshTarge
 		if target.TargetType != EmbyRefreshTargetTypeLibrary {
 			continue
 		}
-		key := refreshTargetLibraryKey(target)
+		key := refreshTargetLibraryBucketKey(target)
 		if existing, ok := libraries[key]; ok {
 			libraries[key] = mergeRefreshLibraryTarget(existing, target)
 			continue
@@ -446,10 +449,18 @@ func refreshTargetLibraryKey(target EmbyRefreshTarget) string {
 	return prefix + "__default_library__"
 }
 
+func refreshTargetLibraryBucketKey(target EmbyRefreshTarget) string {
+	key := refreshTargetLibraryKey(target)
+	if target.FallbackLibraryId == "" && target.SyncPathID > 0 && len(target.CollectedLocalPaths()) > 0 {
+		return key + ":paths"
+	}
+	return key
+}
+
 func refreshTargetSortKey(target EmbyRefreshTarget) string {
 	switch target.TargetType {
 	case EmbyRefreshTargetTypeLibrary:
-		return "0:" + refreshTargetLibraryKey(target)
+		return "0:" + refreshTargetLibraryBucketKey(target)
 	default:
 		return "1:" + refreshTargetLibraryKey(target) + ":" + target.ItemID
 	}
@@ -464,6 +475,34 @@ func mergeRefreshLibraryTarget(left EmbyRefreshTarget, right EmbyRefreshTarget) 
 	}
 	if left.SyncPathID == 0 {
 		left.SyncPathID = right.SyncPathID
+	}
+	leftPaths := left.CollectedLocalPaths()
+	rightPaths := right.CollectedLocalPaths()
+	// 同一 sync_path_id 未指定具体媒体库时，仅两端都携带路径才合并为精准路径集；
+	// 若任一端为无路径通用回退，保持通用回退语义避免窄化丢刷其余关联库。
+	if left.FallbackLibraryId == "" && left.SyncPathID > 0 && (len(leftPaths) == 0 || len(rightPaths) == 0) {
+		left.LocalPath = ""
+		left.LocalPaths = nil
+		return left
+	}
+	mergedPaths := make([]string, 0, len(leftPaths)+len(rightPaths))
+	appendUnique := func(paths []string) {
+		for _, path := range paths {
+			if slices.Contains(mergedPaths, path) {
+				continue
+			}
+			mergedPaths = append(mergedPaths, path)
+		}
+	}
+	appendUnique(leftPaths)
+	appendUnique(rightPaths)
+	if len(mergedPaths) > 0 {
+		left.LocalPath = mergedPaths[0]
+		if len(mergedPaths) > 1 {
+			left.LocalPaths = mergedPaths
+		} else {
+			left.LocalPaths = nil
+		}
 	}
 	return left
 }

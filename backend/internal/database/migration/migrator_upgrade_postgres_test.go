@@ -381,7 +381,6 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalencePostgres(t *testing.T) {
 		freshSettings.LogMaxSizeMB != upgradedSettings.LogMaxSizeMB ||
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
-		freshSettings.CacheSizeBytes != upgradedSettings.CacheSizeBytes ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
 		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON {
 		t.Fatalf("PostgreSQL Settings 新增默认值不等价：\nfresh:    %+v\nupgraded: %+v", freshSettings, upgradedSettings)

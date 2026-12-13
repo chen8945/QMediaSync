@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"gorm.io/gorm"
@@ -562,6 +563,63 @@ func TestDirectoryUploadRuleValidateWithSyncPath(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "百度网盘绑定规则初始未填 SourceType 且 RemoteRootId 为空时通过",
+			rule: DirectoryUploadRule{
+				MonitorPath:    "/watch",
+				RemoteRootPath: "/apps/media/uploads",
+				RemoteRootId:   "",
+			},
+			syncPath: SyncPath{
+				SourceType: SourceTypeBaiduPan,
+				LocalPath:  "/strm",
+				RemotePath: "/apps/media",
+			},
+			wantErr: false,
+		},
+		{
+			name: "OpenList 绑定规则初始未填 SourceType 且 RemoteRootId 为空时通过",
+			rule: DirectoryUploadRule{
+				MonitorPath:    "/watch",
+				RemoteRootPath: "/alist/media/uploads",
+				RemoteRootId:   "",
+			},
+			syncPath: SyncPath{
+				SourceType: SourceTypeOpenList,
+				LocalPath:  "/strm",
+				RemotePath: "/alist/media",
+			},
+			wantErr: false,
+		},
+		{
+			name: "115 绑定规则初始未填 SourceType 且 RemoteRootId 为空时拒绝",
+			rule: DirectoryUploadRule{
+				MonitorPath:    "/watch",
+				RemoteRootPath: "/remote/uploads",
+				RemoteRootId:   "",
+			},
+			syncPath: SyncPath{
+				SourceType: SourceType115,
+				LocalPath:  "/strm",
+				RemotePath: "/remote",
+			},
+			wantErr: true,
+		},
+		{
+			name: "115 绑定规则显式 SourceType 且 RemoteRootId 为空时拒绝",
+			rule: DirectoryUploadRule{
+				SourceType:     SourceType115,
+				MonitorPath:    "/watch",
+				RemoteRootPath: "/remote/uploads",
+				RemoteRootId:   "",
+			},
+			syncPath: SyncPath{
+				SourceType: SourceType115,
+				LocalPath:  "/strm",
+				RemotePath: "/remote",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1087,5 +1145,324 @@ func TestUpdateDirectoryUploadRulePreservesCreatedAtAndMissingSyncPathWrapsNotFo
 	err = CreateDirectoryUploadRule(missingSyncPathRule)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("缺失同步目录应包装 gorm.ErrRecordNotFound，实际: %v", err)
+	}
+}
+
+func TestDirectoryUploadRuleValidateStandaloneRejectsLocalAndChecksAccountSourceType(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}); err != nil {
+		t.Fatal(err)
+	}
+
+	localRule := &DirectoryUploadRule{
+		SourceType:     SourceTypeLocal,
+		MonitorPath:    filepath.Join(t.TempDir(), "local-watch"),
+		RemoteRootPath: "/remote/local",
+	}
+	if err := localRule.ValidateStandalone(); !errors.Is(err, ErrDirectoryUploadValidation) {
+		t.Fatalf("ValidateStandalone 应拒绝 local 来源，实际: %v", err)
+	}
+
+	localSyncPath := &SyncPath{
+		SourceType: SourceTypeLocal,
+		LocalPath:  filepath.Join(t.TempDir(), "local-strm"),
+		RemotePath: "/remote",
+	}
+	boundLocalRule := &DirectoryUploadRule{
+		SourceType:     SourceTypeLocal,
+		MonitorPath:    filepath.Join(t.TempDir(), "bound-local-watch"),
+		RemoteRootPath: "/remote/sub",
+	}
+	if err := boundLocalRule.ValidateWithSyncPath(localSyncPath); !errors.Is(err, ErrDirectoryUploadValidation) {
+		t.Fatalf("ValidateWithSyncPath 应拒绝 local 来源，实际: %v", err)
+	}
+
+	baiduAccount := &Account{Name: "baidu-main", SourceType: SourceTypeBaiduPan}
+	if err := db.Db.Create(baiduAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	openListAccount := &Account{Name: "openlist-main", SourceType: SourceTypeOpenList}
+	if err := db.Db.Create(openListAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	localAccount := &Account{Name: "local-account", SourceType: SourceTypeLocal}
+	if err := db.Db.Create(localAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 账号不存在应包装 gorm.ErrRecordNotFound。
+	missingAccountRule := &DirectoryUploadRule{
+		AccountId:      999999,
+		SourceType:     SourceTypeBaiduPan,
+		MonitorPath:    filepath.Join(t.TempDir(), "missing-account"),
+		RemoteRootPath: "/apps/media",
+	}
+	if err := CreateDirectoryUploadRule(missingAccountRule); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("缺失账号应返回 gorm.ErrRecordNotFound，实际: %v", err)
+	}
+
+	// 账号类型与规则类型不一致应返回校验错误。
+	mismatchRule := &DirectoryUploadRule{
+		AccountId:      baiduAccount.ID,
+		SourceType:     SourceTypeOpenList,
+		MonitorPath:    filepath.Join(t.TempDir(), "mismatch"),
+		RemoteRootPath: "/apps/media",
+	}
+	if err := CreateDirectoryUploadRule(mismatchRule); !errors.Is(err, ErrDirectoryUploadValidation) {
+		t.Fatalf("账号类型与规则来源不一致应返回校验错误，实际: %v", err)
+	}
+
+	// 账号为 local 来源时，即便省略 rule.SourceType 也应拒绝。
+	localAccountRule := &DirectoryUploadRule{
+		AccountId:      localAccount.ID,
+		MonitorPath:    filepath.Join(t.TempDir(), "local-account-watch"),
+		RemoteRootPath: "/local/media",
+	}
+	if err := CreateDirectoryUploadRule(localAccountRule); !errors.Is(err, ErrDirectoryUploadValidation) {
+		t.Fatalf("local 账号创建目录监控规则应被拒绝，实际: %v", err)
+	}
+
+	// 百度与 OpenList 账号类型匹配且不要求 remote_root_id，可正常创建。
+	baiduRule := &DirectoryUploadRule{
+		AccountId:      baiduAccount.ID,
+		SourceType:     SourceTypeBaiduPan,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "baidu-watch"),
+		RemoteRootPath: "/apps/media",
+		StrmEnabled:    false,
+	}
+	if err := CreateDirectoryUploadRule(baiduRule); err != nil {
+		t.Fatalf("百度独立规则应创建成功，实际: %v", err)
+	}
+	openListRule := &DirectoryUploadRule{
+		AccountId:      openListAccount.ID,
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "openlist-watch"),
+		RemoteRootPath: "/alist/media",
+		StrmEnabled:    false,
+	}
+	if err := CreateDirectoryUploadRule(openListRule); err != nil {
+		t.Fatalf("OpenList 省略 source_type 时应自动回填账号类型并创建成功，实际: %v", err)
+	}
+	if openListRule.SourceType != SourceTypeOpenList {
+		t.Fatalf("OpenList 规则回填 source_type=%q，期望 %q", openListRule.SourceType, SourceTypeOpenList)
+	}
+}
+
+func TestUpdateDirectoryUploadRuleClearsOrPreservesIgnorePatterns(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+
+	rule := &DirectoryUploadRule{
+		AccountId:      7,
+		SourceType:     SourceType115,
+		Name:           "ignore-patterns-test",
+		Enabled:        true,
+		MonitorPath:    filepath.Join(t.TempDir(), "watch"),
+		RemoteRootPath: "/remote/watch",
+		RemoteRootId:   "cid-watch",
+		Recursive:      true,
+		StrmEnabled:    false,
+		IgnorePatterns: []string{"*.tmp", "*.part"},
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatalf("创建规则失败: %v", err)
+	}
+
+	// 传 nil 时应保留数据库中已有的忽略规则。
+	keepPayload := *rule
+	keepPayload.IgnorePatterns = nil
+	keepPayload.IgnorePatternsStr = ""
+	if err := UpdateDirectoryUploadRule(&keepPayload); err != nil {
+		t.Fatalf("更新保留忽略规则失败: %v", err)
+	}
+	reloaded, err := GetDirectoryUploadRuleByID(rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.IgnorePatterns, []string{"*.tmp", "*.part"}) {
+		t.Fatalf("传 nil 应保留旧忽略规则，实际 %#v", reloaded.IgnorePatterns)
+	}
+
+	// 显式传非 nil 空切片时应清空数据库中的忽略规则。
+	clearPayload := *reloaded
+	clearPayload.IgnorePatterns = []string{}
+	if err := UpdateDirectoryUploadRule(&clearPayload); err != nil {
+		t.Fatalf("更新清空忽略规则失败: %v", err)
+	}
+	cleared, err := GetDirectoryUploadRuleByID(rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.IgnorePatterns) != 0 || cleared.IgnorePatternsStr != "[]" {
+		t.Fatalf("传 [] 应清空忽略规则，实际 slice=%#v str=%q", cleared.IgnorePatterns, cleared.IgnorePatternsStr)
+	}
+}
+
+func TestSaveDirectoryUploadRulesForSyncPathWithDBRejectsCrossRuleOverlap(t *testing.T) {
+	root := t.TempDir()
+	standaloneWatch := filepath.Join(root, "standalone-watch")
+	otherSyncWatch := filepath.Join(root, "other-sync-watch")
+	disabledStandaloneWatch := filepath.Join(root, "disabled-standalone-watch")
+	nonOverlapWatch := filepath.Join(root, "non-overlap-watch")
+
+	tests := []struct {
+		name        string
+		masterOn    bool
+		ruleEnabled bool
+		monitorPath string
+		recursive   bool
+		wantErr     bool
+	}{
+		{
+			name:        "与已有启用独立规则同路径时拒绝",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: standaloneWatch,
+			recursive:   true,
+			wantErr:     true,
+		},
+		{
+			name:        "位于已有启用递归独立规则子目录下时拒绝",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: filepath.Join(standaloneWatch, "nested"),
+			recursive:   false,
+			wantErr:     true,
+		},
+		{
+			name:        "递归包含已有启用独立规则目录时拒绝",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: root,
+			recursive:   true,
+			wantErr:     true,
+		},
+		{
+			name:        "与另一同步目录启用规则同路径时拒绝",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: otherSyncWatch,
+			recursive:   true,
+			wantErr:     true,
+		},
+		{
+			name:        "位于另一同步目录启用递归规则子目录下时拒绝",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: filepath.Join(otherSyncWatch, "sub"),
+			recursive:   false,
+			wantErr:     true,
+		},
+		{
+			name:        "不重叠目录允许保存",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: nonOverlapWatch,
+			recursive:   true,
+			wantErr:     false,
+		},
+		{
+			name:        "与已禁用独立规则路径重叠且目标不同时放行",
+			masterOn:    true,
+			ruleEnabled: true,
+			monitorPath: disabledStandaloneWatch,
+			recursive:   true,
+			wantErr:     false,
+		},
+		{
+			name:        "总开关关闭将新规则置禁用时与启用独立规则同路径且目标不同放行",
+			masterOn:    false,
+			ruleEnabled: false,
+			monitorPath: standaloneWatch,
+			recursive:   true,
+			wantErr:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDirectoryUploadRuleTestDB(t)
+			syncPathA := &SyncPath{
+				AccountId:  3,
+				SourceType: SourceType115,
+				LocalPath:  filepath.Join(t.TempDir(), "strm-a"),
+				RemotePath: "/remote-a",
+				BaseCid:    "cid-a",
+			}
+			syncPathB := &SyncPath{
+				AccountId:  3,
+				SourceType: SourceType115,
+				LocalPath:  filepath.Join(t.TempDir(), "strm-b"),
+				RemotePath: "/remote-b",
+				BaseCid:    "cid-b",
+			}
+			for _, sp := range []*SyncPath{syncPathA, syncPathB} {
+				if err := db.Db.Create(sp).Error; err != nil {
+					t.Fatalf("创建同步目录失败: %v", err)
+				}
+			}
+
+			seedRules := []*DirectoryUploadRule{
+				{
+					SyncPathId:     nil,
+					AccountId:      3,
+					SourceType:     SourceType115,
+					Enabled:        true,
+					MonitorPath:    standaloneWatch,
+					RemoteRootPath: "/standalone/uploads",
+					RemoteRootId:   "cid-standalone",
+					Recursive:      true,
+				},
+				{
+					SyncPathId:     UintPtr(syncPathB.ID),
+					AccountId:      3,
+					SourceType:     SourceType115,
+					Enabled:        true,
+					MonitorPath:    otherSyncWatch,
+					RemoteRootPath: "/remote-b/uploads",
+					RemoteRootId:   "cid-other-sync",
+					Recursive:      true,
+				},
+				{
+					SyncPathId:     nil,
+					AccountId:      3,
+					SourceType:     SourceType115,
+					Enabled:        false,
+					MonitorPath:    disabledStandaloneWatch,
+					RemoteRootPath: "/disabled/uploads",
+					RemoteRootId:   "cid-disabled",
+					Recursive:      true,
+				},
+			}
+			for _, seed := range seedRules {
+				if err := createDirectoryUploadRuleWithDB(db.Db, seed); err != nil {
+					t.Fatalf("预置目录监控规则失败: %v", err)
+				}
+			}
+
+			candidate := &DirectoryUploadRule{
+				SyncPathId:     UintPtr(syncPathA.ID),
+				AccountId:      syncPathA.AccountId,
+				SourceType:     syncPathA.SourceType,
+				Enabled:        tt.ruleEnabled,
+				MonitorPath:    tt.monitorPath,
+				RemoteRootPath: "/remote-a/uploads",
+				RemoteRootId:   "cid-a-uploads",
+				Recursive:      tt.recursive,
+			}
+			saved, err := SaveDirectoryUploadRulesForSyncPathWithDB(db.Db, syncPathA, tt.masterOn, []*DirectoryUploadRule{candidate})
+			if tt.wantErr {
+				if !errors.Is(err, ErrDirectoryUploadValidation) {
+					t.Fatalf("期望返回目录监控校验错误，实际: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("期望保存成功，实际错误: %v", err)
+			}
+			if len(saved) != 1 {
+				t.Fatalf("保存后规则数量 = %d，期望 1", len(saved))
+			}
+		})
 	}
 }

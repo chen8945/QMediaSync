@@ -27,7 +27,7 @@ import (
 func newScanResultTestSync(t *testing.T) *SyncStrm {
 	t.Helper()
 	setupSyncStateTestDB(t)
-	return &SyncStrm{Context: t.Context(), Account: &models.Account{SourceType: models.SourceTypeLocal}, SourcePath: "/source", TargetPath: t.TempDir(), SyncPathId: 7, Sync: &models.Sync{Logger: helpers.AppLogger}, memSyncCache: NewMemorySyncCache(7), Config: SyncStrmConfig{DelEmptyLocalDir: true}}
+	return &SyncStrm{Context: t.Context(), Account: &models.Account{SourceType: models.SourceTypeLocal}, SourcePath: "/source", TargetPath: t.TempDir(), SyncPathId: 7, Sync: &models.Sync{}, Logger: helpers.AppLogger, memSyncCache: NewMemorySyncCache(7), Config: SyncStrmConfig{DelEmptyLocalDir: true}}
 }
 func writeScopeFile(t *testing.T, path string) {
 	t.Helper()
@@ -206,7 +206,8 @@ func TestScanResultOutcomeAndWatermarkCommitTogether(t *testing.T) {
 			if err := db.Db.Create(&path).Error; err != nil {
 				t.Fatal(err)
 			}
-			s.Sync = &models.Sync{Logger: helpers.AppLogger, SyncPathId: 7, Status: models.SyncStatusInProgress}
+			s.Sync = &models.Sync{SyncPathId: 7, Status: models.SyncStatusInProgress}
+			s.Logger = helpers.AppLogger
 			if err := db.Db.Create(s.Sync).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -306,7 +307,7 @@ func TestSuccessfulFullSyncUsesLocalDayAndRealSuccess(t *testing.T) {
 func TestScanResultFailureReasonsRedactCredentials(t *testing.T) {
 	s := newScanResultTestSync(t)
 	var output bytes.Buffer
-	s.Sync.Logger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
+	s.Logger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
 	oldLevel := helpers.ConfiguredLogLevel()
 	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
 	t.Cleanup(func() { helpers.SetGlobalLogLevel(oldLevel) })

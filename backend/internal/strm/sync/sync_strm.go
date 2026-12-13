@@ -49,21 +49,21 @@ func (s *SyncStrm) writeStrmFile(sf *SyncFileCache) error {
 		strmContent = s.contentBuilder(sf.SourceType).BuildString(sf)
 	}
 	if strmContent == "" {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Errorf("生成 STRM 文件内容失败，可能是 STRM 直连地址格式不正确：%s", filepath.Join(sf.Path, sf.FileName))
+		if s.Logger != nil {
+			s.Logger.Errorf("生成 STRM 文件内容失败，可能是 STRM 直连地址格式不正确：%s", filepath.Join(sf.Path, sf.FileName))
 		}
 		return fmt.Errorf("生成 STRM 文件内容失败")
 	}
 
 	// 通过唯一共享原子写入器写盘并保持 0777 媒体/STRM 权限。
 	if err := NewStrmWriter().WriteAtomic(strmFullPath, strmContent, sf.MTime); err != nil {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Errorf("写入 STRM 文件失败：%v", err)
+		if s.Logger != nil {
+			s.Logger.Errorf("写入 STRM 文件失败：%v", err)
 		}
 		return err
 	}
-	if s.Sync != nil && s.Sync.Logger != nil {
-		s.Sync.Logger.Infof("[生成 STRM] %s => %s", strmFullPath, strmContent)
+	if s.Logger != nil {
+		s.Logger.Infof("[生成 STRM] %s => %s", strmFullPath, strmContent)
 	}
 	return nil
 }
@@ -75,8 +75,8 @@ func (s *SyncStrm) CompareStrm(st *SyncFileCache) int {
 	if unchanged {
 		return 1
 	}
-	if reason != "" && reason != "目标 STRM 文件不存在" && s.Sync != nil && s.Sync.Logger != nil {
-		s.Sync.Logger.Warnf("文件 %s 需要重新生成 STRM：%s", filepath.Join(st.Path, st.FileName), reason)
+	if reason != "" && reason != "目标 STRM 文件不存在" && s.Logger != nil {
+		s.Logger.Warnf("文件 %s 需要重新生成 STRM：%s", filepath.Join(st.Path, st.FileName), reason)
 	}
 	return 0
 }
@@ -88,15 +88,15 @@ func (s *SyncStrm) LoadDataFromStrm(strmPath string) *StrmData {
 	}
 	data, err := os.ReadFile(strmPath)
 	if err != nil {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Errorf("读取 STRM 文件失败：%v", err)
+		if s.Logger != nil {
+			s.Logger.Errorf("读取 STRM 文件失败：%v", err)
 		}
 		return nil
 	}
 	strmData, err := ParseStrmContent(string(data))
 	if err != nil {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Errorf("解析 STRM 文件失败：%v", err)
+		if s.Logger != nil {
+			s.Logger.Errorf("解析 STRM 文件失败：%v", err)
 		}
 		return nil
 	}

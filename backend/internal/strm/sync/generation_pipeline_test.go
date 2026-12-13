@@ -16,15 +16,32 @@ import (
 
 	"gorm.io/gorm"
 
+	v115open "qmediasync/internal/cloud/v115/openapi"
+	cloudtypes "qmediasync/internal/cloudkit/types"
+	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	syncscope "qmediasync/internal/syncscope"
 )
 
 func setupPipelineConcurrentTestDB(t *testing.T) (*models.Account, *models.SyncPath) {
 	t.Helper()
+	originalDB, originalSettings := db.Db, configsettings.SettingsGlobal
+	originalSnap := configruntime.Current()
+	originalAppLogger, original115Logger := helpers.AppLogger, helpers.V115Log
+	t.Cleanup(func() {
+		db.Db, configsettings.SettingsGlobal = originalDB, originalSettings
+		helpers.AppLogger, helpers.V115Log = originalAppLogger, original115Logger
+		if originalSnap.Generation == 0 {
+			configruntime.Reset()
+		} else {
+			configruntime.Publish(originalSnap)
+		}
+	})
+
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 
@@ -72,6 +89,8 @@ func setupPipelineConcurrentTestDB(t *testing.T) (*models.Account, *models.SyncP
 	if err := db.Db.Create(configsettings.SettingsGlobal).Error; err != nil {
 		t.Fatalf("创建测试设置失败: %v", err)
 	}
+	configruntime.Reset()
+	configsettings.PublishSettingsSnapshot(*configsettings.SettingsGlobal)
 	account := &models.Account{
 		SourceType: models.SourceType115,
 		Name:       "115-pipeline",
@@ -1568,5 +1587,899 @@ func TestDirectoryScanMultiWorkerConcurrentParentCancelLeavesZeroOrphanChildren(
 	}
 	if activeOrphans != 0 {
 		t.Fatalf("取消父任务后存在 %d 个活跃孤儿子任务", activeOrphans)
+	}
+}
+
+func TestManualFileStrmPipelineEnqueueAndGenerate(t *testing.T) {
+	account, _ := setupPipelineConcurrentTestDB(t)
+	targetDir := t.TempDir()
+
+	t.Run("入队持久化与生成复用GenerateDirect且不写syncs或sync_files", func(t *testing.T) {
+		task, reused, err := EnqueueManualFileStrmTask(context.Background(), ManualFileStrmEnqueueRequest{
+			AccountID:      account.ID,
+			SourceType:     models.SourceType115,
+			LocalTargetDir: targetDir,
+			FileID:         "manual-f1",
+			ParentID:       "parent-1",
+			PickCode:       "pick-manual-1",
+			Path:           "/Movies/Action",
+			FileName:       "hero.mkv",
+			FileSize:       2048,
+			Sha1:           "sha-manual-1",
+			Mtime:          1700001111,
+		})
+		if err != nil {
+			t.Fatalf("EnqueueManualFileStrmTask failed: %v", err)
+		}
+		if reused {
+			t.Fatal("首次入队不应标记 reused")
+		}
+		if task.Source != models.StrmGenerationSourceManual || task.SyncPathId != 0 || task.LocalTargetDir != targetDir {
+			t.Fatalf("持久化字段异常：%+v", task)
+		}
+
+		dup, reused2, err := EnqueueManualFileStrmTask(context.Background(), ManualFileStrmEnqueueRequest{
+			AccountID:      account.ID,
+			SourceType:     models.SourceType115,
+			LocalTargetDir: targetDir,
+			FileID:         "manual-f1",
+			Path:           "/Movies/Action",
+			FileName:       "hero.mkv",
+		})
+		if err != nil {
+			t.Fatalf("重复入队失败: %v", err)
+		}
+		if !reused2 || dup.ID != task.ID {
+			t.Fatalf("活跃任务重复入队应复用原任务：reused=%v dup=%+v orig=%+v", reused2, dup, task)
+		}
+
+		var refreshCalls int
+		service := NewStrmGenerationService()
+		service.requestEmbyRefreshTargets = func(_ uint, _ []models.EmbyRefreshTarget) error {
+			refreshCalls++
+			return nil
+		}
+
+		processed, err := ProcessPendingStrmGenerationTasks(context.Background(), service, 10)
+		if err != nil {
+			t.Fatalf("ProcessPending failed: %v", err)
+		}
+		if processed != 1 {
+			t.Fatalf("processed=%d, want 1", processed)
+		}
+
+		saved, err := models.GetStrmGenerationTaskByID(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Status != models.StrmGenerationStatusCompleted || saved.LocalTargetDir != targetDir {
+			t.Fatalf("任务未完成或 local_target_dir 丢失：%+v", saved)
+		}
+
+		expectedPath := filepath.Join(targetDir, "Movies", "Action", "hero.strm")
+		content, err := os.ReadFile(expectedPath)
+		if err != nil {
+			t.Fatalf("未生成期望 STRM 文件 %s: %v", expectedPath, err)
+		}
+		if !strings.Contains(string(content), "pick-manual-1") {
+			t.Fatalf("STRM 内容异常：%q", string(content))
+		}
+
+		var syncCount, syncFileCount int64
+		if err := db.Db.Model(&models.Sync{}).Count(&syncCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Model(&models.SyncFile{}).Count(&syncFileCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if syncCount != 0 || syncFileCount != 0 || refreshCalls != 0 {
+			t.Fatalf("手动单文件生成不应写 syncs/sync_files 或触发刷新：syncs=%d sync_files=%d refresh=%d", syncCount, syncFileCount, refreshCalls)
+		}
+	})
+
+	t.Run("115原始父链字面分隔符与补齐详情和移动拦截", func(t *testing.T) {
+		cases := []struct {
+			name, parent, fileName, selectedName, localParent, localName string
+		}{
+			{"ordinary", "Movies", "movie.mkv", "movie.mkv", "Movies", "movie.strm"},
+			{"literal_parent_slash", "Extras/Movies", "movie.mkv", "movie.mkv", "Extras／Movies", "movie.strm"},
+			{"literal_parent_backslash", `Extras\Movies`, "movie.mkv", "movie.mkv", "Extras＼Movies", "movie.strm"},
+			{"literal_file_slash", "Movies", "movie/part.mkv", "movie/part.mkv", "Movies", "movie／part.strm"},
+			{"literal_file_backslash", "Movies", `movie\part.mkv`, `movie\part.mkv`, "Movies", "movie＼part.strm"},
+			{"renamed_in_same_parent", "Movies", "new.mkv", "old.mkv", "Movies", "new.strm"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				outDir := t.TempDir()
+				driver := NewOpen115Driver(nil)
+				driver.SetSyncStrm(&SyncStrm{
+					Account: account,
+					Config:  SyncStrmConfig{VideoExt: []string{".mkv"}},
+				})
+				detailFile := driver.fileDetailCache(&v115open.FileDetail{
+					FileId:       "id-" + tc.name,
+					FileName:     tc.fileName,
+					FileCategory: v115open.TypeFile,
+					FileSizeByte: 4096,
+					PickCode:     "pick-" + tc.name,
+					Sha1:         "sha-" + tc.name,
+					Paths: []v115open.FileDetailPath{
+						{FileId: "0"},
+						{FileId: "remote", Name: "remote"},
+						{FileId: "parent", Name: tc.parent},
+					},
+				})
+				task, _, err := EnqueueManualFileStrmTask(context.Background(), ManualFileStrmEnqueueRequest{
+					AccountID:      account.ID,
+					SourceType:     models.SourceType115,
+					LocalTargetDir: outDir,
+					FileID:         detailFile.FileId,
+					Path:           "/" + detailFile.Path + "/" + tc.selectedName,
+				})
+				if err != nil {
+					t.Fatalf("入队失败: %v", err)
+				}
+				queries := 0
+				service := NewStrmGenerationService()
+				service.detailByFileID = func(_ context.Context, _ *SyncStrm, id string) (*SyncFileCache, error) {
+					queries++
+					if id != detailFile.FileId {
+						t.Fatalf("详情查询 ID=%q, want %q", id, detailFile.FileId)
+					}
+					return detailFile, nil
+				}
+				res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+				if err != nil || !res.Changed {
+					t.Fatalf("Generate failed: res=%+v err=%v", res, err)
+				}
+				output := filepath.Join(outDir, "remote", tc.localParent, tc.localName)
+				content, err := os.ReadFile(output)
+				if err != nil || !strings.Contains(string(content), detailFile.PickCode) || queries != 1 {
+					t.Fatalf("输出异常：path=%s content=%q err=%v queries=%d", output, string(content), err, queries)
+				}
+			})
+		}
+
+		movedDir := t.TempDir()
+		movedTask, _, err := EnqueueManualFileStrmTask(context.Background(), ManualFileStrmEnqueueRequest{
+			AccountID:      account.ID,
+			SourceType:     models.SourceType115,
+			LocalTargetDir: movedDir,
+			FileID:         "moved-file-id",
+			Path:           "/media/movie.mkv",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewStrmGenerationService()
+		service.detailByFileID = func(_ context.Context, _ *SyncStrm, _ string) (*SyncFileCache, error) {
+			return &SyncFileCache{
+				SourceType: models.SourceType115,
+				FileType:   cloudtypes.TypeFile,
+				FileId:     "moved-file-id",
+				ParentId:   "moved-parent",
+				Path:       "/moved",
+				FileName:   "movie.mkv",
+				PickCode:   "pick-moved",
+				FileSize:   2048,
+				MTime:      1700001234,
+				Sha1:       "sha-moved",
+			}, nil
+		}
+		if _, err := service.Generate(context.Background(), StrmGenerationInput{Task: movedTask}); err == nil || !strings.Contains(err.Error(), "文件所在目录已变更") {
+			t.Fatalf("移动文件应被拦截，got=%v", err)
+		}
+	})
+
+	t.Run("全局排除规则与非视频文件标记skipped", func(t *testing.T) {
+		prevSnap := configruntime.Current()
+		nextSnap := prevSnap
+		nextSnap.StrmDefaults.ExcludeNames = []string{"sample.mkv", "extras"}
+		nextSnap.StrmDefaults.ExcludeNameRegex = []string{`^Trailer`}
+		configruntime.Publish(nextSnap)
+		t.Cleanup(func() { configruntime.Publish(prevSnap) })
+
+		cases := []struct {
+			name, dirPath, fileName string
+		}{
+			{"excluded_name", "/Movies", "SAMPLE.mkv"},
+			{"excluded_parent", "/Movies/Extras/Season 1", "ep01.mkv"},
+			{"excluded_regex", "/Movies", "Trailer01.mkv"},
+			{"v115_playback_dir", "/多端播放", "temp.mkv"},
+			{"non_video", "/Movies", "poster.jpg"},
+		}
+		service := NewStrmGenerationService()
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				outDir := t.TempDir()
+				task := &models.StrmGenerationTask{
+					Source:         models.StrmGenerationSourceManual,
+					TaskType:       models.StrmGenerationTaskTypeFile,
+					AccountId:      account.ID,
+					LocalTargetDir: outDir,
+					FileId:         "skip-" + tc.name,
+					ParentId:       "p-skip",
+					PickCode:       "pick-skip",
+					Path:           tc.dirPath,
+					FileName:       tc.fileName,
+					FileSize:       2048,
+					Sha1:           "sha-skip",
+					Mtime:          1700002222,
+				}
+				res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+				if err != nil {
+					t.Fatalf("跳过场景不应报错：%v", err)
+				}
+				if res.SkipReason == "" || res.Changed {
+					t.Fatalf("期望返回 SkipReason 且不写入：%+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("范围锁等待释放后再写出", func(t *testing.T) {
+		outDir := t.TempDir()
+		hold, err := syncscope.Acquire(context.Background(), syncscope.Scope{
+			SourceType: "other",
+			AccountID:  999,
+			LocalPath:  filepath.Join(outDir, "Movies"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := &models.StrmGenerationTask{
+			Source:         models.StrmGenerationSourceManual,
+			TaskType:       models.StrmGenerationTaskTypeFile,
+			AccountId:      account.ID,
+			LocalTargetDir: outDir,
+			FileId:         "scope-manual-1",
+			ParentId:       "p-scope",
+			PickCode:       "pick-scope",
+			Path:           "/Movies",
+			FileName:       "scoped.mkv",
+			FileSize:       4096,
+			Sha1:           "sha-scope",
+			Mtime:          1700003333,
+		}
+		service := NewStrmGenerationService()
+		done := make(chan error, 1)
+		go func() {
+			_, genErr := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+			done <- genErr
+		}()
+		select {
+		case genErr := <-done:
+			t.Fatalf("范围被占用时不应提前完成：err=%v", genErr)
+		case <-time.After(80 * time.Millisecond):
+		}
+		hold()
+		select {
+		case genErr := <-done:
+			if genErr != nil {
+				t.Fatalf("范围释放后生成失败：%v", genErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("范围释放后未完成生成")
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "Movies", "scoped.strm")); err != nil {
+			t.Fatalf("未写出 STRM：%v", err)
+		}
+	})
+}
+
+func TestStrmGenerationFileDeleteProtectsRemainingVideoVersions(t *testing.T) {
+	account, syncPath := setupPipelineConcurrentTestDB(t)
+	service := NewStrmGenerationService()
+	var refreshCount int
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return []models.EmbyRefreshTarget{
+			{MediaServerType: models.MediaServerEmby, ServerID: "srv-multi", TargetType: models.EmbyRefreshTargetTypeLibrary, SyncPathID: sf.SyncPathId, FallbackLibraryId: "lib-1"},
+		}, nil
+	}
+	service.requestEmbyRefreshTargets = func(syncPathID uint, targets []models.EmbyRefreshTarget) error {
+		if syncPathID == syncPath.ID && len(targets) == 1 {
+			refreshCount++
+		}
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	strmPath := filepath.ToSlash(filepath.Join(syncPath.LocalPath, "remote", "Movie.strm"))
+	initialContent := "http://qms.local/115/url/video.mkv?pickcode=pick-mkv&userid=" + account.UserId
+	if err := NewStrmWriter().WriteAtomic(strmPath, initialContent, 1700000200); err != nil {
+		t.Fatal(err)
+	}
+
+	mkvRow := &models.SyncFile{
+		AccountId:      account.ID,
+		SyncPathId:     syncPath.ID,
+		SourceType:     models.SourceType115,
+		FileId:         "movie-mkv",
+		V115PickCode:   "pick-mkv",
+		RemoteObjectId: "movie-mkv",
+		RemoteDirPath:  "/remote",
+		FileName:       "Movie.mkv",
+		ModifiedAt:     1700000200,
+		LocalFilePath:  strmPath,
+		IsVideo:        true,
+	}
+	mp4Row := &models.SyncFile{
+		AccountId:      account.ID,
+		SyncPathId:     syncPath.ID,
+		SourceType:     models.SourceType115,
+		FileId:         "movie-mp4",
+		V115PickCode:   "pick-mp4",
+		RemoteObjectId: "movie-mp4",
+		RemoteDirPath:  "/remote",
+		FileName:       "Movie.mp4",
+		ModifiedAt:     1700000100,
+		LocalFilePath:  strmPath,
+		IsVideo:        true,
+	}
+	if err := db.Db.Create(mkvRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Create(mp4Row).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 删除非当前播放版本（MP4）：保留现有 MKV 的 STRM，不触发多余刷新。
+	res, err := service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:      models.StrmGenerationSourceWebhook,
+			TaskType:    models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:  syncPath.ID,
+			AccountId:   account.ID,
+			FileId:      "movie-mp4",
+			PickCode:    "pick-mp4",
+			Path:        "/remote",
+			FileName:    "Movie.mp4",
+			RefreshEmby: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("删除非当前版本 MP4 失败：%v", err)
+	}
+	if res.Changed || refreshCount != 0 {
+		t.Fatalf("删除非当前版本不应改动 STRM 或刷新媒体库：changed=%v refreshCount=%d", res.Changed, refreshCount)
+	}
+	rawAfterMP4Delete, err := os.ReadFile(strmPath)
+	if err != nil {
+		t.Fatalf("保留的 Movie.strm 读取失败：%v", err)
+	}
+	if string(rawAfterMP4Delete) != initialContent {
+		t.Fatalf("Movie.strm 内容应保持指向 MKV，got=%q want=%q", string(rawAfterMP4Delete), initialContent)
+	}
+	var mp4Remain int64
+	if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", mp4Row.ID).Count(&mp4Remain).Error; err != nil {
+		t.Fatal(err)
+	}
+	if mp4Remain != 0 {
+		t.Fatalf("已删版本 MP4 的 SyncFile 记录应已移除，remain=%d", mp4Remain)
+	}
+
+	// 2. 重新存在另一版本 MP4，此时删除当前播放版本（MKV）：切换重写为 MP4 的 STRM 并触发刷新。
+	mp4Row2 := &models.SyncFile{
+		AccountId:      account.ID,
+		SyncPathId:     syncPath.ID,
+		SourceType:     models.SourceType115,
+		FileId:         "movie-mp4-2",
+		V115PickCode:   "pick-mp4-2",
+		RemoteObjectId: "movie-mp4-2",
+		RemoteDirPath:  "/remote",
+		FileName:       "Movie.mp4",
+		ModifiedAt:     1700000150,
+		LocalFilePath:  strmPath,
+		IsVideo:        true,
+	}
+	if err := db.Db.Create(mp4Row2).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	res, err = service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:      models.StrmGenerationSourceWebhook,
+			TaskType:    models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:  syncPath.ID,
+			AccountId:   account.ID,
+			FileId:      "movie-mkv",
+			PickCode:    "pick-mkv",
+			Path:        "/remote",
+			FileName:    "Movie.mkv",
+			RefreshEmby: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("删除当前版本 MKV 失败：%v", err)
+	}
+	if !res.Changed || refreshCount != 1 {
+		t.Fatalf("切换重写 STRM 后应标记变更并触发刷新：changed=%v refreshCount=%d", res.Changed, refreshCount)
+	}
+	rawAfterMKVDelete, err := os.ReadFile(strmPath)
+	if err != nil {
+		t.Fatalf("重写后的 Movie.strm 读取失败：%v", err)
+	}
+	parsed, err := ParseStrmContent(string(rawAfterMKVDelete))
+	if err != nil {
+		t.Fatalf("解析重写后的 Movie.strm 失败：%v", err)
+	}
+	if !strings.HasSuffix(parsed.UrlPath, ".mp4") || parsed.PickCode != "pick-mp4-2" {
+		t.Fatalf("Movie.strm 应切换为 MP4 版本，got=%q", string(rawAfterMKVDelete))
+	}
+
+	// 3. 删除最后一个版本（MP4）：真正移除 Movie.strm 并触发刷新。
+	res, err = service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:      models.StrmGenerationSourceWebhook,
+			TaskType:    models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:  syncPath.ID,
+			AccountId:   account.ID,
+			FileId:      "movie-mp4-2",
+			PickCode:    "pick-mp4-2",
+			Path:        "/remote",
+			FileName:    "Movie.mp4",
+			RefreshEmby: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("删除最后版本 MP4 失败：%v", err)
+	}
+	if !res.Changed || refreshCount != 2 {
+		t.Fatalf("删除最后版本应标记变更并触发刷新：changed=%v refreshCount=%d", res.Changed, refreshCount)
+	}
+	if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("删除最后一个版本后应真正删除 Movie.strm，stat err=%v", err)
+	}
+}
+
+func TestDeleteUnboundGeneratedFileSkipsOtherVersion(t *testing.T) {
+	account, _ := setupPipelineConcurrentTestDB(t)
+	localStrmRoot := t.TempDir()
+	rule := &models.DirectoryUploadRule{
+		SyncPathId:          nil,
+		AccountId:           account.ID,
+		Name:                "未绑定同名保护测试规则",
+		SourceType:          models.SourceType115,
+		Enabled:             true,
+		MonitorPath:         t.TempDir(),
+		RemoteRootPath:      "/unbound_multi",
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrmRoot,
+		RefreshMediaServers: true,
+	}
+	if err := db.Db.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	resolver := NewStrmPathResolver(models.SourceType115, rule.RemoteRootPath, localStrmRoot, nil)
+	targetLocal, _ := resolver.ResolveLocalPath("/unbound_multi/Movies", "Movie.mkv", true, nil, "")
+	mkvContent := "http://qms.local/115/url/video.mkv?pickcode=pick-mkv"
+	if err := NewStrmWriter().WriteAtomic(targetLocal, mkvContent, 1700000900); err != nil {
+		t.Fatal(err)
+	}
+
+	var refreshCalls int
+	service := NewStrmGenerationService()
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, ServerID: "srv-ub", TargetType: models.EmbyRefreshTargetTypeLibrary, FallbackLibraryId: "lib-ub"}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(_ uint, _ []models.EmbyRefreshTarget) error {
+		refreshCalls++
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	// 删除不同版本 MP4：现有 STRM 指向 MKV，应跳过删除并保留播放入口。
+	res, err := service.deleteUnboundGeneratedFile(context.Background(), &models.StrmGenerationTask{
+		Source:                models.StrmGenerationSourceWebhook,
+		TaskType:              models.StrmGenerationTaskTypeFileDelete,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		AccountId:             account.ID,
+		PickCode:              "pick-mp4",
+		Path:                  "/unbound_multi/Movies",
+		FileName:              "Movie.mp4",
+		RefreshEmby:           true,
+	})
+	if err != nil {
+		t.Fatalf("未绑定删除其他版本失败：%v", err)
+	}
+	if res.Changed || res.SkipReason == "" || refreshCalls != 0 {
+		t.Fatalf("应跳过删除且不刷新：changed=%v skip=%q refreshCalls=%d", res.Changed, res.SkipReason, refreshCalls)
+	}
+	raw, err := os.ReadFile(targetLocal)
+	if err != nil || string(raw) != mkvContent {
+		t.Fatalf("现有 MKV STRM 不应被误删：raw=%q err=%v", string(raw), err)
+	}
+
+	// 删除匹配版本 MKV：应真正删除。
+	res, err = service.deleteUnboundGeneratedFile(context.Background(), &models.StrmGenerationTask{
+		Source:                models.StrmGenerationSourceWebhook,
+		TaskType:              models.StrmGenerationTaskTypeFileDelete,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		AccountId:             account.ID,
+		PickCode:              "pick-mkv",
+		Path:                  "/unbound_multi/Movies",
+		FileName:              "Movie.mkv",
+		RefreshEmby:           true,
+	})
+	if err != nil {
+		t.Fatalf("未绑定删除匹配版本失败：%v", err)
+	}
+	if !res.Changed || refreshCalls != 1 {
+		t.Fatalf("删除匹配版本应成功并触发刷新：changed=%v refreshCalls=%d", res.Changed, refreshCalls)
+	}
+	if _, err := os.Stat(targetLocal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("匹配版本删除后 STRM 应不存在，stat err=%v", err)
+	}
+}
+
+func TestManualFileStrmOpenListPreservesSignWithoutDetailLookup(t *testing.T) {
+	setupPipelineConcurrentTestDB(t)
+	openListAccount := &models.Account{
+		Name:       "openlist-manual-test",
+		SourceType: models.SourceTypeOpenList,
+		BaseUrl:    "http://openlist.local:5244",
+	}
+	if err := db.Db.Create(openListAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	targetDir := t.TempDir()
+	task, reused, err := EnqueueManualFileStrmTask(context.Background(), ManualFileStrmEnqueueRequest{
+		AccountID:      openListAccount.ID,
+		SourceType:     models.SourceTypeOpenList,
+		LocalTargetDir: targetDir,
+		FileID:         "/Movies/Action/hero.mkv",
+		ParentID:       "/Movies/Action",
+		PickCode:       "openlist-sign-xyz",
+		Path:           "/Movies/Action",
+		FileName:       "hero.mkv",
+		FileSize:       4096,
+		Mtime:          1700001234,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueManualFileStrmTask failed: %v", err)
+	}
+	if reused {
+		t.Fatal("首次入队不应复用")
+	}
+
+	service := NewStrmGenerationService()
+	service.detailByFileID = func(context.Context, *SyncStrm, string) (*SyncFileCache, error) {
+		t.Fatal("元数据齐全的 OpenList 手动单文件任务不应回查远端详情")
+		return nil, nil
+	}
+
+	res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+	if err != nil || !res.Changed {
+		t.Fatalf("生成 OpenList 手动单文件 STRM 失败：res=%+v err=%v", res, err)
+	}
+
+	strmPath := filepath.Join(targetDir, "Movies", "Action", "hero.strm")
+	raw, err := os.ReadFile(strmPath)
+	if err != nil {
+		t.Fatalf("读取生成的 OpenList STRM 失败：%v", err)
+	}
+	parsed, err := ParseStrmContent(string(raw))
+	if err != nil {
+		t.Fatalf("解析生成的 OpenList STRM 失败：%v", err)
+	}
+	wantURL := "http://openlist.local:5244/d/Movies/Action/hero.mkv?sign=openlist-sign-xyz"
+	if gotURL := strings.TrimSpace(string(raw)); gotURL != wantURL {
+		t.Fatalf("OpenList STRM 应指向账号地址而非全局 strm_base_url：got=%q want=%q", gotURL, wantURL)
+	}
+	if parsed.BaseUrl != openListAccount.BaseUrl || parsed.Sign != "openlist-sign-xyz" {
+		t.Fatalf("OpenList STRM 应携带账号地址与完整签名，got=%q base=%q sign=%q", string(raw), parsed.BaseUrl, parsed.Sign)
+	}
+}
+
+func TestGenerationOpenListStrmContentMatchingBoundaries(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawURL    string
+		baseURL   string
+		fileID    string
+		fileName  string
+		wantOther bool
+	}{
+		{
+			name:      "root_same_file",
+			rawURL:    "http://openlist.local:5244/d/Movies/Movie.mkv?sign=s1",
+			baseURL:   "http://openlist.local:5244",
+			fileID:    "/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+		{
+			name:      "reverse_proxy_subpath_same_file",
+			rawURL:    "https://nas.example.com/alist/d/Movies/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com/alist",
+			fileID:    "/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+		{
+			name:      "nested_subpath_and_remote_dir_named_d",
+			rawURL:    "https://nas.example.com/apps/openlist/d/Movies/d/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com/apps/openlist/",
+			fileID:    "/Movies/d/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+		{
+			name:      "subpath_containing_d_segment",
+			rawURL:    "https://nas.example.com/d/openlist/d/Movies/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com/d/openlist",
+			fileID:    "/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+		{
+			name:      "root_with_top_dir_named_d",
+			rawURL:    "https://nas.example.com/d/d/Movies/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com",
+			fileID:    "/d/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+		{
+			name:      "root_base_detects_other_file_nested_under_d",
+			rawURL:    "https://nas.example.com/d/archive/d/Movies/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com",
+			fileID:    "/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: true,
+		},
+		{
+			name:      "subpath_different_dir_same_filename",
+			rawURL:    "https://nas.example.com/alist/d/Movies/SubB/Movie.mkv?sign=s1",
+			baseURL:   "https://nas.example.com/alist",
+			fileID:    "/Movies/SubA/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: true,
+		},
+		{
+			name:      "subpath_different_extension",
+			rawURL:    "https://nas.example.com/alist/d/Movies/Movie.mp4?sign=s2",
+			baseURL:   "https://nas.example.com/alist",
+			fileID:    "/Movies/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: true,
+		},
+		{
+			name:      "empty_base_url_fallback_subpath_with_d_dir",
+			rawURL:    "https://nas.example.com/alist/d/Movies/d/Movie.mkv?sign=s1",
+			baseURL:   "",
+			fileID:    "/Movies/d/Movie.mkv",
+			fileName:  "Movie.mkv",
+			wantOther: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotOther, reason := strmContentExplicitlyPointsToOtherFile(
+				tc.rawURL, models.SourceTypeOpenList, tc.fileID, "", tc.fileName, "", tc.baseURL,
+			)
+			if gotOther != tc.wantOther {
+				t.Fatalf("strmContentExplicitlyPointsToOtherFile() = (%v, %q), want %v", gotOther, reason, tc.wantOther)
+			}
+		})
+	}
+}
+
+func TestGenerationOpenListSubpathDeleteAndMultiVersionSwitch(t *testing.T) {
+	setupPipelineConcurrentTestDB(t)
+	openListAccount := &models.Account{
+		Name:       "openlist-subpath",
+		SourceType: models.SourceTypeOpenList,
+		BaseUrl:    "https://openlist.local/alist",
+	}
+	if err := db.Db.Create(openListAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("未绑定反代子路径OpenList删除正常清理", func(t *testing.T) {
+		localStrmRoot := t.TempDir()
+		rule := &models.DirectoryUploadRule{
+			SyncPathId:          nil,
+			AccountId:           openListAccount.ID,
+			Name:                "openlist-subpath-unbound",
+			SourceType:          models.SourceTypeOpenList,
+			Enabled:             true,
+			MonitorPath:         t.TempDir(),
+			RemoteRootPath:      "/unbound_ol",
+			StrmEnabled:         true,
+			LocalStrmPath:       localStrmRoot,
+			RefreshMediaServers: false,
+		}
+		if err := db.Db.Create(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		resolver := NewStrmPathResolver(models.SourceTypeOpenList, rule.RemoteRootPath, localStrmRoot, nil)
+		targetLocal, _ := resolver.ResolveLocalPath("/unbound_ol/Movies/d", "Movie.mkv", true, nil, "")
+		strmURL := cloudtypes.MakeOpenListUrl(openListAccount.BaseUrl, "sign-mkv", "/unbound_ol/Movies/d/Movie.mkv")
+		if err := NewStrmWriter().WriteAtomic(targetLocal, strmURL, 1700000900); err != nil {
+			t.Fatal(err)
+		}
+
+		service := NewStrmGenerationService()
+		res, err := service.deleteUnboundGeneratedFile(context.Background(), &models.StrmGenerationTask{
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeFileDelete,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             openListAccount.ID,
+			FileId:                "/unbound_ol/Movies/d/Movie.mkv",
+			Path:                  "/unbound_ol/Movies/d",
+			FileName:              "Movie.mkv",
+		})
+		if err != nil {
+			t.Fatalf("未绑定 OpenList 反代子路径删除失败：%v", err)
+		}
+		if !res.Changed || res.SkipReason != "" {
+			t.Fatalf("应删除反代子路径下的 STRM：changed=%v skip=%q", res.Changed, res.SkipReason)
+		}
+		if _, err := os.Stat(targetLocal); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("目标 STRM 应已删除，stat err=%v", err)
+		}
+	})
+
+	t.Run("绑定反代子路径OpenList同名多版本删除当前版本切换重写为剩余版本", func(t *testing.T) {
+		olSyncPath := &models.SyncPath{
+			AccountId:    openListAccount.ID,
+			SourceType:   models.SourceTypeOpenList,
+			LocalPath:    t.TempDir(),
+			RemotePath:   "/media",
+			CustomConfig: true,
+			SyncPathStrm: models.SyncPathStrm{
+				VideoExtArr: []string{".mkv", ".mp4"},
+				MetaExtArr:  []string{".nfo"},
+			},
+		}
+		olSyncPath.SyncPathStrm = *olSyncPath.SyncPathStrm.EncodeArr()
+		if err := db.Db.Create(olSyncPath).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		strmPath := filepath.ToSlash(filepath.Join(olSyncPath.LocalPath, "media", "Movies", "Movie.strm"))
+		mkvURL := cloudtypes.MakeOpenListUrl(openListAccount.BaseUrl, "sign-mkv", "/media/Movies/Movie.mkv")
+		if err := NewStrmWriter().WriteAtomic(strmPath, mkvURL, 1700000200); err != nil {
+			t.Fatal(err)
+		}
+
+		mkvRow := &models.SyncFile{
+			AccountId:     openListAccount.ID,
+			SyncPathId:    olSyncPath.ID,
+			SourceType:    models.SourceTypeOpenList,
+			FileId:        "/media/Movies/Movie.mkv",
+			ParentId:      "/media/Movies",
+			RemoteDirPath: "/media/Movies",
+			FileName:      "Movie.mkv",
+			OpenlistSign:  "sign-mkv",
+			ModifiedAt:    1700000200,
+			LocalFilePath: strmPath,
+			IsVideo:       true,
+		}
+		mp4Row := &models.SyncFile{
+			AccountId:     openListAccount.ID,
+			SyncPathId:    olSyncPath.ID,
+			SourceType:    models.SourceTypeOpenList,
+			FileId:        "/media/Movies/Movie.mp4",
+			RemoteDirPath: "/media/Movies",
+			FileName:      "Movie.mp4",
+			OpenlistSign:  "sign-mp4",
+			ModifiedAt:    1700000100,
+			LocalFilePath: strmPath,
+			IsVideo:       true,
+		}
+		if err := db.Db.Create(mkvRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(mp4Row).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		service := NewStrmGenerationService()
+		res, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:     models.StrmGenerationSourceWebhook,
+				TaskType:   models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId: olSyncPath.ID,
+				AccountId:  openListAccount.ID,
+				FileId:     "/media/Movies/Movie.mkv",
+				Path:       "/media/Movies",
+				FileName:   "Movie.mkv",
+			},
+		})
+		if err != nil {
+			t.Fatalf("删除当前 OpenList 版本 MKV 失败：%v", err)
+		}
+		if !res.Changed {
+			t.Fatalf("删除当前版本应切换重写 STRM，got changed=%v", res.Changed)
+		}
+		rawAfter, err := os.ReadFile(strmPath)
+		if err != nil {
+			t.Fatalf("读取重写后的 OpenList STRM 失败：%v", err)
+		}
+		wantAfter := cloudtypes.MakeOpenListUrl(openListAccount.BaseUrl, "sign-mp4", "/media/Movies/Movie.mp4")
+		if gotAfter := strings.TrimSpace(string(rawAfter)); gotAfter != wantAfter {
+			t.Fatalf("应切换重写为剩余 MP4 版本：got=%q want=%q", gotAfter, wantAfter)
+		}
+	})
+}
+
+func TestGenerationBoundOpenListPreservesSignWithoutDetailLookup(t *testing.T) {
+	setupPipelineConcurrentTestDB(t)
+	openListAccount := &models.Account{
+		Name:       "openlist-bound-sign",
+		SourceType: models.SourceTypeOpenList,
+		BaseUrl:    "https://openlist.local/alist",
+	}
+	if err := db.Db.Create(openListAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	olSyncPath := &models.SyncPath{
+		AccountId:    openListAccount.ID,
+		SourceType:   models.SourceTypeOpenList,
+		LocalPath:    t.TempDir(),
+		RemotePath:   "/media",
+		CustomConfig: true,
+		SyncPathStrm: models.SyncPathStrm{
+			VideoExtArr: []string{".mkv", ".mp4"},
+			MetaExtArr:  []string{".nfo"},
+		},
+	}
+	olSyncPath.SyncPathStrm = *olSyncPath.SyncPathStrm.EncodeArr()
+	if err := db.Db.Create(olSyncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewStrmGenerationService()
+	service.detailByFileID = func(context.Context, *SyncStrm, string) (*SyncFileCache, error) {
+		t.Fatal("元数据齐全的绑定 OpenList 任务不应补查远端详情")
+		return nil, nil
+	}
+	service.resolveStrmOwner = func(context.Context, *SyncStrm, *SyncFileCache, *generationDirectory) (bool, error) {
+		return true, nil
+	}
+	service.resolveRefreshTargets = func(*models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return nil, nil
+	}
+
+	task := &models.StrmGenerationTask{
+		Source:     models.StrmGenerationSourceWebhook,
+		TaskType:   models.StrmGenerationTaskTypeFile,
+		SyncPathId: olSyncPath.ID,
+		AccountId:  openListAccount.ID,
+		FileId:     "/media/Movies/hero.mkv",
+		ParentId:   "/media/Movies",
+		PickCode:   "bound-openlist-sign-999",
+		Path:       "/media/Movies",
+		FileName:   "hero.mkv",
+		FileSize:   4096,
+		Mtime:      1700001234,
+	}
+	res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+	if err != nil || !res.Changed {
+		t.Fatalf("生成绑定 OpenList STRM 失败：res=%+v err=%v", res, err)
+	}
+
+	strmPath := filepath.Join(olSyncPath.LocalPath, "media", "Movies", "hero.strm")
+	raw, err := os.ReadFile(strmPath)
+	if err != nil {
+		t.Fatalf("读取生成的绑定 OpenList STRM 失败：%v", err)
+	}
+	wantURL := "https://openlist.local/alist/d/media/Movies/hero.mkv?sign=bound-openlist-sign-999"
+	if gotURL := strings.TrimSpace(string(raw)); gotURL != wantURL {
+		t.Fatalf("绑定 OpenList STRM 签名或地址异常：got=%q want=%q", gotURL, wantURL)
+	}
+
+	var saved models.SyncFile
+	if err := db.Db.Where("sync_path_id = ? AND file_id = ?", olSyncPath.ID, "/media/Movies/hero.mkv").First(&saved).Error; err != nil {
+		t.Fatalf("查询 sync_files 记录失败：%v", err)
+	}
+	if saved.OpenlistSign != "bound-openlist-sign-999" {
+		t.Fatalf("sync_files.openlist_sign = %q，期望 %q", saved.OpenlistSign, "bound-openlist-sign-999")
 	}
 }

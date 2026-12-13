@@ -1056,6 +1056,9 @@ func decodeLegacyRow(line []byte, table restoreTable) (map[string]any, error) {
 		} else if table.schema.Table == "users" && field.DBName == "singleton_key" {
 			// 旧包未导出单例键，原 BeforeCreate 的固定值是旧格式唯一的兼容补值。
 			value = uint8(1)
+		} else if table.schema.Table == "scrape_paths" && field.DBName == "enable_cron" {
+			// 旧包缺失 enable_cron 字段时保留 nil，避免零值 false 遮蔽 cron_enabled 回退。
+			value = nil
 		}
 		column, err := describeLogicalColumn(field)
 		if err != nil {

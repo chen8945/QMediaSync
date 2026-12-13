@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/models"
 	notificationmanager "qmediasync/internal/notification/manager"
 	"qmediasync/internal/proxy/playback"
+	"qmediasync/internal/transfer"
 )
 
 func TestStopBackgroundTasksDoesNotDeadlockUnderRuntimeRequestLease(t *testing.T) {
@@ -74,5 +75,53 @@ func TestStopBackgroundTasksDoesNotDeadlockUnderRuntimeRequestLease(t *testing.T
 	// 验证重复调用幂等安全。
 	if err := StopBackgroundTasks(ctx); err != nil {
 		t.Fatalf("第二次调用 StopBackgroundTasks() 失败：%v", err)
+	}
+}
+
+func TestStartAllTasksReopensShutdownTransferQueues(t *testing.T) {
+	setupRestoreMaintenanceTest(t)
+	originalStopWebhook := stopWebhookWorker
+	originalStartWebhook := startWebhookWorker
+	originalDownloadQueue := transfer.DefaultDownloadQueue
+	originalUploadQueue := transfer.DefaultUploadQueue
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = stopAllTasks(ctx)
+		cancel()
+		stopWebhookWorker = originalStopWebhook
+		startWebhookWorker = originalStartWebhook
+		transfer.DefaultDownloadQueue = originalDownloadQueue
+		transfer.DefaultUploadQueue = originalUploadQueue
+		emby.ResumeManualMediaLibrarySync()
+		emby.ResumeParseMediaLibraryInfo()
+		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerEmby, false)
+		_ = emby.SetMediaLibrarySyncRunning(models.MediaServerJellyfin, false)
+	})
+
+	stopWebhookWorker = func(context.Context) error { return nil }
+	startWebhookWorker = func() error { return nil }
+
+	transfer.DefaultDownloadQueue = transfer.NewDownloadQueue(1)
+	transfer.DefaultUploadQueue = transfer.NewUploadQueue(1)
+	transfer.DefaultDownloadQueue.Start()
+	transfer.DefaultUploadQueue.Start()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := stopAllTasks(ctx); err != nil {
+		t.Fatalf("stopAllTasks() 失败：%v", err)
+	}
+	if !transfer.DefaultDownloadQueue.Metrics().Closed || !transfer.DefaultUploadQueue.Metrics().Closed {
+		t.Fatal("stopAllTasks() 应关闭下载与上传队列")
+	}
+
+	if err := startAllTasks(); err != nil {
+		t.Fatalf("startAllTasks() 回滚恢复失败：%v", err)
+	}
+	if !transfer.DefaultDownloadQueue.IsRunning() || transfer.DefaultDownloadQueue.Metrics().Closed {
+		t.Fatalf("startAllTasks() 后下载队列未恢复运行：%+v", transfer.DefaultDownloadQueue.Metrics())
+	}
+	if !transfer.DefaultUploadQueue.IsRunning() || transfer.DefaultUploadQueue.Metrics().Closed {
+		t.Fatalf("startAllTasks() 后上传队列未恢复运行：%+v", transfer.DefaultUploadQueue.Metrics())
 	}
 }

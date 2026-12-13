@@ -149,7 +149,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	oldConfig := GetScrapeSettingsSnapshot()
-	oldClient, err := oldConfig.GetTmdbClient()
+	oldClient, err := oldConfig.GetTmdbClient(GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	newConfig := GetScrapeSettingsSnapshot()
-	newClient, err := newConfig.GetTmdbClient()
+	newClient, err := newConfig.GetTmdbClient(GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	directConfig := GetScrapeSettingsSnapshot()
-	directClient, err := directConfig.GetTmdbClient()
+	directClient, err := directConfig.GetTmdbClient(GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestInitNotificationManagerProxyLogRedactsCredentials(t *testing.T) {
 	if strings.Contains(logged, "secret") || strings.Contains(logged, "user:") {
 		t.Fatalf("日志泄露凭据：%s", logged)
 	}
-	if !strings.Contains(logged, "xxxxx") {
+	if !strings.Contains(logged, "socks5://******@10.0.0.5:1080") {
 		t.Fatalf("日志未使用脱敏地址：%s", logged)
 	}
 }

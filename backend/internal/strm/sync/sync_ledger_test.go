@@ -73,7 +73,7 @@ func ledgerTestSync(t *testing.T, files []*SyncFileCache) *SyncStrm {
 	return &SyncStrm{
 		Context: t.Context(), SyncPathId: 1, SourcePath: "/remote", TargetPath: "/target",
 		Account: &models.Account{BaseModel: models.BaseModel{ID: 7}, SourceType: models.SourceType115},
-		Sync:    &models.Sync{Logger: helpers.AppLogger}, memSyncCache: cache,
+		Sync:    &models.Sync{}, Logger: helpers.AppLogger, memSyncCache: cache,
 	}
 }
 

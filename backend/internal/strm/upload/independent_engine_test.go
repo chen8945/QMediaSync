@@ -22,6 +22,13 @@ import (
 
 func createUnboundRuleForTest(t *testing.T, monitorPath string, localStrmPath string, strmEnabled bool, deleteSource bool) *models.DirectoryUploadRule {
 	t.Helper()
+	if err := db.Db.FirstOrCreate(&models.Account{
+		BaseModel:  models.BaseModel{ID: 1},
+		Name:       "test-115-account",
+		SourceType: models.SourceType115,
+	}, models.Account{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
 	rule := &models.DirectoryUploadRule{
 		AccountId:                     1,
 		SourceType:                    models.SourceType115,

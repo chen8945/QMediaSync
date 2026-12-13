@@ -48,10 +48,11 @@ type V115AuthorizationUpdate struct {
 }
 
 var (
-	ErrAccountNameTaken            = errors.New("账号备注已存在")
-	ErrAccountUserIDTaken          = errors.New("当前账号已存在，不允许添加重复账号")
-	ErrAccountAuthorizationChanged = errors.New("OpenList 账号配置已更新或账号已删除，请重新加载后重试")
-	ErrAccountHasSyncPaths         = errors.New("账号仍有关联的同步目录")
+	ErrAccountNameTaken               = errors.New("账号备注已存在")
+	ErrAccountUserIDTaken             = errors.New("当前账号已存在，不允许添加重复账号")
+	ErrAccountAuthorizationChanged    = errors.New("OpenList 账号配置已更新或账号已删除，请重新加载后重试")
+	ErrAccountHasSyncPaths            = errors.New("账号仍有关联的同步目录")
+	ErrAccountHasDirectoryUploadRules = errors.New("账号仍有关联的目录监控规则")
 )
 
 func (Account) TableName() string {
@@ -366,21 +367,38 @@ func (account *Account) PersistBaiDuPanAuthorization(token string, refreshToken 
 }
 
 func (account *Account) Delete() error {
-	// 检查是否有关联的同步目录没有删除
-	syncPaths, err := GetAllSyncPathByAccountId(account.ID)
+	var deletedRows int64
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		var syncPathCount int64
+		if err := tx.Model(&SyncPath{}).Where("account_id = ?", account.ID).Count(&syncPathCount).Error; err != nil {
+			return err
+		}
+		if syncPathCount > 0 {
+			return fmt.Errorf("开放平台账号 %v: %w", account.ID, ErrAccountHasSyncPaths)
+		}
+
+		if tx.Migrator().HasTable(&DirectoryUploadRule{}) {
+			var ruleCount int64
+			if err := tx.Model(&DirectoryUploadRule{}).Where("account_id = ?", account.ID).Count(&ruleCount).Error; err != nil {
+				return err
+			}
+			if ruleCount > 0 {
+				return fmt.Errorf("开放平台账号 %v: %w", account.ID, ErrAccountHasDirectoryUploadRules)
+			}
+		}
+
+		result := tx.Delete(account)
+		if result.Error != nil {
+			helpers.AppLogger.Errorf("删除开放平台账号失败：%v", result.Error)
+			return result.Error
+		}
+		deletedRows = result.RowsAffected
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if len(syncPaths) > 0 {
-		return fmt.Errorf("开放平台账号 %v: %w", account.ID, ErrAccountHasSyncPaths)
-	}
-
-	result := db.Db.Delete(account)
-	if result.Error != nil {
-		helpers.AppLogger.Errorf("删除开放平台账号失败：%v", result.Error)
-		return result.Error
-	}
-	if result.RowsAffected != 0 {
+	if deletedRows != 0 {
 		cancelAccountPreload(account.SourceType, account.ID)
 	}
 	return nil

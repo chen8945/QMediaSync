@@ -184,7 +184,4 @@ func TestGetSyncByID同步路径缺失时仍返回历史记录(t *testing.T) {
 	if got.ID != sync.ID {
 		t.Fatalf("GetSyncByID().ID = %d，期望 %d", got.ID, sync.ID)
 	}
-	if got.SyncPath != nil {
-		t.Fatalf("同步路径缺失时 SyncPath = %+v，期望 nil", got.SyncPath)
-	}
 }

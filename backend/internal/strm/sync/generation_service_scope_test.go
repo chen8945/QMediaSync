@@ -66,7 +66,8 @@ func TestStrmGenerationScopeValidatesRemotePaths(t *testing.T) {
 			const content = "http://qms.local/movie.mkv"
 			service.buildSyncer = func(sp *models.SyncPath, account *models.Account, config *SyncStrmConfig) (*SyncStrm, error) {
 				syncer, err := build(sp, account, config)
-				syncer.Sync = &models.Sync{Logger: helpers.AppLogger}
+				syncer.Sync = &models.Sync{}
+				syncer.Logger = helpers.AppLogger
 				syncer.SyncDriver = &fakeDirectoryScanDriver{strmContent: content}
 				return syncer, err
 			}

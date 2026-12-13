@@ -58,7 +58,8 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 
 |场景|状态 / `error_code`|处理与边界约束|
 |---|---|---|
-|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 43 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
+|默认 API 请求体超限|413 / `REQUEST_TOO_LARGE`|主站与首次配置向导 `/api/*` 默认限制请求体不超过 `16 MiB`（`/api/backup/upload-restore` 豁免并沿用备份归档专用上限）；`httpapi` 自动将 `*http.MaxBytesError` 提升为 `413 / REQUEST_TOO_LARGE`|
+|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 68 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
 |文件浏览来源排序校验|`400 / INVALID_REQUEST`|保留原 `field_errors`，不因后续访问网盘改判上游失败（[输入校验](../engineering/request-validation.md#业务域校验入口)）|
 |日志 cursor / `file_id` 失效|`409 / LOG_CURSOR_INVALID`|补读/订阅缺 `file_id` 或身份不符返回 `409`，前端重拉文件快照（[实时事件](../architecture/realtime-events.md#通用日志)）|
 |在线更新查询|`400 / UPDATE_TARGET_UNAVAILABLE`、`500 / UPDATE_RELEASE_LOOKUP_FAILED`|目标版本无当前平台包返回 `400`；拉取发布失败返回 `500`（[部署说明](../operations/deployment.md#在线更新运行态唯一权威契约)）|
@@ -67,21 +68,20 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 |共享下载代理|`504 / UPSTREAM_TIMEOUT`、`502 / DOWNLOAD_PROXY_FAILED`|取得响应前判超时或失败（请求取消归后者）；已得上游状态/Range/HEAD 原样透传|
 |多端播放副本取链|`404 / RESOURCE_NOT_FOUND`、`500 / INTERNAL_ERROR`|先查本地原文件索引不走网盘；SDK 错误归上游分类，取消/预算耗尽不回退原文件（[多端播放](../architecture/playback-and-preload.md#115-多端播放链路)）|
 |同步/刮削重复入队|`409 / TASK_ALREADY_EXISTS`|任务已排队或运行中保留原任务；未知入队错误返回 `500 / INTERNAL_ERROR`|
-|删除仍有关联目录的账号|`409 / ACCOUNT_HAS_SYNC_PATHS`|保留账号与目录（[账号关联语义](account-authorization.md#账号关联语义)）；查询/删库故障返回 `500 / INTERNAL_ERROR`|
+|删除仍有关联目录或监控规则的账号|`409 / ACCOUNT_HAS_SYNC_PATHS`、`409 / ACCOUNT_HAS_DIRECTORY_UPLOAD_RULES`|同一短事务核实关联 `sync_paths` 与 `directory_upload_rules`，存在任一关联时保留账号与配置（[账号关联语义](account-authorization.md#账号关联语义)）；查询/删库故障返回 `500 / INTERNAL_ERROR`|
 |通知规则引用失效渠道|`404 / NOTIFICATION_CHANNEL_NOT_FOUND`|不写入规则；渠道与规则并发见 [`notification_rules`](database-schema.md#notification_rules)|
 |数据库清理受阻|`503 / DATABASE_MAINTENANCE`、`409 / CLEANUP_IN_PROGRESS`|维护窗口由中间件先拦 `503`；在途冲突或 `AcquireOperation` 遇维护门禁返回 `409`（[数据库运维](../operations/database.md#历史数据自动留存与手动清理)）|
 |STRM Webhook 批量与取消|`422 / STRM_BATCH_ALL_REJECTED`、`409 / IDEMPOTENCY_KEY_CONFLICT`、`409 / STRM_TASK_NOT_CANCELLABLE`|`422` 在 `data` 保留逐项 `results`（见 [STRM Webhook](strm-webhook.md)）|
 
 ## 规范接口域与契约收口
 
-1. **7 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
+1. **6 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，外加 `/api/setting/log` 与 `/api/setting/notification/*`，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
    - `GET/POST /api/setting/strm-defaults`（兼容别名 `/api/setting/strm-config`）：STRM 默认生成规则。
    - `GET/POST /api/setting/playback`：全局播放、本地代理、多端播放、预加载与直链校验策略。
    - `GET/POST /api/setting/transfer-providers`（兼容别名 `/api/setting/threads`）：传输并发、115／百度（`baidupan_api_qps`）／OpenList QPS 与秒传等待（已移除旧 `POST /api/115/queue/rate-limit`）。
    - `GET/POST /api/setting/access-security`（仅会话）：`trusted_origins` 与 `trusted_proxies`。
-   - `GET/POST /api/setting/network`、`POST /api/setting/network/test`（写/测仅会话；别名 `/api/setting/http-proxy`、`/api/setting/test-http-proxy`）：`outbound_proxy_url` 与自定义 `github_mirror_url`。
-   - `GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`、`GET/POST /api/setting/fnos-proxy`（写仅会话）：媒体库与反代配置；`emby-config` 内嵌 `proxy_options`/`custom_assets` 即时热应用至 Emby 302。
-   - `GET/POST /api/setting/advanced`（仅会话）：`cache_size_bytes`/`cache_size_mb`（实时 `db.Cache.Resize()`）与 `log_level`；另有 `/api/setting/log` 与 `/api/setting/notification/*`。
+   - `GET/POST /api/setting/network`、`POST /api/setting/network/test`（读写与测试均仅会话；兼容别名 `/api/setting/http-proxy`、`/api/setting/test-http-proxy` 写/测仅会话）：`outbound_proxy_url` 与自定义 `github_mirror_url`。
+   - `GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`（读写均仅会话）、`GET/POST /api/setting/fnos-proxy`（写仅会话）：媒体库与反代配置；`emby-config` 内嵌 `proxy_options`/`custom_assets` 即时热应用至 Emby 302。
 2. **目录监控与同步／刮削规范**：独立目录监控使用 8 个 `/api/directory-uploads*` 路由，删除同步目录使用 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`（见 [同步目录与目录监控 API](sync-path-api.md)）；刮削路径规范路由 `/api/scrape/paths`、`/api/scrape/paths/:id`、`/api/scrape/paths/{start,stop,toggle-cron}` 与 `/api/scrape/sync-paths`；分页及批量参数统一 snake_case（`page_size`、`scrape_path_ids`）。
 3. **时间戳与更新通道**：`NotificationRule` 的 `created_at`/`updated_at` 统一 Unix 秒 `int64`；`GET /api/update/channel`（仅会话）返回 `{mode, label, mirror_url, proxy_configured}`（`mode` 为 `custom_mirror`/`proxy`/`direct`/`builtin_mirror`）。
 

@@ -692,8 +692,8 @@ func TestReScrapePreservesTMDBFailureSource(t *testing.T) {
 }
 
 func TestRescrapeErrorPreservesLocalConfigurationCause(t *testing.T) {
-	settings := &models.ScrapeSettings{TmdbEnableProxy: true, HttpProxy: "://invalid-proxy"}
-	_, cause := settings.GetTmdbClient()
+	settings := &models.ScrapeSettings{TmdbEnableProxy: true}
+	_, cause := settings.GetTmdbClient("://invalid-proxy")
 	if cause == nil {
 		t.Fatal("invalid proxy must fail before any TMDB request")
 	}

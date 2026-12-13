@@ -26,7 +26,7 @@ func TestValidFileHonorsNameAndParentExclusions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			syncer := &SyncStrm{
-				Sync: &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+				Sync: &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 				Config: SyncStrmConfig{
 					VideoExt:     []string{".mkv"},
 					ExcludeNames: []string{"sample.mkv", "extras"},
@@ -47,8 +47,8 @@ func TestPlaybackDirectoryExclusionOnlyAppliesTo115(t *testing.T) {
 		t.Run(string(source), func(t *testing.T) {
 			syncer := &SyncStrm{
 				Account: &models.Account{SourceType: source},
-				Sync:    &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
-				Config:  SyncStrmConfig{VideoExt: []string{".mkv"}},
+				Sync:    &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
+				Config: SyncStrmConfig{VideoExt: []string{".mkv"}},
 			}
 			for _, parent := range []string{"/多端播放", "多端播放/child", "/Media/多端播放"} {
 				file := &SyncFileCache{FileName: "movie.mkv", Path: parent, ParentId: parent, SourceType: source}

@@ -111,9 +111,8 @@ func TestTmdbSettings(c *gin.Context) {
 		TmdbLanguage:      reqData.TmdbLanguage,
 		TmdbImageLanguage: reqData.TmdbImageLanguage,
 		TmdbEnableProxy:   reqData.TmdbEnableProxy,
-		HttpProxy:         configsettings.GetHTTPProxy(),
 	}
-	testResult := tmpScrapeSetting.TestTmdb(c.Request.Context())
+	testResult := tmpScrapeSetting.TestTmdb(c.Request.Context(), configsettings.GetHTTPProxy())
 	httpapi.Success(c, http.StatusOK, testResult, "")
 }
 

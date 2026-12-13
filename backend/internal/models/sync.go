@@ -60,6 +60,20 @@ var SyncSubStatusText map[SyncSubStatus]string = map[SyncSubStatus]string{
 	SyncSubStatusProcessLocalFileList: "正在处理本地文件列表",
 }
 
+// SyncTiming 记录同步任务各阶段的高精度运行起点，不持久化到数据库。
+type SyncTiming struct {
+	StartedAt          time.Time
+	NetFileStartedAt   time.Time
+	LocalFileStartedAt time.Time
+}
+
+func firstSyncTiming(timings []*SyncTiming) *SyncTiming {
+	if len(timings) > 0 {
+		return timings[0]
+	}
+	return nil
+}
+
 // 同步任务
 type Sync struct {
 	BaseModel
@@ -85,17 +99,11 @@ type Sync struct {
 	BaseCid           string                     `json:"base_cid" gorm:"column:remote_root_id"`                     // 基础根目录 ID，用于标识同步的根目录
 	FailReason        string                     `json:"fail_reason" gorm:"column:failure_reason"`                  // 失败原因
 	IsFullSync        bool                       `json:"is_full_sync"`                                              // 是否全量同步
-	SyncPath          *SyncPath                  `gorm:"-" json:"-"`                                                // 同步路径实例
-	Logger            *helpers.QLogger           `gorm:"-" json:"-"`                                                // 日志句柄，不参与数据读写
 
 	NetFileDurationMs    *int64 `json:"net_file_duration_ms"`
 	LocalFileDurationMs  *int64 `json:"local_file_duration_ms"`
 	GenerationDurationMs *int64 `json:"generation_duration_ms"`
 	TotalDurationMs      *int64 `json:"total_duration_ms"`
-
-	StartedAt          time.Time `gorm:"-" json:"-"`
-	NetFileStartedAt   time.Time `gorm:"-" json:"-"`
-	LocalFileStartedAt time.Time `gorm:"-" json:"-"`
 }
 
 // SyncLogRelativePath 返回前端日志接口使用的同步任务日志相对路径。
@@ -195,14 +203,11 @@ func (s *Sync) FinishGeneration(ctx context.Context, sourceType SourceType, stat
 		return err
 	}
 	s.NotifyGeneration(ctx, sourceType)
-	if status == SyncStatusCompleted && s.Logger != nil {
-		s.Logger.Close()
-	}
 	return nil
 }
 
 // SaveGeneration 只提交生成结果及成功水位，通知和日志生命周期由执行器拥有。
-func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason string, advanceWatermark bool) error {
+func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason string, advanceWatermark bool, timings ...*SyncTiming) error {
 	release, err := syncRecordEvents.acquire(ctx, s.ID)
 	if err != nil {
 		return err
@@ -225,12 +230,14 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	now := time.Now()
 	completed.FinishAt = now.Unix()
 	completed.LocalFileFinishAt = completed.FinishAt
-	completed.GenerationDurationMs = syncElapsedMs(s.StartedAt, now)
-	if !s.LocalFileStartedAt.IsZero() {
-		completed.LocalFileDurationMs = syncElapsedMs(s.LocalFileStartedAt, now)
-	} else if !s.NetFileStartedAt.IsZero() {
-		completed.NetFileFinishAt = completed.FinishAt
-		completed.NetFileDurationMs = syncElapsedMs(s.NetFileStartedAt, now)
+	if timing := firstSyncTiming(timings); timing != nil {
+		completed.GenerationDurationMs = syncElapsedMs(timing.StartedAt, now)
+		if !timing.LocalFileStartedAt.IsZero() {
+			completed.LocalFileDurationMs = syncElapsedMs(timing.LocalFileStartedAt, now)
+		} else if !timing.NetFileStartedAt.IsZero() {
+			completed.NetFileFinishAt = completed.FinishAt
+			completed.NetFileDurationMs = syncElapsedMs(timing.NetFileStartedAt, now)
+		}
 	}
 	if *completed.LedgerStatus == realtime.SyncLedgerNotRequired {
 		completed.TotalDurationMs = completed.GenerationDurationMs
@@ -254,8 +261,8 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 		return nil
 	})
 	if err != nil {
-		if s.Logger != nil {
-			s.Logger.Errorf("保存同步结果失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("保存同步结果失败：%v", err)
 		}
 		return err
 	}
@@ -264,9 +271,6 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	s.NetFileFinishAt, s.NetFileDurationMs, s.LocalFileDurationMs = completed.NetFileFinishAt, completed.NetFileDurationMs, completed.LocalFileDurationMs
 	s.GenerationDurationMs, s.TotalDurationMs = completed.GenerationDurationMs, completed.TotalDurationMs
 	s.broadcastSyncTaskEvent(realtime.EventSyncTaskUpdated)
-	if s.Logger != nil {
-		s.Logger.Infof("同步任务结果：%d，%s", s.ID, SyncStatusText[status])
-	}
 	return nil
 }
 
@@ -297,7 +301,7 @@ func (s *Sync) NotifyGeneration(ctx context.Context, sourceType SourceType) {
 }
 
 // UpdateLedger 只推进尚在途的后台状态，以持久化的生成快照发布结果。
-func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatus, finishedAt *time.Time, reason string) error {
+func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatus, finishedAt *time.Time, reason string, timings ...*SyncTiming) error {
 	release, err := syncRecordEvents.acquire(ctx, s.ID)
 	if err != nil {
 		return err
@@ -328,7 +332,9 @@ func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatu
 	if finishedAt != nil {
 		unix := finishedAt.Unix()
 		updated.LedgerFinishedAt = &unix
-		updated.TotalDurationMs = syncElapsedMs(s.StartedAt, *finishedAt)
+		if timing := firstSyncTiming(timings); timing != nil {
+			updated.TotalDurationMs = syncElapsedMs(timing.StartedAt, *finishedAt)
+		}
 	}
 	var persisted Sync
 	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -408,7 +414,9 @@ func (s *Sync) UpdateProgress(ctx context.Context, total, newStrm, newMeta, newU
 	result := db.Db.WithContext(ctx).Model(&progress).Where("id = ?", s.ID).
 		Select("total_files", "new_strm_count", "new_meta_count", "new_upload_count", "updated_at").Updates(&progress)
 	if err := syncUpdateError(result); err != nil {
-		s.Logger.Errorf("更新同步进度失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("更新同步进度失败：%v", err)
+		}
 		return err
 	}
 	s.Total, s.NewStrm, s.NewMeta, s.NewUpload = total, newStrm, newMeta, newUpload
@@ -424,7 +432,6 @@ func (s *Sync) UpdateStatus(ctx context.Context, status SyncStatus) error {
 		return err
 	}
 	defer release()
-	oldStatus := s.Status
 	// 回写数据库
 	updated := Sync{
 		Status:            status,
@@ -439,29 +446,32 @@ func (s *Sync) UpdateStatus(ctx context.Context, status SyncStatus) error {
 	result := db.Db.WithContext(ctx).Model(&updated).Where("id = ?", s.ID).
 		Select("status", "failure_reason", "finished_at", "local_diff_finished_at", "total_files", "new_strm_count", "new_meta_count", "new_upload_count", "updated_at").Updates(&updated)
 	if err := syncUpdateError(result); err != nil {
-		s.Logger.Errorf("更新同步状态失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("更新同步状态失败：%v", err)
+		}
 		return err
 	}
 	s.Status, s.UpdatedAt = status, updated.UpdatedAt
 	s.broadcastSyncTaskEvent(realtime.EventSyncTaskUpdated)
-	s.Logger.Debugf("更新任务状态：%s => %s", SyncStatusText[oldStatus], SyncStatusText[status])
 	return nil
 }
 
-func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus) error {
+func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus, timings ...*SyncTiming) error {
 	release, err := syncRecordEvents.acquire(ctx, s.ID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	oldSubStatus := s.SubStatus
+	timing := firstSyncTiming(timings)
 	s.SubStatus = subStatus
 	now := time.Now()
 	var updateSync Sync
 	switch subStatus {
 	case SyncSubStatusProcessNetFileList:
 		s.NetFileStartAt = now.Unix()
-		s.NetFileStartedAt = now
+		if timing != nil {
+			timing.NetFileStartedAt = now
+		}
 		updateSync = Sync{
 			SubStatus:      subStatus,
 			NetFileStartAt: s.NetFileStartAt,
@@ -469,8 +479,10 @@ func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus) err
 	case SyncSubStatusProcessLocalFileList:
 		s.NetFileFinishAt = now.Unix()
 		s.LocalFileStartAt = s.NetFileFinishAt
-		s.LocalFileStartedAt = now
-		s.NetFileDurationMs = syncElapsedMs(s.NetFileStartedAt, now)
+		if timing != nil {
+			timing.LocalFileStartedAt = now
+			s.NetFileDurationMs = syncElapsedMs(timing.NetFileStartedAt, now)
+		}
 		updateSync = Sync{
 			SubStatus:         subStatus,
 			NetFileFinishAt:   s.NetFileFinishAt,
@@ -480,12 +492,13 @@ func (s *Sync) UpdateSubStatus(ctx context.Context, subStatus SyncSubStatus) err
 	}
 	result := db.Db.WithContext(ctx).Model(&updateSync).Where("id = ?", s.ID).Updates(&updateSync)
 	if err := syncUpdateError(result); err != nil {
-		s.Logger.Errorf("更新同步子状态失败：%v", err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("更新同步子状态失败：%v", err)
+		}
 		return err
 	}
 	s.UpdatedAt = updateSync.UpdatedAt
 	s.broadcastSyncTaskEvent(realtime.EventSyncTaskUpdated)
-	s.Logger.Debugf("更新任务子状态：%s => %s", SyncSubStatusText[oldSubStatus], SyncSubStatusText[subStatus])
 	return nil
 }
 
@@ -499,12 +512,14 @@ func syncUpdateError(result *gorm.DB) error {
 	return nil
 }
 
-func (s *Sync) InitLogger() {
+// NewSyncLogger 为指定同步任务创建独立日志文件句柄，生命周期由执行器管理。
+func NewSyncLogger(syncID uint) *helpers.QLogger {
 	logDir := filepath.Join(helpers.ConfigDir, helpers.SyncLogDir())
 	os.MkdirAll(logDir, 0755)
-	logFileName := filepath.Join(helpers.SyncLogDir(), helpers.SyncLogFileName(s.ID))
-	s.Logger = helpers.NewLogger(logFileName, true, false)
-	s.Logger.Debugf("创建同步日志文件：%s", logFileName)
+	logFileName := filepath.Join(helpers.SyncLogDir(), helpers.SyncLogFileName(syncID))
+	logger := helpers.NewLogger(logFileName, true, false)
+	logger.Debugf("创建同步日志文件：%s", logFileName)
+	return logger
 }
 
 func GetSyncByID(id uint) (*Sync, error) {
@@ -512,18 +527,6 @@ func GetSyncByID(id uint) (*Sync, error) {
 	if err := db.Db.First(sync, id).Error; err != nil {
 		return nil, err
 	}
-	if sync.SyncPathId == 0 {
-		return sync, nil
-	}
-	// 根据 sync.SyncPathId 查询 SyncPath
-	var syncPath SyncPath
-	if err := db.Db.First(&syncPath, sync.SyncPathId).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return sync, nil
-		}
-		return nil, err
-	}
-	sync.SyncPath = &syncPath
 	return sync, nil
 }
 
@@ -720,7 +723,6 @@ func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *S
 	now := time.Now()
 	sync := &Sync{
 		BaseModel:  BaseModel{CreatedAt: now.Unix()},
-		StartedAt:  now,
 		SyncPathId: syncPathId,
 		Status:     SyncStatusPending,
 		SubStatus:  SyncSubStatusNone,
@@ -728,7 +730,6 @@ func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *S
 		Total:      0,
 		NewStrm:    0,
 		NewMeta:    0,
-		Logger:     nil,
 		LocalPath:  targetPath,
 		RemotePath: sourcePath,
 		BaseCid:    sourcePathId,

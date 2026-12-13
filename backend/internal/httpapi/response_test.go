@@ -264,6 +264,46 @@ func TestInvalidRequestProjectsKnownFieldsAndHidesUnknownBindingDetails(t *testi
 	}
 }
 
+func TestMaxBytesErrorPromotesToRequestTooLarge(t *testing.T) {
+	logs := captureLogger(t, helpers.LogLevelInfo)
+	wrapped := fmt.Errorf("decode body: %w", &http.MaxBytesError{Limit: 16 << 20})
+
+	t.Run("InvalidRequest maps MaxBytesError to 413 REQUEST_TOO_LARGE", func(t *testing.T) {
+		logs.Reset()
+		recorder := httptest.NewRecorder()
+		Failure(testContext(recorder), http.StatusBadRequest, InvalidRequest(wrapped))
+		response := readResponse(t, recorder)
+		if recorder.Code != http.StatusRequestEntityTooLarge || response.ErrorCode != "REQUEST_TOO_LARGE" || response.Message != "请求内容过大" || response.Instance == "" {
+			t.Fatalf("unexpected 413 response: code=%d resp=%+v", recorder.Code, response)
+		}
+		if !strings.Contains(logs.String(), response.Instance) || !strings.Contains(logs.String(), "REQUEST_TOO_LARGE") {
+			t.Fatalf("413 failure lost diagnostic correlation: %s", logs.String())
+		}
+	})
+
+	t.Run("Failure promotes generic errors carrying MaxBytesError", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		Failure(testContext(recorder), http.StatusInternalServerError, Error{Cause: wrapped})
+		response := readResponse(t, recorder)
+		if recorder.Code != http.StatusRequestEntityTooLarge || response.ErrorCode != "REQUEST_TOO_LARGE" || response.Message != "请求内容过大" {
+			t.Fatalf("generic error with MaxBytesError not promoted: code=%d resp=%+v", recorder.Code, response)
+		}
+	})
+
+	t.Run("Failure preserves domain error code and message when MaxBytesError occurs", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		Failure(testContext(recorder), http.StatusBadRequest, Error{
+			Code:    "BACKUP_ARCHIVE_LIMIT",
+			Message: "备份文件或上传请求超过大小限制",
+			Cause:   wrapped,
+		})
+		response := readResponse(t, recorder)
+		if recorder.Code != http.StatusRequestEntityTooLarge || response.ErrorCode != "BACKUP_ARCHIVE_LIMIT" || response.Message != "备份文件或上传请求超过大小限制" {
+			t.Fatalf("domain code/message not preserved on 413 promotion: code=%d resp=%+v", recorder.Code, response)
+		}
+	})
+}
+
 func TestStartupFailureUsesSafeStandardLog(t *testing.T) {
 	oldAppLogger := helpers.AppLogger
 	oldWriter, oldFlags, oldPrefix := log.Writer(), log.Flags(), log.Prefix()

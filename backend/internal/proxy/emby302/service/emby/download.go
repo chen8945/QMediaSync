@@ -28,14 +28,14 @@ func (upstream *Session) HandleSyncDownload(c *gin.Context) {
 		return
 	}
 	if targets.Type() != jsons.JsonTypeArr {
-		abortDownload(c, http.StatusBadGateway, "Emby 同步目标响应异常")
+		upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步目标响应异常")
 		return
 	}
 
 	for index := 0; index < targets.Len(); index++ {
 		targetID, valid := targets.Ti().Idx(index).Attr("Id").String()
 		if !valid || targetID == "" {
-			abortDownload(c, http.StatusBadGateway, "Emby 同步目标响应异常")
+			upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步目标响应异常")
 			return
 		}
 		ready, ok := upstream.fetchDownloadJSON(c, "/Sync/Items/Ready", url.Values{"TargetId": {targetID}})
@@ -43,14 +43,14 @@ func (upstream *Session) HandleSyncDownload(c *gin.Context) {
 			return
 		}
 		if ready.Type() != jsons.JsonTypeArr {
-			abortDownload(c, http.StatusBadGateway, "Emby 同步下载项响应异常")
+			upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步下载项响应异常")
 			return
 		}
 		for readyIndex := 0; readyIndex < ready.Len(); readyIndex++ {
 			entry := ready.Ti().Idx(readyIndex)
 			id, valid := entry.Attr("SyncJobItemId").Int()
 			if !valid {
-				abortDownload(c, http.StatusBadGateway, "Emby 同步下载项响应异常")
+				upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步下载项响应异常")
 				return
 			}
 			if strconv.Itoa(id) != jobItemID {
@@ -58,16 +58,16 @@ func (upstream *Session) HandleSyncDownload(c *gin.Context) {
 			}
 			itemID, valid := ready.Ti().Idx(readyIndex).Attr("Item").Attr("Id").String()
 			if !valid || itemID == "" {
-				abortDownload(c, http.StatusBadGateway, "Emby 同步下载项缺少媒体 ID")
+				upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步下载项缺少媒体 ID")
 				return
 			}
 			mediaSourceID, valid := ready.Ti().Idx(readyIndex).Attr("Item").Attr("MediaSources").Idx(0).Attr("Id").String()
 			if !valid || mediaSourceID == "" {
-				abortDownload(c, http.StatusBadGateway, "Emby 同步下载项缺少媒体源 ID")
+				upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步下载项缺少媒体源 ID")
 				return
 			}
 			if _, err := strconv.ParseUint(itemID, 10, 64); err != nil {
-				abortDownload(c, http.StatusBadGateway, "Emby 同步下载项的媒体 ID 无效")
+				upstream.abortDownload(c, http.StatusBadGateway, "Emby 同步下载项的媒体 ID 无效")
 				return
 			}
 			if !upstream.checkDownloadPermission(c, itemID) {
@@ -85,7 +85,7 @@ func (upstream *Session) HandleSyncDownload(c *gin.Context) {
 			return
 		}
 	}
-	abortDownload(c, http.StatusNotFound, "找不到同步下载项")
+	upstream.abortDownload(c, http.StatusNotFound, "找不到同步下载项")
 }
 
 // checkDownloadPermission 使用请求凭据读取条目级权限，不缓存允许结果。
@@ -98,25 +98,25 @@ func (upstream *Session) checkDownloadPermission(c *gin.Context, itemID string) 
 	}
 	items, ok := result.Attr("Items").Done()
 	if !ok || items.Type() != jsons.JsonTypeArr {
-		abortDownload(c, http.StatusBadGateway, "Emby 下载权限响应异常")
+		upstream.abortDownload(c, http.StatusBadGateway, "Emby 下载权限响应异常")
 		return false
 	}
 	if items.Len() == 0 {
-		abortDownload(c, http.StatusNotFound, "找不到下载媒体")
+		upstream.abortDownload(c, http.StatusNotFound, "找不到下载媒体")
 		return false
 	}
 	id, valid := items.Ti().Idx(0).Attr("Id").String()
 	if items.Len() != 1 || !valid || id != itemID {
-		abortDownload(c, http.StatusBadGateway, "Emby 下载权限响应的媒体 ID 不匹配")
+		upstream.abortDownload(c, http.StatusBadGateway, "Emby 下载权限响应的媒体 ID 不匹配")
 		return false
 	}
 	allowed, valid := items.Ti().Idx(0).Attr("CanDownload").Bool()
 	if !valid {
-		abortDownload(c, http.StatusBadGateway, "Emby 未明确返回下载权限")
+		upstream.abortDownload(c, http.StatusBadGateway, "Emby 未明确返回下载权限")
 		return false
 	}
 	if !allowed {
-		abortDownload(c, http.StatusForbidden, "没有该媒体的下载权限")
+		upstream.abortDownload(c, http.StatusForbidden, "没有该媒体的下载权限")
 		return false
 	}
 	return true
@@ -126,7 +126,7 @@ func (upstream *Session) checkDownloadPermission(c *gin.Context, itemID string) 
 func (upstream *Session) fetchDownloadJSON(c *gin.Context, path string, query url.Values) (*jsons.Item, bool) {
 	keyType, keyName, apiKey := getApiKey(c)
 	if apiKey == "" {
-		abortDownload(c, http.StatusUnauthorized, "鉴权失败")
+		upstream.abortDownload(c, http.StatusUnauthorized, "鉴权失败")
 		return nil, false
 	}
 	if query == nil {
@@ -145,7 +145,7 @@ func (upstream *Session) fetchDownloadJSON(c *gin.Context, path string, query ur
 		defer response.Body.Close()
 	}
 	if err != nil {
-		abortDownload(c, http.StatusBadGateway, "查询 Emby 下载信息失败")
+		upstream.abortDownload(c, http.StatusBadGateway, "查询 Emby 下载信息失败")
 		return nil, false
 	}
 	if response.StatusCode != http.StatusOK {
@@ -155,19 +155,21 @@ func (upstream *Session) fetchDownloadJSON(c *gin.Context, path string, query ur
 		default:
 			status = http.StatusBadGateway
 		}
-		abortDownload(c, status, "查询 Emby 下载信息失败")
+		upstream.abortDownload(c, status, "查询 Emby 下载信息失败")
 		return nil, false
 	}
 	result, err := jsons.Read(response.Body)
 	if err != nil || c.Request.Context().Err() != nil {
-		abortDownload(c, http.StatusBadGateway, "解析 Emby 下载信息失败")
+		upstream.abortDownload(c, http.StatusBadGateway, "解析 Emby 下载信息失败")
 		return nil, false
 	}
 	return result, true
 }
 
-func abortDownload(c *gin.Context, status int, message string) {
-	c.Header(cache.HeaderKeyExpired, "-1")
+func (upstream *Session) abortDownload(c *gin.Context, status int, message string) {
+	if upstream.cacheEnabled() {
+		c.Header(cache.HeaderKeyExpired, "-1")
+	}
 	if c.Request.Method == http.MethodHead {
 		c.AbortWithStatus(status)
 		return
@@ -203,12 +205,14 @@ func (upstream *Session) DownloadStrategyChecker() gin.HandlerFunc {
 		}
 		defer c.Abort()
 		if strategy == config.DlStrategy403 {
-			abortDownload(c, http.StatusForbidden, "下载接口已禁用")
+			upstream.abortDownload(c, http.StatusForbidden, "下载接口已禁用")
 			return
 		}
 		if strategy == config.DlStrategyOrigin {
 			if err := https.ProxyPass(c.Request, c.Writer, upstream.Origin, upstream.Client); err != nil {
-				c.Header(cache.HeaderKeyExpired, "-1")
+				if upstream.cacheEnabled() {
+					c.Header(cache.HeaderKeyExpired, "-1")
+				}
 				logs.Error("下载接口代理失败: %v", err)
 			}
 		}

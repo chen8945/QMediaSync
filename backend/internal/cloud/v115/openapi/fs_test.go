@@ -480,16 +480,17 @@ func TestOpenClientCopyKeepsLegacyDuplicateFlag(t *testing.T) {
 		state     bool
 		response  string
 		wantFlag  string
+		wantErr   bool
 	}{
 		{name: "允许重复", overwrite: true, state: true, response: `{"state":true,"data":[],"count":0}`, wantFlag: "0"},
 		{name: "禁止重复", state: true, response: `{"state":true,"data":[],"count":0}`, wantFlag: "1"},
-		{name: "保留失败布尔值", response: `{"state":false,"data":[]}`, wantFlag: "1"},
+		{name: "失败响应返回错误", response: `{"state":false,"data":[]}`, wantFlag: "1", wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			transport := newCaptureOpenAPITransport(tt.response)
 			client := newTestOpenClient(transport)
 			ok, err := client.Copy(t.Context(), []string{"1"}, "2", tt.overwrite)
-			if err != nil || ok != tt.state {
+			if (err != nil) != tt.wantErr || ok != tt.state {
 				t.Fatalf("原 Copy 返回值改变：ok=%v err=%v", ok, err)
 			}
 			req := receiveCapturedRequest(t, transport)
@@ -651,6 +652,34 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 				apiErr, matched := errors.AsType[*OpenAPIError](err)
 				if !matched || apiErr.Code != tc.wantCode {
 					t.Fatalf("Move 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
+				}
+			}
+		})
+
+		t.Run("Copy/"+tc.name, func(t *testing.T) {
+			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
+			ok, err := client.Copy(t.Context(), []string{"file-1"}, "target-1", false)
+			if ok || err == nil {
+				t.Fatalf("Copy 应返回错误：ok=%v err=%v", ok, err)
+			}
+			if tc.wantCode != 0 {
+				apiErr, matched := errors.AsType[*OpenAPIError](err)
+				if !matched || apiErr.Code != tc.wantCode {
+					t.Fatalf("Copy 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
+				}
+			}
+		})
+
+		t.Run("CopyWithResult/"+tc.name, func(t *testing.T) {
+			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
+			res, err := client.CopyWithResult(t.Context(), []string{"file-1"}, "target-1", true)
+			if res != nil || err == nil {
+				t.Fatalf("CopyWithResult 应返回错误：res=%+v err=%v", res, err)
+			}
+			if tc.wantCode != 0 {
+				apiErr, matched := errors.AsType[*OpenAPIError](err)
+				if !matched || apiErr.Code != tc.wantCode {
+					t.Fatalf("CopyWithResult 错误码不匹配：got=%v wantCode=%d", err, tc.wantCode)
 				}
 			}
 		})

@@ -128,6 +128,7 @@ func newConfigRouter(resources fs.FS, prepareRestart func() (bool, error), exit 
 	r.Use(controllers.Cors())
 	configureHTTPResponses(r)
 	r.Use(securityHeadersMiddleware())
+	r.Use(defaultAPIBodyLimitMiddleware(defaultAPIBodyLimitBytes))
 	// 使用入口提供的资源加载模板
 	data, err := fs.ReadFile(resources, "assets/db_config.html")
 	if err != nil {

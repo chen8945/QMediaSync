@@ -48,7 +48,7 @@ mainloop:
 	for {
 		select {
 		case <-ctx.Done():
-			d.s.Sync.Logger.Infof("获取 115 网盘文件列表的上下文已取消，offset=%d，limit=%d", offset, limit)
+			d.s.Logger.Infof("获取 115 网盘文件列表的上下文已取消，offset=%d，limit=%d", offset, limit)
 			return nil, ctx.Err()
 		default:
 			observedAt := time.Now().Unix()
@@ -56,13 +56,13 @@ mainloop:
 			if err != nil {
 				if err.Error() == "访问频率过高" {
 					// 访问频率过高，暂停 30 秒后重试。
-					d.s.Sync.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", parentPathId, offset, limit, err)
+					d.s.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", parentPathId, offset, limit, err)
 					if err := wait115RateLimitRetry(ctx); err != nil {
 						return nil, err
 					}
 					continue mainloop
 				}
-				d.s.Sync.Logger.Errorf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T", parentPathId, offset, limit, err)
+				d.s.Logger.Errorf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T", parentPathId, offset, limit, err)
 				return nil, err
 			}
 			if resp == nil {
@@ -122,7 +122,7 @@ mainloop:
 					continue fileloop
 				}
 				if file.Aid != "1" {
-					d.s.Sync.Logger.Debugf("文件 %s 已放入回收站或删除，跳过", file.FileName)
+					d.s.Logger.Debugf("文件 %s 已放入回收站或删除，跳过", file.FileName)
 					continue fileloop
 				}
 				atomic.AddInt64(&d.s.TotalFile, 1)
@@ -240,7 +240,7 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
 		d.s.memSyncCache.Insert(syncFileCache)
 		lastExistsPathId = currentFileId
-		d.s.Sync.Logger.Debugf("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
+		d.s.Logger.Debugf("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
 	}
 	return lastExistsPathId, relPath, nil
 }
@@ -345,8 +345,8 @@ func (d *open115Driver) MakeStrmContent(sf *SyncFileCache) string {
 	builder := NewStrmContentBuilder(models.SourceType115, d.s.Config.StrmBaseUrl, d.s.Config.StrmUrlNeedPath, d.s.Account)
 	content, err := builder.Build(sf)
 	if err != nil {
-		if d.s != nil && d.s.Sync != nil && d.s.Sync.Logger != nil {
-			d.s.Sync.Logger.Errorf("解析 STRM 直连地址失败：%s，错误：%v", d.s.Config.StrmBaseUrl, err)
+		if d.s != nil && d.s.Sync != nil && d.s.Logger != nil {
+			d.s.Logger.Errorf("解析 STRM 直连地址失败：%s，错误：%v", d.s.Config.StrmBaseUrl, err)
 		}
 		return ""
 	}
@@ -396,13 +396,13 @@ func (d *open115Driver) GetDirsByPath(ctx context.Context, parentPath, pathId st
 		if err != nil {
 			if err.Error() == "访问频率过高" {
 				// 访问频率过高，暂停 30 秒后重试。
-				d.s.Sync.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", pathId, offset, limit, err)
+				d.s.Logger.Warnf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T，暂停 30 秒后重试", pathId, offset, limit, err)
 				if err := wait115RateLimitRetry(ctx); err != nil {
 					return nil, err
 				}
 				continue
 			}
-			d.s.Sync.Logger.Errorf("获取 115 网盘目录失败：目录 ID %s，错误类型=%T", pathId, err)
+			d.s.Logger.Errorf("获取 115 网盘目录失败：目录 ID %s，错误类型=%T", pathId, err)
 			return nil, err
 		}
 		if resp == nil {

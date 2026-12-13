@@ -18,7 +18,7 @@
 
 ## 范围和对象
 
-`sync_paths` 绑定来源类型、账号、远端路径、STRM 本地目录与可继承配置，经 `POST /api/sync/paths`、`PUT /api/sync/paths/:id` 聚合保存（详见 [同步目录聚合 API](../reference/sync-path-api.md)）；`POST /api/sync/manual` 为临时单文件／目录同步，创建临时 ID `sync` 记录但不提交媒体库刷新也不触发关联刮削。完整同步与上传后单文件 STRM 后处理严格分离：前者创建 `sync` 记录进入来源队列，后者由 `strm_generation_tasks` worker 执行。
+`sync_paths` 绑定来源类型、账号、远端路径、STRM 本地目录与可继承配置，经 `POST /api/sync/paths`、`PUT /api/sync/paths/:id` 聚合保存（详见 [同步目录聚合 API](../reference/sync-path-api.md)）；`POST /api/sync/manual` 按目标类型分流：目录同步（`is_file=false`）走临时批量同步，创建临时 ID `sync` 记录但不提交媒体库刷新也不触发关联刮削；单文件同步（`is_file=true`）以 `source=manual` 直接入队 `StrmGenerationPipeline` 复用 `GenerateDirect`（不创建 `sync` 记录、不进来源队列、不写 `sync_files`、不触发媒体库刷新与关联刮削）。完整目录同步与文件级 STRM 后处理严格分离：前者创建 `sync` 记录进入来源队列，后者由 `strm_generation_tasks` worker 执行。
 
 ### 名称排除、路径规范与扫描完整性边界
 
@@ -41,7 +41,7 @@
 | `POST /api/sync/path/full-start` | 指定保存型同步目录 | 携带全量意图入队；取得目录范围后置 `is_full_sync=true` |
 | 全局 STRM Cron | 同 `POST /api/sync/start` | 调用 `StartSyncCron()` 入队，不直接执行同步 |
 | 同步目录自定义 Cron | `enable_cron=true` 且 `sync_paths.cron` 非空 | 由 `SyncCron` 独立注册并入队 |
-| `POST /api/sync/manual` | 临时文件或目录 | 以临时任务入队 |
+| `POST /api/sync/manual` | 临时目录（`is_file=false`）或单文件（`is_file=true`） | 目录以临时任务进入来源队列；单文件以 `source=manual` 直接入队 `StrmGenerationPipeline` |
 
 - **互斥与代次隔离**：STRM 与刮削均执行全局／自定义 Cron 互斥（配置自定义表达式的目录由自定义 Cron 管理，全局跳过）；保存配置先完整读取校验再按代次发布，未变条目保留下次执行时间，非定时字段修改不推迟 `@every` 计划，应用失败通过 `warnings` 反馈而不回滚已提交数据。
 - **任务调度正交性**：媒体库 Cron（`scheduler/cron/media_library.go`）拥有独立的 Emby/Jellyfin 固定 EntryID，普通保存仅重载本端且不取消在途同步；全局整点维护同时清理请求统计并调用 `playback.CleanupStaleScheduled` 执行 115 多端播放维护（不创建 `sync` 记录，关闭开关即跳过，细节见 [115 多端播放链路](playback-and-preload.md#115-多端播放链路)）；媒体刷新与 Webhook 由 [媒体库同步](emby-library-sync.md) 独立执行。
@@ -66,7 +66,7 @@ SyncStrm 创建 sync 记录并执行
 ## `sync` 记录与执行状态
 
 - **状态值与结果模型**：整数状态 `0` 待处理、`1` 进行中、`2` 已完成、`3` 失败、`4` 部分完成、`5` 扫描不完整、`6` 已取消；子状态区分处理网盘文件与本地核对。`scan_result` 聚合去重后的扫描失败原因（保护诊断脱敏并按唯一目录计数）及缺项清理结果（未知目录文件数不计作失败数）。
-- **单文件、根定位与队列暂停**：单文件规则排除同样计 `1` 次跳过；执行器先取得 `syncscope` 范围、完成 115 根定位与范围交接后才暂停全局上传／下载队列（排空并完成／退出后再恢复）。
+- **目录边界、根定位与作用域暂停**：`SyncStrm` 仅处理目录同步（手动单文件已统一交由 `StrmGenerationPipeline` 处理）；执行器先取得 `syncscope` 范围并完成 115 根定位与范围交接，再按同步目录作用域引用计数（`SuspendScope`）暂停受影响的上传／下载候选并将过滤条件下推至 SQL，不暂停全局传输队列（同步完成／退出后立即释放并唤醒，细节见 [下载队列与共同生命周期](upload-and-strm-processing.md#下载队列与共同生命周期)）。
 - **元数据时间与校验规则**：
   - **115 官方时间基准**：对比、下载任务及本地 `Chtimes` 统一使用 `upt`/`utime` Unix 秒（仅缺失／零值回退 `uppt`/`ptime`）。启用对比且远端严格较新触发下载（本地新且允许上传触发回传，字段见 [115 上传增强](upload-and-strm-processing.md#115-上传增强)）；mtime 不同但大小相同且远端有 SHA1 时流式计算本地 SHA1（前后复核大小与 `ModTime().UnixNano()` 防哈希期间文件变化），SHA1 相同则免传输仅对齐 mtime。
   - **下载安全发布与去重**：先写同目录临时文件并校验大小与可信摘要（百度列表 `md5` 为云端哈希不参与内容校验；大小 `0` 仅接受空文件；仅补缺发布强制依赖硬链接能力，不支持则失败不退回覆盖）。入队前仅对保存型目录（非零 `sync_path_id`）按 `(source, source_type, account_id, sync_path_id)` 分页预过滤活跃任务；临时同步无 `sync_path_id` 时不能使用同步目录预过滤，交由创建入口以相同来源、账号与 `local_full_path` 作为范围兜底防互阻，并发由下载表部分唯一索引兜底。本地复制写临时文件时算摘要并二次复核源文件与目标身份。
@@ -94,7 +94,7 @@ SyncStrm 创建 sync 记录并执行
 ## 完成后的协作边界
 
 - 完整保存型同步**仅当**新增 STRM 或新增元数据下载任务时，向已启用且允许刷新的 Emby／Jellyfin 提交刷新协调器任务；**仅当**新增 STRM 时经 `syncstrm.SetStrmSyncCompleteCallback` 触发关联刮削路径入队（无新增不触发，临时同步两类均不触发）。
-- 目录监控、Webhook 与上传后文件级生成走 `strm_generation_tasks`，严禁伪造 `sync` 记录或插入来源队列；目录配置修改／删除的异步排队与查询见 [后台目录操作](../reference/sync-path-api.md#后台目录操作)。
+- 目录监控、Webhook、上传后、刮削整理与手动单文件生成统一走 `strm_generation_tasks`，严禁伪造 `sync` 记录或插入来源队列；目录配置修改／删除的异步排队与查询见 [后台目录操作](../reference/sync-path-api.md#后台目录操作)。
 
 ## 任务受理与命令批次
 

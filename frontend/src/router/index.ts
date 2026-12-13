@@ -720,7 +720,7 @@ const routes: RouteRecordRaw[] = [
     meta: {
       title: '系统运维',
       page: {
-        description: '管理网络代理、日志策略、外观主题与高级参数',
+        description: '管理网络代理、日志策略与外观主题',
         icon: 'Tools',
         variant: 'settings',
       },

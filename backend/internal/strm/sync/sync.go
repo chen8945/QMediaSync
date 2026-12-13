@@ -45,7 +45,9 @@ type SyncStrm struct {
 	SyncDriver    StorageDriver
 	Account       *models.Account // 网盘账号，如果是本地类型则为 nil
 	Sync          *models.Sync    // 同步记录，Start 方法会生成
-	SourcePath    string          // 来源路径
+	Logger        *helpers.QLogger
+	timing        models.SyncTiming
+	SourcePath    string // 来源路径
 	SourcePathId  string
 	LastSyncAt    int64 // 最后同步时间
 	TmpSyncPath   bool
@@ -117,7 +119,6 @@ type SyncStrm struct {
 	prepared115Root      *SyncFileCache
 	prepared115RootAt    int64
 	prepared115BaseID    string
-	preparedManualFile   *SyncFileCache
 
 	memSyncCache *MemorySyncCache // 同步缓存
 
@@ -193,6 +194,20 @@ func (s *SyncStrm) ensureRefreshCollector() *RefreshCollector {
 		s.refreshCollector = NewRefreshCollector()
 	}
 	return s.refreshCollector
+}
+
+func (s *SyncStrm) transferSuspendScope() models.TransferSuspendScope {
+	var scope models.TransferSuspendScope
+	if s.Account != nil && s.Account.ID > 0 {
+		scope.AccountID = s.Account.ID
+	}
+	if s.SyncPathId > 0 {
+		scope.SyncPathID = s.SyncPathId
+	}
+	if scope.AccountID == 0 && scope.SyncPathID == 0 && s.Account != nil && s.Account.SourceType != "" {
+		scope.SourceType = s.Account.SourceType
+	}
+	return scope
 }
 
 type pathQueueItem struct {
@@ -287,11 +302,12 @@ func newSyncStrm(account *models.Account, syncPathId uint, sourcePath, sourcePat
 	}
 	if createSyncRecord {
 		// 新增一条 Sync 记录
+		s.timing = models.SyncTiming{StartedAt: time.Now()}
 		s.Sync = models.CreateSync(s.SyncPathId, s.SourcePath, s.SourcePathId, s.TargetPath)
 		if s.Sync == nil {
 			return nil
 		}
-		s.Sync.InitLogger()
+		s.Logger = models.NewSyncLogger(s.Sync.ID)
 		s.ownsLogger = true
 	} else {
 		s.Sync = &models.Sync{
@@ -302,8 +318,8 @@ func newSyncStrm(account *models.Account, syncPathId uint, sourcePath, sourcePat
 			RemotePath: s.SourcePath,
 			BaseCid:    s.SourcePathId,
 			IsFullSync: s.FullSync,
-			Logger:     effectiveSyncLogger(),
 		}
+		s.Logger = effectiveSyncLogger()
 	}
 	s.SyncDriver.SetSyncStrm(s)
 	return s
@@ -399,12 +415,12 @@ func (s *SyncStrm) updateSyncSubStatus(status models.SyncSubStatus) error {
 	}
 	defer s.endSyncUpdate(false)
 	snapshot := *s.Sync
-	if err := snapshot.UpdateSubStatus(s.Context, status); err != nil {
+	if err := snapshot.UpdateSubStatus(s.Context, status, &s.timing); err != nil {
 		return err
 	}
 	s.Sync.SubStatus, s.Sync.UpdatedAt = snapshot.SubStatus, snapshot.UpdatedAt
 	s.Sync.NetFileStartAt, s.Sync.NetFileFinishAt, s.Sync.LocalFileStartAt = snapshot.NetFileStartAt, snapshot.NetFileFinishAt, snapshot.LocalFileStartAt
-	s.Sync.NetFileStartedAt, s.Sync.LocalFileStartedAt, s.Sync.NetFileDurationMs = snapshot.NetFileStartedAt, snapshot.LocalFileStartedAt, snapshot.NetFileDurationMs
+	s.Sync.NetFileDurationMs = snapshot.NetFileDurationMs
 	return nil
 }
 
@@ -440,7 +456,7 @@ func (s *SyncStrm) completeSync() error {
 	if outcomeErr != nil {
 		reason = outcomeErr.Error()
 	}
-	if err := snapshot.SaveGeneration(s.Context, status, reason, !s.TmpSyncPath && s.SyncPathId > 0); err != nil {
+	if err := snapshot.SaveGeneration(s.Context, status, reason, !s.TmpSyncPath && s.SyncPathId > 0, &s.timing); err != nil {
 		return err
 	}
 	s.Sync.Status, s.Sync.FailReason, s.Sync.FinishAt = snapshot.Status, snapshot.FailReason, snapshot.FinishAt
@@ -460,9 +476,9 @@ func (s *SyncStrm) failSync(cause error) (resultErr error) {
 		if s.Account != nil {
 			secrets = []string{s.Account.Token, s.Account.RefreshToken, s.Account.Password}
 		}
-		logf := s.Sync.Logger.Errorf
+		logf := s.Logger.Errorf
 		if s.Context.Err() != nil || s.stopped.Load() {
-			logf = s.Sync.Logger.Debugf
+			logf = s.Logger.Debugf
 		}
 		logf("STRM 同步结束：sync_id=%d，目录=%q，原因=%q，错误类型=%T", s.Sync.ID, s.SourcePath, helpers.SafeLogError(resultErr, secrets...), resultErr)
 	}()
@@ -485,7 +501,7 @@ func (s *SyncStrm) failSync(cause error) (resultErr error) {
 	if s.Context.Err() != nil || s.stopped.Load() {
 		status = models.SyncStatusCancelled
 	}
-	if err := snapshot.SaveGeneration(ctx, status, helpers.SafeLogError(cause), false); err != nil {
+	if err := snapshot.SaveGeneration(ctx, status, helpers.SafeLogError(cause), false, &s.timing); err != nil {
 		return errors.Join(cause, err)
 	}
 	s.Sync.Status, s.Sync.FailReason, s.Sync.FinishAt = snapshot.Status, snapshot.FailReason, snapshot.FinishAt
@@ -647,7 +663,7 @@ func formatStrmConfigArray(values []string) string {
 	return "[" + strings.Join(quotedValues, ", ") + "]"
 }
 
-// 直接同步某个路径（可以是目录，也可以是文件）
+// NewSyncStrmByPath 构造临时目录同步器（手动单文件已迁入 STRM 生成管道，isFile=true 仅保留签名兼容并在 Start 中拒绝）。
 func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string, targetPath string, isFile bool) *SyncStrm {
 	snap := configruntime.Current()
 	var config SyncStrmConfig
@@ -687,11 +703,11 @@ func NewSyncStrmByPath(account *models.Account, sourcePath, sourcePathId string,
 
 func (s *SyncStrm) Stop() {
 	if !s.stopped.CompareAndSwap(false, true) {
-		s.Sync.Logger.Warnf("同步任务已停止或正在停止")
+		s.Logger.Warnf("同步任务已停止或正在停止")
 		return
 	}
 
-	s.Sync.Logger.Infof("正在停止同步任务…")
+	s.Logger.Infof("正在停止同步任务…")
 	s.Cancel()
 }
 
@@ -702,7 +718,7 @@ func (s *SyncStrm) Start() (resultErr error) {
 			if s.generationSaved {
 				s.startBackground(false)
 			} else if s.ownsLogger {
-				s.Sync.Logger.Close()
+				s.Logger.Close()
 			}
 		}
 		if !backgroundStarted {
@@ -716,67 +732,40 @@ func (s *SyncStrm) Start() (resultErr error) {
 			resultErr = s.failSync(resultErr)
 		}
 	}()
-	manual115File := s.TmpSyncPath && s.IsFile && s.Account.SourceType == models.SourceType115 && !s.IsExcludePath(s.SourcePath)
-	if manual115File {
-		if _, err := s.prepareManualFile(); err != nil {
-			return fmt.Errorf("文件同步失败：%w", err)
-		}
+	if s.IsFile {
+		return errors.New("单文件手动同步已迁入 STRM 生成管道，不支持经批量同步器执行")
 	}
 	if err := s.acquireScope(); err != nil {
 		return err
 	}
-	if manual115File && s.preparedManualFile == nil {
-		if _, err := s.prepareManualFile(); err != nil {
-			return fmt.Errorf("文件同步失败：%w", err)
-		}
-	}
-	if !s.IsFile && s.Account.SourceType == models.SourceType115 && !s.IsExcludePath(s.SourcePath) {
+	if s.Account.SourceType == models.SourceType115 && !s.IsExcludePath(s.SourcePath) {
 		if err := s.prepare115SyncRoot(); err != nil {
 			return err
 		}
 	}
 	// 等到目录空闲后再暂停传输，等待期间不影响上一轮任务。
-	resumeDownload := transfer.SuspendDownloadQueue()
-	resumeUpload := transfer.SuspendUploadQueue()
+	suspendScope := s.transferSuspendScope()
+	resumeDownload := transfer.SuspendDownloadQueueScope(suspendScope)
+	resumeUpload := transfer.SuspendUploadQueueScope(suspendScope)
 	defer resumeDownload()
 	defer resumeUpload()
 	atomic.StoreInt64(&s.NewMeta, 0)
 	atomic.StoreInt64(&s.NewStrm, 0)
 	atomic.StoreInt64(&s.NewUpload, 0)
 	atomic.StoreInt64(&s.TotalFile, 0)
-	s.Sync.Logger.Infof("本次同步的入口目录：%s，目标目录：%s", s.SourcePath, s.TargetPath)
+	s.Logger.Infof("本次同步的入口目录：%s，目标目录：%s", s.SourcePath, s.TargetPath)
 	s.logEffectiveStrmConfig()
-	s.Sync.Logger.Debugf("本次同步使用的 STRM 配置%+v", s.Config)
+	s.Logger.Debugf("本次同步使用的 STRM 配置%+v", s.Config)
 	if err := s.startSync(); err != nil {
 		return err
 	}
-	if s.Account.SourceType != models.SourceType115 || s.IsFile || s.IsExcludePath(s.SourcePath) {
+	if s.Account.SourceType != models.SourceType115 || s.IsExcludePath(s.SourcePath) {
 		if err := s.prepareSyncExclusions(); err != nil {
 			return err
 		}
 	}
 	if s.IsExcludePath(s.SourcePath) {
-		s.Sync.Logger.Infof("同步入口 %s 命中排除规则，跳过", s.SourcePath)
-		if s.IsFile {
-			file := &SyncFileCache{
-				FileId:     s.SourcePathId,
-				FileType:   cloudtypes.TypeFile,
-				FileName:   filepath.Base(s.SourcePath),
-				Path:       filepath.Dir(s.SourcePath),
-				SourceType: s.Account.SourceType,
-			}
-			if file.SourceType == models.SourceTypeOpenList || file.SourceType == models.SourceTypeLocal {
-				file.ParentId = file.Path
-			}
-			s.recordFileSkipped(file)
-		}
-	} else if s.IsFile {
-		// 如果是文件，直接同步文件
-		s.Sync.Logger.Infof("本次同步的文件：%s，目标目录：%s", s.SourcePath, s.TargetPath)
-		// 直接同步文件
-		if err := s.StartFile(); err != nil {
-			return fmt.Errorf("文件同步失败：%w", err)
-		}
+		s.Logger.Infof("同步入口 %s 命中排除规则，跳过", s.SourcePath)
 	} else {
 		newPathId, err := s.SyncDriver.GetPathIdByPath(s.Context, s.SourcePath)
 		if err != nil {
@@ -785,7 +774,7 @@ func (s *SyncStrm) Start() (resultErr error) {
 		if newPathId != s.SourcePathId {
 			// 路径是同步入口的权威来源，ID 只是缓存。两者不一致往往意味着入口路径本身传错，
 			// 覆盖后会扫描另一个目录，必须留下线索。
-			s.Sync.Logger.Warnf("远端路径 %s 反查到的入口 ID 与任务携带的 ID 不一致，改用反查结果：%s => %s", s.SourcePath, s.SourcePathId, newPathId)
+			s.Logger.Warnf("远端路径 %s 反查到的入口 ID 与任务携带的 ID 不一致，改用反查结果：%s => %s", s.SourcePath, s.SourcePathId, newPathId)
 			s.SourcePathId = newPathId
 		}
 		if !s.checkPathExists(s.TargetPath) {
@@ -809,7 +798,7 @@ func (s *SyncStrm) Start() (resultErr error) {
 			// 其他来源走一套逻辑
 			s.StartOther()
 		}
-		s.Sync.Logger.Debug("完成所有路径和文件的处理，检查是否有错误发生")
+		s.Logger.Debug("完成所有路径和文件的处理，检查是否有错误发生")
 		select {
 		case <-s.Context.Done():
 			return fmt.Errorf("同步任务被取消：%w", s.Context.Err())
@@ -818,14 +807,14 @@ func (s *SyncStrm) Start() (resultErr error) {
 		default:
 		}
 		// 开始添加需要下载的文件到下载队列
-		s.Sync.Logger.Debug("开始将要下载的任务添加到下载队列")
+		s.Logger.Debug("开始将要下载的任务添加到下载队列")
 		if err := s.AddDownloadTaskFromMemCache(); err != nil {
 			return err
 		}
 		if err := s.prepareCleanupProtection(); err != nil {
 			return err
 		}
-		s.Sync.Logger.Infof("开始比对本地目录并清理多余文件")
+		s.Logger.Infof("开始比对本地目录并清理多余文件")
 		if err := s.compareLocalFilesWithTempTable(); err != nil {
 			return err
 		}
@@ -898,10 +887,10 @@ func shouldRequestEmbyLibraryRefresh(newMeta, newStrm int64) bool {
 // 处理网盘文件，生成 STRM 或添加下载任务
 func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 	// 1. 检查对应的本地文件是否存在
-	// s.Sync.Logger.Infof("正在处理网盘文件 %s => %s", file.FileId, file.FileName)
+	// s.Logger.Infof("正在处理网盘文件 %s => %s", file.FileId, file.FileName)
 	localFilePath := file.GetLocalFilePath(s.TargetPath, s.SourcePath)
 	if s.isExcludedFile(file) || s.localPathExcluded(localFilePath) {
-		s.Sync.Logger.Debugf("文件 %s 命中排除规则，跳过", file.GetFullRemotePath())
+		s.Logger.Debugf("文件 %s 命中排除规则，跳过", file.GetFullRemotePath())
 		s.recordFileSkipped(file)
 		return nil
 	}
@@ -915,15 +904,15 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 			return err
 		}
 	}
-	s.Sync.Logger.Debugf("本地文件和网盘对照路径：本地=%q，文件 ID=%q，远程=%q", localFilePath, file.GetFileId(), file.GetFullRemotePath())
+	s.Logger.Debugf("本地文件和网盘对照路径：本地=%q，文件 ID=%q，远程=%q", localFilePath, file.GetFileId(), file.GetFullRemotePath())
 	// 先确认账本可读（每轮同步仅校验一次，避免逐文件重复发送无用单行查询）；旧路径保留到新文件成功及完整清理阶段。
 	if err := s.ensureSyncLedgerReadable(); err != nil {
 		return err
 	}
 	if file.IsVideo {
-		// s.Sync.Logger.Infof("正在处理视频文件 %s", file.FileId)
+		// s.Logger.Infof("正在处理视频文件 %s", file.FileId)
 		if strings.Contains(file.Path, "**") && !file.has115PathIdentity() {
-			s.Sync.Logger.Debugf("文件 ID %s 所在目录 %s 包含 ** 号，跳过生成 STRM", file.FileId, file.Path)
+			s.Logger.Debugf("文件 ID %s 所在目录 %s 包含 ** 号，跳过生成 STRM", file.FileId, file.Path)
 			s.recordFileSkipped(file)
 			return nil
 		}
@@ -936,7 +925,7 @@ func (s *SyncStrm) processNetFile(file *SyncFileCache) error {
 			if s.Config.EnableDownloadMeta == 1 {
 				// 检查目录是否符合规则
 				if strings.Contains(file.Path, "**") && !file.has115PathIdentity() {
-					s.Sync.Logger.Debugf("文件 ID %s 所在目录 %s 包含 ** 号，跳过下载", file.FileId, file.Path)
+					s.Logger.Debugf("文件 ID %s 所在目录 %s 包含 ** 号，跳过下载", file.FileId, file.Path)
 					s.recordFileSkipped(file)
 					return nil
 				}
@@ -1000,7 +989,7 @@ func (s *SyncStrm) AddDownloadTaskFromMemCache() error {
 			s.recordFileFailure(file, err)
 			return fatalSyncError(err)
 		}
-		s.Sync.Logger.Debugf("添加下载任务成功：%s => %s", file.Path+"/"+file.FileName, file.GetLocalFilePath(s.TargetPath, s.SourcePath))
+		s.Logger.Debugf("添加下载任务成功：%s => %s", file.Path+"/"+file.FileName, file.GetLocalFilePath(s.TargetPath, s.SourcePath))
 	}
 	return nil
 }
@@ -1029,7 +1018,7 @@ func (s *SyncStrm) pendingDownloadFileIDs() (map[string]bool, error) {
 		err := db.Db.WithContext(s.Context).Model(models.DbDownloadTask{}).Select("source_type, remote_file_id, remote_pick_code, remote_download_url, local_source_path").Where("source = ? AND source_type = ? AND account_id = ? AND sync_path_id = ? AND status IN ?", source, s.Account.SourceType, s.Account.ID, s.SyncPathId, []int{int(models.DownloadStatusPending), int(models.DownloadStatusDownloading)}).
 			Offset(offset).Limit(limit).Order("id ASC").Find(&batch).Error
 		if err != nil {
-			s.Sync.Logger.Errorf("获取未完成的下载任务失败：%v", err)
+			s.Logger.Errorf("获取未完成的下载任务失败：%v", err)
 			return nil, err
 		}
 		for _, item := range batch {
@@ -1066,7 +1055,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 	}
 	select {
 	case <-s.Context.Done():
-		s.Sync.Logger.Info("比对本地目录已取消")
+		s.Logger.Info("比对本地目录已取消")
 		return s.Context.Err()
 	default:
 		rootPath := filepath.Join(s.TargetPath, s.SourcePath)
@@ -1074,17 +1063,17 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 			rootPath = s.TargetPath
 		}
 
-		s.Sync.Logger.Debugf("开始对比本地文件和同步缓存中的文件，根目录：%s", rootPath)
+		s.Logger.Debugf("开始对比本地文件和同步缓存中的文件，根目录：%s", rootPath)
 		if !s.Config.DelEmptyLocalDir {
-			s.Sync.Logger.Info("本轮未启用空目录删除")
+			s.Logger.Info("本轮未启用空目录删除")
 		}
 		if s.missingCleanupReason != "" {
-			s.Sync.Logger.Infof("本轮跳过缺项清理，原因：%s", s.missingCleanupReason)
+			s.Logger.Infof("本轮跳过缺项清理，原因：%s", s.missingCleanupReason)
 		}
 		var metadataDownloadDisabled, metadataKept int
 		defer func() {
 			if metadataDownloadDisabled+metadataKept > 0 {
-				s.Sync.Logger.Infof("本地元数据跳过统计：关闭元数据下载=%d，配置为保留=%d", metadataDownloadDisabled, metadataKept)
+				s.Logger.Infof("本地元数据跳过统计：关闭元数据下载=%d，配置为保留=%d", metadataDownloadDisabled, metadataKept)
 			}
 		}()
 		// 对比本地文件和临时表中的文件
@@ -1107,7 +1096,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 				return s.Context.Err()
 			default:
 				if s.localPathExcluded(path) {
-					s.Sync.Logger.Debugf("本地路径 %s 命中排除规则，跳过", path)
+					s.Logger.Debugf("本地路径 %s 命中排除规则，跳过", path)
 					if info != nil && info.IsDir() {
 						return filepath.SkipDir
 					}
@@ -1125,7 +1114,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 				if path == "." || strings.Contains(path, ".verysync") || strings.Contains(path, ".deletedByTMM") {
 					// 跳过根目录本身
 					// 跳过微力同步和 TMM 的临时目录中的文件
-					s.Sync.Logger.Debugf("跳过文件 %s，错误：%v", path, err)
+					s.Logger.Debugf("跳过文件 %s，错误：%v", path, err)
 					return nil
 				}
 				if s.Account.SourceType == models.SourceType115 {
@@ -1157,7 +1146,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 					if s.Config.DelEmptyLocalDir && s.missingCleanupReason == "" {
 						localDirs = append(localDirs, path)
 					} else {
-						s.Sync.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", path)
+						s.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", path)
 					}
 					return nil
 				}
@@ -1167,12 +1156,12 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 				if isMeta && s.Config.EnableDownloadMeta == 0 {
 					// 如果是元数据文件且设置为不下载，则跳过检查（代表着不上传）
 					metadataDownloadDisabled++
-					s.Sync.Logger.Debugf("本地元数据文件 %s 由于关闭了元数据下载所以不需要处理", info.Name())
+					s.Logger.Debugf("本地元数据文件 %s 由于关闭了元数据下载所以不需要处理", info.Name())
 					return nil
 				}
 				if !isVideo && !isMeta {
 					// 非视频文件和元数据文件，跳过
-					s.Sync.Logger.Debugf("本地文件 %s 既不是 STRM 文件也不是元数据文件，跳过", path)
+					s.Logger.Debugf("本地文件 %s 既不是 STRM 文件也不是元数据文件，跳过", path)
 					return nil
 				}
 				if s.scopeRelease != nil {
@@ -1184,13 +1173,13 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 				// 检查文件在临时表是否存在
 				existsFile, err := s.memSyncCache.GetByLocalPath(path)
 				if err != nil {
-					s.Sync.Logger.Warnf("查询同步缓存失败 %s：%v", path, err)
+					s.Logger.Warnf("查询同步缓存失败 %s：%v", path, err)
 				}
 				if existsFile == nil {
-					s.Sync.Logger.Debugf("本地文件对比完成：local_path=%s，网盘文件存在：否", path)
+					s.Logger.Debugf("本地文件对比完成：local_path=%s，网盘文件存在：否", path)
 				} else {
-					s.Sync.Logger.Debugf("本地文件对比完成：local_path=%s，网盘文件存在：是，file_id=%s，remote_path=%s", path, existsFile.GetFileId(), existsFile.GetFullRemotePath())
-					s.Sync.Logger.Debugf("网盘文件详细信息：%+v", *existsFile)
+					s.Logger.Debugf("本地文件对比完成：local_path=%s，网盘文件存在：是，file_id=%s，remote_path=%s", path, existsFile.GetFileId(), existsFile.GetFullRemotePath())
+					s.Logger.Debugf("网盘文件详细信息：%+v", *existsFile)
 				}
 				if existsFile == nil && s.missingCleanupReason != "" {
 					return nil
@@ -1198,12 +1187,12 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 				if isVideo {
 					// STRM 文件，检查文件在临时表是否存在，不存在需要删除临时文件
 					if existsFile != nil {
-						s.Sync.Logger.Debugf("本地 STRM 已对应网盘文件，跳过处理：local_path=%s，file_id=%s，remote_path=%s", path, existsFile.GetFileId(), existsFile.GetFullRemotePath())
+						s.Logger.Debugf("本地 STRM 已对应网盘文件，跳过处理：local_path=%s，file_id=%s，remote_path=%s", path, existsFile.GetFileId(), existsFile.GetFullRemotePath())
 						return nil
 					}
-					s.Sync.Logger.Infof("本地 STRM 对应的网盘文件不存在，准备删除：local_path=%s", path)
+					s.Logger.Infof("本地 STRM 对应的网盘文件不存在，准备删除：local_path=%s", path)
 					if err := s.removeLocalFile(path, removedFileParents); err != nil {
-						s.Sync.Logger.Warnf("删除本地 STRM 文件失败：local_path=%s，错误=%v", path, err)
+						s.Logger.Warnf("删除本地 STRM 文件失败：local_path=%s，错误=%v", path, err)
 						s.recordLocalFileFailure(path, err)
 					}
 					return nil
@@ -1212,13 +1201,13 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 					// 如果选择忽略，则跳过
 					if s.Config.NetNotFoundFileAction == models.SyncTreeItemMetaActionKeep {
 						metadataKept++
-						s.Sync.Logger.Debugf("本地元数据文件 %s 由于设置为保留所以不需要处理", path)
+						s.Logger.Debugf("本地元数据文件 %s 由于设置为保留所以不需要处理", path)
 						return nil
 					}
 					// 如果选择删除，则检查是否存在，不存在则删除
 					if s.Config.NetNotFoundFileAction == models.SyncTreeItemMetaActionDelete && existsFile == nil {
 						if err := s.removeLocalFile(path, removedFileParents); err != nil {
-							s.Sync.Logger.Warnf("删除本地元数据文件失败：local_path=%s，错误=%v", path, err)
+							s.Logger.Warnf("删除本地元数据文件失败：local_path=%s，错误=%v", path, err)
 							s.recordLocalFileFailure(path, err)
 						}
 						return nil
@@ -1228,12 +1217,12 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						// 检查 dbupload 表中是否已经有对应的上传任务
 						canUpload, err := models.CheckCanUploadByLocalPath(s.Context, models.UploadSourceStrm, path)
 						if err != nil {
-							s.Sync.Logger.Warnf("查询本地元数据上传任务失败：local_path=%s，错误=%v", path, err)
+							s.Logger.Warnf("查询本地元数据上传任务失败：local_path=%s，错误=%v", path, err)
 							s.recordLocalFileFailure(path, err)
 							return fatalSyncError(err)
 						}
 						if !canUpload {
-							s.Sync.Logger.Debugf("本地元数据文件 %s 由于存在上传任务所以不需要处理", path)
+							s.Logger.Debugf("本地元数据文件 %s 由于存在上传任务所以不需要处理", path)
 							return nil
 						}
 						if owner := s.missingMetadataVideoOwner(path, missingVideos); owner != "" {
@@ -1246,9 +1235,9 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 									return nil
 								}
 							}
-							s.Sync.Logger.Infof("对应视频已失效，清理本地专属元数据：video_path=%s，local_path=%s", owner, path)
+							s.Logger.Infof("对应视频已失效，清理本地专属元数据：video_path=%s，local_path=%s", owner, path)
 							if err := s.removeLocalFile(path, removedFileParents); err != nil {
-								s.Sync.Logger.Warnf("删除本地专属元数据失败：local_path=%s，错误=%v", path, err)
+								s.Logger.Warnf("删除本地专属元数据失败：local_path=%s，错误=%v", path, err)
 								s.recordLocalFileFailure(path, err)
 							}
 							return nil
@@ -1278,21 +1267,21 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 								}
 							}
 							if !isAllowedUploadDir {
-								s.Sync.Logger.Debugf("父目录 %s 不存在网盘，进入删除流程：%s", parentDir, path)
+								s.Logger.Debugf("父目录 %s 不存在网盘，进入删除流程：%s", parentDir, path)
 								if err := s.removeLocalFile(path, removedFileParents); err != nil {
-									s.Sync.Logger.Warnf("删除本地元数据文件失败：local_path=%s，错误=%v", path, err)
+									s.Logger.Warnf("删除本地元数据文件失败：local_path=%s，错误=%v", path, err)
 									s.recordLocalFileFailure(path, err)
 								}
 								return nil
 							}
 						}
 						var parentPathId, remotePath string
-						s.Sync.Logger.Debugf("准备上传本地元数据文件 %s，父目录：%s", path, parentDir)
+						s.Logger.Debugf("准备上传本地元数据文件 %s，父目录：%s", path, parentDir)
 						if existsPath == nil && parentDir != localRootPath {
 							// 递归创建目录，调用对应的 driver
 							parentPathId, remotePath, err = s.SyncDriver.CreateDirRecursively(s.Context, parentDir)
 							if err != nil {
-								s.Sync.Logger.Errorf("创建目录 %s 失败：错误类型=%T", parentDir, err)
+								s.Logger.Errorf("创建目录 %s 失败：错误类型=%T", parentDir, err)
 								s.recordLocalFileFailure(path, err)
 								if isFatalSyncError(err) {
 									return err
@@ -1328,9 +1317,9 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							IsVideo:       isVideo,
 							LocalFilePath: path,
 						}
-						s.Sync.Logger.Debugf("准备添加上传任务，路径检查：文件 ID=%s，路径=%s，文件名=%s", db115File.FileId, db115File.RemoteDirPath, db115File.FileName)
+						s.Logger.Debugf("准备添加上传任务，路径检查：文件 ID=%s，路径=%s，文件名=%s", db115File.FileId, db115File.RemoteDirPath, db115File.FileName)
 						if err := models.AddUploadTaskFromSyncFile(db115File); err != nil {
-							s.Sync.Logger.Warnf("添加本地元数据上传任务失败：local_path=%s，remote_path=%s，错误=%v", db115File.LocalFilePath, db115File.RemoteDirPath, err)
+							s.Logger.Warnf("添加本地元数据上传任务失败：local_path=%s，remote_path=%s，错误=%v", db115File.LocalFilePath, db115File.RemoteDirPath, err)
 							s.recordLocalFileFailure(path, err)
 							return fatalSyncError(err)
 						}
@@ -1357,7 +1346,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							return nil
 						case metadataMtimeActionDownload:
 							localMTime := info.ModTime().Unix()
-							s.Sync.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘旧 %d < %d 所以需要重新下载", path, localMTime, existsFile.MTime)
+							s.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘旧 %d < %d 所以需要重新下载", path, localMTime, existsFile.MTime)
 							baseline, err := mediautil.MetadataFingerprint(path)
 							if err != nil {
 								s.recordLocalFileFailure(path, err)
@@ -1369,7 +1358,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 								return nil
 							}
 							if err := s.addMetaDownloadTask(existsFile.GetSyncFile(s, s.Account.BaseUrl), baseline); err != nil {
-								s.Sync.Logger.Warnf("添加元数据重新下载任务失败：%v", err)
+								s.Logger.Warnf("添加元数据重新下载任务失败：%v", err)
 								s.recordLocalFileFailure(path, err)
 								return fatalSyncError(err)
 							}
@@ -1377,11 +1366,11 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						case metadataMtimeActionUpload:
 							localMTime := info.ModTime().Unix()
 							// 本地比网盘新，需要删除网盘旧文件并上传新文件
-							s.Sync.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘新 %d > %d 所以需要上传", path, localMTime, existsFile.MTime)
+							s.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘新 %d > %d 所以需要上传", path, localMTime, existsFile.MTime)
 							// 1. 删除网盘旧文件
 							err := s.SyncDriver.DeleteFile(s.Context, existsFile.ParentId, []string{existsFile.GetFileId()})
 							if err != nil {
-								s.Sync.Logger.Errorf("删除网盘旧文件 %s 失败：错误类型=%T", existsFile.GetFileId(), err)
+								s.Logger.Errorf("删除网盘旧文件 %s 失败：错误类型=%T", existsFile.GetFileId(), err)
 								s.recordLocalFileFailure(path, err)
 								if isFatalSyncError(err) {
 									return err
@@ -1390,7 +1379,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							}
 							// 2. 添加上传任务
 							if err := models.AddUploadTaskFromSyncFile(existsFile.GetSyncFile(s, s.Account.BaseUrl)); err != nil {
-								s.Sync.Logger.Warnf("添加元数据上传任务失败：local_path=%s，file_id=%s，错误=%v", path, existsFile.GetFileId(), err)
+								s.Logger.Warnf("添加元数据上传任务失败：local_path=%s，file_id=%s，错误=%v", path, existsFile.GetFileId(), err)
 								s.recordLocalFileFailure(path, err)
 								return fatalSyncError(err)
 							}
@@ -1448,16 +1437,16 @@ func (s *SyncStrm) metadataContentMatches(path string, info os.FileInfo, remote 
 	initialMtime := info.ModTime().UnixNano()
 	localSHA1, err := calculateMetadataFileSHA1(path)
 	if err != nil {
-		s.Sync.Logger.Warnf("计算本地元数据文件 SHA1 失败，将按修改时间处理：%s，错误：%v", path, err)
+		s.Logger.Warnf("计算本地元数据文件 SHA1 失败，将按修改时间处理：%s，错误：%v", path, err)
 		return false, true
 	}
 	currentInfo, err := os.Stat(path)
 	if err != nil {
-		s.Sync.Logger.Warnf("复核本地元数据文件失败，将按修改时间处理：%s，错误：%v", path, err)
+		s.Logger.Warnf("复核本地元数据文件失败，将按修改时间处理：%s，错误：%v", path, err)
 		return false, true
 	}
 	if currentInfo.Size() != initialSize || currentInfo.ModTime().UnixNano() != initialMtime {
-		s.Sync.Logger.Warnf("本地元数据文件在 SHA1 计算期间发生变化，跳过本轮处理：%s", path)
+		s.Logger.Warnf("本地元数据文件在 SHA1 计算期间发生变化，跳过本轮处理：%s", path)
 		return false, false
 	}
 	return strings.EqualFold(localSHA1, remote.Sha1), true
@@ -1469,10 +1458,10 @@ func (s *SyncStrm) alignMetadataMtime(path string, remoteMtime int64) {
 	}
 	mtime := time.Unix(remoteMtime, 0)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		s.Sync.Logger.Warnf("对齐本地元数据文件修改时间失败：%s，错误：%v", path, err)
+		s.Logger.Warnf("对齐本地元数据文件修改时间失败：%s，错误：%v", path, err)
 		return
 	}
-	s.Sync.Logger.Debugf("本地元数据文件内容与网盘一致，已对齐修改时间：%s => %d", path, remoteMtime)
+	s.Logger.Debugf("本地元数据文件内容与网盘一致，已对齐修改时间：%s => %d", path, remoteMtime)
 }
 
 // RunLedgerDiff 使用给定内存缓存执行一次同步文件账本差异持久化，供上层跨包集成测试复用。

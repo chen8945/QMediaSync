@@ -332,11 +332,67 @@ func ClaimPendingDownloadTask(ctx context.Context, task *DbDownloadTask) bool {
 	return true
 }
 
+// TransferSuspendScope 描述一次作用域暂停的受影响范围。
+// AccountID 与 SyncPathID 非零时各自独立生效（OR 语义）；仅当两者均为零时才按 SourceType 生效。
+type TransferSuspendScope struct {
+	AccountID  uint
+	SyncPathID uint
+	SourceType SourceType
+}
+
+// IsEmpty 返回当前作用域是否为空（空作用域不拦截任何任务）。
+func (s TransferSuspendScope) IsEmpty() bool {
+	return s.AccountID == 0 && s.SyncPathID == 0 && s.SourceType == ""
+}
+
+// TransferScopeExclusions 描述候选查询需要在 SQL 层排除的暂停作用域集合。
+type TransferScopeExclusions struct {
+	AccountIDs  []uint
+	SyncPathIDs []uint
+	SourceTypes []SourceType
+}
+
+// IsEmpty 返回排除集合是否为空。
+func (e TransferScopeExclusions) IsEmpty() bool {
+	return len(e.AccountIDs) == 0 && len(e.SyncPathIDs) == 0 && len(e.SourceTypes) == 0
+}
+
+func applyTransferScopeExclusions(query *gorm.DB, exclusions TransferScopeExclusions) *gorm.DB {
+	if exclusions.IsEmpty() {
+		return query
+	}
+	var clauses []string
+	var args []any
+	if len(exclusions.AccountIDs) > 0 {
+		clauses = append(clauses, "COALESCE(account_id, 0) IN ?")
+		args = append(args, exclusions.AccountIDs)
+	}
+	if len(exclusions.SyncPathIDs) > 0 {
+		clauses = append(clauses, "COALESCE(sync_path_id, 0) IN ?")
+		args = append(args, exclusions.SyncPathIDs)
+	}
+	if len(exclusions.SourceTypes) > 0 {
+		clauses = append(clauses, "COALESCE(source_type, '') IN ?")
+		args = append(args, exclusions.SourceTypes)
+	}
+	if len(clauses) == 0 {
+		return query
+	}
+	return query.Where("NOT ("+strings.Join(clauses, " OR ")+")", args...)
+}
+
 // CountRunnablePendingDownloadTasks 统计当前可运行的待下载任务数量。
 func CountRunnablePendingDownloadTasks(ctx context.Context) (int64, error) {
+	return CountRunnablePendingDownloadTasksExcluding(ctx, TransferScopeExclusions{})
+}
+
+// CountRunnablePendingDownloadTasksExcluding 统计排除指定暂停作用域后的可运行待下载任务数量。
+func CountRunnablePendingDownloadTasksExcluding(ctx context.Context, exclusions TransferScopeExclusions) (int64, error) {
 	var total int64
-	err := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
-		Where("status = ?", DownloadStatusPending).
+	err := applyTransferScopeExclusions(
+		runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})),
+		exclusions,
+	).Where("status = ?", DownloadStatusPending).
 		Count(&total).Error
 	return total, err
 }
@@ -352,9 +408,16 @@ func CountRunnableDownloadingTasks(ctx context.Context) (int64, error) {
 
 // FindRunnablePendingDownloadTasks 按 ID 升序查询可运行的待下载候选任务。
 func FindRunnablePendingDownloadTasks(ctx context.Context, limit int, excluded []uint) ([]*DbDownloadTask, error) {
+	return FindRunnablePendingDownloadTasksExcluding(ctx, limit, excluded, TransferScopeExclusions{})
+}
+
+// FindRunnablePendingDownloadTasksExcluding 按 ID 升序查询排除指定暂停作用域后的可运行待下载候选任务。
+func FindRunnablePendingDownloadTasksExcluding(ctx context.Context, limit int, excluded []uint, exclusions TransferScopeExclusions) ([]*DbDownloadTask, error) {
 	var tasks []*DbDownloadTask
-	query := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
-		Where("status = ?", DownloadStatusPending)
+	query := applyTransferScopeExclusions(
+		runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})),
+		exclusions,
+	).Where("status = ?", DownloadStatusPending)
 	if len(excluded) > 0 {
 		query = query.Where("id NOT IN ?", excluded)
 	}
@@ -364,7 +427,12 @@ func FindRunnablePendingDownloadTasks(ctx context.Context, limit int, excluded [
 
 // RetryFailedDownloadTasksContext 在给定上下文内重试可运行的失败下载任务。
 func RetryFailedDownloadTasksContext(ctx context.Context, maxRetry int) error {
-	return retryFailedDownloadTasks(ctx, maxRetry)
+	return retryFailedDownloadTasksExcluding(ctx, maxRetry, TransferScopeExclusions{})
+}
+
+// RetryFailedDownloadTasksExcluding 在给定上下文内重试排除指定暂停作用域后的可运行失败下载任务。
+func RetryFailedDownloadTasksExcluding(ctx context.Context, maxRetry int, exclusions TransferScopeExclusions) error {
+	return retryFailedDownloadTasksExcluding(ctx, maxRetry, exclusions)
 }
 
 // 执行下载
@@ -676,12 +744,15 @@ func GetDownloadingCount(ctx context.Context) (int64, error) {
 
 // RetryFailedDownloadTasks 重试失败的下载任务
 func RetryFailedDownloadTasks(maxRetry int) error {
-	return retryFailedDownloadTasks(context.Background(), maxRetry)
+	return retryFailedDownloadTasksExcluding(context.Background(), maxRetry, TransferScopeExclusions{})
 }
 
-func retryFailedDownloadTasks(ctx context.Context, maxRetry int) error {
+func retryFailedDownloadTasksExcluding(ctx context.Context, maxRetry int, exclusions TransferScopeExclusions) error {
 	var failedTasks []DbDownloadTask
-	if err := runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})).
+	if err := applyTransferScopeExclusions(
+		runnableDownloadTaskQuery(db.Db.WithContext(ctx).Model(&DbDownloadTask{})),
+		exclusions,
+	).
 		Where("status = ? AND retry_count < ?", DownloadStatusFailed, maxRetry).
 		Find(&failedTasks).Error; err != nil {
 		helpers.AppLogger.Errorf("查询待重试下载任务失败：%v", err)

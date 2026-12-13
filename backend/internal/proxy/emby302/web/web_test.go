@@ -159,3 +159,97 @@ func TestNewRouterDownloadRouting(t *testing.T) {
 		t.Fatalf("下载被缓存或错误回源：ordinary=%d sync=%d", downloads.Load(), syncFiles.Load())
 	}
 }
+
+func TestNewRouterDoesNotLeakInternalHeaders(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path.Clean(r.URL.Path) {
+		case "/emby/Auth/Keys":
+			_, _ = io.WriteString(w, `{}`)
+		case "/Items":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Items": []any{map[string]any{"Id": "123", "CanDownload": false}},
+			})
+		case "/Videos/1/Subtitles/0/Stream.vtt":
+			w.Header().Set("Content-Type", "text/vtt")
+			_, _ = io.WriteString(w, "WEBVTT\n\n")
+		case "/Users/1/Items":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"Items":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+
+	assertNoInternalHeaders := func(t *testing.T, label string, header http.Header) {
+		t.Helper()
+		for _, key := range []string{cache.HeaderKeyExpired, cache.HeaderKeySpace, cache.HeaderKeySpaceKey} {
+			if got := header.Get(key); got != "" {
+				t.Fatalf("%s 泄露内部缓存头 %s=%q", label, key, got)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name             string
+		cacheEnable      bool
+		downloadStrategy config.DlStrategy
+	}{
+		{name: "cache_disabled_strategy_403", cacheEnable: false, downloadStrategy: config.DlStrategy403},
+		{name: "cache_enabled_strategy_403", cacheEnable: true, downloadStrategy: config.DlStrategy403},
+		{name: "cache_disabled_permission_403", cacheEnable: false, downloadStrategy: config.DlStrategyDirect},
+		{name: "cache_enabled_permission_403", cacheEnable: true, downloadStrategy: config.DlStrategyDirect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldConfig, oldLogger := config.C, helpers.AppLogger
+			cacheCfg := &config.Cache{Enable: tc.cacheEnable, Expired: "1h"}
+			if err := cacheCfg.Init(); err != nil {
+				t.Fatal(err)
+			}
+			config.C = &config.Config{
+				Emby:  &config.Emby{Host: origin.URL, DownloadStrategy: tc.downloadStrategy},
+				Cache: cacheCfg,
+			}
+			if err := config.C.Emby.Init(); err != nil {
+				t.Fatal(err)
+			}
+			helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+			t.Cleanup(func() { config.C, helpers.AppLogger = oldConfig, oldLogger })
+
+			client := https.NewClient(https.ClientOptions{})
+			responses := cache.NewStore(time.Hour)
+			playlists := m3u8.NewStore(client)
+			session := emby.NewSession(emby.SessionOptions{
+				Origin: origin.URL,
+				Client: client,
+				Cache:  responses.NewScope(),
+			})
+			t.Cleanup(func() {
+				session.Close()
+				_ = responses.Stop(context.Background())
+				_ = playlists.Stop(context.Background())
+				client.CloseIdleConnections()
+			})
+
+			router := NewRouter(session, nil, playlists, tc.cacheEnable)
+
+			for _, reqSpec := range []struct {
+				method     string
+				target     string
+				wantStatus int
+			}{
+				{http.MethodGet, "/Videos/1/Subtitles/0/Stream.vtt?api_key=test", http.StatusOK},
+				{http.MethodGet, "/Users/1/Items/with_limit?SortBy=Random&Limit=50&api_key=test", http.StatusOK},
+				{http.MethodGet, "/Items/123/Download?api_key=test", http.StatusForbidden},
+				{http.MethodHead, "/Items/123/Download?api_key=test", http.StatusForbidden},
+			} {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(reqSpec.method, reqSpec.target, nil))
+				if rec.Code != reqSpec.wantStatus {
+					t.Fatalf("%s %s status=%d, want %d", reqSpec.method, reqSpec.target, rec.Code, reqSpec.wantStatus)
+				}
+				assertNoInternalHeaders(t, reqSpec.method+" "+reqSpec.target, rec.Result().Header)
+			}
+		})
+	}
+}

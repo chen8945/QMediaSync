@@ -51,6 +51,7 @@
 |`StrmGenerationSourceWebhook`|`webhook`|[STRM Webhook](strm-webhook.md) 创建的任务|
 |`StrmGenerationSourceRemoteExists`|`remote_exists`|远端同哈希跳过上传后创建的任务|
 |`StrmGenerationSourceScrape`|`scrape`|刮削整理直交 `StrmGenerationPipeline` 的文件级任务|
+|`StrmGenerationSourceManual`|`manual`|手动单文件同步直交 `StrmGenerationPipeline` 的文件级任务|
 |`StrmGenerationTaskTypeFile`|`file`|单文件生成／更新（`upsert`）|
 |`StrmGenerationTaskTypeFileDelete`|`file_delete`|单文件 STRM 与绑定删除（`delete`）|
 |`StrmGenerationTaskTypeDirectoryScan`|`directory_scan`|目录扫描父任务|

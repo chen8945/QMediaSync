@@ -48,7 +48,7 @@ QMediaSync 的 HTTP 输入校验分为三层，各层职责严格分离：
 
 ## 跨端校验边界与共享夹具
 
-- **前端校验常量唯一来源**：`frontend/src/constants/validation.ts` 维护与后端对齐的范围与枚举常量（`THREAD_LIMITS`、`SCRAPE_THREAD_LIMITS`、`AI_TIMEOUT_LIMITS`、`CACHE_SIZE_MB_LIMITS`、`STRM_CUSTOM_OPTIONS`、`HTTP_URL_PATTERN`、`CRON_DEFAULTS`、`PROXY_SCHEMES`、`PROXY_PORT_RANGE` 与派生的提示文案）。前端校验仅用于即时反馈，绝不替代后端校验。
+- **前端校验常量唯一来源**：`frontend/src/constants/validation.ts` 维护与后端对齐的范围与枚举常量（`THREAD_LIMITS`、`SCRAPE_THREAD_LIMITS`、`AI_TIMEOUT_LIMITS`、`STRM_CUSTOM_OPTIONS`、`HTTP_URL_PATTERN`、`CRON_DEFAULTS`、`PROXY_SCHEMES`、`PROXY_PORT_RANGE` 与派生的提示文案）。前端校验仅用于即时反馈，绝不替代后端校验。
 - **代理 URL 前端对齐**：前端 `validateProxyUrl` 按“空白与控制字符 → 格式 → 协议白名单 → 端口范围”手写切分校验，不直接依赖 `new URL()` 宽容解析，保持与 `validation.ProxyURL` 一致且放行 `scheme://:port`。
 
 ### STRM 正则预检

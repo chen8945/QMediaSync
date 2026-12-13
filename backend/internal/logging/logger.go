@@ -102,8 +102,6 @@ func (q *QLogger) SensitiveDebugText(label, rawText string, secrets ...string) {
 	if !UnsafeSensitiveLogEnabled() {
 		label = RedactSensitiveLog(label, secrets...)
 		rawText = RedactSensitiveLog(rawText, secrets...)
-		label = sensitiveLogURLUserinfoRegexp.ReplaceAllString(label, "${1}"+redactedLogValue+"@")
-		rawText = sensitiveLogURLUserinfoRegexp.ReplaceAllString(rawText, "${1}"+redactedLogValue+"@")
 	}
 	q.Logger.Printf("[DEBUG] %s=%q", label, rawText)
 }

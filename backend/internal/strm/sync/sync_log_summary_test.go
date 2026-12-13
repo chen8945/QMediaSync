@@ -19,7 +19,7 @@ func captureLocalComparisonLogs(t *testing.T, s *SyncStrm, level helpers.LogLeve
 	t.Cleanup(func() { helpers.SetGlobalLogLevel(previousLevel) })
 	helpers.SetGlobalLogLevel(level)
 	var output bytes.Buffer
-	s.Sync.Logger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
+	s.Logger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
 	return &output
 }
 

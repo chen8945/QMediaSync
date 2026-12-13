@@ -55,7 +55,7 @@ func parseSyncPathAggregateIDParam(c *gin.Context, name string) (uint, bool) {
 func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
 	var req saveSyncPathAggregateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeSyncPathSaveError(c, http.StatusBadRequest, syncconfig.ErrorCodeInvalidRequest, "请求格式错误", syncPathRequestFieldErrors(err), err)
+		writeSyncPathSaveError(c, http.StatusBadRequest, syncconfig.ErrorCodeInvalidRequest, "请求参数错误", syncPathRequestFieldErrors(err), err)
 		return
 	}
 	if err := req.SyncPath.Validate(); err != nil {

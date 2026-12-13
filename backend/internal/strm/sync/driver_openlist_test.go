@@ -38,7 +38,7 @@ func TestOpenListDriverFailureLogsDoNotExposeUpstreamCause(t *testing.T) {
 	client := openlist.NewTemporaryClient(server.URL, "", "", secret)
 	t.Cleanup(func() { _ = client.Close() })
 	driver := NewOpenListDriver(client)
-	driver.SetSyncStrm(&SyncStrm{Sync: &models.Sync{Logger: logger}})
+	driver.SetSyncStrm(&SyncStrm{Sync: &models.Sync{}, Logger: logger})
 	files, err := driver.GetNetFileFiles(t.Context(), "/media", "/media")
 	if files != nil || err == nil || err.Error() != secret || calls.Load() != 4 {
 		t.Fatalf("文件列表失败改变了返回或重试次数: files=%v err=%v calls=%d", files, err, calls.Load())
@@ -55,7 +55,7 @@ func TestOpenListDriverDirectoryAuthenticationStopsLocalComparison(t *testing.T)
 			s.Account.SourceType = models.SourceTypeOpenList
 			s.Config = SyncStrmConfig{MetaExt: []string{".nfo"}, EnableDownloadMeta: 1, NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload}
 			oldLogger := helpers.OpenListLog
-			helpers.OpenListLog = s.Sync.Logger
+			helpers.OpenListLog = s.Logger
 			t.Cleanup(func() { helpers.OpenListLog = oldLogger })
 			var probes, creates atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

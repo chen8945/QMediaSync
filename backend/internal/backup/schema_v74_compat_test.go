@@ -19,7 +19,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -649,7 +648,7 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 	}
 	wantDefaults := models.DefaultV75Settings()
 	if settings.DownloadThreads != 5 || settings.FileDetailThreads != 4 || settings.HttpProxy != "http://proxy.v74.invalid:7890" ||
-		settings.MinVideoSize != 100 || settings.BaiduPanApiQPS != 3 || settings.CacheSizeBytes != db.DefaultCacheSizeBytes ||
+		settings.MinVideoSize != 100 || settings.BaiduPanApiQPS != 3 ||
 		settings.LogLevel != "info" || settings.LogMaxSizeMB != 10 || settings.LogMaxBackups != 15 || settings.LogMaxAgeDays != 7 ||
 		settings.TrustedProxiesJSON != wantDefaults.TrustedProxiesJSON || settings.GithubMirrorURL != "" {
 		t.Fatalf("settings v74 -> v75 conversion mismatch: %+v", settings)
@@ -730,8 +729,11 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 		t.Fatalf("scrape_settings mismatch: %+v err=%v", scrapeCfg, err)
 	}
 	var scrapePath models.ScrapePath
-	if err := conn.First(&scrapePath, 1).Error; err != nil || !scrapePath.EnableCron || scrapePath.LastCronRunAt != time.Date(2026, 5, 1, 10, 20, 30, 0, time.UTC).Unix() {
-		t.Fatalf("scrape_paths mismatch: enable_cron=%v last_cron_run_at=%d next_cron_run_at=%d err=%v", scrapePath.EnableCron, scrapePath.LastCronRunAt, scrapePath.NextCronRunAt, err)
+	if err := conn.First(&scrapePath, 1).Error; err != nil || scrapePath.EnableCron || scrapePath.MinVideoFileSize != 1024 || scrapePath.LastCronRunAt != time.Date(2026, 5, 1, 10, 20, 30, 0, time.UTC).Unix() {
+		t.Fatalf("scrape_paths mismatch: enable_cron=%v min_mb=%d last_cron_run_at=%d next_cron_run_at=%d err=%v", scrapePath.EnableCron, scrapePath.MinVideoFileSize, scrapePath.LastCronRunAt, scrapePath.NextCronRunAt, err)
+	}
+	if !conn.Migrator().HasColumn(&models.ScrapePath{}, "min_video_size_mb") || conn.Migrator().HasColumn(&models.ScrapePath{}, "min_video_size_bytes") {
+		t.Fatal("scrape_paths 恢复后应使用 min_video_size_mb 列名")
 	}
 	var acc models.Account
 	if err := conn.First(&acc, 1).Error; err != nil || acc.AppIdName != "custom-115-app" || acc.Token != "tok-115" || acc.UserId != "uid-115" {
@@ -944,8 +946,7 @@ func TestRestoreDynamicParamCappedBatchesWideTables(t *testing.T) {
 				StrmBaseUrl: fmt.Sprintf("http://host-%d.invalid", i),
 				DeleteDir:   i % 2,
 			},
-			LogLevel:       "info",
-			CacheSizeBytes: db.DefaultCacheSizeBytes,
+			LogLevel: "info",
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -1259,16 +1260,13 @@ func TestRestoreSettingsIgnoresLegacyOAuthColumns(t *testing.T) {
 		"new_auth_server":  "https://oauth.legacy.invalid",
 		"baidupan_app_id":  "LegacyApp",
 	})
-	for _, removedCol := range []string{"auth_server", "new_auth_server", "baidupan_app_id"} {
+	for _, removedCol := range []string{"auth_server", "new_auth_server", "baidupan_app_id", "cache_size_bytes"} {
 		if _, exists := normalized[removedCol]; exists {
 			t.Fatalf("normalizeRestoreRow should ignore removed column %q: %+v", removedCol, normalized)
 		}
 	}
-	if normalized["cache_size_bytes"] != int64(32*1024*1024) {
-		t.Fatalf("normalizeRestoreRow dropped valid cache_size_bytes: %+v", normalized)
-	}
 
-	// 2. 旧无清单 Settings.json 携带 auth_server / new_auth_server / baidupan_app_id 时安全忽略并成功恢复。
+	// 2. 旧无清单 Settings.json 携带 auth_server / new_auth_server / baidupan_app_id / cache_size_bytes 时安全忽略并成功恢复。
 	archive := writeBackupArchive(t, map[string]string{
 		"Migrator.json": `{"id":1,"schema_version":75}` + "\n",
 		"Settings.json": `{"id":1,"cache_size_bytes":33554432,"log_level":"warn","auth_server":"https://auth.legacy.invalid","new_auth_server":"https://oauth.legacy.invalid","baidupan_app_id":"LegacyApp"}` + "\n",
@@ -1280,7 +1278,311 @@ func TestRestoreSettingsIgnoresLegacyOAuthColumns(t *testing.T) {
 	if err := conn.First(&got, 1).Error; err != nil {
 		t.Fatalf("load restored settings failed: %v", err)
 	}
-	if got.CacheSizeBytes != 32*1024*1024 || got.LogLevel != "warn" {
+	if got.LogLevel != "warn" {
 		t.Fatalf("restored settings mismatch: %+v", got)
 	}
+}
+
+func TestCompatStrmGenerationTaskLocalTargetDirRoundTripAndV74Restore(t *testing.T) {
+	t.Run("v74旧备份缺少local_target_dir时恢复为空串", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.StrmGenerationTask{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":           `{"id":1,"version_code":74}` + "\n",
+			"StrmGenerationTask.json": `{"id":1,"source":"webhook","task_type":"file","sync_path_id":1,"account_id":1,"file_id":"f-old","file_name":"old.mkv","status":"completed","request_hash":"rh-v74"}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("v74 restore failed: %v", err)
+		}
+
+		var restored models.StrmGenerationTask
+		if err := conn.First(&restored, 1).Error; err != nil {
+			t.Fatal(err)
+		}
+		if restored.LocalTargetDir != "" || restored.FileName != "old.mkv" {
+			t.Fatalf("v74 恢复后 local_target_dir 应默认空串：%+v", restored)
+		}
+	})
+
+	t.Run("v75备份完整保留manual来源与local_target_dir", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.StrmGenerationTask{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":           `{"id":1,"schema_version":75}` + "\n",
+			"StrmGenerationTask.json": `{"id":7,"source":"manual","task_type":"file","sync_path_id":0,"account_id":3,"local_target_dir":"/strm/manual-out","file_id":"manual-7","path":"/Movies","file_name":"manual.mkv","status":"pending","request_hash":"manual:v75:roundtrip"}` + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("Restore failed: %v", err)
+		}
+		var restored models.StrmGenerationTask
+		if err := conn.First(&restored, 7).Error; err != nil {
+			t.Fatal(err)
+		}
+		if restored.Source != models.StrmGenerationSourceManual || restored.LocalTargetDir != "/strm/manual-out" || restored.SyncPathId != 0 {
+			t.Fatalf("v75 备份恢复后 manual 任务字段异常：%+v", restored)
+		}
+	})
+}
+
+func TestV74BackupNotificationRuleDedupSubSecondPrecision(t *testing.T) {
+	conn := setupBackupTest(t)
+	models.AllTables = []any{&models.Migrator{}, &models.NotificationChannel{}, &models.NotificationRule{}}
+	if err := conn.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Date(2026, 5, 20, 8, 0, 5, 0, time.UTC)
+	createdStr := baseTime.Format(time.RFC3339Nano)
+	t900 := baseTime.Add(900 * time.Millisecond).Format(time.RFC3339Nano)
+	t100 := baseTime.Add(100 * time.Millisecond).Format(time.RFC3339Nano)
+	t500 := baseTime.Add(500*time.Millisecond + 123*time.Nanosecond).Format(time.RFC3339Nano)
+
+	archive := writeBackupArchive(t, map[string]string{
+		"Migrator.json":            `{"id":1,"version_code":74}` + "\n",
+		"NotificationChannel.json": `{"id":1,"channel_type":"telegram","channel_name":"TG","is_enabled":true,"created_at":"` + createdStr + `","updated_at":"` + createdStr + `"}` + "\n",
+		"NotificationRule.json": strings.Join([]string{
+			`{"id":1,"channel_id":1,"event_type":"strm_sync_finish","is_enabled":false,"created_at":"` + createdStr + `","updated_at":"` + t900 + `"}`,
+			`{"id":2,"channel_id":1,"event_type":"strm_sync_finish","is_enabled":true,"created_at":"` + createdStr + `","updated_at":"` + t100 + `"}`,
+			`{"id":3,"channel_id":1,"event_type":"media_scraped","is_enabled":false,"created_at":"` + createdStr + `","updated_at":"` + t500 + `"}`,
+			`{"id":4,"channel_id":1,"event_type":"media_scraped","is_enabled":true,"created_at":"` + createdStr + `","updated_at":"` + t500 + `"}`,
+		}, "\n") + "\n",
+	}, zip.Deflate)
+
+	if err := Restore(archive); err != nil {
+		t.Fatalf("v74 备份恢复失败：%v", err)
+	}
+
+	var rules []models.NotificationRule
+	if err := conn.Order("id ASC").Find(&rules).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 2 {
+		t.Fatalf("去重后应保留 2 条规则，实际 %d：%+v", len(rules), rules)
+	}
+	wantSec := baseTime.Unix()
+	if rules[0].ID != 1 || rules[0].EventType != "strm_sync_finish" || rules[0].IsEnabled || rules[0].UpdatedAt != wantSec {
+		t.Fatalf("同秒内 .900 应胜过 .100 保留 id=1 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[0], wantSec)
+	}
+	if rules[1].ID != 4 || rules[1].EventType != "media_scraped" || !rules[1].IsEnabled || rules[1].UpdatedAt != wantSec {
+		t.Fatalf("纳秒完全相同时应保留最大 id=4 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[1], wantSec)
+	}
+}
+
+func TestRestoreV74ScrapePathCronEnabledPrecedence(t *testing.T) {
+	t.Run("logical_archive", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.ScrapePath{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		dir, _ := writeHistoricalV74LogicalDir(t, conn, 74, map[string][]map[string]any{
+			"scrape_paths": {
+				{"id": int64(1), "min_video_file_size": int64(200), "enable_cron": false, "cron_enabled": int64(1)},
+				{"id": int64(2), "min_video_file_size": int64(300), "enable_cron": true, "cron_enabled": int64(0)},
+				{"id": int64(3), "min_video_file_size": int64(400), "enable_cron": nil, "cron_enabled": int64(1)},
+			},
+		})
+		archive := filepath.Join(t.TempDir(), "v74-scrape-cron.zip")
+		if err := helpers.ZipDir(dir, archive); err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(archive); err != nil {
+			t.Fatalf("恢复逻辑 v74 备份失败：%v", err)
+		}
+		var got []models.ScrapePath
+		if err := conn.Order("id ASC").Find(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("scrape_paths 行数 = %d，期望 3", len(got))
+		}
+		if got[0].EnableCron || got[0].MinVideoFileSize != 200 {
+			t.Fatalf("row 1 (enable_cron=false, cron_enabled=1) 应保持关闭：%+v", got[0])
+		}
+		if !got[1].EnableCron || got[1].MinVideoFileSize != 300 {
+			t.Fatalf("row 2 (enable_cron=true, cron_enabled=0) 应保持开启：%+v", got[1])
+		}
+		if !got[2].EnableCron || got[2].MinVideoFileSize != 400 {
+			t.Fatalf("row 3 (enable_cron=null, cron_enabled=1) 应回退开启：%+v", got[2])
+		}
+	})
+
+	t.Run("legacy_unmanifested_archive", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.ScrapePath{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json": `{"id":1,"version_code":74}` + "\n",
+			"ScrapePath.json": strings.Join([]string{
+				`{"id":1,"min_video_file_size":150,"enable_cron":false,"cron_enabled":1}`,
+				`{"id":2,"min_video_file_size":250,"enable_cron":null,"cron_enabled":1}`,
+				`{"id":3,"min_video_file_size":350,"cron_enabled":1}`,
+			}, "\n") + "\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("恢复无清单 v74 备份失败：%v", err)
+		}
+		var got []models.ScrapePath
+		if err := conn.Order("id ASC").Find(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("scrape_paths 行数 = %d，期望 3", len(got))
+		}
+		if got[0].EnableCron || got[0].MinVideoFileSize != 150 {
+			t.Fatalf("row 1 (enable_cron=false, cron_enabled=1) 应保持关闭：%+v", got[0])
+		}
+		if !got[1].EnableCron || got[1].MinVideoFileSize != 250 {
+			t.Fatalf("row 2 (enable_cron=null, cron_enabled=1) 应回退开启：%+v", got[1])
+		}
+		if !got[2].EnableCron || got[2].MinVideoFileSize != 350 {
+			t.Fatalf("row 3 (缺少 enable_cron, cron_enabled=1) 应回退开启：%+v", got[2])
+		}
+	})
+}
+
+func TestRestoreV74PartialMediaServerConfigPreservesMissingSide(t *testing.T) {
+	setupTarget := func(t *testing.T) *gorm.DB {
+		t.Helper()
+		conn := setupBackupTest(t)
+		models.AllTables = []any{
+			&models.Migrator{},
+			&models.MediaServerConfig{},
+			&models.EmbyIndexState{},
+		}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.Migrator{SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&[]models.MediaServerConfig{
+			{
+				BaseModel:       models.BaseModel{ID: 1},
+				MediaServerType: models.MediaServerJellyfin,
+				ServerURL:       "http://jf.target.invalid",
+				APIKey:          "jf-target-key",
+				Enabled:         true,
+				SyncEnabled:     true,
+			},
+			{
+				BaseModel:       models.BaseModel{ID: 2},
+				MediaServerType: models.MediaServerEmby,
+				ServerURL:       "http://emby.target.invalid",
+				APIKey:          "emby-target-key",
+				Enabled:         true,
+			},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+
+	t.Run("only_emby_config_preserves_target_jellyfin", func(t *testing.T) {
+		conn := setupTarget(t)
+		oldEmbyKey := models.LegacyV74EmbyServerConfigIdentity(1, "http://emby.archive.invalid", "emby-archive-key")
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":       `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json":     `{"id":1,"enabled":true,"emby_url":"http://emby.archive.invalid","emby_api_key":"emby-archive-key","sync_enabled":1}` + "\n",
+			"EmbyIndexState.json": fmt.Sprintf(`{"id":1,"media_server_type":"emby","server_id":"srv-e","server_config_key":%q,"revision":7}`+"\n", oldEmbyKey),
+		}, zip.Deflate)
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("仅含 emby_config 的无清单恢复失败：%v", err)
+		}
+		var jfCfg, embyCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatalf("目标库 Jellyfin 配置应保留：%v", err)
+		}
+		if jfCfg.ID != 1 || jfCfg.ServerURL != "http://jf.target.invalid" || jfCfg.APIKey != "jf-target-key" || !jfCfg.Enabled || !jfCfg.SyncEnabled {
+			t.Fatalf("目标库 Jellyfin 配置被意外篡改：%+v", jfCfg)
+		}
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+			t.Fatalf("归档 Emby 配置应写入：%v", err)
+		}
+		if embyCfg.ID != 2 || embyCfg.ServerURL != "http://emby.archive.invalid" || embyCfg.APIKey != "emby-archive-key" || !embyCfg.SyncEnabled {
+			t.Fatalf("归档 Emby 配置不符：%+v", embyCfg)
+		}
+		var idx models.EmbyIndexState
+		if err := conn.First(&idx, 1).Error; err != nil || idx.ServerConfigKey != models.EmbyServerConfigIdentity(&embyCfg) {
+			t.Fatalf("Emby 主键避让后配置键未同步重写：%+v err=%v", idx, err)
+		}
+	})
+
+	t.Run("empty_emby_config_clears_emby_and_preserves_target_jellyfin", func(t *testing.T) {
+		conn := setupTarget(t)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":   `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json": "",
+		}, zip.Deflate)
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("仅含空 emby_config 的无清单恢复失败：%v", err)
+		}
+		var embyCount int64
+		if err := conn.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Count(&embyCount).Error; err != nil || embyCount != 0 {
+			t.Fatalf("空 emby_config 应清空 Emby 配置，实际行数=%d err=%v", embyCount, err)
+		}
+		var jfCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatalf("缺失 jellyfin_config 时应保留目标库 Jellyfin 配置：%v", err)
+		}
+		if jfCfg.ID != 1 || jfCfg.ServerURL != "http://jf.target.invalid" || jfCfg.APIKey != "jf-target-key" {
+			t.Fatalf("目标库 Jellyfin 配置被意外篡改：%+v", jfCfg)
+		}
+	})
+
+	t.Run("only_jellyfin_config_preserves_target_emby", func(t *testing.T) {
+		conn := setupTarget(t)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":       `{"id":1,"version_code":74}` + "\n",
+			"JellyfinConfig.json": `{"id":2,"enabled":true,"jellyfin_url":"http://jf.archive.invalid","jellyfin_api_key":"jf-archive-key","sync_enabled":1}` + "\n",
+		}, zip.Deflate)
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("仅含 jellyfin_config 的无清单恢复失败：%v", err)
+		}
+		var embyCfg, jfCfg models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+			t.Fatalf("缺失 emby_config 时应保留目标库 Emby 配置：%v", err)
+		}
+		if embyCfg.ID != 2 || embyCfg.ServerURL != "http://emby.target.invalid" || embyCfg.APIKey != "emby-target-key" {
+			t.Fatalf("目标库 Emby 配置被意外篡改：%+v", embyCfg)
+		}
+		if err := conn.Where("media_server_type = ?", models.MediaServerJellyfin).First(&jfCfg).Error; err != nil {
+			t.Fatalf("归档 Jellyfin 配置应写入：%v", err)
+		}
+		if jfCfg.ID != 3 || jfCfg.ServerURL != "http://jf.archive.invalid" || jfCfg.APIKey != "jf-archive-key" {
+			t.Fatalf("归档 Jellyfin 配置不符：%+v", jfCfg)
+		}
+	})
+
+	t.Run("both_tables_present_overwrite_both_sides", func(t *testing.T) {
+		conn := setupTarget(t)
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":       `{"id":1,"version_code":74}` + "\n",
+			"EmbyConfig.json":     `{"id":1,"enabled":true,"emby_url":"http://emby.full.invalid","emby_api_key":"emby-full-key"}` + "\n",
+			"JellyfinConfig.json": "",
+		}, zip.Deflate)
+
+		if err := Restore(archive); err != nil {
+			t.Fatalf("双表完整归档恢复失败：%v", err)
+		}
+		var all []models.MediaServerConfig
+		if err := conn.Order("id ASC").Find(&all).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(all) != 1 || all[0].MediaServerType != models.MediaServerEmby || all[0].ServerURL != "http://emby.full.invalid" {
+			t.Fatalf("双表归档应完全覆盖两端（清空 Jellyfin 并写入新 Emby），实际：%+v", all)
+		}
+	})
 }

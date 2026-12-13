@@ -774,8 +774,15 @@ const formRules: FormRules = {
 }
 
 const applySyncPathToForm = (syncPath: SyncPath, resetRemoteIfOutside = true) => {
-  form.source_type = (syncPath.source_type as DirectoryUploadSourceType) || ''
-  form.account_id = syncPath.account_id
+  const previousSourceType = form.source_type
+  const previousAccountId = form.account_id
+  const nextSourceType = (syncPath.source_type as DirectoryUploadSourceType) || ''
+  const nextAccountId = syncPath.account_id
+  const sourceOrAccountChanged =
+    previousSourceType !== nextSourceType || previousAccountId !== nextAccountId
+
+  form.source_type = nextSourceType
+  form.account_id = nextAccountId
   form.local_strm_path = syncPath.local_path
   clearFieldError('source_type')
   clearFieldError('account_id')
@@ -783,7 +790,9 @@ const applySyncPathToForm = (syncPath: SyncPath, resetRemoteIfOutside = true) =>
 
   if (
     resetRemoteIfOutside &&
-    (!form.remote_root_path.trim() ||
+    (sourceOrAccountChanged ||
+      !form.remote_root_path.trim() ||
+      (nextSourceType === '115' && !form.remote_root_id.trim()) ||
       !isRemotePathWithin(form.remote_root_path, syncPath.remote_path))
   ) {
     form.remote_root_path = syncPath.remote_path
@@ -823,6 +832,8 @@ const handleSyncPathChange = (syncPathId: number) => {
 const handleSourceTypeChange = () => {
   clearFieldError('source_type')
   clearFieldError('account_id')
+  clearFieldError('remote_root_path')
+  clearFieldError('remote_root_id')
   form.account_id = undefined
   form.remote_root_path = ''
   form.remote_root_id = ''
@@ -834,6 +845,8 @@ const handleSourceTypeChange = () => {
 
 const handleAccountChange = () => {
   clearFieldError('account_id')
+  clearFieldError('remote_root_path')
+  clearFieldError('remote_root_id')
   form.remote_root_path = ''
   form.remote_root_id = ''
   showDirDialog.value = false

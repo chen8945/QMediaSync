@@ -151,7 +151,7 @@ func (d *localDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncF
 func (d *localDriver) DeleteFile(ctx context.Context, parentId string, fileIds []string) error {
 	for _, fileId := range fileIds {
 		if err := os.Remove(fileId); err != nil {
-			d.s.Sync.Logger.Errorf("删除文件 %s 失败，错误：%v", fileId, err)
+			d.s.Logger.Errorf("删除文件 %s 失败，错误：%v", fileId, err)
 			continue
 		}
 	}

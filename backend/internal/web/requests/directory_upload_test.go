@@ -1,6 +1,8 @@
 package requests
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"qmediasync/internal/models"
@@ -120,4 +122,61 @@ func TestSaveDirectoryUploadRequestToModelNormalizesProcessedCacheTTL(t *testing
 	if err := reqNegative.Validate(); err == nil {
 		t.Fatal("负数 processed_cache_ttl_seconds 应校验失败")
 	}
+}
+
+func TestSaveDirectoryUploadRequestToModelIgnorePatterns(t *testing.T) {
+	existing := &models.DirectoryUploadRule{
+		IgnorePatterns:    []string{"*.tmp", "*.part"},
+		IgnorePatternsStr: `["*.tmp","*.part"]`,
+	}
+
+	t.Run("显式传空数组映射为非nil空切片以清空旧规则", func(t *testing.T) {
+		var req SaveDirectoryUploadRequest
+		raw := `{"account_id":1,"source_type":"115","monitor_path":"/inbox","remote_root_path":"/uploads","remote_root_id":"cid-1","ignore_patterns":[]}`
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			t.Fatalf("反序列化请求失败：%v", err)
+		}
+		if req.IgnorePatterns == nil {
+			t.Fatal("JSON 空数组应反序列化为非 nil 空切片")
+		}
+		updated := req.ToModel(existing)
+		if updated.IgnorePatterns == nil || len(updated.IgnorePatterns) != 0 {
+			t.Fatalf("显式传 [] 时应保留非 nil 空切片，实际 %#v", updated.IgnorePatterns)
+		}
+	})
+
+	t.Run("省略字段时更新保留旧值而创建默认空切片", func(t *testing.T) {
+		var req SaveDirectoryUploadRequest
+		raw := `{"account_id":1,"source_type":"115","monitor_path":"/inbox","remote_root_path":"/uploads","remote_root_id":"cid-1"}`
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			t.Fatalf("反序列化请求失败：%v", err)
+		}
+		if req.IgnorePatterns != nil {
+			t.Fatalf("省略 ignore_patterns 时应为 nil，实际 %#v", req.IgnorePatterns)
+		}
+		updated := req.ToModel(existing)
+		if !slices.Equal(updated.IgnorePatterns, existing.IgnorePatterns) || updated.IgnorePatternsStr != existing.IgnorePatternsStr {
+			t.Fatalf("更新省略 ignore_patterns 应保留旧值，实际 slice=%#v str=%q", updated.IgnorePatterns, updated.IgnorePatternsStr)
+		}
+		created := req.ToModel(nil)
+		if created.IgnorePatterns == nil || len(created.IgnorePatterns) != 0 {
+			t.Fatalf("创建省略 ignore_patterns 应默认非 nil 空切片，实际 %#v", created.IgnorePatterns)
+		}
+	})
+
+	t.Run("传非空数组返回独立副本", func(t *testing.T) {
+		req := SaveDirectoryUploadRequest{
+			AccountID:      1,
+			SourceType:     models.SourceType115,
+			MonitorPath:    "/inbox",
+			RemoteRootPath: "/uploads",
+			RemoteRootID:   "cid-1",
+			IgnorePatterns: []string{"*.nfo"},
+		}
+		updated := req.ToModel(existing)
+		req.IgnorePatterns[0] = "mutated"
+		if !slices.Equal(updated.IgnorePatterns, []string{"*.nfo"}) {
+			t.Fatalf("ToModel 应克隆切片副本，实际 %#v", updated.IgnorePatterns)
+		}
+	})
 }

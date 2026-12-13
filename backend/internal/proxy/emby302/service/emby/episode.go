@@ -25,7 +25,9 @@ func (upstream *Session) ResortEpisodes(c *gin.Context) {
 		err := https.ProxyPass(c.Request, c.Writer, upstream.Origin, upstream.Client)
 		if err != nil && c.Writer.Written() {
 			// 已开始的响应不能再回源，否则会拼接两份内容。
-			c.Header(cache.HeaderKeyExpired, "-1")
+			if upstream.cacheEnabled() {
+				c.Header(cache.HeaderKeyExpired, "-1")
+			}
 			logs.Error("剧集接口代理失败: %v", err)
 			return
 		}

@@ -42,7 +42,11 @@ func TestProxyOriginCancellationLogLevel(t *testing.T) {
 			defer close(release)
 			var output bytes.Buffer
 			oldConfig, oldLogger, oldLevel := config.C, helpers.AppLogger, helpers.ConfiguredLogLevel()
-			config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}}
+			cacheCfg := &config.Cache{Enable: true, Expired: "1h"}
+			if err := cacheCfg.Init(); err != nil {
+				t.Fatal(err)
+			}
+			config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}, Cache: cacheCfg}
 			helpers.AppLogger = &helpers.QLogger{Logger: log.New(&output, "", 0)}
 			helpers.SetGlobalLogLevel(helpers.LogLevelDebug)
 			t.Cleanup(func() {

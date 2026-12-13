@@ -86,7 +86,8 @@ func TestProcessStrmFileReleasesTargetBeforeEmby(t *testing.T) {
 				service := newTestGenerationService(t, sp, account)
 				s, _ := service.buildSyncer(sp, account, nil)
 				s.Context = t.Context()
-				s.Sync = &models.Sync{Logger: helpers.AppLogger}
+				s.Sync = &models.Sync{}
+				s.Logger = helpers.AppLogger
 				s.refreshScopesOnce.Do(func() {
 					s.refreshScopes = []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, ServerID: "fixture-server"}}
 				})
@@ -192,7 +193,8 @@ func TestGenerateReleasesTargetButKeepsScopeDuringFollowup(t *testing.T) {
 				service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
 					s, err := build(p, a, c)
 					s.SyncDriver = driver
-					s.Sync = &models.Sync{Logger: helpers.AppLogger}
+					s.Sync = &models.Sync{}
+					s.Logger = helpers.AppLogger
 					syncer = s
 					return s, err
 				}
@@ -286,7 +288,8 @@ func TestGenerateRunsResolveStrmOwnerOutsideTargetLock(t *testing.T) {
 			s.SourcePathId = p.BaseCid
 			s.TargetPath = p.LocalPath
 			s.SyncDriver = driver
-			s.Sync = &models.Sync{Logger: helpers.AppLogger}
+			s.Sync = &models.Sync{}
+			s.Logger = helpers.AppLogger
 			return s, nil
 		}
 
@@ -424,7 +427,8 @@ func TestGenerateRechecksOwnerWhen115ConflictDisappearsBeforeLock(t *testing.T) 
 			return nil, err
 		}
 		s.SyncDriver = driver
-		s.Sync = &models.Sync{Logger: helpers.AppLogger}
+		s.Sync = &models.Sync{}
+		s.Logger = helpers.AppLogger
 		return s, nil
 	}
 

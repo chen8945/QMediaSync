@@ -161,6 +161,23 @@ func TestParseCompleteCallbackResult(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "callback state 0 时失败",
+			input: map[string]any{
+				"state":   float64(0),
+				"message": "callback failed",
+			},
+			wantErr: true,
+		},
+		{
+			name: "callback errno 非零时失败",
+			input: map[string]any{
+				"state": true,
+				"errno": float64(20018),
+				"error": "callback errno",
+			},
+			wantErr: true,
+		},
+		{
 			name: "缺少 file_id 时失败",
 			input: map[string]any{
 				"state":   true,

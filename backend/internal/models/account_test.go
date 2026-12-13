@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"io"
 	"log"
 	"testing"
@@ -124,5 +125,68 @@ func TestCreateAccountFullReusesUniqueUserID(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("相同 user_id 应只保留一条记录，实际 %d 条", count)
+	}
+}
+
+func TestAccountDeleteChecksDirectoryUploadRules(t *testing.T) {
+	setupOpenListAccountTest(t)
+	if err := db.Db.AutoMigrate(&SyncPath{}, &DirectoryUploadRule{}); err != nil {
+		t.Fatalf("迁移测试表失败: %v", err)
+	}
+
+	account := &Account{Name: "rule-bound-account", SourceType: SourceType115, Token: "tok"}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatalf("创建账号失败: %v", err)
+	}
+	rule := &DirectoryUploadRule{
+		AccountId:      account.ID,
+		SourceType:     SourceType115,
+		Name:           "独立目录监控",
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/remote/uploads",
+		RemoteRootId:   "cid-1",
+	}
+	if err := db.Db.Create(rule).Error; err != nil {
+		t.Fatalf("创建独立目录监控规则失败: %v", err)
+	}
+
+	idCalls, sourceCalls := captureAccountChangeHooks(t)
+
+	err := account.Delete()
+	if !errors.Is(err, ErrAccountHasDirectoryUploadRules) {
+		t.Fatalf("删除有关联独立目录监控规则的账号返回 %v，期望 ErrAccountHasDirectoryUploadRules", err)
+	}
+	if len(*idCalls) != 0 || len(*sourceCalls) != 0 {
+		t.Fatalf("拒绝删除不应触发账号变更回调: id=%v source=%v", *idCalls, *sourceCalls)
+	}
+
+	var remainingAccounts int64
+	if err := db.Db.Model(&Account{}).Where("id = ?", account.ID).Count(&remainingAccounts).Error; err != nil || remainingAccounts != 1 {
+		t.Fatalf("拒绝删除后账号应保留: count=%d err=%v", remainingAccounts, err)
+	}
+	var remainingRules int64
+	if err := db.Db.Model(&DirectoryUploadRule{}).Where("id = ?", rule.ID).Count(&remainingRules).Error; err != nil || remainingRules != 1 {
+		t.Fatalf("拒绝删除后独立目录监控规则应保留: count=%d err=%v", remainingRules, err)
+	}
+
+	syncPath := &SyncPath{AccountId: account.ID, SourceType: SourceType115, BaseCid: "cid-sp"}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatalf("创建同步目录失败: %v", err)
+	}
+	if err := account.Delete(); !errors.Is(err, ErrAccountHasSyncPaths) {
+		t.Fatalf("同时存在同步目录与规则时返回 %v，期望 ErrAccountHasSyncPaths", err)
+	}
+
+	if err := db.Db.Delete(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Delete(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := account.Delete(); err != nil {
+		t.Fatalf("清理关联后删除账号失败: %v", err)
+	}
+	if len(*idCalls) != 1 || (*idCalls)[0] != account.ID {
+		t.Fatalf("删除成功后应触发一次账号变更回调: %v", *idCalls)
 	}
 }

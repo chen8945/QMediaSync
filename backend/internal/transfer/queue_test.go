@@ -23,6 +23,7 @@ import (
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/realtime"
 )
 
 func setupTransferTestDB(t *testing.T) {
@@ -760,4 +761,192 @@ func TestTransferQueuesShutdownCancelsIdleRetrySQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTransferScopeSuspendSQLFilterAllowsUnrelatedAndPreventsHOL(t *testing.T) {
+	setupTransferTestDB(t)
+	if err := db.Db.Create(&models.MediaServerConfig{
+		MediaServerType: models.MediaServerEmby,
+		Enabled:         true,
+		ServerURL:       "http://127.0.0.1:8096",
+		APIKey:          "test-key",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 制造队头阻塞风险：账号 1 的两条任务排在最前，账号 2、媒体提取与本地同步目录任务排在后面。
+	downloadTasks := []*models.DbDownloadTask{
+		{AccountId: 1, SyncPathId: 10, SourceType: models.SourceType115, Source: models.DownloadSourceStrm, FileName: "a1.nfo", Status: models.DownloadStatusPending},
+		{AccountId: 1, SyncPathId: 11, SourceType: models.SourceType115, Source: models.DownloadSourceStrm, FileName: "a2.nfo", Status: models.DownloadStatusPending},
+		{AccountId: 2, SyncPathId: 20, SourceType: models.SourceType115, Source: models.DownloadSourceStrm, FileName: "b1.nfo", Status: models.DownloadStatusPending},
+		{AccountId: 0, SyncPathId: 0, SourceType: models.SourceTypeEmbyMedia, Source: models.DownloadSourceEmbyMedia, MediaServerItemId: "item-1", FileName: "media.nfo", Status: models.DownloadStatusPending},
+		{AccountId: 0, SyncPathId: 30, SourceType: models.SourceTypeLocal, Source: models.DownloadSourceLocalFile, FileName: "local30.nfo", Status: models.DownloadStatusPending},
+		{AccountId: 0, SyncPathId: 31, SourceType: models.SourceTypeLocal, Source: models.DownloadSourceLocalFile, FileName: "local31.nfo", Status: models.DownloadStatusPending},
+	}
+	for _, task := range downloadTasks {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dq := NewDownloadQueue(2)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = dq.Shutdown(ctx)
+	})
+	dq.Start()
+	events, unsubscribe := realtime.GlobalEventHub.Subscribe(8)
+	defer unsubscribe()
+
+	scopeA := models.TransferSuspendScope{AccountID: 1, SyncPathID: 10}
+	scopeLocal30 := models.TransferSuspendScope{SyncPathID: 30}
+	relA1 := dq.SuspendScope(scopeA)
+	relA2 := dq.SuspendScope(scopeA)
+	relLocal30 := dq.SuspendScope(scopeLocal30)
+
+	if !dq.IsRunning() {
+		t.Fatal("作用域暂停不应修改全局 running 状态")
+	}
+	if got := dq.Metrics().ScopedSuspended; got != 2 {
+		t.Fatalf("ScopedSuspended = %d，期望 2", got)
+	}
+	select {
+	case ev := <-events:
+		if ev.EventType == realtime.EventDownloadQueueStatusChanged {
+			t.Fatalf("作用域暂停不应推送全站下载队列暂停 SSE：%#v", ev)
+		}
+	default:
+	}
+
+	gotDownloads, err := dq.pendingTasks(t.Context(), 2, nil)
+	if err != nil {
+		t.Fatalf("pendingTasks 失败：%v", err)
+	}
+	if len(gotDownloads) != 2 || gotDownloads[0].ID != downloadTasks[2].ID || gotDownloads[1].ID != downloadTasks[3].ID {
+		t.Fatalf("SQL 过滤应直接跳过队头暂停账号并返回账号 B 与媒体提取任务，实际 got=%+v", gotDownloads)
+	}
+	gotDownloads2, err := dq.pendingTasks(t.Context(), 4, []uint{downloadTasks[2].ID, downloadTasks[3].ID})
+	if err != nil {
+		t.Fatalf("第二次 pendingTasks 失败：%v", err)
+	}
+	if len(gotDownloads2) != 1 || gotDownloads2[0].ID != downloadTasks[5].ID {
+		t.Fatalf("按 SyncPathID 暂停本地目录 30 时应仅放行本地目录 31，实际 got=%+v", gotDownloads2)
+	}
+
+	// 释放一次引用计数仍保持暂停；释放全部后恢复账号 1 候选可见性。
+	relA1()
+	relA1() // 幂等
+	stillExcluded, err := dq.pendingTasks(t.Context(), 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range stillExcluded {
+		if task.AccountId == 1 {
+			t.Fatalf("引用计数未归零时不应放行账号 1 任务：%+v", task)
+		}
+	}
+	relA2()
+	relLocal30()
+	afterRelease, err := dq.pendingTasks(t.Context(), 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterRelease) != 2 || afterRelease[0].ID != downloadTasks[0].ID || afterRelease[1].ID != downloadTasks[1].ID {
+		t.Fatalf("释放作用域暂停后应立即恢复账号 1 任务领取，实际 got=%+v", afterRelease)
+	}
+
+	// 上传队列作用域暂停：队头账号 1 被暂停，账号 2 正常放行。
+	uploadTasks := []*models.DbUploadTask{
+		{AccountId: 1, SyncPathId: 10, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, FileName: "u1.mkv", Status: models.UploadStatusPending},
+		{AccountId: 1, SyncPathId: 0, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, FileName: "u2.mkv", Status: models.UploadStatusPending},
+		{AccountId: 2, SyncPathId: 20, SourceType: models.SourceType115, Source: models.UploadSourceDirectoryMonitor, FileName: "u3.mkv", Status: models.UploadStatusPending},
+	}
+	for _, task := range uploadTasks {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	uq := NewUploadQueue(1)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = uq.Shutdown(ctx)
+	})
+	uq.Start()
+	relUploadA := uq.SuspendScope(scopeA)
+	if !uq.IsRunning() {
+		t.Fatal("上传队列作用域暂停不应修改全局 running 状态")
+	}
+	gotUploads, err := uq.pendingTasks(t.Context(), 1, nil)
+	if err != nil {
+		t.Fatalf("上传 pendingTasks 失败：%v", err)
+	}
+	if len(gotUploads) != 1 || gotUploads[0].ID != uploadTasks[2].ID {
+		t.Fatalf("上传队列 SQL 过滤应绕过队头账号 1 并放行账号 2，实际 got=%+v", gotUploads)
+	}
+	relUploadA()
+	gotUploadsAfter, err := uq.pendingTasks(t.Context(), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotUploadsAfter) != 1 || gotUploadsAfter[0].ID != uploadTasks[0].ID {
+		t.Fatalf("释放上传作用域暂停后应恢复账号 1 任务，实际 got=%+v", gotUploadsAfter)
+	}
+}
+
+func TestQueueReopenAllowsRestartAfterShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		nextID := uint(1)
+		ran := make(chan uint, 4)
+		q := NewQueue(QueueConfig[uint]{
+			Concurrency:  1,
+			BaseInterval: 50 * time.Millisecond,
+			ID:           func(id uint) uint { return id },
+			FetchCandidates: func(context.Context, int, []uint) ([]uint, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if nextID > 2 {
+					return nil, nil
+				}
+				id := nextID
+				nextID++
+				return []uint{id}, nil
+			},
+			Run: func(_ context.Context, id uint) {
+				ran <- id
+			},
+		})
+		q.Start()
+		q.Signal()
+		synctest.Wait()
+		if got := <-ran; got != 1 {
+			t.Fatalf("首次启动执行任务 = %d，期望 1", got)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := q.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown 失败：%v", err)
+		}
+		q.Start()
+		if q.IsRunning() || !q.Metrics().Closed {
+			t.Fatal("未 Reopen 时 Start 不应解除 Shutdown")
+		}
+		if err := q.Reopen(); err != nil {
+			t.Fatalf("Reopen 失败：%v", err)
+		}
+		q.Start()
+		if !q.IsRunning() || q.Metrics().Closed {
+			t.Fatal("Reopen 后 Start 应恢复队列运行状态")
+		}
+		q.Signal()
+		synctest.Wait()
+		if got := <-ran; got != 2 {
+			t.Fatalf("Reopen 后应继续派发任务 2，实际 %d", got)
+		}
+		if err := q.Shutdown(ctx); err != nil {
+			t.Fatalf("Reopen 后二次 Shutdown 失败：%v", err)
+		}
+	})
 }

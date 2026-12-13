@@ -331,48 +331,79 @@ func UpdateNotificationRule(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, nil, "更新成功", result.Warnings...)
 }
 
+type proxyConfigurableTestHandler interface {
+	notificationmanager.ChannelHandler
+	SetProxyURL(string) error
+	CloseIdleConnections()
+}
+
 type notificationTestTarget struct {
-	handler notificationmanager.ChannelHandler
-	secrets []string
+	handler              notificationmanager.ChannelHandler
+	secrets              []string
+	closeIdleConnections func()
+	initErr              error
 }
 
 func loadNotificationTestTarget[Cfg any](
 	ctx context.Context,
 	channelID uint,
-	build func(*Cfg) (notificationmanager.ChannelHandler, []string),
+	build func(*Cfg) notificationTestTarget,
 ) (notificationTestTarget, error) {
 	var cfg Cfg
 	if err := db.Db.WithContext(ctx).Where("channel_id = ?", channelID).First(&cfg).Error; err != nil {
 		return notificationTestTarget{}, err
 	}
-	handler, secrets := build(&cfg)
-	return notificationTestTarget{handler: handler, secrets: secrets}, nil
+	return build(&cfg), nil
+}
+
+func newProxiedNotificationTestTarget(handler proxyConfigurableTestHandler, secrets []string) notificationTestTarget {
+	proxyURL := configsettings.GetHTTPProxy()
+	if proxyURL != "" {
+		secrets = append(secrets, proxyURL)
+	}
+	if err := handler.SetProxyURL(proxyURL); err != nil {
+		handler.CloseIdleConnections()
+		return notificationTestTarget{secrets: secrets, initErr: err}
+	}
+	return notificationTestTarget{
+		handler:              handler,
+		secrets:              secrets,
+		closeIdleConnections: handler.CloseIdleConnections,
+	}
 }
 
 var notificationTestLoaders = map[string]func(context.Context, uint) (notificationTestTarget, error){
 	"telegram": func(ctx context.Context, channelID uint) (notificationTestTarget, error) {
-		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.TelegramChannelConfig) (notificationmanager.ChannelHandler, []string) {
-			return telegramTestSender{config: *cfg, proxy: configsettings.GetHTTPProxy()}, []string{cfg.BotToken}
+		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.TelegramChannelConfig) notificationTestTarget {
+			proxyURL := configsettings.GetHTTPProxy()
+			secrets := []string{cfg.BotToken}
+			if proxyURL != "" {
+				secrets = append(secrets, proxyURL)
+			}
+			return notificationTestTarget{
+				handler: telegramTestSender{config: *cfg, proxy: proxyURL},
+				secrets: secrets,
+			}
 		})
 	},
 	"meow": func(ctx context.Context, channelID uint) (notificationTestTarget, error) {
-		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.MeoWChannelConfig) (notificationmanager.ChannelHandler, []string) {
-			return notificationmanager.NewMeoWChannelHandler(cfg), []string{cfg.Nickname}
+		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.MeoWChannelConfig) notificationTestTarget {
+			return newProxiedNotificationTestTarget(notificationmanager.NewMeoWChannelHandler(cfg), []string{cfg.Nickname})
 		})
 	},
 	"bark": func(ctx context.Context, channelID uint) (notificationTestTarget, error) {
-		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.BarkChannelConfig) (notificationmanager.ChannelHandler, []string) {
-			return notificationmanager.NewBarkChannelHandler(cfg), []string{cfg.DeviceKey}
+		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.BarkChannelConfig) notificationTestTarget {
+			return newProxiedNotificationTestTarget(notificationmanager.NewBarkChannelHandler(cfg), []string{cfg.DeviceKey})
 		})
 	},
 	"serverchan": func(ctx context.Context, channelID uint) (notificationTestTarget, error) {
-		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.ServerChanChannelConfig) (notificationmanager.ChannelHandler, []string) {
-			return notificationmanager.NewServerChanChannelHandler(cfg), []string{cfg.SCKEY}
+		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.ServerChanChannelConfig) notificationTestTarget {
+			return newProxiedNotificationTestTarget(notificationmanager.NewServerChanChannelHandler(cfg), []string{cfg.SCKEY})
 		})
 	},
 	"webhook": func(ctx context.Context, channelID uint) (notificationTestTarget, error) {
-		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.CustomWebhookChannelConfig) (notificationmanager.ChannelHandler, []string) {
-			return notificationmanager.NewCustomWebhookChannelHandler(cfg), []string{cfg.AuthToken, cfg.AuthPass}
+		return loadNotificationTestTarget(ctx, channelID, func(cfg *models.CustomWebhookChannelConfig) notificationTestTarget {
+			return newProxiedNotificationTestTarget(notificationmanager.NewCustomWebhookChannelHandler(cfg), []string{cfg.AuthToken, cfg.AuthPass})
 		})
 	},
 }
@@ -402,6 +433,18 @@ func TestChannelConnection(c *gin.Context) {
 	target, err := loader(c.Request.Context(), req.ChannelID)
 	if err != nil {
 		writeNotificationLookupError(c, err, true)
+		return
+	}
+	if target.closeIdleConnections != nil {
+		defer target.closeIdleConnections()
+	}
+	if target.initErr != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{
+			Code:    "NOTIFICATION_TEST_FAILED",
+			Message: "通知渠道测试失败，请检查配置或稍后重试",
+			Cause:   target.initErr,
+			Secrets: target.secrets,
+		})
 		return
 	}
 

@@ -43,6 +43,12 @@ func NewUploadQueue(limit int) *UploadQueue {
 		FetchCandidates: func(ctx context.Context, limit int, excluded []uint) ([]*models.DbUploadTask, error) {
 			return uq.pendingTasks(ctx, limit, excluded)
 		},
+		ScopeMatched: func(task *models.DbUploadTask, scope models.TransferSuspendScope) bool {
+			if task == nil {
+				return false
+			}
+			return matchesTransferSuspendScope(task.AccountId, task.SyncPathId, task.SourceType, scope)
+		},
 		Run: ExecuteUploadTask,
 		OnRunningChanged: func(running bool) {
 			realtime.BroadcastQueueStatusChanged(realtime.EventUploadQueueStatusChanged, running)
@@ -52,7 +58,8 @@ func NewUploadQueue(limit int) *UploadQueue {
 }
 
 func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*models.DbUploadTask, error) {
-	total, err := models.CountPendingUploadTasks(ctx)
+	exclusions := uq.SuspendedScopes()
+	total, err := models.CountPendingUploadTasksExcluding(ctx, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("查询待上传任务失败：%v", err)
 		return nil, err
@@ -69,7 +76,7 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		}
 		uq.retryMu.Unlock()
 		if retry {
-			if err := models.RetryFailedUploadTasksContext(ctx, models.DefaultQueueRetryMax); err != nil {
+			if err := models.RetryFailedUploadTasksExcluding(ctx, models.DefaultQueueRetryMax, exclusions); err != nil {
 				uq.retryMu.Lock()
 				uq.retryTriggered = false
 				uq.retryMu.Unlock()
@@ -82,7 +89,7 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 	uq.retryMu.Lock()
 	uq.retryTriggered = false
 	uq.retryMu.Unlock()
-	tasks, err := models.FindPendingUploadTasks(ctx, limit, excluded)
+	tasks, err := models.FindPendingUploadTasksExcluding(ctx, limit, excluded, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待上传任务失败：%v", err)
 		return nil, err
@@ -103,6 +110,20 @@ func (uq *UploadQueue) Restart() {
 	if uq != nil {
 		uq.Start()
 	}
+}
+
+// SuspendScope 按作用域临时挂起上传队列，释放时重置空闲自动重试标记并唤醒调度。
+func (uq *UploadQueue) SuspendScope(scope models.TransferSuspendScope) func() {
+	if uq == nil || scope.IsEmpty() {
+		return func() {}
+	}
+	release := uq.Queue.SuspendScope(scope)
+	return sync.OnceFunc(func() {
+		uq.retryMu.Lock()
+		uq.retryTriggered = false
+		uq.retryMu.Unlock()
+		release()
+	})
 }
 
 // SignalUploadQueue 立即唤醒全局上传队列。
@@ -137,6 +158,14 @@ func RestartUploadQueue() {
 func SuspendUploadQueue() func() {
 	if uq := DefaultUploadQueue; uq != nil {
 		return uq.Suspend()
+	}
+	return func() {}
+}
+
+// SuspendUploadQueueScope 按受影响作用域临时挂起上传队列候选领取并返回幂等恢复函数。
+func SuspendUploadQueueScope(scope models.TransferSuspendScope) func() {
+	if uq := DefaultUploadQueue; uq != nil {
+		return uq.SuspendScope(scope)
 	}
 	return func() {}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -215,4 +216,158 @@ func TestInitialConfigFailureUsesSafeStartupDiagnostics(t *testing.T) {
 	if response.Header().Get("Cache-Control") != "no-store, private" {
 		t.Fatal("configuration failure is cacheable")
 	}
+}
+
+type repeatingJSONFieldReader struct {
+	prefix    string
+	suffix    string
+	remaining int64
+	stage     int
+	offset    int
+}
+
+func newOversizedJSONStream(payloadBytes int64) io.Reader {
+	return &repeatingJSONFieldReader{
+		prefix:    `{"username":"`,
+		suffix:    `"}`,
+		remaining: payloadBytes,
+	}
+}
+
+func (r *repeatingJSONFieldReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	written := 0
+	for written < len(p) {
+		switch r.stage {
+		case 0:
+			n := copy(p[written:], r.prefix[r.offset:])
+			written += n
+			r.offset += n
+			if r.offset >= len(r.prefix) {
+				r.stage = 1
+				r.offset = 0
+			}
+		case 1:
+			if r.remaining <= 0 {
+				r.stage = 2
+				continue
+			}
+			chunk := len(p) - written
+			if int64(chunk) > r.remaining {
+				chunk = int(r.remaining)
+			}
+			for i := 0; i < chunk; i++ {
+				p[written+i] = 'a'
+			}
+			written += chunk
+			r.remaining -= int64(chunk)
+		case 2:
+			n := copy(p[written:], r.suffix[r.offset:])
+			written += n
+			r.offset += n
+			if r.offset >= len(r.suffix) {
+				r.stage = 3
+			}
+		default:
+			if written > 0 {
+				return written, nil
+			}
+			return 0, io.EOF
+		}
+	}
+	return written, nil
+}
+
+func TestDefaultAPIBodyLimitMiddleware(t *testing.T) {
+	mainRouter := testMainRouter(t)
+	setupRouter := newConfigRouter(
+		os.DirFS("../.."),
+		func() (bool, error) { t.Fatal("oversized request prepared restart"); return false, nil },
+		func() { t.Fatal("oversized request exited") },
+	)
+
+	t.Run("main router rejects oversized Content-Length on unauthenticated /api route", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{}`))
+		req.ContentLength = defaultAPIBodyLimitBytes + 1
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mainRouter.ServeHTTP(rec, req)
+		body := readHTTPResponse[any](t, rec)
+		if rec.Code != http.StatusRequestEntityTooLarge || body.ErrorCode != "REQUEST_TOO_LARGE" || body.Instance == "" {
+			t.Fatalf("expected 413 REQUEST_TOO_LARGE, got %d %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("main router rejects chunked stream exceeding 16 MiB via MaxBytesReader", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", newOversizedJSONStream(defaultAPIBodyLimitBytes+1024))
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mainRouter.ServeHTTP(rec, req)
+		body := readHTTPResponse[any](t, rec)
+		if rec.Code != http.StatusRequestEntityTooLarge || body.ErrorCode != "REQUEST_TOO_LARGE" || body.Instance == "" {
+			t.Fatalf("expected 413 REQUEST_TOO_LARGE on chunked stream, got %d %s", rec.Code, rec.Body)
+		}
+	})
+
+	for _, path := range []string{"/api/config/test-db", "/api/config/save"} {
+		t.Run("setup router rejects explicit Content-Length > 16 MiB on "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			req.ContentLength = defaultAPIBodyLimitBytes + 1
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			setupRouter.ServeHTTP(rec, req)
+			body := readHTTPResponse[any](t, rec)
+			if rec.Code != http.StatusRequestEntityTooLarge || body.ErrorCode != "REQUEST_TOO_LARGE" {
+				t.Fatalf("setup %s expected 413 REQUEST_TOO_LARGE, got %d %s", path, rec.Code, rec.Body)
+			}
+		})
+
+		t.Run("setup router rejects chunked stream > 16 MiB on "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, newOversizedJSONStream(defaultAPIBodyLimitBytes+1024))
+			req.ContentLength = -1
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			setupRouter.ServeHTTP(rec, req)
+			body := readHTTPResponse[any](t, rec)
+			if rec.Code != http.StatusRequestEntityTooLarge || body.ErrorCode != "REQUEST_TOO_LARGE" {
+				t.Fatalf("setup chunked %s expected 413 REQUEST_TOO_LARGE, got %d %s", path, rec.Code, rec.Body)
+			}
+		})
+	}
+
+	t.Run("upload-restore is exempt from default 16 MiB limit", func(t *testing.T) {
+		// 验证主站路由上 /api/backup/upload-restore 即使声明超过 16 MiB 也不被默认限流拦截，而是正常进入鉴权链。
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/upload-restore", strings.NewReader(`{}`))
+		req.ContentLength = defaultAPIBodyLimitBytes + 1024
+		rec := httptest.NewRecorder()
+		mainRouter.ServeHTTP(rec, req)
+		body := readHTTPResponse[any](t, rec)
+		if rec.Code != http.StatusUnauthorized || body.ErrorCode != controllers.ErrorCodeAuthenticationRequired {
+			t.Fatalf("upload-restore should bypass 16 MiB limit and reach auth middleware, got %d %s", rec.Code, rec.Body)
+		}
+
+		// 验证中间件不对 /api/backup/upload-restore 施加 16 MiB MaxBytesReader，允许处理器完整读取超 16 MiB 流。
+		probeRouter := gin.New()
+		probeRouter.Use(defaultAPIBodyLimitMiddleware(defaultAPIBodyLimitBytes))
+		var readBytes int64
+		probeRouter.POST("/api/backup/upload-restore", func(c *gin.Context) {
+			n, err := io.Copy(io.Discard, c.Request.Body)
+			if err != nil {
+				httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+				return
+			}
+			readBytes = n
+			httpapi.Success(c, http.StatusOK, gin.H{"bytes": n}, "")
+		})
+		streamReq := httptest.NewRequest(http.MethodPost, "/api/backup/upload-restore", newOversizedJSONStream(defaultAPIBodyLimitBytes+1024))
+		streamReq.ContentLength = -1
+		streamRec := httptest.NewRecorder()
+		probeRouter.ServeHTTP(streamRec, streamReq)
+		if streamRec.Code != http.StatusOK || readBytes <= defaultAPIBodyLimitBytes {
+			t.Fatalf("upload-restore stream should not be capped at 16 MiB, got status=%d bytes=%d body=%s", streamRec.Code, readBytes, streamRec.Body)
+		}
+	})
 }

@@ -89,21 +89,6 @@ export interface UpdateAccessSecurityPayload {
   trusted_proxies?: string[]
 }
 
-export interface AdvancedSettings {
-  cache_size_bytes: number
-  cache_size_mb: number
-  min_cache_size_bytes: number
-  max_cache_size_bytes: number
-  default_cache_size_bytes: number
-  log_level: string
-}
-
-export interface UpdateAdvancedSettingsPayload {
-  cache_size_bytes?: number
-  cache_size_mb?: number
-  log_level?: string
-}
-
 export interface LogSettings {
   level: LogLevel
   maxSizeMB: number
@@ -157,7 +142,6 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'upload_rapid_wait_force_size：取值超出允许范围': '强制等待文件大小不能小于 0',
   'upload_rapid_wait_skip_upload：不是允许的取值': '秒传等待跳过上传设置无效',
   'level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
-  'log_level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
   'maxSizeMB：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MB 之间',
   'maxBackups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
   'maxAgeDays：取值超出允许范围': '保留天数必须在 1 到 365 之间',
@@ -333,35 +317,5 @@ export async function saveAccessSecuritySettings(
   )
   const data = unwrapResponse(response).data
   if (!isValidAccessSecuritySettings(data)) throw new HttpResponseError(response)
-  return { ...getSettingsSaveResult(response), data }
-}
-
-function isValidAdvancedSettings(value: unknown): value is AdvancedSettings {
-  return (
-    isRecord(value) &&
-    typeof value.cache_size_bytes === 'number' &&
-    typeof value.cache_size_mb === 'number' &&
-    typeof value.log_level === 'string'
-  )
-}
-
-export async function fetchAdvancedSettings(http: AxiosInstance): Promise<AdvancedSettings> {
-  const response = await http.get<APIResponse<AdvancedSettings>>(`${SERVER_URL}/setting/advanced`)
-  const data = unwrapResponse(response).data
-  if (!isValidAdvancedSettings(data)) throw new HttpResponseError(response)
-  return data
-}
-
-export async function saveAdvancedSettings(
-  http: AxiosInstance,
-  payload: UpdateAdvancedSettingsPayload,
-): Promise<SettingsSaveResult & { data: AdvancedSettings }> {
-  const response = await http.post<APIResponse<AdvancedSettings>>(
-    `${SERVER_URL}/setting/advanced`,
-    payload,
-    { headers: { 'Content-Type': 'application/json' } },
-  )
-  const data = unwrapResponse(response).data
-  if (!isValidAdvancedSettings(data)) throw new HttpResponseError(response)
   return { ...getSettingsSaveResult(response), data }
 }

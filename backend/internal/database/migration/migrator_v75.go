@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	pathpkg "path"
@@ -17,7 +18,6 @@ import (
 	"go.yaml.in/yaml/v3"
 	"gorm.io/gorm"
 
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
 	"qmediasync/internal/models"
@@ -72,7 +72,6 @@ type v75SettingsBackfill struct {
 	LogMaxAgeDays      int
 	TrustedOriginsJSON string
 	TrustedProxiesJSON string
-	CacheSizeBytes     int
 }
 
 type v74DeprecatedSettingsRescue struct {
@@ -184,7 +183,6 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		LogMaxAgeDays:      defaults.LogMaxAgeDays,
 		TrustedOriginsJSON: defaults.TrustedOriginsJSON,
 		TrustedProxiesJSON: defaults.TrustedProxiesJSON,
-		CacheSizeBytes:     defaults.CacheSizeBytes,
 	}
 
 	if legacyCfg.HasLogLevel {
@@ -219,15 +217,6 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		}
 	}
 
-	if legacyCfg.HasCacheSizeBytes {
-		clamped, adjusted := db.ClampCacheSizeBytes(legacyCfg.CacheSizeBytes)
-		if adjusted {
-			logMigrationWarn("旧配置 cacheSize=%d 超出允许范围 [%d, %d]，已调整为 %d 字节",
-				legacyCfg.CacheSizeBytes, db.MinCacheSizeBytes, db.MaxCacheSizeBytes, clamped)
-		}
-		backfill.CacheSizeBytes = clamped
-	}
-
 	assets := scanLegacyCustomAssetsFromDisk()
 	return v75PreTxInputs{
 		legacyCfg:        legacyCfg,
@@ -247,6 +236,7 @@ func scanLegacyCustomAssetsFromDisk() []models.CustomAssetItem {
 	}
 
 	var items []models.CustomAssetItem
+	totalBytes := 0
 	for _, spec := range specs {
 		dir := resolveLegacyCustomAssetDir(spec.subdir, spec.ext)
 		if dir == "" {
@@ -282,13 +272,27 @@ func scanLegacyCustomAssetsFromDisk() []models.CustomAssetItem {
 				continue
 			}
 			kind, normalizedContent := classifyLegacyCustomAsset(content)
-			items = append(items, models.CustomAssetItem{
+			item := models.CustomAssetItem{
 				Name:      name,
 				Kind:      kind,
 				Content:   normalizedContent,
 				Enabled:   true,
 				AssetType: spec.assetType,
-			})
+			}
+			if err := models.ValidateCustomAssetItem(item); err != nil {
+				logMigrationWarn("自定义资源文件 %s 未通过校验，已跳过并保留原文件：%v", fullPath, err)
+				continue
+			}
+			if len(items) >= models.MaxCustomAssetCount {
+				logMigrationWarn("自定义资源数量超过上限（%d 项），已跳过文件 %s 并保留原文件", models.MaxCustomAssetCount, fullPath)
+				continue
+			}
+			if totalBytes+len(item.Content) > models.MaxCustomAssetTotalBytes {
+				logMigrationWarn("自定义资源总大小超过上限（%d MiB），已跳过文件 %s 并保留原文件", models.MaxCustomAssetTotalBytes/(1024*1024), fullPath)
+				continue
+			}
+			totalBytes += len(item.Content)
+			items = append(items, item)
 		}
 	}
 	return items
@@ -517,8 +521,8 @@ func deduplicateV74NotificationRules(tx *gorm.DB) error {
 		eventType string
 	}
 	type keptRule struct {
-		id        uint
-		updatedAt int64
+		id            uint
+		updatedAtNano int64
 	}
 	kept := make(map[ruleKey]keptRule, len(rows))
 	var duplicateIDs []uint
@@ -528,15 +532,15 @@ func deduplicateV74NotificationRules(tx *gorm.DB) error {
 			channelID: toUint(row["channel_id"]),
 			eventType: toString(row["event_type"]),
 		}
-		updatedAt := parseLegacyTimestampToUnix(row["updated_at"])
+		updatedAtNano := parseLegacyTimestampToUnixNano(row["updated_at"])
 		prev, exists := kept[key]
 		if !exists {
-			kept[key] = keptRule{id: id, updatedAt: updatedAt}
+			kept[key] = keptRule{id: id, updatedAtNano: updatedAtNano}
 			continue
 		}
-		if updatedAt > prev.updatedAt || (updatedAt == prev.updatedAt && id > prev.id) {
+		if updatedAtNano > prev.updatedAtNano || (updatedAtNano == prev.updatedAtNano && id > prev.id) {
 			duplicateIDs = append(duplicateIDs, prev.id)
-			kept[key] = keptRule{id: id, updatedAt: updatedAt}
+			kept[key] = keptRule{id: id, updatedAtNano: updatedAtNano}
 		} else {
 			duplicateIDs = append(duplicateIDs, id)
 		}
@@ -1445,7 +1449,6 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["log_max_age_days"] = b.LogMaxAgeDays
 		dst["trusted_origins_json"] = b.TrustedOriginsJSON
 		dst["trusted_proxies_json"] = b.TrustedProxiesJSON
-		dst["cache_size_bytes"] = b.CacheSizeBytes
 		return nil
 	}); err != nil {
 		return err
@@ -1587,11 +1590,11 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	if err := rebuildSQLiteTable(tx, "scrape_paths", "scrape_paths", &models.ScrapePath{}, func(old map[string]any, dst map[string]any) error {
 		dst["delete_keywords_json"] = toString(old["deleted_keyword"])
 		dst["video_exts_json"] = toString(old["video_ext"])
-		dst["min_video_size_bytes"] = toInt64(old["min_video_file_size"])
+		dst["min_video_size_mb"] = toInt64(old["min_video_file_size"])
 		dst["category_enabled"] = toBool(old["enable_category"])
 		dst["ai_mode"] = toString(old["enable_ai"])
 		dst["fanart_tv_enabled"] = toBool(old["enable_fanart_tv"])
-		dst["cron_enabled"] = toBool(old["enable_cron"]) || toInt64(old["cron_enabled"]) != 0
+		dst["cron_enabled"] = resolveLegacyScrapePathCronEnabled(old)
 		dst["last_cron_run_at"] = parseLegacyTimestampToUnix(old["last_cron_run"])
 		dst["next_cron_run_at"] = parseLegacyTimestampToUnix(old["next_cron_run"])
 		return nil
@@ -1837,6 +1840,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	if err := rebuildSQLiteTable(tx, "strm_generation_tasks", "strm_generation_tasks", &models.StrmGenerationTask{}, func(old map[string]any, dst map[string]any) error {
+		dst["local_target_dir"] = ""
 		dst["refresh_media_servers"] = toBool(old["refresh_emby"])
 		dst["remote_paths_json"] = toString(old["remote_paths_str"])
 		refreshTargets := toString(old["refresh_targets_str"])
@@ -2277,7 +2281,6 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"BaiduPanApiQPS", "GithubMirrorURL",
 			"LogLevel", "LogMaxSizeMB", "LogMaxBackups", "LogMaxAgeDays",
 			"TrustedOriginsJSON", "TrustedProxiesJSON",
-			"CacheSizeBytes",
 		} {
 			if !tx.Migrator().HasColumn(&models.Settings{}, field) {
 				if err := tx.Migrator().AddColumn(&models.Settings{}, field); err != nil {
@@ -2303,7 +2306,6 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"log_max_age_days":     b.LogMaxAgeDays,
 			"trusted_origins_json": b.TrustedOriginsJSON,
 			"trusted_proxies_json": b.TrustedProxiesJSON,
-			"cache_size_bytes":     b.CacheSizeBytes,
 		}).Error; err != nil {
 			return fmt.Errorf("回填 settings 新增配置列失败：%w", err)
 		}
@@ -2528,7 +2530,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		if err := pgRenameColumnsIfExist(tx, "scrape_paths", [][2]string{
 			{"deleted_keyword", "delete_keywords_json"},
 			{"video_ext", "video_exts_json"},
-			{"min_video_file_size", "min_video_size_bytes"},
+			{"min_video_file_size", "min_video_size_mb"},
 			{"enable_category", "category_enabled"},
 			{"enable_ai", "ai_mode"},
 			{"enable_fanart_tv", "fanart_tv_enabled"},
@@ -2556,7 +2558,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		for _, row := range rows {
 			id := toUint(row["id"])
-			cronEnabled := toBool(row["enable_cron"]) || toInt64(row["cron_enabled"]) != 0
+			cronEnabled := resolveLegacyScrapePathCronEnabled(row)
 			lastAt := parseLegacyTimestampToUnix(row["last_cron_run"])
 			nextAt := parseLegacyTimestampToUnix(row["next_cron_run"])
 			if err := tx.Table("scrape_paths").Where("id = ?", id).Updates(map[string]any{
@@ -2762,7 +2764,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 				return err
 			}
 		}
-		for _, field := range []string{"DirectoryUploadRuleId", "RequestId"} {
+		for _, field := range []string{"DirectoryUploadRuleId", "RequestId", "LocalTargetDir"} {
 			if !tx.Migrator().HasColumn(&models.StrmGenerationTask{}, field) {
 				if err := tx.Migrator().AddColumn(&models.StrmGenerationTask{}, field); err != nil {
 					return err
@@ -3147,6 +3149,13 @@ func toBool(v any) bool {
 	}
 }
 
+func resolveLegacyScrapePathCronEnabled(row map[string]any) bool {
+	if raw, ok := row["enable_cron"]; ok && raw != nil {
+		return toBool(raw)
+	}
+	return toBool(row["cron_enabled"]) || toInt64(row["cron_enabled"]) != 0
+}
+
 func parseLegacyTimestampToUnix(v any) int64 {
 	switch val := v.(type) {
 	case nil:
@@ -3175,6 +3184,61 @@ func parseLegacyTimestampToUnix(v any) int64 {
 	}
 }
 
+func legacyUnixSecondsToNano(sec int64) int64 {
+	if sec <= 0 {
+		return 0
+	}
+	if sec > math.MaxInt64/int64(time.Second) {
+		return math.MaxInt64
+	}
+	return sec * int64(time.Second)
+}
+
+func parseLegacyTimestampToUnixNano(v any) int64 {
+	switch val := v.(type) {
+	case nil:
+		return 0
+	case int64:
+		return legacyUnixSecondsToNano(val)
+	case int:
+		return legacyUnixSecondsToNano(int64(val))
+	case uint64:
+		if val > math.MaxInt64 {
+			return math.MaxInt64
+		}
+		return legacyUnixSecondsToNano(int64(val))
+	case uint:
+		return legacyUnixSecondsToNano(int64(val))
+	case float64:
+		return legacyUnixSecondsToNano(int64(val))
+	case time.Time:
+		if val.IsZero() || val.Year() <= 1 || val.Unix() < 0 {
+			return 0
+		}
+		return val.UnixNano()
+	case []byte:
+		return parseLegacyTimestampStringToUnixNano(string(val))
+	case string:
+		return parseLegacyTimestampStringToUnixNano(val)
+	default:
+		return 0
+	}
+}
+
+func parseLegacyTimestampStringToUnixNano(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return legacyUnixSecondsToNano(n)
+	}
+	if t, ok := parseLegacyTimeLayout(s); ok {
+		return t.UnixNano()
+	}
+	return 0
+}
+
 func parseLegacyTimestampStringToUnix(raw string) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -3183,6 +3247,13 @@ func parseLegacyTimestampStringToUnix(raw string) int64 {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return n
 	}
+	if t, ok := parseLegacyTimeLayout(s); ok {
+		return t.Unix()
+	}
+	return 0
+}
+
+func parseLegacyTimeLayout(s string) (time.Time, bool) {
 	// 带时区格式优先使用 time.Parse
 	tzLayouts := []string{
 		time.RFC3339Nano,
@@ -3200,9 +3271,9 @@ func parseLegacyTimestampStringToUnix(raw string) int64 {
 	for _, layout := range tzLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
 			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return 0
+				return time.Time{}, false
 			}
-			return t.Unix()
+			return t, true
 		}
 	}
 	// 无时区格式按本地时区解析（与历史 scrape_paths.Format("2006-01-02 15:04:05") 一致）
@@ -3216,10 +3287,10 @@ func parseLegacyTimestampStringToUnix(raw string) int64 {
 	for _, layout := range localLayouts {
 		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return 0
+				return time.Time{}, false
 			}
-			return t.Unix()
+			return t, true
 		}
 	}
-	return 0
+	return time.Time{}, false
 }

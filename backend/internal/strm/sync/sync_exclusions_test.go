@@ -24,26 +24,21 @@ func TestSyncExclusionsAtStartPersistSkippedFiles(t *testing.T) {
 		name        string
 		sourcePath  string
 		config      SyncStrmConfig
-		isFile      bool
 		wantSkipped int
 	}{
 		{
-			name: "file_name", sourcePath: "/Media/movie.mkv", isFile: true, wantSkipped: 1,
-			config: SyncStrmConfig{ExcludeNames: []string{"movie.mkv"}},
-		},
-		{
-			name: "ancestor_regex", sourcePath: "/Media/Extras/Season 1/movie.mkv", isFile: true, wantSkipped: 1,
-			config: SyncStrmConfig{ExcludeNameRegexes: []string{`^Extras$`}},
-		},
-		{
 			name: "directory", sourcePath: "/Media/Extras",
 			config: SyncStrmConfig{ExcludeNames: []string{"extras"}},
+		},
+		{
+			name: "directory_regex", sourcePath: "/Media/Extras/Season 1",
+			config: SyncStrmConfig{ExcludeNameRegexes: []string{`^Extras$`}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				account, _ := setupStrmExclusionTestDB(t)
-				s := newSyncStrm(account, 0, tt.sourcePath, "entry", t.TempDir(), tt.config, false, 0, tt.isFile, true)
+				s := newSyncStrm(account, 0, tt.sourcePath, "entry", t.TempDir(), tt.config, false, 0, false, true)
 				if s == nil {
 					t.Fatal("创建同步器失败")
 				}

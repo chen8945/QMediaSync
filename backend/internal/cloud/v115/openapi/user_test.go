@@ -296,7 +296,6 @@ func TestOpenAPIRequestFinalFailureLogs(t *testing.T) {
 		queueSummary            string
 		auth, noToken, canceled bool
 		recovered               bool
-		diagnosticOnly          bool
 		transportErr            error
 		status                  int
 		retries, wantCalls      int
@@ -310,10 +309,10 @@ func TestOpenAPIRequestFinalFailureLogs(t *testing.T) {
 		{name: "HTTP missing codes", auth: true, status: http.StatusServiceUnavailable, body: `{"state":false,"message":"` + secret + `"}`, wantCalls: 1, want: "HTTP=503，code=unknown，errno=unknown"},
 		{name: "HTTP null codes", auth: true, status: http.StatusServiceUnavailable, body: `{"state":false,"code":null,"errno":null,"message":"` + secret + `"}`, wantCalls: 1, want: "HTTP=503，code=unknown，errno=unknown"},
 		{name: "HTTP explicit zero codes", auth: true, status: http.StatusServiceUnavailable, body: `{"state":false,"code":0,"errno":0}`, wantCalls: 1, want: "HTTP=503，code=0，errno=0"},
-		{name: "explicit false with zero codes", auth: true, diagnosticOnly: true, body: `{"state":false,"code":0,"errno":0,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=false，code=0，errno=0", want: "HTTP=200，code=0，errno=0"},
-		{name: "numeric zero with missing and null codes", diagnosticOnly: true, body: `{"state":0,"errno":null,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=0，code=unknown，errno=unknown", want: "HTTP=200，code=unknown，errno=unknown"},
-		{name: "false with null and missing codes", auth: true, diagnosticOnly: true, body: `{"state":false,"code":null,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=false，code=unknown，errno=unknown", want: "HTTP=200，code=unknown，errno=unknown"},
-		{name: "errno only", auth: true, diagnosticOnly: true, body: `{"errno":123456,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=unknown，code=unknown，errno=123456", want: "HTTP=200，code=unknown，errno=123456"},
+		{name: "explicit false with zero codes", auth: true, body: `{"state":false,"code":0,"errno":0,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=false，code=0，errno=0", want: "HTTP=200，code=0，errno=0"},
+		{name: "numeric zero with missing and null codes", body: `{"state":0,"errno":null,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=0，code=unknown，errno=unknown", want: "HTTP=200，code=unknown，errno=unknown"},
+		{name: "false with null and missing codes", auth: true, body: `{"state":false,"code":null,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=false，code=unknown，errno=unknown", want: "HTTP=200，code=unknown，errno=unknown"},
+		{name: "errno only", auth: true, body: `{"errno":123456,"message":"` + secret + `"}`, wantCalls: 1, queueSummary: "state=unknown，code=unknown，errno=123456", want: "HTTP=200，code=unknown，errno=123456"},
 		{name: "missing credentials", auth: true, noToken: true, want: fmt.Sprintf("code=%d", ACCESS_AUTH_INVALID)},
 		{name: "canceled", auth: true, canceled: true, want: "已取消"},
 		{name: "timeout", auth: true, transportErr: context.DeadlineExceeded, wantCalls: 1, want: "超时"},
@@ -363,7 +362,7 @@ func TestOpenAPIRequestFinalFailureLogs(t *testing.T) {
 				_, _, err = client.doRequest("https://passportapi.115.com/open/authDeviceCode", req, options)
 			}
 			executor.Stop()
-			if int(calls.Load()) != tc.wantCalls || (err != nil) != (tc.want != "" && !tc.diagnosticOnly) {
+			if int(calls.Load()) != tc.wantCalls || (err != nil) != (tc.want != "") {
 				t.Fatalf("请求结果不符: calls=%d err=%v", calls.Load(), err)
 			}
 			if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {

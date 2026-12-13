@@ -1266,8 +1266,12 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	scrapePaths := []v74ScrapePath{
 		{BaseModel: models.BaseModel{ID: 1}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, DeletedKeyword: `["ads"]`, VideoExt: `[".mkv"]`, MinVideoFileSize: 1024, EnableCategory: true, EnableAi: models.AiActionAssist, EnableFanartTv: true, EnableCron: true, CronEnabled: 0, LastCronRun: lastRunTime.Format(time.RFC3339), NextCronRun: nextRunTime.Format(time.RFC3339)},
 		{BaseModel: models.BaseModel{ID: 2}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeTvShow, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
+		{BaseModel: models.BaseModel{ID: 3}, AccountId: 1, SourceType: models.SourceType115, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1, LastCronRun: "", NextCronRun: ""},
 	}
 	if err := conn.Create(&scrapePaths).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Exec("UPDATE scrape_paths SET enable_cron = NULL WHERE id = 3").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Create(&v74MovieCategory{BaseModel: models.BaseModel{ID: 1}, Name: "动作", GenreIds: `[28]`, Language: `["zh"]`}).Error; err != nil {
@@ -1565,9 +1569,6 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if st.LogLevel != "debug" || st.LogMaxSizeMB != 25 || st.LogMaxBackups != 9 || st.LogMaxAgeDays != 14 {
 		t.Fatalf("settings 日志 Class A 导入异常：level=%q size=%d backups=%d age=%d", st.LogLevel, st.LogMaxSizeMB, st.LogMaxBackups, st.LogMaxAgeDays)
 	}
-	if st.CacheSizeBytes != 64*1024*1024 {
-		t.Fatalf("settings Class A 字段导入异常：cache=%d", st.CacheSizeBytes)
-	}
 	if !strings.Contains(st.TrustedOriginsJSON, "https://ui.example") {
 		t.Fatalf("settings trusted_origins_json = %q，期望包含 https://ui.example", st.TrustedOriginsJSON)
 	}
@@ -1575,7 +1576,7 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		"use_telegram", "telegram_bot_token", "telegram_chat_id", "meo_w_name", "emby_url", "emby_api_key",
 		"bai_du_pan_qps", "bai_du_pan_qpm", "bai_du_pan_qph", "bai_du_pan_qpt",
 		"download_threads", "file_detail_threads", "http_proxy", "cron", "min_video_size",
-		"auth_server", "new_auth_server", "baidupan_app_id",
+		"auth_server", "new_auth_server", "baidupan_app_id", "cache_size_bytes",
 	} {
 		if conn.Migrator().HasColumn("settings", droppedCol) {
 			t.Fatalf("settings 废弃/旧列 %s 未被物理移除", droppedCol)
@@ -1618,6 +1619,12 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	}
 	if conn.Migrator().HasColumn("scrape_paths", "enable_cron") {
 		t.Fatal("scrape_paths 历史退休列 enable_cron 未被物理移除")
+	}
+	if !conn.Migrator().HasColumn("scrape_paths", "min_video_size_mb") {
+		t.Fatal("scrape_paths 缺少 min_video_size_mb 列")
+	}
+	if conn.Migrator().HasColumn("scrape_paths", "min_video_size_bytes") {
+		t.Fatal("scrape_paths 不应残留 min_video_size_bytes 列")
 	}
 	var rs models.RequestStat
 	if err := conn.First(&rs, 1).Error; err != nil || rs.RequestTime != 1700000100 || rs.Duration != 55 || rs.AccountID != 1 {
@@ -1673,18 +1680,24 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if err := conn.First(&sgt, 1).Error; err != nil || !sgt.RefreshEmby || sgt.LastRetryTime != 222 || sgt.DirectoryUploadRuleId == nil || *sgt.DirectoryUploadRuleId != 1 {
 		t.Fatalf("strm_generation_tasks 迁移异常：%+v err=%v", sgt, err)
 	}
+	if !conn.Migrator().HasColumn(&models.StrmGenerationTask{}, "local_target_dir") || sgt.LocalTargetDir != "" {
+		t.Fatalf("strm_generation_tasks.local_target_dir 迁移异常：hasColumn=%v value=%q", conn.Migrator().HasColumn(&models.StrmGenerationTask{}, "local_target_dir"), sgt.LocalTargetDir)
+	}
 
 	// 9. scrape_settings / scrape_paths / orphans 清理
 	var scSettings models.ScrapeSettings
 	if err := conn.First(&scSettings, 1).Error; err != nil || scSettings.AIProtocol != "openai_chat" || scSettings.AIEnableProxy || scSettings.AiTimeout != 45 || scSettings.TmdbAccessToken != "tmdb-tok" || scSettings.FanartApiKey != "fanart-key" {
 		t.Fatalf("scrape_settings 迁移异常：%+v err=%v", scSettings, err)
 	}
-	var scp1, scp2 models.ScrapePath
-	if err := conn.First(&scp1, 1).Error; err != nil || !scp1.EnableCron || scp1.LastCronRunAt != expected.scrapeLastUnix || scp1.NextCronRunAt != expected.scrapeNextUnix || scp1.DeletedKeyword != `["ads"]` || scp1.VideoExt != `[".mkv"]` {
-		t.Fatalf("scrape_paths 1 迁移异常：enableCron=%v last=%d next=%d del=%q ext=%q err=%v", scp1.EnableCron, scp1.LastCronRunAt, scp1.NextCronRunAt, scp1.DeletedKeyword, scp1.VideoExt, err)
+	var scp1, scp2, scp3 models.ScrapePath
+	if err := conn.First(&scp1, 1).Error; err != nil || !scp1.EnableCron || scp1.MinVideoFileSize != 1024 || scp1.LastCronRunAt != expected.scrapeLastUnix || scp1.NextCronRunAt != expected.scrapeNextUnix || scp1.DeletedKeyword != `["ads"]` || scp1.VideoExt != `[".mkv"]` {
+		t.Fatalf("scrape_paths 1 迁移异常：enableCron=%v minMB=%d last=%d next=%d del=%q ext=%q err=%v", scp1.EnableCron, scp1.MinVideoFileSize, scp1.LastCronRunAt, scp1.NextCronRunAt, scp1.DeletedKeyword, scp1.VideoExt, err)
 	}
-	if err := conn.First(&scp2, 2).Error; err != nil || !scp2.EnableCron || scp2.LastCronRunAt != 0 || scp2.NextCronRunAt != 0 {
-		t.Fatalf("scrape_paths 2（cron_enabled=1）合并异常：enableCron=%v last=%d next=%d err=%v", scp2.EnableCron, scp2.LastCronRunAt, scp2.NextCronRunAt, err)
+	if err := conn.First(&scp2, 2).Error; err != nil || scp2.EnableCron || scp2.LastCronRunAt != 0 || scp2.NextCronRunAt != 0 {
+		t.Fatalf("scrape_paths 2（enable_cron=0, cron_enabled=1）应保留关闭状态：enableCron=%v last=%d next=%d err=%v", scp2.EnableCron, scp2.LastCronRunAt, scp2.NextCronRunAt, err)
+	}
+	if err := conn.First(&scp3, 3).Error; err != nil || !scp3.EnableCron || scp3.LastCronRunAt != 0 || scp3.NextCronRunAt != 0 {
+		t.Fatalf("scrape_paths 3（enable_cron=NULL, cron_enabled=1）应回退开启：enableCron=%v last=%d next=%d err=%v", scp3.EnableCron, scp3.LastCronRunAt, scp3.NextCronRunAt, err)
 	}
 	for _, check := range []struct {
 		name  string
@@ -2061,7 +2074,6 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		freshSettings.LogMaxSizeMB != upgradedSettings.LogMaxSizeMB ||
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
-		freshSettings.CacheSizeBytes != upgradedSettings.CacheSizeBytes ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
 		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON {
 		t.Fatalf("Settings 新增默认值不等价：\nfresh:    %+v\nupgraded: %+v", freshSettings, upgradedSettings)
@@ -2191,40 +2203,34 @@ func TestMigratorV74ToV75EmptyEmbyConfigAndCacheClampingSQLite(t *testing.T) {
 		}
 	})
 
-	t.Run("cache_size_bytes_clamping", func(t *testing.T) {
-		cases := []struct {
-			name string
-			raw  string
-			want int
-		}{
-			{"zero_defaults_to_20MiB", "cacheSize: 0\n", db.DefaultCacheSizeBytes},
-			{"too_small_clamps_to_8MiB", "cacheSize: 1048576\n", db.MinCacheSizeBytes},
-			{"too_large_clamps_to_512MiB", "cacheSize: 1073741824\n", db.MaxCacheSizeBytes},
+	t.Run("legacy_cache_size_stripped_without_db_column", func(t *testing.T) {
+		_, configDir := setupIsolatedUpgradeEnv(t)
+		cfgPath := filepath.Join(configDir, "config.yaml")
+		cfgYAML := "db:\n  engine: sqlite\n  sqliteFile: data.db\ncacheSize: 67108864\n"
+		if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				_, configDir := setupIsolatedUpgradeEnv(t)
-				cfgYAML := "db:\n  engine: sqlite\n  sqliteFile: data.db\n" + tc.raw
-				if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), tc.name+".db"))
-				db.Db = conn
-				createCompleteV74Schema(t, conn)
-				if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
-					t.Fatal(err)
-				}
-				if err := Migrate(); err != nil {
-					t.Fatalf("升级失败：%v", err)
-				}
-				var st models.Settings
-				if err := conn.First(&st, 1).Error; err != nil {
-					t.Fatal(err)
-				}
-				if st.CacheSizeBytes != tc.want {
-					t.Fatalf("cache_size_bytes = %d，期望 %d", st.CacheSizeBytes, tc.want)
-				}
-			})
+		if err := helpers.LoadExistingConfig(); err != nil {
+			t.Fatal(err)
+		}
+		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "legacy-cache.db"))
+		db.Db = conn
+		createCompleteV74Schema(t, conn)
+		if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Migrate(); err != nil {
+			t.Fatalf("升级失败：%v", err)
+		}
+		if conn.Migrator().HasColumn("settings", "cache_size_bytes") {
+			t.Fatal("settings 表不应存在已移除的 cache_size_bytes 列")
+		}
+		convergedBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(convergedBytes), "cacheSize:") {
+			t.Fatalf("升级后 config.yaml 应剥离旧 cacheSize 字段：\n%s", string(convergedBytes))
 		}
 	})
 }
@@ -2472,7 +2478,7 @@ func TestMigratorV74ToV75FailedMigratePreservesLegacyConfigWithDefaultJWTSecretS
 				t.Fatal(err)
 			}
 			if st.LogLevel != "debug" || st.LogMaxSizeMB != 30 || st.LogMaxBackups != 8 || st.LogMaxAgeDays != 12 ||
-				st.CacheSizeBytes != 64*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://retry.example") {
+				!strings.Contains(st.TrustedOriginsJSON, "https://retry.example") {
 				t.Fatalf("重试升级后 A 类配置未完整入库：%+v", st)
 			}
 			var embyCfg models.MediaServerConfig
@@ -2560,7 +2566,7 @@ emby302:
 		t.Fatal(err)
 	}
 	if st.LogLevel != "warn" || st.LogMaxSizeMB != 22 || st.LogMaxBackups != 7 || st.LogMaxAgeDays != 10 ||
-		st.CacheSizeBytes != 32*1024*1024 || !strings.Contains(st.TrustedOriginsJSON, "https://yml.example") {
+		!strings.Contains(st.TrustedOriginsJSON, "https://yml.example") {
 		t.Fatalf("旧 config.yml 中的 A 类配置未正确导入数据库：%+v", st)
 	}
 	var embyCfg models.MediaServerConfig
@@ -2592,4 +2598,245 @@ emby302:
 	if !strings.Contains(convergedText, "sqliteFile: legacy_yml.db") || !strings.Contains(convergedText, "jwtSecret: "+generatedSecret) {
 		t.Fatalf("收敛后的 config.yaml 缺少引导数据库配置或自动生成的 jwtSecret：\n%s", convergedText)
 	}
+}
+
+func TestMigratorV74ToV75NotificationRuleDedupSubSecondPrecision(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "notif_dedup_subsec.db"))
+	db.Db = conn
+	createCompleteV74Schema(t, conn)
+	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Date(2026, 5, 20, 8, 0, 5, 0, time.UTC)
+	if err := conn.Create(&v74NotificationChannel{
+		ID:          1,
+		ChannelType: "telegram",
+		ChannelName: "TG",
+		IsEnabled:   true,
+		CreatedAt:   baseTime,
+		UpdatedAt:   baseTime,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	t900 := baseTime.Add(900 * time.Millisecond).Format(time.RFC3339Nano)
+	t100 := baseTime.Add(100 * time.Millisecond).Format(time.RFC3339Nano)
+	t500 := baseTime.Add(500*time.Millisecond + 123*time.Nanosecond).Format(time.RFC3339Nano)
+	createdStr := baseTime.Format(time.RFC3339Nano)
+
+	for _, row := range []struct {
+		id        uint
+		eventType string
+		isEnabled bool
+		updatedAt string
+	}{
+		{id: 1, eventType: "strm_sync_finish", isEnabled: false, updatedAt: t900},
+		{id: 2, eventType: "strm_sync_finish", isEnabled: true, updatedAt: t100},
+		{id: 3, eventType: "media_scraped", isEnabled: false, updatedAt: t500},
+		{id: 4, eventType: "media_scraped", isEnabled: true, updatedAt: t500},
+	} {
+		if err := conn.Exec(
+			"INSERT INTO notification_rules (id, channel_id, event_type, is_enabled, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?)",
+			row.id, row.eventType, row.isEnabled, createdStr, row.updatedAt,
+		).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := Migrate(); err != nil {
+		t.Fatalf("v74 -> v75 升级失败：%v", err)
+	}
+
+	var rules []models.NotificationRule
+	if err := conn.Order("id ASC").Find(&rules).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 2 {
+		t.Fatalf("去重后应保留 2 条规则，实际 %d：%+v", len(rules), rules)
+	}
+	wantSec := baseTime.Unix()
+	if rules[0].ID != 1 || rules[0].EventType != "strm_sync_finish" || rules[0].IsEnabled || rules[0].UpdatedAt != wantSec {
+		t.Fatalf("同秒内 .900 应胜过 .100 保留 id=1 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[0], wantSec)
+	}
+	if rules[1].ID != 4 || rules[1].EventType != "media_scraped" || !rules[1].IsEnabled || rules[1].UpdatedAt != wantSec {
+		t.Fatalf("纳秒完全相同时应保留最大 id=4 并转为 Unix 秒落库，实际：%+v (wantSec=%d)", rules[1], wantSec)
+	}
+}
+
+func TestMigratorV74ToV75CustomAssetsOversizedSkippedWithWarn(t *testing.T) {
+	_, configDir := setupIsolatedUpgradeEnv(t)
+	logName := "migration_warn.log"
+	logPath := filepath.Join(configDir, logName)
+	origLogger := helpers.AppLogger
+	testLogger := helpers.NewLogger(logName, false, false)
+	helpers.AppLogger = testLogger
+	t.Cleanup(func() {
+		helpers.AppLogger = origLogger
+		if testLogger != nil {
+			testLogger.Close()
+		}
+	})
+
+	jsDir := filepath.Join(configDir, "custom-js")
+	cssDir := filepath.Join(configDir, "custom-css")
+	if err := os.MkdirAll(jsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cssDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	oversizeJS := filepath.Join(jsDir, "01-oversize.js")
+	oversizeBody := strings.Repeat("a", models.MaxCustomAssetItemBytes+1)
+	if err := os.WriteFile(oversizeJS, []byte(oversizeBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	chunkBody := strings.Repeat("b", 500*1024)
+	for _, name := range []string{"02-ok-1.js", "03-ok-2.js", "04-ok-3.js", "05-ok-4.js"} {
+		if err := os.WriteFile(filepath.Join(jsDir, name), []byte(chunkBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	exceedTotalJS := filepath.Join(jsDir, "06-exceed-total.js")
+	exceedTotalBody := strings.Repeat("c", 100*1024)
+	if err := os.WriteFile(exceedTotalJS, []byte(exceedTotalBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	smallCSS := filepath.Join(cssDir, "01-small.css")
+	if err := os.WriteFile(smallCSS, []byte("body { color: #333; }"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "custom_assets_limit.db"))
+	db.Db = conn
+	createCompleteV74Schema(t, conn)
+	if err := conn.Create(&v74Settings{BaseModel: models.BaseModel{ID: 1}}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(); err != nil {
+		t.Fatalf("custom-js/custom-css 超限时应跳过并告警，不得阻断 v74 -> v75 升级：%v", err)
+	}
+
+	var embyCfg models.MediaServerConfig
+	if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&embyCfg).Error; err != nil {
+		t.Fatalf("读取 Emby 配置失败：%v", err)
+	}
+	assets, err := embyCfg.GetCustomAssets()
+	if err != nil {
+		t.Fatalf("解析迁移后的 custom_assets_json 失败：%v", err)
+	}
+	var gotNames []string
+	for _, item := range assets {
+		gotNames = append(gotNames, item.Name)
+	}
+	wantNames := []string{"02-ok-1.js", "03-ok-2.js", "04-ok-3.js", "05-ok-4.js", "01-small.css"}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("合规自定义资源迁移列表不符：got=%v want=%v", gotNames, wantNames)
+	}
+
+	for _, path := range []string{oversizeJS, exceedTotalJS, smallCSS} {
+		if !helpers.PathExists(path) {
+			t.Fatalf("升级后原磁盘文件应保留，但已缺失：%s", path)
+		}
+	}
+	if got, err := os.ReadFile(oversizeJS); err != nil || len(got) != len(oversizeBody) {
+		t.Fatalf("单条超限磁盘文件内容异常：len=%d err=%v", len(got), err)
+	}
+	if got, err := os.ReadFile(exceedTotalJS); err != nil || len(got) != len(exceedTotalBody) {
+		t.Fatalf("累计超限磁盘文件内容异常：len=%d err=%v", len(got), err)
+	}
+
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("读取迁移告警日志失败：%v", err)
+	}
+	logText := string(logBytes)
+	if !strings.Contains(logText, "01-oversize.js") || !strings.Contains(logText, "06-exceed-total.js") {
+		t.Fatalf("迁移告警日志应记录被跳过的超限文件，实际日志：\n%s", logText)
+	}
+}
+
+func TestV75MigrationScrapePathCronEnabledPrecedence(t *testing.T) {
+	t.Run("explicit_false_and_null_fallback", func(t *testing.T) {
+		setupIsolatedUpgradeEnv(t)
+		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "cron-precedence.db"))
+		db.Db = conn
+		if err := conn.AutoMigrate(&v74Migrator{}, &v74ScrapePath{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74Migrator{VersionCode: 74}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&[]v74ScrapePath{
+			{BaseModel: models.BaseModel{ID: 1}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 512, EnableCron: false, CronEnabled: 1},
+			{BaseModel: models.BaseModel{ID: 2}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, MinVideoFileSize: 256, EnableCron: true, CronEnabled: 0},
+			{BaseModel: models.BaseModel{ID: 3}, SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, EnableCron: false, CronEnabled: 1},
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec("UPDATE scrape_paths SET enable_cron = NULL WHERE id = 3").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Migrate(); err != nil {
+			t.Fatalf("v74 -> v75 迁移失败：%v", err)
+		}
+		var got []models.ScrapePath
+		if err := conn.Order("id ASC").Find(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("scrape_paths 行数 = %d，期望 3", len(got))
+		}
+		if got[0].EnableCron || got[0].MinVideoFileSize != 512 {
+			t.Fatalf("row 1 (enable_cron=0, cron_enabled=1) 迁移异常：enableCron=%v minMB=%d", got[0].EnableCron, got[0].MinVideoFileSize)
+		}
+		if !got[1].EnableCron || got[1].MinVideoFileSize != 256 {
+			t.Fatalf("row 2 (enable_cron=1, cron_enabled=0) 迁移异常：enableCron=%v minMB=%d", got[1].EnableCron, got[1].MinVideoFileSize)
+		}
+		if !got[2].EnableCron {
+			t.Fatalf("row 3 (enable_cron=NULL, cron_enabled=1) 应回退为 true，实际 %v", got[2].EnableCron)
+		}
+	})
+
+	t.Run("missing_enable_cron_column_falls_back_to_cron_enabled", func(t *testing.T) {
+		setupIsolatedUpgradeEnv(t)
+		conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "cron-missing-col.db"))
+		db.Db = conn
+		if err := conn.AutoMigrate(&v74Migrator{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&v74Migrator{VersionCode: 74}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec(`CREATE TABLE scrape_paths (
+			id integer PRIMARY KEY,
+			created_at integer,
+			updated_at integer,
+			source_type text,
+			media_type text,
+			min_video_file_size integer,
+			cron_enabled integer
+		)`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Exec(`INSERT INTO scrape_paths (id, created_at, updated_at, source_type, media_type, min_video_file_size, cron_enabled) VALUES (1, 1, 1, 'local', 'movie', 128, 1), (2, 1, 1, 'local', 'movie', 64, 0)`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Migrate(); err != nil {
+			t.Fatalf("缺失 enable_cron 列迁移失败：%v", err)
+		}
+		var got []models.ScrapePath
+		if err := conn.Order("id ASC").Find(&got).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || !got[0].EnableCron || got[0].MinVideoFileSize != 128 || got[1].EnableCron || got[1].MinVideoFileSize != 64 {
+			t.Fatalf("缺失 enable_cron 列回退异常：%+v", got)
+		}
+	})
 }

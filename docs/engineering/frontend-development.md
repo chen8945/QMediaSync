@@ -14,7 +14,7 @@
 
 - **路由页与嵌入 Tab 面板（`src/views/`）**：
   - 28 个路由直达页面位于 `src/views/<domain>/`（`accounts/`、`auth/`、`backup/`、`dashboard/`、`files/`、`queues/`、`scrape/`、`settings/`、`sync/`）。
-  - 10 个非路由嵌入 Tab 面板统一位于 `src/views/<domain>/tabs/`（`scrape/tabs/` 2 个 + `settings/tabs/` 8 个，含 `LoginSessions.vue`）。
+  - 9 个非路由嵌入 Tab 面板统一位于 `src/views/<domain>/tabs/`（`scrape/tabs/` 2 个 + `settings/tabs/` 7 个，含 `LoginSessions.vue`）。
   - `MediaServerSettings.vue` 与 `FnosProxySettings.vue` 因跨 Emby/Jellyfin 端点参数化复用且与同域子组件强内聚，有意保留在 `src/components/media-library/`。
 - **复用组件（`src/components/`）**：
   - `shell/`：应用壳组件（`AppSidebar`、`AppMobileHeader`、`SafeThemeBanner`、`RealtimeStatusBanner`、`DirectoryOperations`）。

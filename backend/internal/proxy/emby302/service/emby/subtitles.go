@@ -29,6 +29,8 @@ func (upstream *Session) ProxySubtitles(c *gin.Context) {
 		return
 	}
 
-	c.Header(cache.HeaderKeyExpired, cache.Duration(time.Hour*24*30))
+	if upstream.cacheEnabled() {
+		c.Header(cache.HeaderKeyExpired, cache.Duration(time.Hour*24*30))
+	}
 	upstream.ProxyOrigin(c)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -495,12 +496,19 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 	var uploadTasksTable *restoreTable
 	var notificationRulesTable *restoreTable
 	hasDirectoryUploadRulesTable := false
+	hasEmbyConfigTable := false
+	hasJellyfinConfigTable := false
 
 	// 第一遍轻量化预扫描：收集跨表关联所需的极小上下文（sync_paths、规则映射、媒体服务器配置、Webhook 类型、通知规则去重）。
 	for i := range plan.tables {
 		src := &plan.tables[i]
-		if src.schema.Table == "directory_upload_rules" {
+		switch src.schema.Table {
+		case "directory_upload_rules":
 			hasDirectoryUploadRulesTable = true
+		case "emby_config":
+			hasEmbyConfigTable = true
+		case "jellyfin_config":
+			hasJellyfinConfigTable = true
 		}
 		if src.readRows == nil {
 			continue
@@ -620,7 +628,19 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 	}
 
 	// 合并 emby_config + jellyfin_config -> media_server_configs，并按 Gate A Lock B2 计算配置键重写列表。
-	mergedMediaConfigs, keyRewrites := buildCompatMergedMediaServerConfigs(embyConfigRows, jellyfinConfigRows)
+	var preservedMediaConfigs []map[string]any
+	if hasEmbyConfigTable != hasJellyfinConfigTable && database != nil && database.Migrator().HasTable("media_server_configs") {
+		missingType := models.MediaServerJellyfin
+		if !hasEmbyConfigTable {
+			missingType = models.MediaServerEmby
+		}
+		preserved, err := loadExistingMediaServerConfigRows(database, missingType)
+		if err != nil {
+			return err
+		}
+		preservedMediaConfigs = preserved
+	}
+	mergedMediaConfigs, keyRewrites := buildCompatMergedMediaServerConfigsWithPreserved(embyConfigRows, jellyfinConfigRows, preservedMediaConfigs)
 
 	// 预扫描 notification_rules，按 (channel_id, event_type) 去重，保留最新 updated_at（同时间保留最大 id）。
 	var keptNotificationRuleIndexes map[int]bool
@@ -630,9 +650,9 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 			eventType string
 		}
 		type winner struct {
-			index     int
-			id        uint
-			updatedAt int64
+			index         int
+			id            uint
+			updatedAtNano int64
 		}
 		winners := make(map[ruleKey]winner)
 		idx := 0
@@ -642,10 +662,10 @@ func adaptV74ToV75RestorePlan(database *gorm.DB, plan *restorePlan) error {
 				eventType: compatToString(row["event_type"]),
 			}
 			id := compatToUint(row["id"])
-			updatedAt := parseCompatTimestampToUnix(row["updated_at"])
+			updatedAtNano := parseCompatTimestampToUnixNano(row["updated_at"])
 			prev, exists := winners[key]
-			if !exists || updatedAt > prev.updatedAt || (updatedAt == prev.updatedAt && id > prev.id) {
-				winners[key] = winner{index: idx, id: id, updatedAt: updatedAt}
+			if !exists || updatedAtNano > prev.updatedAtNano || (updatedAtNano == prev.updatedAtNano && id > prev.id) {
+				winners[key] = winner{index: idx, id: id, updatedAtNano: updatedAtNano}
 			}
 			idx++
 			return nil
@@ -921,7 +941,6 @@ func v74ToV75RowTransform(
 			dst["log_max_age_days"] = int64(defaultSettings.LogMaxAgeDays)
 			dst["trusted_origins_json"] = defaultSettings.TrustedOriginsJSON
 			dst["trusted_proxies_json"] = defaultSettings.TrustedProxiesJSON
-			dst["cache_size_bytes"] = int64(defaultSettings.CacheSizeBytes)
 		}
 	case "syncs":
 		return func(old, dst map[string]any) {
@@ -1046,11 +1065,11 @@ func v74ToV75RowTransform(
 		return func(old, dst map[string]any) {
 			dst["delete_keywords_json"] = compatToString(old["deleted_keyword"])
 			dst["video_exts_json"] = compatToString(old["video_ext"])
-			dst["min_video_size_bytes"] = compatToInt64(old["min_video_file_size"])
+			dst["min_video_size_mb"] = compatToInt64(old["min_video_file_size"])
 			dst["category_enabled"] = compatToBool(old["enable_category"])
 			dst["ai_mode"] = compatToString(old["enable_ai"])
 			dst["fanart_tv_enabled"] = compatToBool(old["enable_fanart_tv"])
-			dst["cron_enabled"] = compatToBool(old["enable_cron"]) || compatToInt64(old["cron_enabled"]) != 0
+			dst["cron_enabled"] = resolveCompatScrapePathCronEnabled(old)
 			dst["last_cron_run_at"] = parseCompatTimestampToUnix(old["last_cron_run"])
 			dst["next_cron_run_at"] = parseCompatTimestampToUnix(old["next_cron_run"])
 		}
@@ -1257,6 +1276,7 @@ func v74ToV75RowTransform(
 		}
 	case "strm_generation_tasks":
 		return func(old, dst map[string]any) {
+			dst["local_target_dir"] = compatToString(old["local_target_dir"])
 			dst["refresh_media_servers"] = compatToBool(old["refresh_emby"])
 			dst["remote_paths_json"] = compatToString(old["remote_paths_str"])
 			refreshTargets := compatToString(old["refresh_targets_str"])
@@ -1295,10 +1315,25 @@ func v74ToV75RowTransform(
 }
 
 func buildCompatMergedMediaServerConfigs(embyRows, jellyfinRows []map[string]any) ([]map[string]any, []compatMediaServerKeyRewrite) {
-	var rows []map[string]any
+	return buildCompatMergedMediaServerConfigsWithPreserved(embyRows, jellyfinRows, nil)
+}
+
+func buildCompatMergedMediaServerConfigsWithPreserved(embyRows, jellyfinRows, preservedRows []map[string]any) ([]map[string]any, []compatMediaServerKeyRewrite) {
+	rows := make([]map[string]any, 0, len(preservedRows)+2)
 	var rewrites []compatMediaServerKeyRewrite
 	usedIDs := make(map[uint]bool)
 	var maxID uint
+	for _, preserved := range preservedRows {
+		rowCopy := maps.Clone(preserved)
+		id := compatToUint(rowCopy["id"])
+		if id > 0 {
+			usedIDs[id] = true
+			if id > maxID {
+				maxID = id
+			}
+		}
+		rows = append(rows, rowCopy)
+	}
 
 	convert := func(kind models.MediaServerType, old map[string]any, urlCol, keyCol string) {
 		oldID := compatToUint(old["id"])
@@ -1421,6 +1456,61 @@ func buildCompatMergedMediaServerConfigs(embyRows, jellyfinRows []map[string]any
 		convert(models.MediaServerJellyfin, selectFirstByID("jellyfin_config", jellyfinRows), "jellyfin_url", "jellyfin_api_key")
 	}
 	return rows, rewrites
+}
+
+func loadExistingMediaServerConfigRows(database *gorm.DB, kind models.MediaServerType) ([]map[string]any, error) {
+	var existing []models.MediaServerConfig
+	if err := database.Session(&gorm.Session{SkipHooks: true}).
+		Where("media_server_type = ?", string(kind)).
+		Order("id ASC").
+		Find(&existing).Error; err != nil {
+		return nil, fmt.Errorf("读取目标库现有 %s 配置失败：%w", kind, err)
+	}
+	rows := make([]map[string]any, 0, len(existing))
+	for _, cfg := range existing {
+		rows = append(rows, map[string]any{
+			"id":                            int64(cfg.ID),
+			"created_at":                    cfg.CreatedAt,
+			"updated_at":                    cfg.UpdatedAt,
+			"media_server_type":             string(cfg.MediaServerType),
+			"server_url":                    cfg.ServerURL,
+			"api_key":                       cfg.APIKey,
+			"last_synced_at":                cfg.LastSyncedAt,
+			"enabled":                       cfg.Enabled,
+			"sync_enabled":                  cfg.SyncEnabled,
+			"sync_all_libraries":            cfg.SyncAllLibraries,
+			"delete_netdisk_enabled":        cfg.DeleteNetdiskEnabled,
+			"refresh_library_enabled":       cfg.RefreshLibraryEnabled,
+			"media_notification_enabled":    cfg.MediaNotificationEnabled,
+			"extract_media_info_enabled":    cfg.ExtractMediaInfoEnabled,
+			"webhook_auth_enabled":          cfg.WebhookAuthEnabled,
+			"daily_first_full_sync_enabled": cfg.DailyFirstFullSyncEnabled,
+			"playback_overview_enabled":     cfg.PlaybackOverviewEnabled,
+			"playback_progress_enabled":     cfg.PlaybackProgressEnabled,
+			"sync_cron":                     cfg.SyncCron,
+			"last_full_sync_at":             cfg.LastFullSyncAt,
+			"last_incremental_sync_at":      cfg.LastIncrementalSyncAt,
+			"last_saved_cursor_at":          cfg.LastSavedCursorAt,
+			"last_processed_count":          cfg.LastProcessedCount,
+			"last_success_sync_mode":        cfg.LastSuccessSyncMode,
+			"last_error":                    cfg.LastError,
+			"is_running":                    cfg.IsRunning,
+			"sync_mode":                     cfg.SyncMode,
+			"started_at":                    cfg.StartedAt,
+			"selected_libraries":            cfg.SelectedLibraries,
+			"path_mappings_json":            cfg.PathMappingsJSON,
+			"proxy_options_json":            cfg.ProxyOptionsJSON,
+			"custom_assets_json":            cfg.CustomAssetsJSON,
+		})
+	}
+	return rows, nil
+}
+
+func resolveCompatScrapePathCronEnabled(row map[string]any) bool {
+	if raw, ok := row["enable_cron"]; ok && raw != nil {
+		return compatToBool(raw)
+	}
+	return compatToBool(row["cron_enabled"]) || compatToInt64(row["cron_enabled"]) != 0
 }
 
 func ensureMediaServerType(dst map[string]any) models.MediaServerType {
@@ -1712,6 +1802,61 @@ func parseCompatTimestampToUnix(v any) int64 {
 	}
 }
 
+func compatUnixSecondsToNano(sec int64) int64 {
+	if sec <= 0 {
+		return 0
+	}
+	if sec > math.MaxInt64/int64(time.Second) {
+		return math.MaxInt64
+	}
+	return sec * int64(time.Second)
+}
+
+func parseCompatTimestampToUnixNano(v any) int64 {
+	switch val := v.(type) {
+	case nil:
+		return 0
+	case int64:
+		return compatUnixSecondsToNano(val)
+	case int:
+		return compatUnixSecondsToNano(int64(val))
+	case uint64:
+		if val > math.MaxInt64 {
+			return math.MaxInt64
+		}
+		return compatUnixSecondsToNano(int64(val))
+	case uint:
+		return compatUnixSecondsToNano(int64(val))
+	case float64:
+		return compatUnixSecondsToNano(int64(val))
+	case time.Time:
+		if val.IsZero() || val.Year() <= 1 || val.Unix() < 0 {
+			return 0
+		}
+		return val.UnixNano()
+	case []byte:
+		return parseCompatTimestampStringToUnixNano(string(val))
+	case string:
+		return parseCompatTimestampStringToUnixNano(val)
+	default:
+		return 0
+	}
+}
+
+func parseCompatTimestampStringToUnixNano(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return compatUnixSecondsToNano(n)
+	}
+	if t, ok := parseCompatTimeLayout(s); ok {
+		return t.UnixNano()
+	}
+	return 0
+}
+
 func parseCompatTimestampStringToUnix(raw string) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -1720,6 +1865,13 @@ func parseCompatTimestampStringToUnix(raw string) int64 {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return n
 	}
+	if t, ok := parseCompatTimeLayout(s); ok {
+		return t.Unix()
+	}
+	return 0
+}
+
+func parseCompatTimeLayout(s string) (time.Time, bool) {
 	tzLayouts := []string{
 		time.RFC3339Nano,
 		time.RFC3339,
@@ -1736,9 +1888,9 @@ func parseCompatTimestampStringToUnix(raw string) int64 {
 	for _, layout := range tzLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
 			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return 0
+				return time.Time{}, false
 			}
-			return t.Unix()
+			return t, true
 		}
 	}
 	localLayouts := []string{
@@ -1751,10 +1903,10 @@ func parseCompatTimestampStringToUnix(raw string) int64 {
 	for _, layout := range localLayouts {
 		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
 			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return 0
+				return time.Time{}, false
 			}
-			return t.Unix()
+			return t, true
 		}
 	}
-	return 0
+	return time.Time{}, false
 }

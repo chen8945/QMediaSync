@@ -628,7 +628,7 @@ func TmdbSearch(c *gin.Context) {
 		return
 	}
 	settings := configsettings.GetScrapeSettingsSnapshot()
-	tmdbClient, err := settings.GetTmdbClient()
+	tmdbClient, err := settings.GetTmdbClient(configsettings.GetHTTPProxy())
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "创建 TMDB 客户端失败", Cause: err, Secrets: []string{settings.GetTmdbApiKey(), settings.GetTmdbAccessToken()}})
 		return

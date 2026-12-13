@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 )
 
 func TestSyncDurationsCloseFailedAndCancelledStages(t *testing.T) {
@@ -14,16 +13,16 @@ func TestSyncDurationsCloseFailedAndCancelledStages(t *testing.T) {
 		t.Run(SyncStatusText[status], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				setupSyncLedgerTestDB(t)
+				timing := SyncTiming{StartedAt: time.Now()}
 				task := CreateSync(0, "/remote", "root", "/local")
 				if task == nil {
 					t.Fatal("创建任务失败")
 				}
-				task.Logger = helpers.AppLogger
-				if err := task.UpdateSubStatus(t.Context(), SyncSubStatusProcessNetFileList); err != nil {
+				if err := task.UpdateSubStatus(t.Context(), SyncSubStatusProcessNetFileList, &timing); err != nil {
 					t.Fatal(err)
 				}
 				time.Sleep(500 * time.Microsecond)
-				if err := task.SaveGeneration(t.Context(), status, "", false); err != nil {
+				if err := task.SaveGeneration(t.Context(), status, "", false, &timing); err != nil {
 					t.Fatal(err)
 				}
 				assertSyncDuration(t, task.NetFileDurationMs, 0)
@@ -39,7 +38,7 @@ func TestSyncDurationsCloseFailedAndCancelledStages(t *testing.T) {
 
 func TestSyncDurationsDoNotInventHistoricalPrecision(t *testing.T) {
 	setupSyncLedgerTestDB(t)
-	task := &Sync{BaseModel: BaseModel{CreatedAt: 100}, Logger: helpers.AppLogger}
+	task := &Sync{BaseModel: BaseModel{CreatedAt: 100}}
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func newBaiduListTestDriver(t *testing.T, handle func(*http.Request, int) (*http
 	})}
 	driver := NewBaiduPanDriver(baidupan.NewBaiDuPanClientWithToken("test-token"))
 	driver.SetSyncStrm(&SyncStrm{
-		Context: t.Context(), Sync: &models.Sync{Logger: logger},
+		Context: t.Context(), Sync: &models.Sync{}, Logger: logger,
 		lastProgressPublishedAt: time.Now().Add(time.Hour),
 	})
 	return driver

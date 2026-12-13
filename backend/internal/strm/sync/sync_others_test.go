@@ -54,7 +54,7 @@ func setupStrmExclusionTestDB(t *testing.T) (*models.Account, *models.SyncPath) 
 	return account, syncPath
 }
 
-func TestStartFileHonorsGlobalExclusions(t *testing.T) {
+func TestManualFileGenerationHonorsGlobalExclusions(t *testing.T) {
 	account, _ := setupStrmExclusionTestDB(t)
 	tests := []struct {
 		name      string
@@ -74,40 +74,44 @@ func TestStartFileHonorsGlobalExclusions(t *testing.T) {
 		{name: "多端播放临时目录后代", filename: "movie.mkv", parent: "多端播放/child"},
 		{name: "同名非根目录", filename: "movie.mkv", parent: "/Media/多端播放", wantFiles: 1},
 	}
+	service := NewStrmGenerationService()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			configsettings.SettingsGlobal.StrmBaseUrl = "http://qms.local"
 			configsettings.SettingsGlobal.ExcludeNameArr = tt.exact
 			configsettings.SettingsGlobal.ExcludeNameRegexArr = tt.patterns
 			snap := configruntime.Current()
+			snap.StrmDefaults.StrmBaseURL = "http://qms.local"
+			snap.StrmDefaults.VideoExts = []string{".mkv", ".mp4"}
 			snap.StrmDefaults.ExcludeNames = tt.exact
 			snap.StrmDefaults.ExcludeNameRegex = tt.patterns
 			configruntime.Publish(snap)
-			file := &SyncFileCache{
-				FileId:     "file-excluded",
-				ParentId:   "parent-id",
-				FileType:   v115open.TypeFile,
-				FileName:   tt.filename,
-				Path:       tt.parent,
-				FileSize:   1024,
-				PickCode:   "pick-excluded",
-				SourceType: models.SourceType115,
-				IsVideo:    true,
-			}
+
 			target := t.TempDir()
-			syncer := NewSyncStrmByPath(account, file.GetFullRemotePath(), file.FileId, target, true)
-			if syncer == nil {
-				t.Fatal("创建手动同步器失败")
+			task := &models.StrmGenerationTask{
+				Source:         models.StrmGenerationSourceManual,
+				TaskType:       models.StrmGenerationTaskTypeFile,
+				AccountId:      account.ID,
+				LocalTargetDir: target,
+				FileId:         "file-excluded",
+				ParentId:       "parent-id",
+				PickCode:       "pick-excluded",
+				Path:           tt.parent,
+				FileName:       tt.filename,
+				FileSize:       1024,
+				Sha1:           "sha-excluded",
+				Mtime:          1700001111,
 			}
-			t.Cleanup(func() { syncer.Cancel(); syncer.Sync.Logger.Close() })
-			syncer.SyncDriver = &fakeDirectoryScanDriver{
-				detailsByID: map[string]*SyncFileCache{file.FileId: file},
-				strmContent: "http://qms.local/video",
-			}
-			if err := syncer.StartFile(); err != nil {
+			res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+			if err != nil {
 				t.Fatalf("手动文件生成失败：%v", err)
 			}
-			if syncer.NewStrm != int64(tt.wantFiles) {
-				t.Fatalf("生成 %d 个 STRM，期望 %d", syncer.NewStrm, tt.wantFiles)
+			gotChanged := 0
+			if res.Changed {
+				gotChanged = 1
+			}
+			if gotChanged != tt.wantFiles {
+				t.Fatalf("生成结果 changed=%v skip=%q，期望文件数 %d", res.Changed, res.SkipReason, tt.wantFiles)
 			}
 			var files int
 			if err := filepath.WalkDir(target, func(_ string, entry os.DirEntry, err error) error {
@@ -185,7 +189,7 @@ func TestStartOtherHonorsGlobalAndCustomExclusions(t *testing.T) {
 			if syncer == nil {
 				t.Fatal("创建同步器失败")
 			}
-			t.Cleanup(func() { syncer.Cancel(); syncer.Sync.Logger.Close() })
+			t.Cleanup(func() { syncer.Cancel(); syncer.Logger.Close() })
 			syncer.StartOther()
 			select {
 			case err := <-syncer.PathErrChan:
@@ -255,7 +259,7 @@ func newFailureScanSyncer(t *testing.T) *SyncStrm {
 	t.Cleanup(func() {
 		s.Cancel()
 		if s.ownsLogger {
-			s.Sync.Logger.Close()
+			s.Logger.Close()
 		}
 	})
 	s.Config.VideoExt = []string{".mkv"}
@@ -381,7 +385,7 @@ func TestStartOtherKeepsThreadSnapshotAcrossSettingsSave(t *testing.T) {
 			if s == nil {
 				t.Fatal("创建同步器失败")
 			}
-			t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+			t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
 			calls := new(atomic.Int64)
 			s.SyncDriver = &failureScanDriver{list: func(context.Context, string, string) ([]*SyncFileCache, error) {
 				calls.Add(1)
@@ -497,7 +501,7 @@ func TestStartOtherOpenListAuthenticationAndDirectoryPermissions(t *testing.T) {
 			s.threadSettings.OpenlistRetry = 2
 			s.threadSettings.OpenlistRetryDelay = 0
 			oldLogger := helpers.OpenListLog
-			helpers.OpenListLog = s.Sync.Logger
+			helpers.OpenListLog = s.Logger
 			t.Cleanup(func() { helpers.OpenListLog = oldLogger })
 			var roots, logins, good, bad atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

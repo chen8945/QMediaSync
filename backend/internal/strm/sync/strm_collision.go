@@ -158,7 +158,7 @@ func (s *SyncStrm) process115CollectedFiles() error {
 			names = append(names, candidate.FileName)
 		}
 		sort.Strings(names)
-		s.Sync.Logger.Warnf(
+		s.Logger.Warnf(
 			"[STRM 路径冲突] 目标 %s 存在 %d 个远端视频：%s，选择修改时间最新的 %s",
 			targetPath,
 			len(candidates),
@@ -170,7 +170,7 @@ func (s *SyncStrm) process115CollectedFiles() error {
 		if s.sync115 != nil {
 			s.sync115.hasMappedNames = true
 		}
-		s.Sync.Logger.Infof("115 名称兼容：%d 个文件使用转换后的本地路径，名称冲突目标 %d 个", mappedFiles, len(blockedNames))
+		s.Logger.Infof("115 名称兼容：%d 个文件使用转换后的本地路径，名称冲突目标 %d 个", mappedFiles, len(blockedNames))
 	}
 
 	sort.Slice(files, func(i, j int) bool {
@@ -253,14 +253,14 @@ func (s *SyncStrm) process115CollectedFiles() error {
 		return err
 	}
 	if s.sync115 != nil && s.sync115.pathConflict || s.rootEvidenceConflict {
-		s.Sync.Logger.Warnf("115 目录位置冲突，本轮不应用收集的路径，暂停生成与元数据处理，缺项清理未执行")
+		s.Logger.Warnf("115 目录位置冲突，本轮不应用收集的路径，暂停生成与元数据处理，缺项清理未执行")
 	} else if s.sync115 != nil && s.sync115.incompletePages {
-		s.Sync.Logger.Warnf("115 文件分页不完整，本轮视频生成暂停（已发现 %d 个视频）；可信元数据继续处理，缺项清理未执行", videoCount)
+		s.Logger.Warnf("115 文件分页不完整，本轮视频生成暂停（已发现 %d 个视频）；可信元数据继续处理，缺项清理未执行", videoCount)
 	} else if blockedVideos > 0 {
-		s.Sync.Logger.Warnf("115 候选归属未确认，暂停 %d 个已发现视频的生成并保留既有 STRM；其他已确认文件继续处理", blockedVideos)
+		s.Logger.Warnf("115 候选归属未确认，暂停 %d 个已发现视频的生成并保留既有 STRM；其他已确认文件继续处理", blockedVideos)
 	}
 	if unresolvedPaths > 0 {
-		s.Sync.Logger.Warnf("115 有 %d 个已发现文件缺少可信路径，保留受影响范围的旧文件与账本", unresolvedPaths)
+		s.Logger.Warnf("115 有 %d 个已发现文件缺少可信路径，保留受影响范围的旧文件与账本", unresolvedPaths)
 	}
 	return s.Context.Err()
 }
@@ -406,7 +406,7 @@ func resolveLatest115StrmOwnerWithDirectory(ctx context.Context, syncer *SyncStr
 	}
 	isOwner := owner.GetFileId() == file.GetFileId()
 	if !isOwner {
-		syncer.Sync.Logger.Warnf(
+		syncer.Logger.Warnf(
 			"[STRM 路径冲突] 目标 %s 选择修改时间最新的 %s，跳过 %s",
 			targetPath,
 			owner.FileName,

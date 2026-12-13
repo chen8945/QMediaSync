@@ -37,12 +37,12 @@ mainloop:
 	for {
 		select {
 		case <-ctx.Done():
-			d.s.Sync.Logger.Infof("获取 OpenList 文件列表的上下文已取消，path=%s，page=%d，pageSize=%d", parentPath, page, pageSize)
+			d.s.Logger.Infof("获取 OpenList 文件列表的上下文已取消，path=%s，page=%d，pageSize=%d", parentPath, page, pageSize)
 			return nil, ctx.Err()
 		default:
 			resp, err := d.client.FileList(ctx, parentPath, page, pageSize)
 			if err != nil {
-				d.s.Sync.Logger.Errorf("获取 OpenList 文件列表失败：目录=%s，page=%d，page_size=%d，错误类型=%T", parentPath, page, pageSize, err)
+				d.s.Logger.Errorf("获取 OpenList 文件列表失败：目录=%s，page=%d，page_size=%d，错误类型=%T", parentPath, page, pageSize, err)
 				return nil, err
 			}
 			if resp.Total == 0 {
@@ -56,7 +56,7 @@ mainloop:
 				t, err := time.Parse(time.RFC3339, file.Modified)
 				var mtime int64
 				if err != nil {
-					d.s.Sync.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, file.Modified)
+					d.s.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, file.Modified)
 					mtime = 0 // 错误时使用默认值
 				} else {
 					mtime = t.Unix() // 转换为 Unix 时间戳（秒）
@@ -145,7 +145,7 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 		}
 		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
 		d.s.memSyncCache.Insert(syncFileCache)
-		d.s.Sync.Logger.Debugf("创建网盘目录：%s", dir)
+		d.s.Logger.Debugf("创建网盘目录：%s", dir)
 	}
 	return relPath, relPath, nil
 }
@@ -178,7 +178,7 @@ func (d *openListDriver) DetailByFileId(ctx context.Context, fileId string) (*Sy
 	var mtime int64
 	t, err := time.Parse(time.RFC3339, fsDetail.Modified)
 	if err != nil {
-		d.s.Sync.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, fsDetail.Modified)
+		d.s.Logger.Errorf("解析时间格式失败：%v，时间字符串：%s", err, fsDetail.Modified)
 		mtime = 0 // 错误时使用默认值
 	} else {
 		mtime = t.Unix() // 转换为 Unix 时间戳（秒）

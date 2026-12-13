@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"strings"
 
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/models"
@@ -13,7 +12,6 @@ import (
 
 func (s *SyncStrm) acquireScope() error {
 	if s.TmpSyncPath {
-		waitedForScope := false
 		for {
 			scope := s.manualScope()
 			root, err := syncscope.ResolveLocalPath(scope.LocalPath)
@@ -21,11 +19,10 @@ func (s *SyncStrm) acquireScope() error {
 				return err
 			}
 			scope.LocalPath = root
-			release, waited, err := syncscope.AcquireObserved(s.Context, scope)
+			release, _, err := syncscope.AcquireObserved(s.Context, scope)
 			if err != nil {
 				return err
 			}
-			waitedForScope = waitedForScope || waited
 			current, err := syncscope.ResolveLocalPath(s.manualScope().LocalPath)
 			if err != nil {
 				release()
@@ -36,9 +33,6 @@ func (s *SyncStrm) acquireScope() error {
 				continue
 			}
 			s.scopeRelease, s.scopeLocalRoot = release, root
-			if waitedForScope {
-				s.preparedManualFile = nil
-			}
 			return nil
 		}
 	}
@@ -81,77 +75,15 @@ func (s *SyncStrm) acquireScope() error {
 }
 
 func (s *SyncStrm) manualScope() syncscope.Scope {
-	sourcePath := s.SourcePath
-	if s.IsFile {
-		sourcePath = filepath.Dir(sourcePath)
-	}
 	syncPath := models.SyncPath{
 		SourceType: s.Account.SourceType, AccountId: s.Account.ID,
-		RemotePath: sourcePath, LocalPath: s.TargetPath,
+		RemotePath: s.SourcePath, LocalPath: s.TargetPath,
 	}
 	if len(s.root115Parts) > 0 {
 		syncPath.BaseCid = s.SourcePathId
 		_ = syncPath.Set115RootPaths(s.root115Parts)
 	}
-	scope := syncPath.Scope()
-	if file := s.preparedManualFile; s.IsFile && file != nil {
-		scope.RemotePath = file.GetPath()
-		scope.LocalPath = filepath.Dir(file.GetLocalFilePath(s.TargetPath, s.SourcePath))
-	} else if s.IsFile && s.Account.SourceType == models.SourceTypeLocal {
-		// 本地单文件按现有相对路径规则输出到目标的上一级目录。
-		scope.LocalPath = filepath.Dir(s.TargetPath)
-	}
-	return scope
-}
-
-func (s *SyncStrm) prepareManualFile() (*SyncFileCache, error) {
-	for {
-		if err := s.Context.Err(); err != nil {
-			return nil, err
-		}
-		file := s.preparedManualFile
-		if file == nil {
-			var err error
-			file, err = s.SyncDriver.DetailByFileId(s.Context, s.SourcePathId)
-			if err != nil {
-				s.Sync.Logger.Errorf("获取文件 %s 详情失败：错误类型=%T", s.SourcePath, err)
-				return nil, err
-			}
-			if file == nil {
-				return nil, fmt.Errorf("文件详情为空：%s", s.SourcePath)
-			}
-		}
-		if s.scopeRelease != nil {
-			parent := filepath.Dir(s.SourcePath)
-			if file.SourceType == models.SourceType115 {
-				if rawParent, ok := strings.CutSuffix(s.SourcePath, "/"+file.FileName); ok {
-					parent = rawParent
-				}
-			}
-			if !sameSourceDirectory(parent, file.GetPath()) {
-				return nil, fmt.Errorf("文件所在目录已变更，请重新生成 STRM：%s", file.GetFullRemotePath())
-			}
-		}
-		if file.SourceType == models.SourceType115 && s.preparedManualFile == nil {
-			s.preparedManualFile = file
-			if s.TmpSyncPath && s.scopeRelease != nil {
-				root, err := syncscope.ResolveLocalPath(s.manualScope().LocalPath)
-				if err != nil {
-					return nil, err
-				}
-				if root != s.scopeLocalRoot {
-					s.releaseScope()
-					if err := s.acquireScope(); err != nil {
-						return nil, err
-					}
-					if s.preparedManualFile == nil {
-						continue
-					}
-				}
-			}
-		}
-		return file, nil
-	}
+	return syncPath.Scope()
 }
 
 func sameSourceDirectory(left, right string) bool {

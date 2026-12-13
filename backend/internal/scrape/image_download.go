@@ -14,7 +14,7 @@ func (s *ScrapeBase) DownloadImages(parentPath, ua string, fileList map[string]s
 	var proxyURL string
 	if s != nil {
 		tmdbImageBaseURL = s.settings.GetTmdbImageUrl()
-		proxyURL = s.settings.HttpProxy
+		proxyURL = s.httpProxy
 	}
 	if proxyURL == "" {
 		proxyURL = configsettings.GetHTTPProxy()

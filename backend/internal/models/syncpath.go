@@ -367,7 +367,6 @@ func (sp *SyncPath) CreateSyncTask() *Sync {
 	now := time.Now()
 	sync := &Sync{
 		BaseModel:  BaseModel{CreatedAt: now.Unix()},
-		StartedAt:  now,
 		SyncPathId: sp.ID,
 		Status:     SyncStatusPending,
 		SubStatus:  SyncSubStatusNone,
@@ -375,11 +374,9 @@ func (sp *SyncPath) CreateSyncTask() *Sync {
 		Total:      0,
 		NewStrm:    0,
 		NewMeta:    0,
-		Logger:     nil,
 		LocalPath:  sp.LocalPath,
 		RemotePath: sp.RemotePath,
 		BaseCid:    sp.BaseCid,
-		SyncPath:   sp,
 		FailReason: "",
 		IsFullSync: sp.IsFullSync,
 	}
@@ -388,8 +385,6 @@ func (sp *SyncPath) CreateSyncTask() *Sync {
 		helpers.AppLogger.Errorf("创建同步任务失败：%v", err)
 		return nil
 	}
-	// helpers.AppLogger.Debugf("创建同步任务：%d", sync.ID)
-	sync.SyncPath = sp // 将 SyncPath 实例赋值给 sync
 	return sync
 }
 
@@ -491,53 +486,7 @@ func DeleteSyncPathByID(ctx context.Context, id uint) error {
 
 // DeleteSyncPathWithCommit 将删除与后台操作检查点一同提交。
 func DeleteSyncPathWithCommit(ctx context.Context, id uint, committed func(*gorm.DB) error) error {
-	_, release, err := AcquireSyncPathConfigScope(ctx, db.Db, id, nil)
-	if err != nil {
-		return err
-	}
-	defer release()
-	finish := BeginSyncPositionMutation()
-	defer finish()
-	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := LockEmbySourceMutationTx(tx); err != nil {
-			return err
-		}
-		result := tx.Delete(&SyncPath{}, id)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		for _, model := range []any{
-			&SyncFile{}, &DirectoryUploadRule{}, &DirectoryUploadProcessedFile{},
-			&EmbyLibrarySyncPath{}, &EmbyMediaSyncFile{},
-		} {
-			if err := tx.Where("sync_path_id = ?", id).Delete(model).Error; err != nil {
-				return err
-			}
-		}
-		for _, model := range []any{
-			&SyncRootEvidence{}, &SyncPathScrapePath{}, &ScrapeStrmPath{}, &SyncPathIdempotencyRecord{},
-		} {
-			if !tx.Migrator().HasTable(model) {
-				continue
-			}
-			if err := tx.Where("sync_path_id = ?", id).Delete(model).Error; err != nil {
-				return err
-			}
-		}
-		if committed != nil {
-			return committed(tx)
-		}
-		return nil
-	})
-	finish()
-	release()
-	if err == nil {
-		NotifyStrmOriginsChanged()
-	}
-	return err
+	return DeleteSyncPathWithDirectoryUploadActionWithDB(ctx, db.Db, id, DirectoryUploadDeleteActionDelete, committed)
 }
 
 func hydrateSyncPathDirectoryUploadEnabled(ctx context.Context, syncPaths ...*SyncPath) {

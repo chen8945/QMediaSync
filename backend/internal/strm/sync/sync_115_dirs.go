@@ -23,7 +23,7 @@ func (s *SyncStrm) Start115PathDispathcer() error {
 	parentIds := make(map[string]bool)
 	c := s.memSyncCache.Count()
 	if c == 0 {
-		s.Sync.Logger.Debugf("同步缓存中没有文件记录需要处理")
+		s.Logger.Debugf("同步缓存中没有文件记录需要处理")
 		return s.apply115Paths()
 	}
 	fileItems := s.memSyncCache.GetAllFile()
@@ -44,7 +44,7 @@ func (s *SyncStrm) Start115PathDispathcer() error {
 	}
 	s.sync115.pathMu.Unlock()
 	// 将路径 ID 加入任务队列
-	s.Sync.Logger.Infof("开始路径补全任务，文件父目录 %d 个，可复用 %d 个，待查询 %d 个", len(parentIds), reusable, len(parentIds)-reusable)
+	s.Logger.Infof("开始路径补全任务，文件父目录 %d 个，可复用 %d 个，待查询 %d 个", len(parentIds), reusable, len(parentIds)-reusable)
 	for pathId := range parentIds {
 		if ctx.Err() != nil {
 			break
@@ -95,7 +95,7 @@ func (s *SyncStrm) Start115PathDispathcer() error {
 	if err := s.apply115Paths(); err != nil {
 		return err
 	}
-	s.Sync.Logger.Debugf("结束路径补全任务")
+	s.Logger.Debugf("结束路径补全任务")
 	return nil
 }
 
@@ -393,7 +393,7 @@ func (s *SyncStrm) apply115Paths() error {
 				local = s.GetLocalBaseDir()
 			}
 			s.sync115.mappedLocalPaths[key] = local
-			s.Sync.Logger.Debugf("115 目录名称映射：directory_id=%q，远端=%q，本地=%q", id, fact.path, local)
+			s.Logger.Debugf("115 目录名称映射：directory_id=%q，远端=%q，本地=%q", id, fact.path, local)
 		}
 		excluded := s.excluded115Directory(id, effective)
 		fact.excluded, fact.exclusionsKnown = excluded, true
@@ -421,7 +421,7 @@ func (s *SyncStrm) apply115Paths() error {
 	s.sync115.hasMappedPaths = mappedDirectories > 0
 	s.sync115.pathMu.Unlock()
 	if mappedDirectories > 0 {
-		s.Sync.Logger.Infof("115 名称兼容：%d 个目录路径已转换为本地可用名称，远端名称及 ID 保持原值", mappedDirectories)
+		s.Logger.Infof("115 名称兼容：%d 个目录路径已转换为本地可用名称，远端名称及 ID 保持原值", mappedDirectories)
 	}
 	return nil
 }

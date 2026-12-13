@@ -87,12 +87,7 @@ func isSafePureUploadCleanupTask(task *models.DbUploadTask) bool {
 	if task.Status != models.UploadStatusCompleted && task.Status != models.UploadStatusRemoteCompletedFinalizing {
 		return false
 	}
-	switch task.UploadResult {
-	case models.UploadResultRapidUpload, models.UploadResultMultipartUploaded, models.UploadResultRemoteExists:
-		return task.RemoteFileId != "" || task.RemotePickCode != ""
-	default:
-		return false
-	}
+	return hasSafeCleanupRemoteLocator(task)
 }
 
 func persistTaskCleanupFields(task *models.DbUploadTask, status models.UploadSourceCleanupStatus, cleanupErr string, deletedAt int64) error {
@@ -335,13 +330,23 @@ func isSafeCleanupUploadTask(task *models.DbUploadTask) bool {
 	if task == nil || task.Status != models.UploadStatusCompleted {
 		return false
 	}
+	return hasSafeCleanupRemoteLocator(task)
+}
+
+func hasSafeCleanupRemoteLocator(task *models.DbUploadTask) bool {
+	if task == nil {
+		return false
+	}
 	switch task.UploadResult {
-	case models.UploadResultRapidUpload, models.UploadResultMultipartUploaded:
-		return task.RemoteFileId != "" || task.RemotePickCode != ""
-	case models.UploadResultRemoteExists:
-		return task.RemoteFileId != "" || task.RemotePickCode != ""
+	case models.UploadResultRapidUpload, models.UploadResultMultipartUploaded, models.UploadResultRemoteExists:
 	default:
 		return false
+	}
+	switch task.SourceType {
+	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
+		return strings.TrimSpace(task.RemoteFullPath) != "" || strings.TrimSpace(task.RemoteFileId) != ""
+	default:
+		return strings.TrimSpace(task.RemoteFileId) != "" || strings.TrimSpace(task.RemotePickCode) != ""
 	}
 }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -587,6 +589,9 @@ func (service *StrmGenerationService) generateUnbound(ctx context.Context, task 
 		Sha1:       task.Sha1,
 		SourceType: sourceType,
 	}
+	if sourceType == models.SourceTypeOpenList && task.PickCode != "" {
+		file.OpenlistSign = task.PickCode
+	}
 	if sourceType == models.SourceType115 && task.RemotePathsStr != "" {
 		if err := json.Unmarshal([]byte(task.RemotePathsStr), &file.Paths); err != nil {
 			return nil, fmt.Errorf("读取 STRM 任务原始目录组件失败：%w", err)
@@ -850,13 +855,101 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		}
 	}()
 
-	changed := false
-	if err := os.Remove(targetLocalPath); err == nil {
-		changed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+	remainingRows, err := findRemainingVideoSyncFilesForTarget(ctx, syncPath.ID, targetLocalPath, syncPath.SourceType, existing, task)
+	if err != nil {
+		return nil, err
 	}
 
+	var (
+		needRewrite     bool
+		rewriteWinner   *SyncFileCache
+		rewriteContent  string
+		keepReason      string
+		openlistAccount *models.Account
+	)
+	if len(remainingRows) > 0 {
+		rawContent, readErr := os.ReadFile(targetLocalPath)
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
+			needRewrite = true
+		case readErr != nil:
+			return nil, fmt.Errorf("读取本地 STRM 文件失败：%w", readErr)
+		default:
+			openlistBaseURL := ""
+			if syncPath.SourceType == models.SourceTypeOpenList {
+				openlistBaseURL = strings.TrimSpace(syncPath.StrmBaseUrl)
+				if openlistBaseURL == "" {
+					accountID := syncPath.AccountId
+					if accountID == 0 {
+						accountID = task.AccountId
+					}
+					if accountID > 0 {
+						if acc, accErr := loadAccountForSource(ctx, models.SourceTypeOpenList, accountID); accErr == nil && acc != nil {
+							openlistAccount = acc
+							openlistBaseURL = strings.TrimSpace(acc.BaseUrl)
+						}
+					}
+				}
+			}
+			delFileID, delPickCode, delFileName, delRemoteDir := deletedTargetIdentity(syncPath.SourceType, existing, task)
+			if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), syncPath.SourceType, delFileID, delPickCode, delFileName, delRemoteDir, openlistBaseURL); other {
+				keepReason = reason
+			} else {
+				needRewrite = true
+			}
+		}
+		if needRewrite {
+			rewriteWinner = selectWinnerSyncFileForStrm(remainingRows, syncPath.SourceType)
+			if rewriteWinner != nil {
+				cfg, ok := configs[generationConfigKey{syncPath.SourceType, syncPath.AccountId, syncPath.ID}]
+				if !ok {
+					cfg = configFromSyncPathDefaults(syncPath, loadStrmDefaultsSnapshot())
+				}
+				accountID := syncPath.AccountId
+				if accountID == 0 {
+					accountID = task.AccountId
+				}
+				var account *models.Account
+				if rewriteWinner.SourceType != models.SourceTypeLocal {
+					if rewriteWinner.SourceType == models.SourceTypeOpenList && openlistAccount != nil && openlistAccount.ID == accountID {
+						account = openlistAccount
+					} else {
+						account, err = loadAccountForSource(ctx, rewriteWinner.SourceType, accountID)
+						if err != nil {
+							return nil, err
+						}
+					}
+				}
+				builder := NewStrmContentBuilder(rewriteWinner.SourceType, cfg.StrmBaseUrl, cfg.StrmUrlNeedPath, account)
+				rewriteContent, err = builder.Build(rewriteWinner)
+				if err != nil {
+					return nil, fmt.Errorf("构建剩余视频版本 STRM 内容失败：%w", err)
+				}
+			}
+		}
+	}
+
+	changed := false
+	switch {
+	case len(remainingRows) == 0:
+		if err := os.Remove(targetLocalPath); err == nil {
+			changed = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+		}
+		if existing != nil {
+			changed = true
+		}
+	case needRewrite && rewriteWinner != nil:
+		if err := NewStrmWriter().WriteAtomic(targetLocalPath, rewriteContent, rewriteWinner.MTime); err != nil {
+			return nil, fmt.Errorf("切换重写剩余视频版本 STRM 文件失败：%w", err)
+		}
+		changed = true
+	default:
+		helpers.AppLogger.Infof("同路径存在其他视频版本，保留现有 STRM：path=%s reason=%s", targetLocalPath, keepReason)
+	}
+
+	// 先完成磁盘删除或切换重写，成功后再清理 sync_files 记录，防止纯 file_id 删除因磁盘瞬时失败重试时丢失目标路径。
 	if existing != nil {
 		finishMutation := models.BeginSyncPositionPathMutation(syncPath.ID)
 		delErr := db.Db.WithContext(ctx).Where("sync_path_id = ? AND id = ?", syncPath.ID, existing.ID).Delete(&models.SyncFile{}).Error
@@ -864,7 +957,6 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		if delErr != nil {
 			return nil, fmt.Errorf("清理 SyncFile 记录失败：%w", delErr)
 		}
-		changed = true
 	}
 
 	unlockTarget()
@@ -941,6 +1033,16 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 	}
 	defer releaseScope()
 
+	openlistBaseURL := ""
+	if sourceType == models.SourceTypeOpenList {
+		openlistBaseURL = strings.TrimSpace(rule.StrmBaseURL)
+		if openlistBaseURL == "" && accountID > 0 {
+			if acc, accErr := loadAccountForSource(ctx, models.SourceTypeOpenList, accountID); accErr == nil && acc != nil {
+				openlistBaseURL = strings.TrimSpace(acc.BaseUrl)
+			}
+		}
+	}
+
 	unlock := lockStrmTarget(targetLocalPath)
 	defer func() {
 		if unlock != nil {
@@ -952,17 +1054,28 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 	}
 
 	changed := false
-	if err := os.Remove(targetLocalPath); err == nil {
-		changed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+	skipReason := ""
+	rawContent, readErr := os.ReadFile(targetLocalPath)
+	switch {
+	case errors.Is(readErr, os.ErrNotExist):
+	case readErr != nil:
+		return nil, fmt.Errorf("读取本地 STRM 文件失败：%w", readErr)
+	default:
+		if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), sourceType, task.FileId, task.PickCode, task.FileName, task.Path, openlistBaseURL); other {
+			helpers.AppLogger.Infof("未绑定 STRM 指向其他同名文件，跳过删除：path=%s file=%s reason=%s", targetLocalPath, task.FileName, reason)
+			skipReason = fmt.Sprintf("现有 STRM 指向其他同名版本（%s），已保留", reason)
+		} else if err := os.Remove(targetLocalPath); err == nil {
+			changed = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+		}
 	}
 
 	// 删除完成后立即释放路径锁，绝不跨媒体库刷新 I/O 持锁。
 	unlock()
 	unlock = nil
 
-	result := &StrmGenerationResult{Changed: changed}
+	result := &StrmGenerationResult{Changed: changed, SkipReason: skipReason}
 	if changed && (task.RefreshEmby || rule.RefreshMediaServers) {
 		collector := NewRefreshCollector(
 			WithRefreshTargetResolver(service.resolveRefreshTargets),
@@ -989,6 +1102,259 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 		}
 	}
 	return result, nil
+}
+
+func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, targetLocalPath string, sourceType models.SourceType, existing *models.SyncFile, task *models.StrmGenerationTask) ([]models.SyncFile, error) {
+	normTarget := filepath.ToSlash(filepath.Clean(targetLocalPath))
+	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
+		Where("sync_path_id = ? AND is_video = ?", syncPathID, true)
+	if filepath.Separator == '\\' {
+		foldedPath := models.SyncFileLocalPathFoldSQL(db.Db)
+		query = query.Where(foldedPath+" = ?", strmTargetKey(normTarget))
+	} else {
+		candidates := []string{targetLocalPath}
+		if normTarget != targetLocalPath {
+			candidates = append(candidates, normTarget)
+		}
+		query = query.Where("local_file_path IN ?", candidates)
+	}
+
+	var rows []models.SyncFile
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("查询同路径剩余视频记录失败：%w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	remaining := make([]models.SyncFile, 0, len(rows))
+	for _, row := range rows {
+		if existing != nil && row.ID == existing.ID {
+			continue
+		}
+		if existing == nil && task != nil {
+			if task.FileId != "" && row.FileId == task.FileId {
+				continue
+			}
+			if task.PickCode != "" && (row.V115PickCode == task.PickCode || row.RemoteObjectId == task.PickCode || row.OpenlistSign == task.PickCode) {
+				continue
+			}
+			if task.FileName != "" && row.FileName == task.FileName &&
+				(task.Path == "" || NormalizeRemotePathForSource(sourceType, row.RemoteDirPath) == NormalizeRemotePathForSource(sourceType, task.Path)) {
+				continue
+			}
+		}
+		remaining = append(remaining, row)
+	}
+	return remaining, nil
+}
+
+func selectWinnerSyncFileForStrm(rows []models.SyncFile, fallbackSource models.SourceType) *SyncFileCache {
+	var winner *SyncFileCache
+	for i := range rows {
+		candidate := syncFileToCache(&rows[i], fallbackSource)
+		if candidate == nil {
+			continue
+		}
+		if winner == nil || isNewerStrmCandidate(candidate, winner) {
+			winner = candidate
+		}
+	}
+	return winner
+}
+
+func syncFileToCache(row *models.SyncFile, fallbackSource models.SourceType) *SyncFileCache {
+	if row == nil {
+		return nil
+	}
+	sourceType := row.SourceType
+	if sourceType == "" {
+		sourceType = fallbackSource
+	}
+	pickCode := row.V115PickCode
+	sha1 := row.ContentSHA1
+	switch sourceType {
+	case models.SourceTypeBaiduPan:
+		if row.RemoteObjectId != "" {
+			pickCode = row.RemoteObjectId
+		}
+		if sha1 == "" {
+			sha1 = row.ContentMD5
+		}
+	case models.SourceTypeOpenList:
+		if row.OpenlistSign != "" {
+			pickCode = row.OpenlistSign
+		}
+	}
+	parentID := row.ParentId
+	if parentID == "" && (sourceType == models.SourceTypeOpenList || sourceType == models.SourceTypeLocal) {
+		parentID = row.RemoteDirPath
+	}
+	return &SyncFileCache{
+		FileId:           row.FileId,
+		ParentId:         parentID,
+		FileType:         cloudtypes.TypeFile,
+		FileName:         row.FileName,
+		Path:             row.RemoteDirPath,
+		FileSize:         row.FileSize,
+		MTime:            row.ModifiedAt,
+		PickCode:         pickCode,
+		Sha1:             sha1,
+		OpenlistSign:     row.OpenlistSign,
+		OpenlistObjectId: row.RemoteObjectId,
+		OpenlistSHA1:     row.ContentSHA1,
+		OpenlistMD5:      row.ContentMD5,
+		LocalFilePath:    row.LocalFilePath,
+		SourceType:       sourceType,
+		IsVideo:          row.IsVideo,
+		IsMeta:           row.IsMeta,
+	}
+}
+
+func deletedTargetIdentity(sourceType models.SourceType, existing *models.SyncFile, task *models.StrmGenerationTask) (fileID, pickCode, fileName, remoteDir string) {
+	if task != nil {
+		fileID = task.FileId
+		pickCode = task.PickCode
+		fileName = task.FileName
+		remoteDir = task.Path
+	}
+	if existing == nil {
+		return fileID, pickCode, fileName, remoteDir
+	}
+	if existing.FileId != "" {
+		fileID = existing.FileId
+	}
+	switch sourceType {
+	case models.SourceTypeBaiduPan:
+		if existing.RemoteObjectId != "" {
+			pickCode = existing.RemoteObjectId
+		} else if existing.V115PickCode != "" {
+			pickCode = existing.V115PickCode
+		}
+	case models.SourceTypeOpenList:
+		if existing.OpenlistSign != "" {
+			pickCode = existing.OpenlistSign
+		}
+	default:
+		if existing.V115PickCode != "" {
+			pickCode = existing.V115PickCode
+		}
+	}
+	if existing.FileName != "" {
+		fileName = existing.FileName
+	}
+	if existing.RemoteDirPath != "" {
+		remoteDir = existing.RemoteDirPath
+	}
+	return fileID, pickCode, fileName, remoteDir
+}
+
+func strmContentExplicitlyPointsToOtherFile(rawContent string, sourceType models.SourceType, fileID, pickCode, fileName, remoteDir, openlistBaseURL string) (bool, string) {
+	trimmed := strings.TrimSpace(rawContent)
+	if trimmed == "" {
+		return false, ""
+	}
+	switch sourceType {
+	case models.SourceType115, models.SourceTypeBaiduPan:
+		strmData, err := ParseStrmContent(trimmed)
+		if err != nil {
+			return false, ""
+		}
+		if pickCode != "" && strmData.PickCode != "" && strmData.PickCode != pickCode {
+			return true, "pickcode 不匹配"
+		}
+		if fileName != "" {
+			if strmData.Path != "" {
+				strmBase := pathpkg.Base(strings.ReplaceAll(strmData.Path, "\\", "/"))
+				if strmBase != "" && strmBase != "." && strmBase != "/" && !strings.EqualFold(strmBase, fileName) {
+					return true, "文件名不匹配"
+				}
+			}
+			strmExt := filepath.Ext(strmData.UrlPath)
+			deletedExt := filepath.Ext(fileName)
+			if strmExt != "" && deletedExt != "" && !strings.EqualFold(strmExt, deletedExt) {
+				return true, "扩展名不匹配"
+			}
+		}
+		return false, ""
+	case models.SourceTypeOpenList:
+		strmData, err := ParseStrmContent(trimmed)
+		if err != nil {
+			return false, ""
+		}
+		if fileName != "" {
+			strmBase := pathpkg.Base(strmData.UrlPath)
+			if strmBase != "" && strmBase != "." && strmBase != "/" && !strings.EqualFold(strmBase, fileName) {
+				return true, "文件名不匹配"
+			}
+			strmExt := filepath.Ext(strmData.UrlPath)
+			deletedExt := filepath.Ext(fileName)
+			if strmExt != "" && deletedExt != "" && !strings.EqualFold(strmExt, deletedExt) {
+				return true, "扩展名不匹配"
+			}
+		}
+		if fileID != "" {
+			if !openListStrmURLMatchesRemotePath(strmData.UrlPath, openlistBaseURL, fileID) {
+				return true, "远端路径不匹配"
+			}
+		}
+		return false, ""
+	case models.SourceTypeLocal:
+		normRaw := filepath.ToSlash(filepath.Clean(trimmed))
+		expectedPath := fileID
+		if expectedPath == "" && remoteDir != "" && fileName != "" {
+			expectedPath = JoinRemotePath(models.SourceTypeLocal, remoteDir, fileName)
+		}
+		if expectedPath != "" {
+			normExpected := filepath.ToSlash(filepath.Clean(expectedPath))
+			if !models.SameSyncFileLocalPath(normRaw, normExpected) {
+				return true, "本地源路径不匹配"
+			}
+			return false, ""
+		}
+		if fileName != "" {
+			rawBase := pathpkg.Base(normRaw)
+			if rawBase != "" && rawBase != "." && rawBase != "/" && !strings.EqualFold(rawBase, fileName) {
+				return true, "文件名不匹配"
+			}
+		}
+		return false, ""
+	default:
+		return false, ""
+	}
+}
+
+func openListStrmURLMatchesRemotePath(urlPath, baseURL, fileID string) bool {
+	expected := NormalizeRemotePathForSource(models.SourceTypeOpenList, fileID)
+	if expected == "" || expected == "/" {
+		return true
+	}
+	normURLPath := NormalizeRemotePathForSource(models.SourceTypeOpenList, urlPath)
+	if normURLPath == "" {
+		return true
+	}
+	if basePrefix := openListDownloadPathPrefix(baseURL); basePrefix != "" && strings.HasPrefix(normURLPath, basePrefix) {
+		rel := NormalizeRemotePathForSource(models.SourceTypeOpenList, strings.TrimPrefix(normURLPath, strings.TrimSuffix(basePrefix, "/")))
+		return rel == expected
+	}
+	// 未提供基准地址或反代子路径已变更时，按完整 `/d/<remote_path>` 段边界匹配，避免误剥目录中的同名 `d` 段。
+	return strings.HasSuffix(normURLPath, "/d"+expected)
+}
+
+func openListDownloadPathPrefix(baseURL string) string {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	basePath := NormalizeRemotePath(parsed.Path)
+	if basePath == "/" {
+		basePath = ""
+	}
+	return basePath + "/d/"
 }
 
 func loadAccountForSource(ctx context.Context, sourceType models.SourceType, accountID uint) (*models.Account, error) {
@@ -1030,7 +1396,7 @@ func newUnboundSyncerHelper(account *models.Account, remoteRoot, localRoot strin
 		TargetPath:  localRoot,
 		Config:      cfg,
 		TmpSyncPath: true,
-		Sync:        &models.Sync{Logger: effectiveSyncLogger()},
+		Sync:        &models.Sync{}, Logger: effectiveSyncLogger(),
 	}
 	if driver != nil {
 		driver.SetSyncStrm(s)
@@ -1204,7 +1570,14 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 		return nil, err
 	}
 
-	excluded := filterEval.IsExcludedName(file.FileName) || filterEval.IsExcludedPath(file.GetPath())
+	excluded := filterEval.IsExcludedName(file.FileName)
+	if !excluded {
+		if sourceType == models.SourceType115 && len(file.Paths) > 0 {
+			excluded = filterEval.IsExcluded115Parts(file.Path, file.Paths)
+		} else {
+			excluded = filterEval.IsExcludedPath(file.GetPath())
+		}
+	}
 	if reason := filterEval.GenerationSkipReason(&file, excluded); reason != "" {
 		return &DirectStrmGenerationResult{
 			LocalStrmPath: localPath,
@@ -1377,6 +1750,234 @@ func EnqueueDirectoryUploadStrmTask(ctx context.Context, req DirectoryUploadStrm
 		NotifyStrmGenerationQueue()
 	}
 	return created, nil
+}
+
+// ManualFileStrmEnqueueRequest 是手动单文件同步入队 STRM 生成管道的请求结构。
+type ManualFileStrmEnqueueRequest struct {
+	AccountID      uint
+	SourceType     models.SourceType
+	LocalTargetDir string
+	FileID         string
+	ParentID       string
+	PickCode       string
+	Path           string
+	RemotePaths    []cloudtypes.PathSegment
+	FileName       string
+	FileSize       int64
+	Sha1           string
+	Mtime          int64
+}
+
+// EnqueueManualFileStrmTask 将手动单文件同步请求入队到事件驱动的 STRM 生成管道并立即唤醒。
+func EnqueueManualFileStrmTask(ctx context.Context, req ManualFileStrmEnqueueRequest) (*models.StrmGenerationTask, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	localTargetDir := strings.TrimSpace(req.LocalTargetDir)
+	if localTargetDir == "" {
+		return nil, false, errors.New("手动单文件 STRM 任务缺少本地目标目录")
+	}
+	if req.AccountID == 0 && req.SourceType != models.SourceTypeLocal {
+		return nil, false, errors.New("手动单文件 STRM 任务缺少网盘账号")
+	}
+	dirPath := req.Path
+	fileName := req.FileName
+	if fileName == "" && dirPath != "" {
+		dirPath, fileName = SplitRemotePath(req.SourceType, dirPath)
+	}
+	fileID := strings.TrimSpace(req.FileID)
+	if fileID == "" && dirPath == "" && fileName == "" {
+		return nil, false, errors.New("手动单文件 STRM 任务缺少远端文件定位信息")
+	}
+	remotePathsStr := ""
+	if len(req.RemotePaths) > 0 {
+		if encoded, err := json.Marshal(req.RemotePaths); err == nil {
+			remotePathsStr = string(encoded)
+		}
+	}
+	task := &models.StrmGenerationTask{
+		Source:         models.StrmGenerationSourceManual,
+		TaskType:       models.StrmGenerationTaskTypeFile,
+		SyncPathId:     0,
+		AccountId:      req.AccountID,
+		LocalTargetDir: localTargetDir,
+		DownloadMeta:   false,
+		RefreshEmby:    false,
+		FileId:         fileID,
+		ParentId:       req.ParentID,
+		PickCode:       req.PickCode,
+		Path:           dirPath,
+		RemotePathsStr: remotePathsStr,
+		FileName:       fileName,
+		FileSize:       req.FileSize,
+		Sha1:           req.Sha1,
+		Mtime:          req.Mtime,
+		Status:         models.StrmGenerationStatusPending,
+		RequestHash: models.BuildStrmRequestHash(
+			"manual:file",
+			fmt.Sprint(req.AccountID),
+			fileID,
+			dirPath,
+			fileName,
+			filepath.Clean(localTargetDir),
+		),
+	}
+	created, reused, err := models.EnqueueStrmGenerationTaskWithStatus(db.Db.WithContext(ctx), task)
+	if err != nil {
+		return nil, false, err
+	}
+	if !reused {
+		NotifyStrmGenerationQueue()
+	}
+	return created, reused, nil
+}
+
+// generateManualFile 处理手动单文件同步任务（source=manual, sync_path_id=0），
+// 复用 GenerateDirect 与唯一共享 STRM 纯核心，不写 sync_files 也不触发媒体库刷新。
+func (service *StrmGenerationService) generateManualFile(ctx context.Context, task *models.StrmGenerationTask) (*StrmGenerationResult, error) {
+	localTargetDir := strings.TrimSpace(task.LocalTargetDir)
+	if localTargetDir == "" {
+		return nil, errors.New("手动单文件 STRM 任务缺少本地目标目录")
+	}
+	account, err := loadAccountForSource(ctx, "", task.AccountId)
+	if err != nil {
+		return nil, err
+	}
+	sourceType := account.SourceType
+	if sourceType == "" {
+		return nil, errors.New("无法确定手动单文件 STRM 存储来源")
+	}
+
+	cfg := configFromGlobalDefaults(loadStrmDefaultsSnapshot())
+	if sourceType == models.SourceTypeOpenList {
+		// OpenList 不使用全局 STRM 直连地址，留空后交由 StrmContentBuilder 回退至账号 BaseUrl。
+		cfg.StrmBaseUrl = ""
+	}
+	if (sourceType == models.SourceType115 || sourceType == models.SourceTypeBaiduPan) && cfg.StrmBaseUrl == "" {
+		return nil, errors.New("缺少 STRM 直连地址配置")
+	}
+
+	file := &SyncFileCache{
+		FileId:     task.FileId,
+		ParentId:   task.ParentId,
+		FileType:   cloudtypes.TypeFile,
+		FileName:   task.FileName,
+		Path:       task.Path,
+		FileSize:   task.FileSize,
+		MTime:      task.Mtime,
+		PickCode:   task.PickCode,
+		Sha1:       task.Sha1,
+		SourceType: sourceType,
+	}
+	if sourceType == models.SourceTypeOpenList && task.PickCode != "" {
+		file.OpenlistSign = task.PickCode
+	}
+	if sourceType == models.SourceType115 && task.RemotePathsStr != "" {
+		if err := json.Unmarshal([]byte(task.RemotePathsStr), &file.Paths); err != nil {
+			return nil, fmt.Errorf("读取 STRM 任务原始目录组件失败：%w", err)
+		}
+	}
+
+	expectedParent := task.Path
+	expectedFullPath := ""
+	if task.Path != "" && task.FileName != "" {
+		expectedFullPath = JoinRemotePath(sourceType, task.Path, task.FileName)
+	}
+	if fileNeedsRemoteDetail(file) {
+		syncer := newUnboundSyncerHelper(account, "", localTargetDir, cfg)
+		var detail *SyncFileCache
+		if sourceType == models.SourceType115 && strings.TrimSpace(file.FileId) == "" && file.Path != "" && file.FileName != "" {
+			detail, err = service.detailByPath(ctx, syncer, JoinRemotePath(models.SourceType115, file.Path, file.FileName))
+			if err != nil {
+				return nil, fmt.Errorf("补齐远端文件详情失败：%w", err)
+			}
+		} else {
+			locator, locErr := remoteDetailLocator(file)
+			if locErr != nil {
+				return nil, locErr
+			}
+			if locator != "" {
+				detail, err = service.detailByFileID(ctx, syncer, locator)
+				if err != nil {
+					return nil, fmt.Errorf("补齐远端文件详情失败：%w", err)
+				}
+			}
+		}
+		if detail != nil {
+			if detail.FileType == cloudtypes.TypeDir {
+				return nil, fmt.Errorf("远端目标 %s 是目录而非文件", detail.GetFullRemotePath())
+			}
+			if expectedParent != "" && detail.GetPath() != "" && !sameSourceDirectory(expectedParent, detail.GetPath()) {
+				normExpected := strings.ReplaceAll(strings.TrimPrefix(expectedFullPath, "/"), "\\", "/")
+				normActual := strings.ReplaceAll(strings.TrimPrefix(detail.GetFullRemotePath(), "/"), "\\", "/")
+				sameFull := expectedFullPath != "" && normExpected == normActual
+				if !sameFull {
+					return nil, fmt.Errorf("文件所在目录已变更，请重新生成 STRM：%s", detail.GetFullRemotePath())
+				}
+			}
+			mergeFileCache(file, detail)
+		}
+	}
+	if file.FileType == cloudtypes.TypeDir {
+		return nil, fmt.Errorf("远端目标 %s 是目录而非文件", file.GetFullRemotePath())
+	}
+	if file.FileName == "" {
+		return nil, errors.New("STRM 生成任务缺少文件名")
+	}
+
+	remoteRootPath := ""
+	if sourceType == models.SourceTypeLocal {
+		remoteRootPath = file.GetPath()
+	}
+	filterEval, err := NewFilterEvaluator(cfg, sourceType, remoteRootPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	file.IsVideo = filterEval.IsVideoExt(file.FileName)
+	file.IsMeta = filterEval.IsMetaExt(file.FileName)
+	if !file.IsVideo {
+		return &StrmGenerationResult{SkipReason: "文件不是视频文件"}, nil
+	}
+
+	resolver := NewStrmPathResolver(sourceType, remoteRootPath, localTargetDir, nil)
+	localPath := resolver.ResolveFileLocalPath(file)
+	if localPath == "" {
+		return nil, errors.New("无法计算 STRM 本地输出路径")
+	}
+	if err := EnsureLocalPathWithinRoot(resolver.LocalBaseDir(), localPath); err != nil {
+		return nil, err
+	}
+
+	scope := syncscope.Scope{
+		SourceType: string(sourceType),
+		AccountID:  account.ID,
+		RemotePath: file.GetFullRemotePath(),
+		LocalPath:  localPath,
+	}
+	releaseScope, err := syncscope.Acquire(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseScope()
+
+	directRes, err := service.GenerateDirect(ctx, DirectStrmGenerationRequest{
+		Account:             account,
+		AccountID:           account.ID,
+		SourceType:          sourceType,
+		RemoteRootPath:      remoteRootPath,
+		LocalRootPath:       localTargetDir,
+		Config:              &cfg,
+		File:                file,
+		RefreshMediaServers: false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &StrmGenerationResult{
+		SyncFile:   nil,
+		Changed:    directRes.Changed,
+		SkipReason: directRes.SkipReason,
+	}, nil
 }
 
 // ScrapeStrmEnqueueRequest 是 Wave 2 刮削完成异步入队 STRM 任务的请求结构。

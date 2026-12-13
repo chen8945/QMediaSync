@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,7 +112,6 @@ type ConfigEmby302 struct {
 type Config struct {
 	Log            ConfigLog     `yaml:"log"`
 	Db             ConfigDb      `yaml:"db"`
-	CacheSize      int           `yaml:"cacheSize"` // 直链与版本查询的内存缓存大小（字节），默认 20 MiB，范围 8–512 MiB
 	JwtSecret      string        `yaml:"jwtSecret"`
 	HttpHost       string        `yaml:"httpHost"`       // HTTP 主机地址
 	HttpsHost      string        `yaml:"httpsHost"`      // HTTPS 主机地址
@@ -142,12 +140,10 @@ type LegacyClassAConfig struct {
 	Emby302InsecureSkipVerify bool
 	HasEmby302InsecureSkip    bool
 
-	// 历史 OAuth 中转与百度网盘应用 ID 已由程序内置常量提供，仅探测存在性以触发旧 config.yaml 收敛，不回填数据库。
-	HasAuthServer    bool
-	HasNewAuthServer bool
-	HasBaiduPanAppID bool
-
-	CacheSizeBytes    int
+	// 历史 OAuth 中转、百度网盘应用 ID 与 cacheSize 已由程序内置常量提供，仅探测存在性以触发旧 config.yaml 收敛，不回填数据库。
+	HasAuthServer     bool
+	HasNewAuthServer  bool
+	HasBaiduPanAppID  bool
 	HasCacheSizeBytes bool
 }
 
@@ -276,7 +272,6 @@ func parseLegacyClassAConfig(data []byte) (LegacyClassAConfig, error) {
 		captured.HasBaiduPanAppID = true
 	}
 	if probe.CacheSize != nil {
-		captured.CacheSizeBytes = *probe.CacheSize
 		captured.HasCacheSizeBytes = true
 	}
 	return captured, nil
@@ -370,9 +365,6 @@ const (
 	legacyConfigFileName      = "config.yml"
 	DefaultJWTSecret          = "QMediaSync-JWT-TOKEN-250706"
 	legacyDefaultJWTSecret    = "Q115-STRM-JWT-TOKEN-250706"
-	DefaultCacheSizeBytes     = 20 * 1024 * 1024
-	MinCacheSizeBytes         = 8 * 1024 * 1024
-	MaxCacheSizeBytes         = 512 * 1024 * 1024
 	DefaultAuthServer         = "https://api.mqfamily.top"
 	DefaultNewAuthServer      = "https://oauth.qmediasync.cn"
 	DefaultBaiduPanAppID      = "QMediaSync"
@@ -510,37 +502,10 @@ func LoadExistingConfig() error {
 		MinVideoSize: DefaultStrmMinVideoSizeMB,
 		Cron:         DefaultStrmCron,
 	}
-	GlobalConfig.CacheSize = normalizeCacheSize(GlobalConfig.CacheSize)
 	normalizeLogConfig(&GlobalConfig.Log)
 	publishLogConfig(GlobalConfig.Log)
 	ApplyBootLogLevelOverride()
 	return nil
-}
-
-func logConfigWarn(format string, args ...any) {
-	if AppLogger != nil && AppLogger.Logger != nil {
-		AppLogger.Warnf(format, args...)
-		return
-	}
-	log.Printf("WARN: "+format, args...)
-}
-
-func normalizeCacheSize(size int) int {
-	if size <= 0 {
-		if size < 0 {
-			logConfigWarn("配置的 cacheSize=%d 无效，已回退到默认值 %d 字节", size, DefaultCacheSizeBytes)
-		}
-		return DefaultCacheSizeBytes
-	}
-	if size < MinCacheSizeBytes {
-		logConfigWarn("配置的 cacheSize=%d 小于下限 %d 字节，已调整为 %d 字节", size, MinCacheSizeBytes, MinCacheSizeBytes)
-		return MinCacheSizeBytes
-	}
-	if size > MaxCacheSizeBytes {
-		logConfigWarn("配置的 cacheSize=%d 超过上限 %d 字节，已调整为 %d 字节", size, MaxCacheSizeBytes, MaxCacheSizeBytes)
-		return MaxCacheSizeBytes
-	}
-	return size
 }
 
 func generateRandomJWTSecret() (string, error) {
@@ -780,7 +745,6 @@ func MakeDefaultConfig() *Config {
 				MaxIdleConns: 25,
 			},
 		},
-		CacheSize:      DefaultCacheSizeBytes,
 		JwtSecret:      DefaultJWTSecret,
 		HttpHost:       ":12333",
 		HttpsHost:      ":12332",

@@ -163,9 +163,15 @@ func startAllTasks() error {
 	synccron.InitSyncCron()
 	synccron.InitScrapeCron()
 	if transfer.DefaultDownloadQueue != nil {
+		if err := transfer.DefaultDownloadQueue.Reopen(); err != nil {
+			return fmt.Errorf("恢复下载队列失败：%w", err)
+		}
 		transfer.DefaultDownloadQueue.Start()
 	}
 	if transfer.DefaultUploadQueue != nil {
+		if err := transfer.DefaultUploadQueue.Reopen(); err != nil {
+			return fmt.Errorf("恢复上传队列失败：%w", err)
+		}
 		transfer.DefaultUploadQueue.Start()
 	}
 	for _, kind := range []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin} {

@@ -352,16 +352,18 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
   const mountForm = async (
     path: string,
     options?: {
+      syncPaths?: typeof sampleSyncPaths
       ruleResponse?: () => Promise<unknown>
       saveResponse?: (data: unknown) => Promise<unknown>
     },
   ) => {
+    const syncPaths = options?.syncPaths ?? sampleSyncPaths
     const adapter = vi.fn(async (config) => {
       const url = config.url ?? ''
       let status = 200
       let body: Record<string, unknown> = { status: 200, message: '', warnings: [], data: null }
       if (config.method === 'get' && url === '/api/sync/path-list') {
-        body.data = { list: sampleSyncPaths, total: sampleSyncPaths.length }
+        body.data = { list: syncPaths, total: syncPaths.length }
       } else if (config.method === 'get' && url === '/api/account/list') {
         body.data = sampleAccounts
       } else if (config.method === 'get' && url.startsWith('/api/directory-uploads/')) {
@@ -765,5 +767,217 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
         (config.url ?? '').startsWith('/api/directory-uploads/'),
       ),
     ).toBe(false)
+  })
+
+  it('切换绑定到不同账号或来源的同步目录时，即使路径仍在子树内也会重置远端目录与 ID', async () => {
+    const multiSyncPaths = [
+      ...sampleSyncPaths,
+      {
+        id: 13,
+        source_type: '115',
+        account_id: 9,
+        account_name: '备用 115 账号',
+        base_cid: 'cid-movies-account-b',
+        local_path: '/strm/movies-b',
+        remote_path: '/网盘/电影',
+        enable_cron: true,
+        custom_config: false,
+        is_running: 0,
+      },
+      {
+        id: 14,
+        source_type: 'baidupan',
+        account_id: 9,
+        account_name: '同 ID 百度账号',
+        base_cid: '/网盘/电影',
+        local_path: '/strm/movies-bd',
+        remote_path: '/网盘/电影',
+        enable_cron: true,
+        custom_config: false,
+        is_running: 0,
+      },
+    ]
+    const { wrapper, adapter } = await mountForm('/directory-upload/add?sync_path_id=12', {
+      syncPaths: multiSyncPaths,
+    })
+
+    // 先在账号 1 下选择子目录 /网盘/电影/4K (cid-account-a-4k)
+    await field(wrapper, '远端上传目录').get('button').trigger('click')
+    await nextTick()
+    const selector = wrapper.getComponent(SelectorStub)
+    selector.vm.$emit('update:modelValue', {
+      id: 'cid-account-a-4k',
+      path: '/网盘/电影/4K',
+      name: '4K',
+    })
+    await nextTick()
+    selector.vm.$emit('select')
+    await flushPromises()
+    expect((field(wrapper, '远端上传目录').get('input').element as HTMLInputElement).value).toBe(
+      '/网盘/电影/4K',
+    )
+
+    // 切换到不同账号（account_id=9）但根路径同为 /网盘/电影 的同步目录 #13
+    const syncSelect = field(wrapper, '绑定同步目录').getComponent(ElSelect)
+    syncSelect.vm.$emit('update:modelValue', 13)
+    syncSelect.vm.$emit('change', 13)
+    await nextTick()
+    expect((field(wrapper, '远端上传目录').get('input').element as HTMLInputElement).value).toBe(
+      '/网盘/电影',
+    )
+
+    await field(wrapper, '本地监控目录').get('input').setValue('/downloads/movies-b')
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '确定创建')!
+      .trigger('click')
+    await flushPromises()
+
+    const firstPost = adapter.mock.calls.find(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads',
+    )
+    expect(firstPost).toBeDefined()
+    expect(JSON.parse(firstPost![0].data)).toMatchObject({
+      sync_path_id: 13,
+      source_type: '115',
+      account_id: 9,
+      remote_root_path: '/网盘/电影',
+      remote_root_id: 'cid-movies-account-b',
+    })
+
+    // 在账号 9（115）下选子目录后再切换到同 account_id=9 但不同 source_type=baidupan 的同步目录 #14
+    await field(wrapper, '远端上传目录').get('button').trigger('click')
+    await nextTick()
+    const selectorAfter = wrapper.getComponent(SelectorStub)
+    selectorAfter.vm.$emit('update:modelValue', {
+      id: 'cid-account-b-sub',
+      path: '/网盘/电影/HDR',
+      name: 'HDR',
+    })
+    await nextTick()
+    selectorAfter.vm.$emit('select')
+    await flushPromises()
+
+    syncSelect.vm.$emit('update:modelValue', 14)
+    syncSelect.vm.$emit('change', 14)
+    await nextTick()
+    expect((field(wrapper, '远端上传目录').get('input').element as HTMLInputElement).value).toBe(
+      '/网盘/电影',
+    )
+
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '确定创建')!
+      .trigger('click')
+    await flushPromises()
+
+    const postCalls = adapter.mock.calls.filter(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads',
+    )
+    expect(postCalls).toHaveLength(2)
+    expect(JSON.parse(postCalls[1]![0].data)).toMatchObject({
+      sync_path_id: 14,
+      source_type: 'baidupan',
+      account_id: 9,
+      remote_root_path: '/网盘/电影',
+      remote_root_id: '/网盘/电影',
+    })
+  })
+
+  it('切换绑定到同来源同账号的同步目录时保留合法子目录，115 远端 ID 为空时仍重置', async () => {
+    const sameAccountSyncPaths = [
+      ...sampleSyncPaths,
+      {
+        id: 16,
+        source_type: '115',
+        account_id: 1,
+        account_name: '主 115 账号',
+        base_cid: 'cid-pan-root',
+        local_path: '/strm/all',
+        remote_path: '/网盘',
+        enable_cron: true,
+        custom_config: false,
+        is_running: 0,
+      },
+    ]
+    const { wrapper, adapter } = await mountForm('/directory-upload/add?sync_path_id=12', {
+      syncPaths: sameAccountSyncPaths,
+    })
+
+    // 在账号 1 下选择合法子目录（含非空 CID）
+    await field(wrapper, '远端上传目录').get('button').trigger('click')
+    await nextTick()
+    const selector = wrapper.getComponent(SelectorStub)
+    selector.vm.$emit('update:modelValue', {
+      id: 'cid-sub-4k',
+      path: '/网盘/电影/4K',
+      name: '4K',
+    })
+    await nextTick()
+    selector.vm.$emit('select')
+    await flushPromises()
+
+    // 切换到同一来源同一账号且包含该子目录的同步目录 #16，应保留原合法子目录与 CID
+    const syncSelect = field(wrapper, '绑定同步目录').getComponent(ElSelect)
+    syncSelect.vm.$emit('update:modelValue', 16)
+    syncSelect.vm.$emit('change', 16)
+    await nextTick()
+
+    await field(wrapper, '本地监控目录').get('input').setValue('/downloads/same-account')
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '确定创建')!
+      .trigger('click')
+    await flushPromises()
+
+    const firstPost = adapter.mock.calls.find(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads',
+    )
+    expect(firstPost).toBeDefined()
+    expect(JSON.parse(firstPost![0].data)).toMatchObject({
+      sync_path_id: 16,
+      source_type: '115',
+      account_id: 1,
+      remote_root_path: '/网盘/电影/4K',
+      remote_root_id: 'cid-sub-4k',
+    })
+
+    // 若 115 远端 ID 为空，再切回同来源同账号的同步目录 #12 时应重置为同步目录默认路径与 base_cid
+    await field(wrapper, '远端上传目录').get('button').trigger('click')
+    await nextTick()
+    const selectorEmptyId = wrapper.getComponent(SelectorStub)
+    selectorEmptyId.vm.$emit('update:modelValue', {
+      id: '',
+      path: '/网盘/电影/无ID目录',
+      name: '无ID目录',
+    })
+    await nextTick()
+    selectorEmptyId.vm.$emit('select')
+    await flushPromises()
+
+    syncSelect.vm.$emit('update:modelValue', 12)
+    syncSelect.vm.$emit('change', 12)
+    await nextTick()
+    expect((field(wrapper, '远端上传目录').get('input').element as HTMLInputElement).value).toBe(
+      '/网盘/电影',
+    )
+
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '确定创建')!
+      .trigger('click')
+    await flushPromises()
+
+    const postCalls = adapter.mock.calls.filter(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads',
+    )
+    expect(postCalls).toHaveLength(2)
+    expect(JSON.parse(postCalls[1]![0].data)).toMatchObject({
+      sync_path_id: 12,
+      source_type: '115',
+      account_id: 1,
+      remote_root_path: '/网盘/电影',
+      remote_root_id: 'cid-movies',
+    })
   })
 })

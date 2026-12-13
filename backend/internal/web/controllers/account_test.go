@@ -189,23 +189,27 @@ func TestUpdateAccountInfo_UpdatesRemarkAndCustomAppNameOnly(t *testing.T) {
 
 func TestDeleteAccount(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		hasSyncPath  bool
-		failLookup   bool
-		failDelete   bool
-		wantStatus   int
-		wantCode     string
-		wantAccounts int
+		name             string
+		hasSyncPath      bool
+		hasDirUploadRule bool
+		failLookup       bool
+		failRuleLookup   bool
+		failDelete       bool
+		wantStatus       int
+		wantCode         string
+		wantAccounts     int
 	}{
 		{name: "linked sync directory", hasSyncPath: true, wantStatus: http.StatusConflict, wantCode: "ACCOUNT_HAS_SYNC_PATHS", wantAccounts: 1},
+		{name: "linked standalone directory upload rule", hasDirUploadRule: true, wantStatus: http.StatusConflict, wantCode: "ACCOUNT_HAS_DIRECTORY_UPLOAD_RULES", wantAccounts: 1},
 		{name: "no linked directory", wantStatus: http.StatusOK},
 		{name: "directory lookup failure", failLookup: true, wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR", wantAccounts: 1},
 		{name: "directory lookup failure with rows", hasSyncPath: true, failLookup: true, wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR", wantAccounts: 1},
+		{name: "directory upload rule lookup failure", failRuleLookup: true, wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR", wantAccounts: 1},
 		{name: "database delete failure", failDelete: true, wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR", wantAccounts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupAccountControllerTest(t)
-			if err := db.Db.AutoMigrate(&models.SyncPath{}); err != nil {
+			if err := db.Db.AutoMigrate(&models.SyncPath{}, &models.DirectoryUploadRule{}); err != nil {
 				t.Fatal(err)
 			}
 			var logs bytes.Buffer
@@ -222,10 +226,19 @@ func TestDeleteAccount(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			rule := models.DirectoryUploadRule{AccountId: account.ID, SourceType: account.SourceType, Name: "standalone-rule", MonitorPath: t.TempDir(), RemoteRootPath: "/remote"}
+			if tc.hasDirUploadRule {
+				if err := db.Db.Create(&rule).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			const databaseError = "account-delete-database-fault-sentinel"
-			if tc.failLookup {
+			if tc.failLookup || tc.failRuleLookup {
 				if err := db.Db.Callback().Query().After("gorm:query").Register("test:account_delete_lookup_failure", func(tx *gorm.DB) {
-					if tx.Statement.Table == "sync_paths" {
+					if tc.failLookup && tx.Statement.Table == "sync_paths" {
+						tx.AddError(errors.New(databaseError))
+					}
+					if tc.failRuleLookup && tx.Statement.Table == "directory_upload_rules" {
 						tx.AddError(errors.New(databaseError))
 					}
 				}); err != nil {
@@ -248,7 +261,7 @@ func TestDeleteAccount(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, request)
-			if tc.failLookup {
+			if tc.failLookup || tc.failRuleLookup {
 				if err := db.Db.Callback().Query().Remove("test:account_delete_lookup_failure"); err != nil {
 					t.Fatal(err)
 				}
@@ -266,6 +279,11 @@ func TestDeleteAccount(t *testing.T) {
 				}
 				if strings.Count(logs.String(), response.Instance) != 1 || strings.Count(logs.String(), "\n") != 1 {
 					t.Errorf("关联目录拒绝应只记录一次请求诊断: %s", logs.String())
+				}
+			}
+			if tc.hasDirUploadRule && !tc.failRuleLookup {
+				if !strings.Contains(response.Message, "目录监控规则") || !strings.Contains(response.Message, "先删除") {
+					t.Errorf("关联目录监控规则拒绝缺少原因和处理提示: %q", response.Message)
 				}
 			}
 			if strings.Contains(w.Body.String(), databaseError) {
@@ -287,6 +305,13 @@ func TestDeleteAccount(t *testing.T) {
 			}
 			if tc.hasSyncPath && (len(paths) != 1 || paths[0].ID != path.ID || paths[0].AccountId != account.ID || paths[0].BaseCid != path.BaseCid) {
 				t.Fatalf("拒绝删除改变了关联目录: %+v", paths)
+			}
+			var rules []models.DirectoryUploadRule
+			if err := db.Db.Find(&rules).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.hasDirUploadRule && (len(rules) != 1 || rules[0].ID != rule.ID || rules[0].AccountId != account.ID) {
+				t.Fatalf("拒绝删除改变了关联目录监控规则: %+v", rules)
 			}
 		})
 	}

@@ -152,6 +152,8 @@ func writeAccountPersistenceError(c *gin.Context, err error, message string, sec
 		status, code, message = http.StatusConflict, "ACCOUNT_AUTHORIZATION_CHANGED", "账号配置已更新，请重新加载后重试"
 	case errors.Is(err, models.ErrAccountHasSyncPaths):
 		status, code, message = http.StatusConflict, "ACCOUNT_HAS_SYNC_PATHS", "账号仍有关联的同步目录，请先删除关联目录"
+	case errors.Is(err, models.ErrAccountHasDirectoryUploadRules):
+		status, code, message = http.StatusConflict, "ACCOUNT_HAS_DIRECTORY_UPLOAD_RULES", "账号仍有关联的独立目录监控规则，请先删除关联规则"
 	case errors.Is(err, v115auth.ErrAuthorizationSessionInactive):
 		status, code, message = http.StatusConflict, "AUTHORIZATION_INACTIVE", "授权会话不存在、已过期或已取消"
 	case errors.Is(err, v115auth.ErrAuthorizationSessionActive):

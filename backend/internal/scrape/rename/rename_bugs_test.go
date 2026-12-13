@@ -3,6 +3,7 @@ package rename
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -725,4 +726,310 @@ func TestRename115CopyNilMediaGuardAndFailedNfoSkipsLookup(t *testing.T) {
 	if nfoLookups != 0 || nfoRenames != 0 {
 		t.Fatalf("NFO 复制失败后不应继续查询或重命名，实际 lookups=%d renames=%d", nfoLookups, nfoRenames)
 	}
+}
+
+// 回归验证 H-6：RemoveMediaSourcePath 必须从 offset=0、limit=1150 全量分页检查，避免漏检第 1 条或后续页视频文件导致误删源目录。
+func TestRename115RemoveMediaSourcePathUsesZeroOffsetAndPagination(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("第1条即为视频文件时不删除源目录", func(t *testing.T) {
+		var (
+			mu         sync.Mutex
+			offsets    []string
+			limits     []string
+			deleteHits int
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				offsets = append(offsets, req.URL.Query().Get("offset"))
+				limits = append(limits, req.URL.Query().Get("limit"))
+				return `{"state":true,"code":0,"count":1,"data":[{"fid":"vid-1","fn":"remaining.mkv","fc":"1"}]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deleteHits++
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		sp := &models.ScrapePath{
+			SourcePathId:          "root-cid",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePathId: "root-cid",
+			Path:         "/src/MovieDir",
+			PathId:       "movie-dir-cid",
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(offsets) != 1 || offsets[0] != "" || limits[0] != "1150" {
+			t.Fatalf("应以 offset=0、limit=1150 请求首屏列表，实际 offsets=%v limits=%v", offsets, limits)
+		}
+		if deleteHits != 0 {
+			t.Fatalf("目录含视频文件时不应删除源目录，实际 Del=%d 次", deleteHits)
+		}
+	})
+
+	t.Run("多页场景第2页含视频文件时不删除源目录", func(t *testing.T) {
+		var (
+			mu         sync.Mutex
+			offsets    []string
+			deleteHits int
+		)
+		firstPageItems := make([]map[string]any, 1150)
+		for idx := range firstPageItems {
+			firstPageItems[idx] = map[string]any{
+				"fid": fmt.Sprintf("nfo-%d", idx),
+				"fn":  fmt.Sprintf("item-%d.nfo", idx),
+				"fc":  "1",
+			}
+		}
+		firstPageBody, err := json.Marshal(map[string]any{
+			"state": true,
+			"code":  0,
+			"count": 1151,
+			"data":  firstPageItems,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				offset := req.URL.Query().Get("offset")
+				offsets = append(offsets, offset)
+				if offset == "" {
+					return string(firstPageBody), nil
+				}
+				return `{"state":true,"code":0,"count":1151,"data":[{"fid":"vid-1151","fn":"tail.mkv","fc":"1"}]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deleteHits++
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		sp := &models.ScrapePath{
+			SourcePathId:          "root-cid",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePathId: "root-cid",
+			Path:         "/src/BigDir",
+			PathId:       "big-dir-cid",
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(offsets) != 2 || offsets[0] != "" || offsets[1] != "1150" {
+			t.Fatalf("应分页拉取 offset=0 和 offset=1150，实际 offsets=%v", offsets)
+		}
+		if deleteHits != 0 {
+			t.Fatalf("第 2 页含视频文件时不应删除源目录，实际 Del=%d 次", deleteHits)
+		}
+	})
+}
+
+// 回归验证 H-6：删剧集目录复用 fsDetail（无冗余 RPC）、Paths 为空不 panic、电影类型跳过电视剧目录分支。
+func TestRename115RemoveMediaSourcePathTvShowGuardsAndEmptyPaths(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("TvShow_Paths为空不panic且无冗余GetFsDetailByCid", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			cidLookups    int
+			deletedFileID []string
+			deletedParent []string
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				return `{"state":true,"code":0,"count":0,"data":[]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodPost:
+				return `{"state":true,"code":0,"data":{"file_id":"tvshow-cid","file_name":"Show"}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodGet:
+				cidLookups++
+				return `{"state":true,"code":0,"data":{"file_id":"tvshow-cid","file_name":"Show","count":"0","paths":[]}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deletedFileID = append(deletedFileID, req.FormValue("file_ids"))
+				deletedParent = append(deletedParent, req.FormValue("parent_id"))
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		sp := &models.ScrapePath{
+			SourcePathId: "root-cid",
+			VideoExtList: []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePathId: "root-cid",
+			Path:         "/src/Show/Season 1",
+			PathId:       "season-cid",
+			TvshowPath:   "/src/Show",
+			TvshowPathId: "tvshow-cid",
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if cidLookups != 1 {
+			t.Fatalf("GetFsDetailByCid 应只调用 1 次（复用 fsDetail），实际 %d 次", cidLookups)
+		}
+		if len(deletedFileID) != 2 || deletedFileID[0] != "season-cid" || deletedFileID[1] != "tvshow-cid" {
+			t.Fatalf("应依次删除季目录和剧目录，实际 deleted=%v", deletedFileID)
+		}
+		if deletedParent[1] != "" {
+			t.Fatalf("Paths 为空时 tvshowParentId 应安全回退为空字符串，实际 %q", deletedParent[1])
+		}
+	})
+
+	t.Run("TvShow_第1条为其他季目录时不删除剧目录", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			deletedFileID []string
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				if req.URL.Query().Get("cid") == "tvshow-cid" {
+					return `{"state":true,"code":0,"count":1,"data":[{"fid":"season-2-cid","fn":"Season 2","fc":"0"}]}`, nil
+				}
+				return `{"state":true,"code":0,"count":0,"data":[]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodPost:
+				return `{"state":true,"code":0,"data":{"file_id":"tvshow-cid","file_name":"Show"}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodGet:
+				return `{"state":true,"code":0,"data":{"file_id":"tvshow-cid","file_name":"Show","count":"1","paths":[{"file_id":"root-cid","file_name":"src"}]}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deletedFileID = append(deletedFileID, req.FormValue("file_ids"))
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		sp := &models.ScrapePath{
+			SourcePathId:          "root-cid",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeTvShow,
+			SourcePathId: "root-cid",
+			Path:         "/src/Show/Season 1",
+			PathId:       "season-cid",
+			TvshowPath:   "/src/Show",
+			TvshowPathId: "tvshow-cid",
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(deletedFileID) != 1 || deletedFileID[0] != "season-cid" {
+			t.Fatalf("剧目录仍有其他季目录时只应删季目录，实际 deleted=%v", deletedFileID)
+		}
+	})
+
+	t.Run("Movie类型跳过电视剧目录分支不调用空CID查询", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			cidLookups    int
+			deletedFileID []string
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				return `{"state":true,"code":0,"count":0,"data":[]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodPost:
+				return `{"state":true,"code":0,"data":{"file_id":"root-cid","file_name":"src"}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info") && req.Method == http.MethodGet:
+				cidLookups++
+				return `{"state":false,"code":400,"message":"empty cid"}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deletedFileID = append(deletedFileID, req.FormValue("file_ids"))
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		sp := &models.ScrapePath{
+			SourcePathId: "root-cid",
+			VideoExtList: []string{".mkv"},
+		}
+		mediaFile := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePathId: "root-cid",
+			Path:         "/src/MovieDir",
+			PathId:       "movie-dir-cid",
+			TvshowPathId: "",
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+		if err := renamer.RemoveMediaSourcePath(mediaFile, sp); err != nil {
+			t.Fatalf("电影类型不应触发空 TvshowPathId 查询报错：%v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if cidLookups != 0 {
+			t.Fatalf("电影类型不应调用 GetFsDetailByCid，实际 %d 次", cidLookups)
+		}
+		if len(deletedFileID) != 1 || deletedFileID[0] != "movie-dir-cid" {
+			t.Fatalf("电影目录应被删除，实际 deleted=%v", deletedFileID)
+		}
+	})
 }

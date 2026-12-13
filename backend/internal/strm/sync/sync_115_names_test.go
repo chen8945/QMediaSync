@@ -268,7 +268,7 @@ func Test115CompleteDirectoryListsKeepParentIdentity(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			account, sp := setupStrmExclusionTestDB(t)
 			s := newSyncStrm(account, sp.ID, "Media", "root", t.TempDir(), SyncStrmConfig{VideoExt: []string{".mkv"}}, false, 0, false, false)
-			t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+			t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
 			s.sync115 = &Sync115{}
 			s.SyncDriver = &fakeDirectoryScanDriver{strmContent: "fixture"}
 			for _, detail := range []*SyncFileCache{

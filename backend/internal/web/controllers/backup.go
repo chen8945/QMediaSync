@@ -37,6 +37,10 @@ type backupFilesResponse struct {
 func CreateBackup(c *gin.Context) {
 	var req requests.BackupCreateRequest
 	if err := c.ShouldBind(&req); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			httpapi.Failure(c, http.StatusRequestEntityTooLarge, httpapi.InvalidRequest(err))
+			return
+		}
 		req = requests.BackupCreateRequest{}
 	}
 	if err := req.Validate(); err != nil {

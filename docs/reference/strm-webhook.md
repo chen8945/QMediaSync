@@ -16,7 +16,7 @@
 
 |能力|方法与路径|成功状态|说明|
 |---|---|---|---|
-|单文件触发|`POST /api/strm/webhook/files`|`202`|提交单个文件的 `upsert` 或 `delete` 任务（支持 `sync_path_id` 或独立 `directory_upload_rule_id`）|
+|单文件触发|`POST /api/strm/webhook/files`|`202`|提交单个文件的 `upsert` 或 `delete` 任务（支持 `sync_path_id` 或独立 `directory_upload_rule_id`；未绑定同步目录的独立规则不支持 `download_meta=true`）|
 |批量文件触发|`POST /api/strm/webhook/files/batch`|`202`|最多提交 `200` 个文件，生成 `batch_files` 父任务及各 `file`/`file_delete` 子任务|
 |目录触发|`POST /api/strm/webhook/directories`|`202`|提交 `directory_scan` 父任务，由 worker 递归扫描并拆分子任务|
 |任务列表|`GET /api/strm/tasks`|`200`|分页查询（默认仅返回顶层任务，支持多维筛选）|
@@ -32,7 +32,7 @@
 - **保留 115 原始空格**：`remote_path`、`path`、`file_name`、`directory_path` 不做 `TrimSpace`，完整保留首尾空格。
 - **同步目录自动匹配**：未传 `sync_path_id`（且单文件未传 `directory_upload_rule_id`）时按 `source_type`/`account_id` 过滤并以远端路径最长前缀匹配；零命中、多目录歧义或批量 `items[]` 未落入同一目录均返回 `400 / INVALID_REQUEST`。
 - **路径与定位约束**：远端路径必须在目标同步目录/规则根路径下，禁 `..` 与文件名含路径分隔符；不可单凭 `pick_code` 定位，须至少提供 `remote_path`、`path + file_name` 或 `file_id`（路径型来源 `baidupan`/`openlist`/`local` 允许在 `file_id` 传完整路径；仅传 `file_id` 的 115 任务在入队时零 HTTP N+1，由 worker 执行时补查远端详情）。
-- **批量硬限与默认开关**：`MaxStrmWebhookBatchSize = 200`（超限或空数组返回 `400`）；`download_meta` 与 `refresh_media_servers` 默认均为 `false`。
+- **批量硬限与默认开关**：`MaxStrmWebhookBatchSize = 200`（超限或空数组返回 `400`）；`download_meta` 与 `refresh_media_servers` 默认均为 `false`；单文件命中未绑定同步目录的独立目录监控规则（`sync_path_id = 0`）时禁止开启 `download_meta=true`（返回 `400 / INVALID_REQUEST`）。
 
 ## 请求字段
 
@@ -42,18 +42,18 @@
 
 |字段|类型|必填|说明|
 |---|---|---|---|
-|`sync_path_id` / `directory_upload_rule_id`|`uint` / `*uint`|否|目标同步目录 ID 或独立目录监控规则 ID（校验与来源一致）|
+|`sync_path_id` / `directory_upload_rule_id`|`uint` / `*uint`|否|目标同步目录 ID 或独立目录监控规则 ID（校验与来源一致；未绑定同步目录的独立规则仅处理 STRM，不支持 `download_meta=true`）|
 |`source_type` / `account_id`|`string` / `uint`|否|限定 `115`/`baidupan`/`openlist`/`local` 或账号，辅助自动匹配|
 |`action`|`string`|否|`upsert`（默认 `file`）或 `delete`（`file_delete`）|
 |`remote_path` / `path`+`file_name` / `file_id`|`string`|条件|至少提供一组定位（保留 115 空格；`file_name` 禁 `/`、`\`、空字节；缺 `sync_path_id` 时单靠 115 `file_id` 无法自动匹配）|
 |`pick_code` / `parent_id` / `sha1`|`string`|否|115 PickCode（不可独立定位）、父目录 ID、文件 SHA-1|
 |`file_size` / `mtime`|`int64`|否|非负字节数、非负修改时间戳|
-|`download_meta` / `refresh_media_servers`|`bool`|否|同名/缩略图元数据下载、变更后提交媒体刷新（默认均 `false`）|
+|`download_meta` / `refresh_media_servers`|`bool`|否|同名/缩略图元数据下载、变更后提交媒体刷新（默认均 `false`；未绑定同步目录的独立规则开启 `download_meta=true` 返回 `400 / INVALID_REQUEST`）|
 
 ### 2. 批量文件：`POST /api/strm/webhook/files/batch`
 
 - 顶层含 `sync_path_id`、`source_type`、`account_id`、`action`（默认 `upsert`，可被单项覆盖）、`download_meta`、`refresh_media_servers`（均默认 `false`）及必填 `items`（`1–200` 项；项内支持上述定位/动作/属性字段，**严禁**在 `items[]` 设置 `download_meta` 或 `refresh_media_servers`，否则整批 `400`）。
-- 至少 1 项合法时返回 `202`（单项错误记于 `data.results[i].error`）；**全部拒绝**时返回 HTTP **`422`** + `error_code: "STRM_BATCH_ALL_REJECTED"`，并在 `data` 保留逐项 `results`、`failed_count` 与 `request_id`。
+- 至少 1 项合法时返回 `202`（单项路径/定位/动作及负数 `file_size`/`mtime` 等错误逐项记于 `data.results[i].error`，不连带拒绝整批）；**全部拒绝**时返回 HTTP **`422`** + `error_code: "STRM_BATCH_ALL_REJECTED"`，并在 `data` 保留逐项 `results`、`failed_count` 与 `request_id`。
 
 ### 3. 目录触发：`POST /api/strm/webhook/directories`
 
@@ -67,8 +67,9 @@
 
 - **活跃期去重**：`request_hash` 仅针对活跃任务（`pending`/`running`/`finalizing`/`waiting_children`）去重；终态任务后同请求会归档旧哈希并新建。
 - **顺序无关批量哈希**：去重并按规范化条目键排序后生成 `webhook:batch:v2:<sha256>`，不同提交顺序命中同一活跃父任务；批次内重复条目复用到同一新建子任务 ID 并标 `reused: true`。
-- **单文件与批量交叉复用**：单文件请求优先复用已有活跃批量子任务；批量请求以单次 SQL 查询已有活跃单文件任务（零 DB N+1），若全部复用则不创建空父任务。
-- **`Idempotency-Key` 冲突**：传入时按 `(scope, sync_path_id, Idempotency-Key)` 构造主哈希，保留内容哈希兜底；若键命中活跃任务但参数（`download_meta`/`refresh_media_servers`/条目集合）不同，返回 **`409 / IDEMPOTENCY_KEY_CONFLICT`**。
+- **分字段条目标识**：规范化条目键采用分字段长度前缀摘要编码（`action`/`file_id`/`path`/`file_name`），避免路径或文件名含 `|` 等分隔字符时发生子任务碰撞。
+- **单文件与批量交叉复用**：单文件请求先校验 `Idempotency-Key` 对应活跃任务及参数一致性，未命中时优先复用已有活跃批量子任务；批量请求以单次 SQL 查询已有活跃单文件任务（零 DB N+1），若全部复用则不创建空父任务。
+- **`Idempotency-Key` 冲突与批量快照**：传入时按 `(scope, sync_path_id, Idempotency-Key)` 构造主哈希（单文件未绑定同步目录的独立规则按 `rule:<id>` 维度隔离），保留内容哈希兜底；批量父任务首次受理时在事务内持久化规范请求摘要与逐项任务 ID 映射（含复用的独立任务），后续同键重放与冲突判断直接以首次快照为准，不因外部独立任务完成或新增而误判；单文件、批量与目录接口若键命中活跃任务但参数（目标/动作/路径或目录定位/`download_meta`/`refresh_media_servers`/条目集合）不同，统一返回 **`409 / IDEMPOTENCY_KEY_CONFLICT`**。
 
 ## 响应
 

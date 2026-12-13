@@ -48,6 +48,12 @@ func NewDownloadQueue(maxConcurrency int) *DownloadQueue {
 		FetchCandidates: func(ctx context.Context, limit int, excluded []uint) ([]*models.DbDownloadTask, error) {
 			return dq.pendingTasks(ctx, limit, excluded)
 		},
+		ScopeMatched: func(task *models.DbDownloadTask, scope models.TransferSuspendScope) bool {
+			if task == nil {
+				return false
+			}
+			return matchesTransferSuspendScope(task.AccountId, task.SyncPathId, task.SourceType, scope)
+		},
 		Prepare: dq.limiter.Wait,
 		Run:     dq.download,
 		OnRunningChanged: func(running bool) {
@@ -58,7 +64,8 @@ func NewDownloadQueue(maxConcurrency int) *DownloadQueue {
 }
 
 func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*models.DbDownloadTask, error) {
-	total, err := models.CountRunnablePendingDownloadTasks(ctx)
+	exclusions := dq.SuspendedScopes()
+	total, err := models.CountRunnablePendingDownloadTasksExcluding(ctx, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("查询待下载任务失败：%v", err)
 		return nil, err
@@ -75,7 +82,7 @@ func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded [
 		}
 		dq.retryMu.Unlock()
 		if retry {
-			if err := models.RetryFailedDownloadTasksContext(ctx, models.DefaultQueueRetryMax); err != nil {
+			if err := models.RetryFailedDownloadTasksExcluding(ctx, models.DefaultQueueRetryMax, exclusions); err != nil {
 				dq.retryMu.Lock()
 				dq.retryTriggered = false
 				dq.retryMu.Unlock()
@@ -89,11 +96,24 @@ func (dq *DownloadQueue) pendingTasks(ctx context.Context, limit int, excluded [
 	dq.retryMu.Lock()
 	dq.retryTriggered = false
 	dq.retryMu.Unlock()
-	tasks, err := models.FindRunnablePendingDownloadTasks(ctx, limit, excluded)
+	tasks, err := models.FindRunnablePendingDownloadTasksExcluding(ctx, limit, excluded, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待下载任务失败：%v", err)
 	}
 	return tasks, err
+}
+
+func matchesTransferSuspendScope(accountID, syncPathID uint, sourceType models.SourceType, scope models.TransferSuspendScope) bool {
+	if scope.AccountID > 0 && accountID == scope.AccountID {
+		return true
+	}
+	if scope.SyncPathID > 0 && syncPathID == scope.SyncPathID {
+		return true
+	}
+	if scope.AccountID == 0 && scope.SyncPathID == 0 && scope.SourceType != "" && sourceType == scope.SourceType {
+		return true
+	}
+	return false
 }
 
 // Claim 原子抢占待下载任务并广播状态变更。
@@ -135,6 +155,20 @@ func (dq *DownloadQueue) ResetRetryTrigger() {
 	dq.Signal()
 }
 
+// SuspendScope 按作用域临时挂起下载队列，释放时重置空闲自动重试标记并唤醒调度。
+func (dq *DownloadQueue) SuspendScope(scope models.TransferSuspendScope) func() {
+	if dq == nil || scope.IsEmpty() {
+		return func() {}
+	}
+	release := dq.Queue.SuspendScope(scope)
+	return sync.OnceFunc(func() {
+		dq.retryMu.Lock()
+		dq.retryTriggered = false
+		dq.retryMu.Unlock()
+		release()
+	})
+}
+
 // SignalDownloadQueue 立即唤醒全局下载队列。
 func SignalDownloadQueue() {
 	if dq := DefaultDownloadQueue; dq != nil {
@@ -167,6 +201,14 @@ func RestartDownloadQueue() {
 func SuspendDownloadQueue() func() {
 	if dq := DefaultDownloadQueue; dq != nil {
 		return dq.Suspend()
+	}
+	return func() {}
+}
+
+// SuspendDownloadQueueScope 按受影响作用域临时挂起下载队列候选领取并返回幂等恢复函数。
+func SuspendDownloadQueueScope(scope models.TransferSuspendScope) func() {
+	if dq := DefaultDownloadQueue; dq != nil {
+		return dq.SuspendScope(scope)
 	}
 	return func() {}
 }

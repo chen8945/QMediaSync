@@ -47,7 +47,7 @@ func newSavedBaiduTestSyncer(t *testing.T, remotePath string) (*SyncStrm, *model
 	t.Cleanup(func() {
 		s.releaseScope()
 		s.Cancel()
-		s.Sync.Logger.Close()
+		s.Logger.Close()
 	})
 	return s, saved
 }
@@ -77,7 +77,7 @@ func TestBaiduSavedPathIncrementalScope(t *testing.T) {
 			}
 			oldClient, oldLogger := http.DefaultClient, helpers.BaiduPanLog
 			t.Cleanup(func() { http.DefaultClient, helpers.BaiduPanLog = oldClient, oldLogger })
-			helpers.BaiduPanLog = s.Sync.Logger
+			helpers.BaiduPanLog = s.Logger
 			calls := 0
 			http.DefaultClient = &http.Client{Transport: baiduListTransport(func(request *http.Request) (*http.Response, error) {
 				calls++
@@ -146,7 +146,7 @@ func newBaiduIncrementalTestSyncer(t *testing.T, handle func(*http.Request, int)
 	s.LastSyncAt = 100
 	oldClient, oldLogger := http.DefaultClient, helpers.BaiduPanLog
 	t.Cleanup(func() { http.DefaultClient, helpers.BaiduPanLog = oldClient, oldLogger })
-	helpers.BaiduPanLog = s.Sync.Logger
+	helpers.BaiduPanLog = s.Logger
 	http.DefaultClient = &http.Client{Transport: baiduListTransport(func(request *http.Request) (*http.Response, error) {
 		query := request.URL.Query()
 		if query.Get("method") != "listall" || query.Get("path") != "/media" || query.Get("mtime") != "100" || query.Get("recursion") != "1" {

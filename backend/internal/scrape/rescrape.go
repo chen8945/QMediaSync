@@ -30,7 +30,7 @@ func ReScrapeMediaFile(ctx context.Context, sm *models.ScrapeMediaFile, name str
 	sm.Year = year
 
 	settings := configsettings.GetScrapeSettingsSnapshot()
-	tmdbClient, err := settings.GetTmdbClient()
+	tmdbClient, err := settings.GetTmdbClient(configsettings.GetHTTPProxy())
 	if err != nil {
 		return err
 	}

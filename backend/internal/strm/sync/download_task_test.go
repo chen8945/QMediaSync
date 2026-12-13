@@ -49,7 +49,7 @@ func TestPendingDownloadFileIDsIncludesFinalPage(t *testing.T) {
 			syncer := &SyncStrm{
 				Account:    &models.Account{ID: 1, SourceType: models.SourceType115},
 				SyncPathId: 10,
-				Sync:       &models.Sync{Logger: helpers.AppLogger},
+				Sync:       &models.Sync{}, Logger: helpers.AppLogger,
 			}
 			existing, err := syncer.pendingDownloadFileIDs()
 			if err != nil {
@@ -88,7 +88,7 @@ func TestPendingDownloadFileIDsUsesSourceSpecificLocator(t *testing.T) {
 	syncer := &SyncStrm{
 		Account:    &models.Account{ID: 1, SourceType: models.SourceTypeBaiduPan},
 		SyncPathId: 10,
-		Sync:       &models.Sync{Logger: helpers.AppLogger},
+		Sync:       &models.Sync{}, Logger: helpers.AppLogger,
 	}
 	existing, err := syncer.pendingDownloadFileIDs()
 	if err != nil {
@@ -145,7 +145,7 @@ func TestPendingDownloadFileIDsIsolatesAccountAndSyncPath(t *testing.T) {
 	syncer := &SyncStrm{
 		Account:    &models.Account{ID: 1, SourceType: models.SourceType115},
 		SyncPathId: 10,
-		Sync:       &models.Sync{Logger: helpers.AppLogger},
+		Sync:       &models.Sync{}, Logger: helpers.AppLogger,
 	}
 	existing, err := syncer.pendingDownloadFileIDs()
 	if err != nil {

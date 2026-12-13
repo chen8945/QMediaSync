@@ -136,9 +136,11 @@ func (upstream *Session) Redirect2OpenlistLink(c *gin.Context) {
 			}
 			logs.Info("Emby STRM 跳转：文件=%q，UA=%q，接口状态=%d，跳转状态=%d，目标域名=%s",
 				helpers.URLFileName(finalPath), c.Request.UserAgent(), resolverStatus, http.StatusTemporaryRedirect, targetHost)
-			c.Header(cache.HeaderKeyExpired, "-1")
-			if !expiresAt.IsZero() {
-				c.Header(cache.HeaderKeyExpired, strconv.FormatInt(expiresAt.UnixMilli(), 10))
+			if upstream.cacheEnabled() {
+				c.Header(cache.HeaderKeyExpired, "-1")
+				if !expiresAt.IsZero() {
+					c.Header(cache.HeaderKeyExpired, strconv.FormatInt(expiresAt.UnixMilli(), 10))
+				}
 			}
 			c.Redirect(http.StatusTemporaryRedirect, finalPath)
 			return
@@ -152,7 +154,9 @@ func (upstream *Session) Redirect2OpenlistLink(c *gin.Context) {
 	if isLocalMedia || isProxyUrl != "" {
 		logs.Info("本地或代理路径: %s, 回源处理", embyPath)
 		if c.GetBool(downloadRequestKey) {
-			c.Header(cache.HeaderKeyExpired, "-1")
+			if upstream.cacheEnabled() {
+				c.Header(cache.HeaderKeyExpired, "-1")
+			}
 			upstream.ProxyOrigin(c)
 			return
 		}
@@ -232,7 +236,9 @@ func (upstream *Session) checkErr(c *gin.Context, err error) bool {
 	}
 
 	// 异常接口不缓存
-	c.Header(cache.HeaderKeyExpired, "-1")
+	if upstream.cacheEnabled() {
+		c.Header(cache.HeaderKeyExpired, "-1")
+	}
 
 	// 采用拒绝策略, 直接返回错误
 	if upstream.proxyErrorStrategy() == config.PeStrategyReject {

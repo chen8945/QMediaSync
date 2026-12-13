@@ -8,13 +8,12 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
 )
 
 func TestSyncUpdatePublishesBeforeConcurrentDelete(t *testing.T) {
 	setupSyncLedgerTestDB(t)
-	task := &Sync{Status: SyncStatusCompleted, Logger: helpers.AppLogger}
+	task := &Sync{Status: SyncStatusCompleted}
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +78,7 @@ func TestSyncDeletedRecordRejectsAllLateUpdates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setupSyncLedgerTestDB(t)
 			pending := realtime.SyncLedgerPending
-			task := &Sync{Status: SyncStatusCompleted, LedgerStatus: &pending, Logger: helpers.AppLogger}
+			task := &Sync{Status: SyncStatusCompleted, LedgerStatus: &pending}
 			if err := db.Db.Create(task).Error; err != nil {
 				t.Fatal(err)
 			}

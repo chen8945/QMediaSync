@@ -171,7 +171,7 @@ func initOthers() error {
 	registerCrossLayerHooks()
 	configsettings.LoadSettings() // 从数据库加载设置并发布 configruntime 快照
 	snap := configruntime.Current()
-	db.InitCacheWithSize(snap.Advanced.CacheSizeBytes)
+	db.InitCache()
 	httpProxy := snap.Advanced.OutboundProxyURL
 	if httpProxy == "" {
 		httpProxy = configsettings.GetHTTPProxy()

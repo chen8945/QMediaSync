@@ -224,6 +224,7 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		&models.Settings{},
 		&models.MediaServerConfig{},
 		&models.FnosProxyConfig{},
+		&models.NotificationChannel{},
 		&models.SyncPath{},
 		&models.BackupRecord{},
 		&models.BackupConfig{},
@@ -310,7 +311,7 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		}
 	})
 
-	// 2. 全部 §15.1 H-1 会话专属高危路由拒绝 API Key，返回 403 FORBIDDEN。
+	// 2. 全部会话专属高危路由（含高敏凭据读取与通知渠道管理）拒绝 API Key，返回 403 FORBIDDEN。
 	sessionOnlyRoutes := []struct {
 		method string
 		path   string
@@ -330,15 +331,40 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodDelete, "/api/api-keys/1"},
 		{http.MethodGet, "/api/setting/access-security"},
 		{http.MethodPost, "/api/setting/access-security"},
-		{http.MethodGet, "/api/setting/advanced"},
-		{http.MethodPost, "/api/setting/advanced"},
+		{http.MethodGet, "/api/setting/emby-config"},
 		{http.MethodPost, "/api/setting/emby-config"},
+		{http.MethodGet, "/api/setting/jellyfin-config"},
 		{http.MethodPost, "/api/setting/jellyfin-config"},
 		{http.MethodPost, "/api/setting/fnos-proxy"},
+		{http.MethodGet, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network/test"},
 		{http.MethodPost, "/api/setting/http-proxy"},
 		{http.MethodPost, "/api/setting/test-http-proxy"},
+		{http.MethodPost, "/api/setting/notification/channels/telegram"},
+		{http.MethodGet, "/api/setting/notification/channels/telegram/1"},
+		{http.MethodPut, "/api/setting/notification/channels/telegram"},
+		{http.MethodPost, "/api/setting/notification/channels/meow"},
+		{http.MethodGet, "/api/setting/notification/channels/meow/1"},
+		{http.MethodPut, "/api/setting/notification/channels/meow"},
+		{http.MethodPost, "/api/setting/notification/channels/bark"},
+		{http.MethodGet, "/api/setting/notification/channels/bark/1"},
+		{http.MethodPut, "/api/setting/notification/channels/bark"},
+		{http.MethodPost, "/api/setting/notification/channels/serverchan"},
+		{http.MethodGet, "/api/setting/notification/channels/serverchan/1"},
+		{http.MethodPut, "/api/setting/notification/channels/serverchan"},
+		{http.MethodPost, "/api/setting/notification/channels/webhook"},
+		{http.MethodGet, "/api/setting/notification/channels/webhook/1"},
+		{http.MethodPut, "/api/setting/notification/channels/webhook"},
+		{http.MethodPost, "/api/setting/notification/channels/status"},
+		{http.MethodDelete, "/api/setting/notification/channels/1"},
+		{http.MethodPost, "/api/setting/notification/channels/test"},
+		{http.MethodGet, "/api/scrape/tmdb"},
+		{http.MethodPost, "/api/scrape/tmdb"},
+		{http.MethodPost, "/api/scrape/tmdb-test"},
+		{http.MethodGet, "/api/scrape/ai-settings"},
+		{http.MethodPost, "/api/scrape/ai-settings"},
+		{http.MethodPost, "/api/scrape/ai-test"},
 		{http.MethodPost, "/api/database/delete-all-table"},
 		{http.MethodPost, "/api/database/cleanup"},
 		{http.MethodPost, "/api/database/repair"},
@@ -359,6 +385,9 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/update/progress"},
 		{http.MethodPost, "/api/update/cancel"},
 	}
+	if len(sessionOnlyRoutes) != 68 {
+		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 68", len(sessionOnlyRoutes))
+	}
 	for _, tc := range sessionOnlyRoutes {
 		t.Run("api-key forbidden on "+tc.method+" "+tc.path, func(t *testing.T) {
 			rec := doAPIKey(tc.method, tc.path)
@@ -378,7 +407,11 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		}
 		for _, path := range []string{
 			"/api/setting/access-security",
-			"/api/setting/advanced",
+			"/api/setting/emby-config",
+			"/api/setting/jellyfin-config",
+			"/api/setting/network",
+			"/api/scrape/tmdb",
+			"/api/scrape/ai-settings",
 			"/api/api-keys",
 			"/api/user/sessions",
 		} {
@@ -395,9 +428,8 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		"/api/setting/strm-defaults",
 		"/api/setting/playback",
 		"/api/setting/transfer-providers",
-		"/api/setting/network",
-		"/api/setting/emby-config",
 		"/api/setting/fnos-proxy",
+		"/api/setting/notification/channels",
 		"/api/sync/path-list",
 	}
 	for _, path := range apiKeyAllowedReadRoutes {

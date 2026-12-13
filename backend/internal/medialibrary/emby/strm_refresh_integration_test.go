@@ -151,7 +151,8 @@ func strmRefreshFinalizationFixture(t *testing.T, account *models.Account, sp *m
 	service.SetBuildSyncer(func(path *models.SyncPath, a *models.Account, config *syncstrm.SyncStrmConfig) (*syncstrm.SyncStrm, error) {
 		syncer, err := prevBuild(path, a, config)
 		if err == nil {
-			syncer.Sync = &models.Sync{Logger: helpers.AppLogger}
+			syncer.Sync = &models.Sync{}
+			syncer.Logger = helpers.AppLogger
 			syncer.SyncDriver = syncstrm.NewStaticStrmDriver("http://qms.local/finalize-file")
 		}
 		return syncer, err
@@ -621,7 +622,8 @@ func testStrmRefreshFailureForSource(t *testing.T, account *models.Account, sp *
 	prevBuild := service.SetBuildSyncer(nil)
 	service.SetBuildSyncer(func(p *models.SyncPath, a *models.Account, c *syncstrm.SyncStrmConfig) (*syncstrm.SyncStrm, error) {
 		s, err := prevBuild(p, a, c)
-		s.Sync = &models.Sync{Logger: helpers.AppLogger}
+		s.Sync = &models.Sync{}
+		s.Logger = helpers.AppLogger
 		s.SyncDriver = syncstrm.NewStaticStrmDriver("http://qms.local/115/url/video.mkv?pickcode=recover-pick&userid=user-1")
 		return s, err
 	})

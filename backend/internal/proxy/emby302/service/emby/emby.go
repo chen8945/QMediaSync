@@ -141,7 +141,9 @@ func (upstream *Session) ProxyOrigin(c *gin.Context) {
 	req.Header.Set("X-Real-IP", clientIP)
 
 	if err := https.ProxyPass(req, c.Writer, origin, upstream.Client); err != nil {
-		c.Header(cache.HeaderKeyExpired, "-1")
+		if upstream.cacheEnabled() {
+			c.Header(cache.HeaderKeyExpired, "-1")
+		}
 		if errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled) {
 			logs.Debug("客户端已取消 Emby 请求：接口=%s", c.Request.URL.Path)
 		} else {

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	syncstrm "qmediasync/internal/strm/sync"
 )
@@ -88,7 +87,7 @@ func TestFullSyncDownstreamRetainsOfflineRefresh(t *testing.T) {
 					if scenario == "blank" {
 						target.ServerID = ""
 					}
-					record := models.Sync{SyncPathId: sp.ID, NewMeta: 1, Logger: helpers.AppLogger}
+					record := models.Sync{SyncPathId: sp.ID, NewMeta: 1}
 					syncstrm.SubmitGenerationDownstream(context.Background(), &record, []models.EmbyRefreshTarget{target})
 					var tasks []models.EmbyLibraryRefreshTask
 					if err := db.Db.Find(&tasks).Error; err != nil {

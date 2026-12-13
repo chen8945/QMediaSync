@@ -144,9 +144,17 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 		return false
 	}
 	mtime, hasUsableMtime := ApplyBaiduUploadResponse(task, resp)
+	task.UploadResult = models.UploadResultMultipartUploaded
+	task.UploadedBytes = resolveUploadedBytes(task, resp.Size)
+	if task.FileSize <= 0 && task.UploadedBytes > 0 {
+		task.FileSize = task.UploadedBytes
+	}
 	if err := db.Db.Model(task).Updates(map[string]any{
 		"remote_file_id": task.RemoteFileId,
 		"remote_md5":     task.RemoteMd5,
+		"upload_result":  task.UploadResult,
+		"uploaded_bytes": task.UploadedBytes,
+		"file_size":      task.FileSize,
 	}).Error; err != nil {
 		helpers.AppLogger.Warnf("[上传] 保存百度远端身份信息失败：%s", err.Error())
 	}
@@ -202,6 +210,7 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		task.Fail(fmt.Errorf("OpenList 上传文件 %s 失败：%w", task.FileName, err))
 		return false
 	}
+	var remoteSize *int64
 	if task.Source == models.UploadSourceStrm {
 		detail, err := client.UploadFileDetailContext(ctx, task.RemoteFullPath)
 		if err != nil {
@@ -212,17 +221,49 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		task.RemoteFileId = detail.ID
 		task.RemoteSha1 = sha1
 		task.RemoteMd5 = md5
+		if detail.Size > 0 {
+			size := detail.Size
+			remoteSize = &size
+		}
 		t, err := time.Parse(time.RFC3339, detail.Modified)
 		if err != nil {
 			helpers.AppLogger.Warnf("解析时间格式失败：%v, 时间字符串：%s", err, detail.Modified)
-			return true
-		}
-		if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
+		} else if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
 			task.Fail(fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
 			return false
 		}
 	}
+	task.UploadResult = models.UploadResultMultipartUploaded
+	task.UploadedBytes = resolveUploadedBytes(task, remoteSize)
+	if task.FileSize <= 0 && task.UploadedBytes > 0 {
+		task.FileSize = task.UploadedBytes
+	}
+	if err := db.Db.Model(task).Updates(map[string]any{
+		"remote_file_id": task.RemoteFileId,
+		"remote_sha1":    task.RemoteSha1,
+		"remote_md5":     task.RemoteMd5,
+		"upload_result":  task.UploadResult,
+		"uploaded_bytes": task.UploadedBytes,
+		"file_size":      task.FileSize,
+	}).Error; err != nil {
+		helpers.AppLogger.Warnf("[上传] 保存 OpenList 上传结果失败：%s", err.Error())
+	}
 	return true
+}
+
+func resolveUploadedBytes(task *models.DbUploadTask, remoteSize *int64) int64 {
+	if remoteSize != nil && *remoteSize > 0 {
+		return *remoteSize
+	}
+	if task != nil && task.FileSize > 0 {
+		return task.FileSize
+	}
+	if task != nil && task.LocalFullPath != "" {
+		if info, err := os.Stat(task.LocalFullPath); err == nil && info.Size() > 0 {
+			return info.Size()
+		}
+	}
+	return 0
 }
 
 // UploadLocalFile 执行本地文件系统复制上传。

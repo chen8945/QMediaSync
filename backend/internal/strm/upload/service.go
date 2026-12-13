@@ -2,9 +2,12 @@ package directoryupload
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -19,7 +22,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
@@ -40,6 +45,9 @@ type RemoteFile struct {
 	ID       string
 	PickCode string
 	SHA1     string
+	MD5      string
+	Name     string
+	Path     string
 	Size     int64
 	Mtime    int64
 }
@@ -880,8 +888,22 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if sourceType == "" && syncPath != nil && syncPath.SourceType != "" {
 		sourceType = syncPath.SourceType
 	}
+	if sourceType == "" && rule.AccountId > 0 && db.Db != nil {
+		account, err := models.GetAccountByIDContext(ctx, rule.AccountId)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		} else if account != nil && account.SourceType != "" {
+			sourceType = account.SourceType
+		}
+	}
 	if sourceType == "" {
 		sourceType = models.SourceType115
+	}
+	remoteParentID := ""
+	if sourceType == models.SourceType115 {
+		remoteParentID = remoteDir.ID
 	}
 	task := &models.DbUploadTask{
 		Source:                models.UploadSourceDirectoryMonitor,
@@ -893,7 +915,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 		RelativePath:          filepath.ToSlash(rel),
 		SourceFingerprint:     sourceState.sourceFingerprint,
 		RemoteFullPath:        remoteFilePath,
-		RemotePathId:          remoteDir.ID,
+		RemotePathId:          remoteParentID,
 		FileName:              fileName,
 		Status:                models.UploadStatusPending,
 		FileSize:              sourceState.fileSize,
@@ -910,7 +932,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if err := ensureStableFileStillWithinMonitor(rule.MonitorPath, filePath); err != nil {
 		return err
 	}
-	if remoteFile != nil && remoteFile.ID != "" {
+	if hasRemoteFile(remoteFile) {
 		if isSameRemoteFile(remoteFile, filePath, info.Size()) {
 			task.Status = models.UploadStatusCompleted
 			task.UploadResult = models.UploadResultRemoteExists
@@ -918,6 +940,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			task.RemoteFileId = remoteFile.ID
 			task.RemotePickCode = remoteFile.PickCode
 			task.RemoteSha1 = remoteFile.SHA1
+			task.RemoteMd5 = remoteFile.MD5
 			task.EndTime = service.now().Unix()
 			created, err := service.createDirectoryUploadTaskWithProcessedClaim(task, rule, rel, filePath, sourceState, options)
 			if err != nil {
@@ -960,12 +983,13 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			if err := service.upsertDirectoryUploadProcessed(rule, rel, filePath, sourceState, models.DirectoryUploadProcessedResultFailed, 0); err != nil {
 				return fmt.Errorf("记录远端同名冲突失败：%w", err)
 			}
-			return fmt.Errorf("%w：远端已存在同名文件且大小或 SHA1 不一致：%s", errStableFileNoRetry, remoteFilePath)
+			return fmt.Errorf("%w：远端已存在同名文件且大小或内容校验不一致：%s", errStableFileNoRetry, remoteFilePath)
 		case models.DirectoryUploadOverwriteReplaceConflict:
 			if err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState); err != nil {
 				return fmt.Errorf("记录待覆盖远端文件失败：%w", err)
 			}
-			if err := remoteClient.DeleteFile(ctx, remoteDir.ID, remoteFile.ID); err != nil {
+			deleteTarget := remoteFileDeleteTarget(sourceType, remoteFile, remoteFilePath, fileName)
+			if err := remoteClient.DeleteFile(ctx, remoteDir.ID, deleteTarget); err != nil {
 				return fmt.Errorf("删除远端同名文件失败：%w", err)
 			}
 			task.ReplacedRemoteFileId = remoteFile.ID
@@ -1304,7 +1328,7 @@ func (service *Service) remote(ctx context.Context, rule *models.DirectoryUpload
 	if client != nil {
 		return client, nil
 	}
-	return newOpen115RemoteClient(ctx, rule, cache)
+	return newRemoteClient(ctx, rule, cache)
 }
 
 func resolveRuleSyncPath(rule *models.DirectoryUploadRule) (*models.SyncPath, uint, error) {
@@ -1736,44 +1760,120 @@ func isDefaultRecycleDirName(lowerName string) bool {
 	return ok
 }
 
+func hasRemoteFile(remoteFile *RemoteFile) bool {
+	if remoteFile == nil {
+		return false
+	}
+	return strings.TrimSpace(remoteFile.ID) != "" ||
+		strings.TrimSpace(remoteFile.Path) != "" ||
+		strings.TrimSpace(remoteFile.Name) != ""
+}
+
+func remoteFileDeleteTarget(sourceType models.SourceType, remoteFile *RemoteFile, remoteFilePath string, fileName string) string {
+	switch sourceType {
+	case models.SourceTypeBaiduPan:
+		if remoteFile != nil && strings.TrimSpace(remoteFile.Path) != "" {
+			return strings.TrimSpace(remoteFile.Path)
+		}
+		return strings.TrimSpace(remoteFilePath)
+	case models.SourceTypeOpenList:
+		if remoteFile != nil && strings.TrimSpace(remoteFile.Name) != "" {
+			return strings.TrimSpace(remoteFile.Name)
+		}
+		return strings.TrimSpace(fileName)
+	default:
+		if remoteFile != nil {
+			return strings.TrimSpace(remoteFile.ID)
+		}
+		return ""
+	}
+}
+
 func isSameRemoteFile(remoteFile *RemoteFile, localPath string, size int64) bool {
-	if remoteFile == nil || remoteFile.ID == "" {
+	if !hasRemoteFile(remoteFile) {
 		return false
 	}
 	if remoteFile.Size != size {
 		return false
 	}
-	if strings.TrimSpace(remoteFile.SHA1) == "" {
+	remoteSHA1 := strings.TrimSpace(remoteFile.SHA1)
+	remoteMD5 := strings.TrimSpace(remoteFile.MD5)
+	if remoteSHA1 == "" && remoteMD5 == "" {
 		return false
 	}
-	localSHA1, err := helpers.FileSHA1(localPath)
+	if remoteSHA1 != "" {
+		localSHA1, err := helpers.FileSHA1(localPath)
+		if err != nil || !strings.EqualFold(remoteSHA1, localSHA1) {
+			return false
+		}
+	}
+	if remoteMD5 != "" {
+		localMD5, err := fileMD5(localPath)
+		if err != nil || !strings.EqualFold(remoteMD5, localMD5) {
+			return false
+		}
+	}
+	return true
+}
+
+func fileMD5(localPath string) (string, error) {
+	file, err := os.Open(localPath)
 	if err != nil {
-		return false
+		return "", err
 	}
-	return strings.EqualFold(remoteFile.SHA1, localSHA1)
+	defer file.Close()
+	hasher := md5.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func newRemoteClient(ctx context.Context, rule *models.DirectoryUploadRule, cache *remoteDirCache) (RemoteClient, error) {
+	if rule == nil {
+		return nil, errors.New("目录监控规则为空")
+	}
+	account, err := models.GetAccountByIDContext(ctx, rule.AccountId)
+	if err != nil {
+		return nil, fmt.Errorf("获取网盘账号失败：%w", err)
+	}
+	if account == nil {
+		return nil, fmt.Errorf("账号不存在：%d", rule.AccountId)
+	}
+	sourceType := rule.SourceType
+	if sourceType == "" {
+		sourceType = account.SourceType
+	}
+	if sourceType != "" && account.SourceType != "" && sourceType != account.SourceType {
+		return nil, fmt.Errorf("目录监控规则来源类型（%s）与账号 %d 类型（%s）不一致", sourceType, account.ID, account.SourceType)
+	}
+	switch sourceType {
+	case models.SourceType115:
+		client := clients.Get115Client(account)
+		if client == nil {
+			return nil, fmt.Errorf("账号 %d 未初始化 115 客户端", rule.AccountId)
+		}
+		return &open115RemoteClient{client: client, cache: cache}, nil
+	case models.SourceTypeBaiduPan:
+		client := clients.GetBaiDuPanClient(account)
+		if client == nil {
+			return nil, fmt.Errorf("账号 %d 未初始化百度网盘客户端", rule.AccountId)
+		}
+		return &baiduPanRemoteClient{client: client, cache: cache}, nil
+	case models.SourceTypeOpenList:
+		client := clients.GetOpenListClient(account)
+		if client == nil {
+			return nil, fmt.Errorf("账号 %d 未初始化 OpenList 客户端", rule.AccountId)
+		}
+		return &openListRemoteClient{client: client, cache: cache}, nil
+	default:
+		return nil, fmt.Errorf("不支持的目录监控网盘来源类型：%s", sourceType)
+	}
 }
 
 type open115RemoteClient struct {
 	client *v115open.OpenClient
 	cache  *remoteDirCache
-}
-
-func newOpen115RemoteClient(_ context.Context, rule *models.DirectoryUploadRule, cache *remoteDirCache) (RemoteClient, error) {
-	if rule == nil {
-		return nil, errors.New("目录监控规则为空")
-	}
-	account, err := models.GetAccountById(rule.AccountId)
-	if err != nil {
-		return nil, fmt.Errorf("获取 115 账号失败：%w", err)
-	}
-	if account == nil {
-		return nil, fmt.Errorf("账号不存在：%d", rule.AccountId)
-	}
-	client := clients.Get115Client(account)
-	if client == nil {
-		return nil, fmt.Errorf("账号 %d 未初始化 115 客户端", rule.AccountId)
-	}
-	return &open115RemoteClient{client: client, cache: cache}, nil
 }
 
 func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.DirectoryUploadRule, relativeDir string) (RemoteDirectory, error) {
@@ -1878,4 +1978,291 @@ func (client *open115RemoteClient) DeleteFile(ctx context.Context, parentID stri
 		return errors.New("115 删除接口返回失败")
 	}
 	return nil
+}
+
+type baiduPanRemoteClient struct {
+	client *baidupan.Client
+	cache  *remoteDirCache
+}
+
+func (client *baiduPanRemoteClient) EnsureDir(ctx context.Context, rule *models.DirectoryUploadRule, relativeDir string) (RemoteDirectory, error) {
+	if client == nil || client.client == nil {
+		return RemoteDirectory{}, errors.New("百度网盘远端客户端为空")
+	}
+	if rule == nil {
+		return RemoteDirectory{}, errors.New("目录监控规则为空")
+	}
+	if strings.TrimSpace(rule.RemoteRootPath) == "" {
+		return RemoteDirectory{}, errors.New("远端上传根目录不能为空")
+	}
+	targetPath := cleanRemoteFilePath(rule.RemoteRootPath, relativeDir)
+	if cachedPath, ok := client.cache.Get(rule.AccountId, targetPath); ok {
+		return RemoteDirectory{ID: cachedPath, Path: cachedPath}, nil
+	}
+	exists, err := client.client.PathExists(ctx, targetPath)
+	if err == nil && exists {
+		client.cache.Set(rule.AccountId, targetPath, targetPath)
+		return RemoteDirectory{ID: targetPath, Path: targetPath}, nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return RemoteDirectory{}, ctx.Err()
+		}
+		if !isBaiduPathAbsentError(err) {
+			return RemoteDirectory{}, fmt.Errorf("检查远端目录 %s 失败：%w", targetPath, err)
+		}
+	}
+	if targetPath != "/" {
+		if mkErr := client.client.Mkdir(ctx, targetPath); mkErr != nil {
+			if !isBaiduAlreadyExistsError(mkErr) {
+				return RemoteDirectory{}, fmt.Errorf("创建远端目录 %s 失败：%w", targetPath, mkErr)
+			}
+		}
+	}
+	client.cache.Set(rule.AccountId, targetPath, targetPath)
+	return RemoteDirectory{ID: targetPath, Path: targetPath}, nil
+}
+
+func (client *baiduPanRemoteClient) FindFile(ctx context.Context, parentPath string, fileName string) (*RemoteFile, error) {
+	if client == nil || client.client == nil {
+		return nil, errors.New("百度网盘远端客户端为空")
+	}
+	parentPath = strings.TrimSpace(parentPath)
+	fileName = strings.TrimSpace(fileName)
+	if parentPath == "" || fileName == "" {
+		return nil, nil
+	}
+	const pageSize = 1000
+	for start := 0; ; start += pageSize {
+		items, err := client.client.GetFileList(ctx, parentPath, 0, 1, int32(start), pageSize)
+		if err != nil {
+			if isBaiduPathAbsentError(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		for _, item := range items {
+			if item == nil || item.IsDir != 0 || item.ServerFilename != fileName {
+				continue
+			}
+			fileID := ""
+			if item.FsId > 0 {
+				fileID = strconv.FormatUint(item.FsId, 10)
+			}
+			filePath := strings.TrimSpace(item.Path)
+			if filePath == "" {
+				filePath = cleanRemoteFilePath(parentPath, fileName)
+			}
+			return &RemoteFile{
+				ID:    fileID,
+				Name:  item.ServerFilename,
+				Path:  filePath,
+				Size:  int64(item.Size),
+				Mtime: int64(item.ServerMtime),
+			}, nil
+		}
+		if len(items) < pageSize {
+			return nil, nil
+		}
+	}
+}
+
+func (client *baiduPanRemoteClient) DeleteFile(ctx context.Context, parentPath string, fileTarget string) error {
+	if client == nil || client.client == nil {
+		return errors.New("百度网盘远端客户端为空")
+	}
+	targetPath := strings.TrimSpace(fileTarget)
+	if targetPath == "" {
+		return errors.New("远端文件信息为空")
+	}
+	if !strings.HasPrefix(targetPath, "/") {
+		parentPath = strings.TrimSpace(parentPath)
+		if parentPath == "" {
+			return errors.New("远端文件信息为空")
+		}
+		targetPath = cleanRemoteFilePath(parentPath, targetPath)
+	}
+	return client.client.Del(ctx, []string{targetPath})
+}
+
+func isBaiduPathAbsentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := errors.AsType[*baidupan.TokenInvalidError](err); ok {
+		return false
+	}
+	if apiErr, ok := errors.AsType[*baidupan.APIError](err); ok && apiErr != nil {
+		switch apiErr.Errno {
+		case -9, -3, 31066:
+			return true
+		}
+	}
+	return false
+}
+
+func isBaiduAlreadyExistsError(err error) bool {
+	if apiErr, ok := errors.AsType[*baidupan.APIError](err); ok && apiErr != nil {
+		return apiErr.Errno == -8 || apiErr.Errno == 31061
+	}
+	return false
+}
+
+type openListRemoteClient struct {
+	client *openlist.Client
+	cache  *remoteDirCache
+}
+
+func (client *openListRemoteClient) EnsureDir(ctx context.Context, rule *models.DirectoryUploadRule, relativeDir string) (RemoteDirectory, error) {
+	if client == nil || client.client == nil {
+		return RemoteDirectory{}, errors.New("OpenList 远端客户端为空")
+	}
+	if rule == nil {
+		return RemoteDirectory{}, errors.New("目录监控规则为空")
+	}
+	if strings.TrimSpace(rule.RemoteRootPath) == "" {
+		return RemoteDirectory{}, errors.New("远端上传根目录不能为空")
+	}
+	rootPath := cleanRemoteFilePath(rule.RemoteRootPath, "")
+	targetPath := cleanRemoteFilePath(rootPath, relativeDir)
+	if cachedPath, ok := client.cache.Get(rule.AccountId, targetPath); ok {
+		return RemoteDirectory{ID: cachedPath, Path: cachedPath}, nil
+	}
+	if targetPath == "/" {
+		client.cache.Set(rule.AccountId, "/", "/")
+		return RemoteDirectory{ID: "/", Path: "/"}, nil
+	}
+	exists, err := client.ensureOpenListExistingDir(ctx, targetPath)
+	if err != nil {
+		return RemoteDirectory{}, err
+	}
+	if exists {
+		client.cache.Set(rule.AccountId, targetPath, targetPath)
+		return RemoteDirectory{ID: targetPath, Path: targetPath}, nil
+	}
+	if rootPath != "/" {
+		if err := client.ensureSingleDir(ctx, rule.AccountId, rootPath); err != nil {
+			return RemoteDirectory{}, err
+		}
+	}
+	currentPath := rootPath
+	cleanRel := strings.Trim(filepath.ToSlash(relativeDir), "/")
+	if cleanRel != "" && cleanRel != "." {
+		for segment := range strings.SplitSeq(cleanRel, "/") {
+			segment = strings.TrimSpace(segment)
+			if segment == "" || segment == "." {
+				continue
+			}
+			nextPath := cleanRemoteFilePath(currentPath, segment)
+			if err := client.ensureSingleDir(ctx, rule.AccountId, nextPath); err != nil {
+				return RemoteDirectory{}, err
+			}
+			currentPath = nextPath
+		}
+	}
+	return RemoteDirectory{ID: currentPath, Path: currentPath}, nil
+}
+
+func (client *openListRemoteClient) ensureOpenListExistingDir(ctx context.Context, dirPath string) (bool, error) {
+	detail, err := client.client.FileDetailContext(ctx, dirPath)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if errors.Is(err, openlist.ErrTokenExpired) {
+			return false, err
+		}
+		return false, nil
+	}
+	if detail == nil || detail.Name == "" {
+		return false, nil
+	}
+	if !detail.IsDir {
+		return false, fmt.Errorf("远端路径 %s 已存在同名文件", dirPath)
+	}
+	return true, nil
+}
+
+func (client *openListRemoteClient) ensureSingleDir(ctx context.Context, accountID uint, dirPath string) error {
+	if _, ok := client.cache.Get(accountID, dirPath); ok {
+		return nil
+	}
+	exists, err := client.ensureOpenListExistingDir(ctx, dirPath)
+	if err != nil {
+		return err
+	}
+	if exists {
+		client.cache.Set(accountID, dirPath, dirPath)
+		return nil
+	}
+	if mkErr := client.client.MkdirContext(ctx, dirPath); mkErr != nil {
+		if existsAfter, checkErr := client.ensureOpenListExistingDir(ctx, dirPath); checkErr == nil && existsAfter {
+			client.cache.Set(accountID, dirPath, dirPath)
+			return nil
+		}
+		return fmt.Errorf("创建远端目录 %s 失败：%w", dirPath, mkErr)
+	}
+	client.cache.Set(accountID, dirPath, dirPath)
+	return nil
+}
+
+func (client *openListRemoteClient) FindFile(ctx context.Context, parentPath string, fileName string) (*RemoteFile, error) {
+	if client == nil || client.client == nil {
+		return nil, errors.New("OpenList 远端客户端为空")
+	}
+	parentPath = strings.TrimSpace(parentPath)
+	fileName = strings.TrimSpace(fileName)
+	if parentPath == "" || fileName == "" {
+		return nil, nil
+	}
+	const pageSize = 200
+	for page := 1; ; page++ {
+		resp, err := client.client.FileList(ctx, parentPath, page, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil || len(resp.Content) == 0 {
+			return nil, nil
+		}
+		for _, item := range resp.Content {
+			if item.IsDir || item.Name != fileName {
+				continue
+			}
+			sha1, md5Sum := openlist.KnownHashes(item.HashInfoMap)
+			var mtime int64
+			if parsed, parseErr := time.Parse(time.RFC3339, item.Modified); parseErr == nil {
+				mtime = parsed.Unix()
+			}
+			return &RemoteFile{
+				ID:    strings.TrimSpace(item.ID),
+				Name:  item.Name,
+				Path:  cleanRemoteFilePath(parentPath, item.Name),
+				SHA1:  sha1,
+				MD5:   md5Sum,
+				Size:  item.Size,
+				Mtime: mtime,
+			}, nil
+		}
+		if resp.Total <= int64(page*pageSize) || len(resp.Content) < pageSize {
+			return nil, nil
+		}
+	}
+}
+
+func (client *openListRemoteClient) DeleteFile(ctx context.Context, parentPath string, fileTarget string) error {
+	if client == nil || client.client == nil {
+		return errors.New("OpenList 远端客户端为空")
+	}
+	parentPath = strings.TrimSpace(parentPath)
+	fileName := strings.TrimSpace(fileTarget)
+	if strings.Contains(fileName, "/") {
+		fileName = pathpkg.Base(fileName)
+	}
+	if parentPath == "" || fileName == "" || fileName == "." || fileName == "/" {
+		return errors.New("远端文件信息为空")
+	}
+	return client.client.DelContext(ctx, parentPath, []string{fileName})
 }

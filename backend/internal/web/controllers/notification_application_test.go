@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
@@ -686,4 +687,177 @@ func TestNotificationUnifiedChannelCRUDAndTestConnectionValidation(t *testing.T)
 			t.Fatalf("TestChannelConnection(%v) = %d %s", payload, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+func TestNotificationTestChannelConnectionUsesOutboundProxy(t *testing.T) {
+	conn, _ := setupNotificationApplicationTest(t, nil)
+	if err := conn.AutoMigrate(
+		&models.Settings{},
+		&models.MeoWChannelConfig{},
+		&models.BarkChannelConfig{},
+		&models.ServerChanChannelConfig{},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	oldSettings := configsettings.SettingsGlobal
+	t.Cleanup(func() {
+		configsettings.ResetRuntimeSettingsState()
+		configsettings.SettingsGlobal = oldSettings
+	})
+
+	var directHits, proxyHits atomic.Int32
+	directServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"status":200,"code":0}`)
+	}))
+	defer directServer.Close()
+
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"status":200,"code":0}`)
+	}))
+	defer proxyServer.Close()
+
+	setOutboundProxy := func(t *testing.T, proxyURL string) {
+		t.Helper()
+		if err := conn.Where("1 = 1").Delete(&models.Settings{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.Settings{HttpProxy: proxyURL}).Error; err != nil {
+			t.Fatal(err)
+		}
+		configsettings.SettingsGlobal = &models.Settings{}
+		configsettings.LoadSettings()
+		if got := configsettings.GetHTTPProxy(); got != proxyURL {
+			t.Fatalf("outbound proxy 未生效：got=%q want=%q", got, proxyURL)
+		}
+	}
+
+	channelSpecs := []struct {
+		channelType string
+		create      func(tx *gorm.DB, id uint) error
+	}{
+		{
+			channelType: "meow",
+			create: func(tx *gorm.DB, id uint) error {
+				return tx.Create(&models.MeoWChannelConfig{
+					ChannelID: id,
+					Nickname:  "nick",
+					Endpoint:  directServer.URL,
+				}).Error
+			},
+		},
+		{
+			channelType: "bark",
+			create: func(tx *gorm.DB, id uint) error {
+				return tx.Create(&models.BarkChannelConfig{
+					ChannelID: id,
+					DeviceKey: "device-key",
+					ServerURL: directServer.URL,
+				}).Error
+			},
+		},
+		{
+			channelType: "serverchan",
+			create: func(tx *gorm.DB, id uint) error {
+				return tx.Create(&models.ServerChanChannelConfig{
+					ChannelID: id,
+					SCKEY:     "sc-key",
+					Endpoint:  directServer.URL,
+				}).Error
+			},
+		},
+		{
+			channelType: "webhook",
+			create: func(tx *gorm.DB, id uint) error {
+				return tx.Create(&models.CustomWebhookChannelConfig{
+					ChannelID: id,
+					Endpoint:  directServer.URL,
+					Method:    "POST",
+					Format:    "text",
+					Template:  "{{title}}",
+				}).Error
+			},
+		},
+	}
+
+	channelIDs := make(map[string]uint, len(channelSpecs))
+	for _, spec := range channelSpecs {
+		channel := models.NotificationChannel{
+			ChannelType: spec.channelType,
+			ChannelName: "proxy-test-" + spec.channelType,
+			IsEnabled:   true,
+		}
+		if err := notifconfig.CreateNotificationChannel(t.Context(), &channel, spec.create); err != nil {
+			t.Fatal(err)
+		}
+		channelIDs[spec.channelType] = channel.ID
+	}
+
+	router := gin.New()
+	router.POST("/test", TestChannelConnection)
+
+	sendTest := func(t *testing.T, channelID uint) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"channel_id": channelID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/test", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("合法出站代理生效且不直连上游", func(t *testing.T) {
+		setOutboundProxy(t, proxyServer.URL)
+		for _, spec := range channelSpecs {
+			t.Run(spec.channelType, func(t *testing.T) {
+				directHits.Store(0)
+				proxyHits.Store(0)
+
+				rec := sendTest(t, channelIDs[spec.channelType])
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s 通过合法代理测试失败：%d %s", spec.channelType, rec.Code, rec.Body.String())
+				}
+				if proxyHits.Load() != 1 {
+					t.Fatalf("%s 未经由出站代理转发：proxyHits=%d", spec.channelType, proxyHits.Load())
+				}
+				if directHits.Load() != 0 {
+					t.Fatalf("%s 绕过代理直连上游：directHits=%d", spec.channelType, directHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("非法出站代理直接报错绝不裸连", func(t *testing.T) {
+		const proxySecret = "proxy-secret-token"
+		setOutboundProxy(t, "ftp://user:"+proxySecret+"@invalid-proxy.example:21")
+		for _, spec := range channelSpecs {
+			t.Run(spec.channelType, func(t *testing.T) {
+				directHits.Store(0)
+				proxyHits.Store(0)
+
+				rec := sendTest(t, channelIDs[spec.channelType])
+				var result httpapi.APIResponse[any]
+				if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				if rec.Code != http.StatusInternalServerError || result.ErrorCode != "NOTIFICATION_TEST_FAILED" {
+					t.Fatalf("%s 非法代理应返回 500 NOTIFICATION_TEST_FAILED，实际：%d %s", spec.channelType, rec.Code, rec.Body.String())
+				}
+				if bytes.Contains(rec.Body.Bytes(), []byte(proxySecret)) {
+					t.Fatalf("%s 非法代理错误响应泄露了代理凭据：%s", spec.channelType, rec.Body.String())
+				}
+				if directHits.Load() != 0 {
+					t.Fatalf("%s 非法代理时回退裸连上游：directHits=%d", spec.channelType, directHits.Load())
+				}
+			})
+		}
+	})
 }

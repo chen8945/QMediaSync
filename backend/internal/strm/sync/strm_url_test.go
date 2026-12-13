@@ -165,7 +165,7 @@ func TestCompareStrmPreservesSharedBaseURL(t *testing.T) {
 					syncer := &SyncStrm{
 						Config:  SyncStrmConfig{StrmBaseUrl: tt.base, StrmUrlNeedPath: 2},
 						Account: &models.Account{UserId: "user"},
-						Sync:    &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+						Sync:    &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 					}
 					endpoint := "115"
 					if source == models.SourceType115 {

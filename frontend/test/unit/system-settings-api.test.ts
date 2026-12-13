@@ -2,21 +2,18 @@ import axios, { AxiosError } from 'axios'
 import { describe, expect, it, vi } from 'vitest'
 import {
   fetchAccessSecuritySettings,
-  fetchAdvancedSettings,
   fetchCronTimes,
   fetchLogSettings,
   fetchPlaybackSettings,
   fetchStrmDefaults,
   fetchTransferProviderSettings,
   saveAccessSecuritySettings,
-  saveAdvancedSettings,
   saveLogSettings,
   savePlaybackSettings,
   saveStrmDefaults,
   saveTransferProviderSettings,
   strmRegexValidationIssue,
   type AccessSecuritySettings,
-  type AdvancedSettings,
   type LogSettings,
   type PlaybackSettings,
   type StrmDefaultsSettings,
@@ -206,21 +203,12 @@ describe('系统设置 API', () => {
       trusted_proxies: ['127.0.0.1/32'],
       default_trusted_proxies: ['127.0.0.1/32', '::1/128'],
     }
-    const advanced: AdvancedSettings = {
-      cache_size_bytes: 20 * 1024 * 1024,
-      cache_size_mb: 20,
-      min_cache_size_bytes: 8 * 1024 * 1024,
-      max_cache_size_bytes: 512 * 1024 * 1024,
-      default_cache_size_bytes: 20 * 1024 * 1024,
-      log_level: 'info',
-    }
 
     const responseByPath: Record<string, unknown> = {
       '/api/setting/strm-defaults': strmDefaults,
       '/api/setting/playback': playback,
       '/api/setting/transfer-providers': providers,
       '/api/setting/access-security': accessSecurity,
-      '/api/setting/advanced': advanced,
     }
 
     const adapter = vi.fn(async (config) => ({
@@ -250,10 +238,6 @@ describe('系统设置 API', () => {
         trusted_proxies: accessSecurity.trusted_proxies,
       }),
     ).toMatchObject({ data: accessSecurity })
-    expect(await fetchAdvancedSettings(http)).toEqual(advanced)
-    expect(await saveAdvancedSettings(http, { cache_size_mb: 20 })).toMatchObject({
-      data: advanced,
-    })
 
     expect(adapter.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
       ['get', '/api/setting/strm-defaults'],
@@ -264,8 +248,6 @@ describe('系统设置 API', () => {
       ['post', '/api/setting/transfer-providers'],
       ['get', '/api/setting/access-security'],
       ['post', '/api/setting/access-security'],
-      ['get', '/api/setting/advanced'],
-      ['post', '/api/setting/advanced'],
     ])
 
     const saveStrmConfig = adapter.mock.calls[1]![0]

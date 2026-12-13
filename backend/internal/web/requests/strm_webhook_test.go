@@ -48,6 +48,10 @@ func TestStrmWebhookFileRequestValidate(t *testing.T) {
 			name: "负数 file_size",
 			req:  StrmWebhookFileRequest{RemotePath: "/Movies/a.mkv", FileSize: -1},
 		},
+		{
+			name: "负数 mtime",
+			req:  StrmWebhookFileRequest{RemotePath: "/Movies/a.mkv", Mtime: -1},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.req.Validate(); err == nil {
@@ -86,6 +90,26 @@ func TestStrmWebhookFileBatchRequestValidate(t *testing.T) {
 	}
 	if err := itemFlag.Validate(); err == nil {
 		t.Fatal("items[] 设置 download_meta 应校验失败")
+	}
+
+	itemRefreshFlag := StrmWebhookFileBatchRequest{
+		SyncPathID: 1,
+		Items:      []StrmWebhookFileItemRequest{{RemotePath: "/Movies/a.mkv", RefreshMediaServers: &flag}},
+	}
+	if err := itemRefreshFlag.Validate(); err == nil {
+		t.Fatal("items[] 设置 refresh_media_servers 应校验失败")
+	}
+
+	negativeAttrs := StrmWebhookFileBatchRequest{
+		SyncPathID: 1,
+		Items: []StrmWebhookFileItemRequest{
+			{RemotePath: "/Movies/bad-size.mkv", FileSize: -1},
+			{RemotePath: "/Movies/good.mkv"},
+			{RemotePath: "/Movies/bad-mtime.mkv", Mtime: -10},
+		},
+	}
+	if err := negativeAttrs.Validate(); err != nil {
+		t.Fatalf("批量请求单项负数 file_size/mtime 应下沉至领域层逐项处理，而非顶层拒绝：%v", err)
 	}
 }
 

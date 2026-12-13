@@ -114,9 +114,11 @@ func (upstream *Session) RandomItemsWithLimit(c *gin.Context) {
 
 	c.Status(resp.StatusCode)
 	https.CloneHeader(c.Writer, resp.Header)
-	c.Header(cache.HeaderKeyExpired, cache.Duration(time.Hour*3))
-	c.Header(cache.HeaderKeySpace, ItemsCacheSpace)
-	c.Header(cache.HeaderKeySpaceKey, calcRandomItemsCacheKey(c))
+	if upstream.cacheEnabled() {
+		c.Header(cache.HeaderKeyExpired, cache.Duration(time.Hour*3))
+		c.Header(cache.HeaderKeySpace, ItemsCacheSpace)
+		c.Header(cache.HeaderKeySpaceKey, calcRandomItemsCacheKey(c))
+	}
 
 	c.Writer.WriteHeaderNow()
 
@@ -124,7 +126,9 @@ func (upstream *Session) RandomItemsWithLimit(c *gin.Context) {
 	defer buf.PutBack()
 	if _, err := io.CopyBuffer(c.Writer, resp.Body, buf.Bytes()); err != nil {
 		// 响应已开始，复制失败时仅禁用缓存，避免再次回源拼接内容。
-		c.Header(cache.HeaderKeyExpired, "-1")
+		if upstream.cacheEnabled() {
+			c.Header(cache.HeaderKeyExpired, "-1")
+		}
 		logs.Error("随机列表接口代理失败: %v", err)
 	}
 }

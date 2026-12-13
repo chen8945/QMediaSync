@@ -72,7 +72,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 
 所有解析共同遵循**绝不回退全站盲刷**底线：
 
-- **Track 1（已绑定同步目录，`sync_path_id > 0`）**：按 `sync_file_id` / PickCode 查 `media_server_item_sync_files` 与 `media_server_items`（Movie/Video/Episode 刷自身）；同季新增剧集按同目录最新 50 条 sibling Episode 向上解析 Season 其次 Series（使用 `Recursive=true`）；未命中再经 `models.MapLocalPathToRemote` 查本地路径索引或（仅 Emby）`/Items?Path=...` 兜底，最后按 item / sibling / 30 秒 Emby Ancestors 缓存（并发合并、失败不缓存）/ 同步目录唯一关联媒体库 / `locations_json` 最长前缀匹配定位 `library:<library_id>`。
+- **Track 1（已绑定同步目录，`sync_path_id > 0`）**：按 `sync_file_id` / PickCode 查 `media_server_item_sync_files` 与 `media_server_items`（Movie/Video/Episode 刷自身）；同季新增剧集按同目录最新 50 条 sibling Episode 向上解析 Season 其次 Series（使用 `Recursive=true`）；未命中再经 `models.MapLocalPathToRemote` 查本地路径索引或（仅 Emby）`/Items?Path=...` 兜底。进入库级回退时，携带具体本地路径（`LocalPath`/`LocalPaths`）的目标无论 `media_server_library_sync_paths` 是否为空，均优先预读本端 `media_server_libraries` 在内存中按 `path_mappings` + `locations_json` 最长路径段前缀精准定库并仅刷新命中库（避免单同步目录挂多媒体库时部分关联漏刷或全关联误刷无关库）；仅当无具体路径（整目录通用回退）或路径前缀未命中时，再回退展开同步目录关联的全部媒体库，仍未定库则输出 `WARN` 提示并安全跳过。
 - **Track 2（未绑定同步目录，`sync_path_id == 0`）**：经 `MapLocalPathToRemote` 反转出媒体服务器视角路径 `lookupPath` → 查本地路径索引（及 Emby `FindItemByPath`）→ 未命中具体 item 时按 `media_server_libraries.locations_json`（由媒体库列表及同步从 `VirtualFolders` 自动同步）最长前缀匹配 `library:<library_id>` → **Tier 3 安全跳过**：均未命中则记录日志跳过，绝不盲刷全站。
 - **两类 `unresolved` 区分**：完全无法定位 item 时展开为同步目录关联的全部 `library:<library_id>`（库级回退优先于阈值统计）；已定位 `item_id` 但无法确认唯一所属媒体库时保持 `fallback_library_id` 为空，不参与任何媒体库阈值聚合，也不从同批其他 item 猜测归属。
 
@@ -94,7 +94,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 
 #### 协调器等待和调度
 
-- **就绪条件**：`status == 'pending'`、超过 `10s` 防抖窗口、等待范围（任务自身 `sync_path_ids` + 解析后关联到同媒体库的其他同步目录；`sync_path_id == 0` 直接就绪）内无排队／运行中的 STRM 同步任务，且无 `pending`/`downloading`/可自动重试的失败下载任务。
+- **就绪条件**：`status == 'pending'`、超过 `10s` 防抖窗口、等待范围（任务自身 `sync_path_ids` + 解析后关联到同媒体库的其他同步目录）内无排队／运行中的 STRM 同步任务，且无 `pending`/`downloading`/可自动重试的失败下载任务。具备明确 `item_ids` 或 `library_id` 的未绑定刷新任务（`sync_path_id == 0`）允许入队并参与就绪判定，但不会绕过同端同库关联的已绑定同步目录（`media_server_library_sync_paths`）的同步及活跃下载等待，仅当该媒体库无关联活跃同步／下载时才直接就绪（既无 `sync_path_ids` 又无明确 `item_ids`/`library_id` 的空任务仍拒绝）。
 - **下载联动与边界**：下载任务状态变化每 `5s` 批量刷新相关任务时间，下载队列清空归零时主动唤醒协调器；用户清空待下载任务时同步取消受影响目录的 `pending` 刷新任务（暂停／重试不取消）。超 `6h` `deadline_at` 自动标 `cancelled`（关闭总开关不暂停绝对截止时间）；服务重启时遗留 `refreshing` 任务恢复为 `pending` 重入 10 秒防抖；停机时各分支在处理下一条前退出，在途请求按原规则收尾。
 
 #### 执行和失败回退

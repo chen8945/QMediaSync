@@ -633,7 +633,7 @@ strm:
 		if err := InitConfig(); err != nil {
 			t.Fatal(err)
 		}
-		if GlobalConfig.HttpHost != "127.0.0.1:12333" || GlobalConfig.CacheSize != MinCacheSizeBytes ||
+		if GlobalConfig.HttpHost != "127.0.0.1:12333" ||
 			GlobalConfig.Db.SqliteFile != "媒体库.db" || GlobalConfig.JwtSecret != "secret: # literal" ||
 			GlobalConfig.Emby302.InsecureSkipVerify || !GlobalConfig.Emby302.ImagesOriginal ||
 			!reflect.DeepEqual(GlobalConfig.TrustedOrigins, []string{"https://qms.example.com"}) ||
@@ -642,7 +642,7 @@ strm:
 			t.Fatal("YAML configuration semantics changed")
 		}
 		legacy := GetLegacyClassAConfig()
-		if !legacy.HasCacheSizeBytes || legacy.CacheSizeBytes != MinCacheSizeBytes ||
+		if !legacy.HasCacheSizeBytes ||
 			!legacy.HasLogLevel || legacy.LogLevel != "warn" ||
 			!legacy.HasTrustedOrigins || !reflect.DeepEqual(legacy.TrustedOrigins, []string{"https://qms.example.com"}) ||
 			!legacy.HasEmby302InsecureSkip || legacy.Emby302InsecureSkipVerify ||
@@ -790,7 +790,6 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 		cfg.Log.Web = "logs/web.log"
 		cfg.TrustedOrigins = []string{"https://panel.example.com"}
 		cfg.Emby302 = ConfigEmby302{InsecureSkipVerify: true, ImagesOriginal: true}
-		cfg.CacheSize = 64 * 1024 * 1024
 		cfg.Strm = ConfigStrm{
 			VideoExt:     []string{".mkv"},
 			MetaExt:      []string{".nfo"},
@@ -866,7 +865,7 @@ func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {
 	})
 }
 
-func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
+func TestLoadExistingConfigLegacyFieldsIgnoredAndProbed(t *testing.T) {
 	oldLogger := AppLogger
 	t.Cleanup(func() { AppLogger = oldLogger })
 
@@ -874,51 +873,33 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 		name         string
 		yamlExtra    string
 		withLog      bool
-		wantCache    int
-		wantWarn     bool
+		wantHasCache bool
 		wantHasBaidu bool
 	}{
 		{
-			name:      "缺失 cacheSize 使用默认值",
-			yamlExtra: "",
-			withLog:   true,
-			wantCache: DefaultCacheSizeBytes,
-			wantWarn:  false,
+			name:         "缺失 cacheSize 不触发旧缓存字段探测",
+			yamlExtra:    "",
+			withLog:      true,
+			wantHasCache: false,
 		},
 		{
-			name:      "负数 cacheSize 回退 20 MiB 且无 AppLogger 不 panic",
-			yamlExtra: "cacheSize: -1\n",
-			withLog:   false,
-			wantCache: DefaultCacheSizeBytes,
+			name:         "任意旧 cacheSize 仅触发剥离探测且无 AppLogger 不 panic",
+			yamlExtra:    "cacheSize: -1\n",
+			withLog:      false,
+			wantHasCache: true,
 		},
 		{
-			name:      "过小 cacheSize 钳制到 8 MiB 并记录警告",
-			yamlExtra: "cacheSize: 1024\n",
-			withLog:   true,
-			wantCache: MinCacheSizeBytes,
-			wantWarn:  true,
-		},
-		{
-			name:      "过大 cacheSize 钳制到 512 MiB 并记录警告",
-			yamlExtra: "cacheSize: 1073741824\n",
-			withLog:   true,
-			wantCache: MaxCacheSizeBytes,
-			wantWarn:  true,
-		},
-		{
-			name:         "合法范围 cacheSize 保持不变且旧 baiDuPanAppId 仅触发旧字段探测",
+			name:         "旧 cacheSize 与 baiDuPanAppId 仅触发旧字段探测且无裁剪告警",
 			yamlExtra:    "cacheSize: 33554432\nbaiDuPanAppId: CustomApp\n",
 			withLog:      true,
-			wantCache:    32 * 1024 * 1024,
-			wantWarn:     false,
+			wantHasCache: true,
 			wantHasBaidu: true,
 		},
 		{
-			name:      "旧配置中的 strm 与 log.web 静默忽略",
-			yamlExtra: "log:\n  level: info\n  web: logs/legacy-web.log\nstrm:\n  videoExt: [.avi]\n  minVideoSize: 999\n  cron: \"0 0 * * *\"\n",
-			withLog:   true,
-			wantCache: DefaultCacheSizeBytes,
-			wantWarn:  false,
+			name:         "旧配置中的 strm 与 log.web 静默忽略",
+			yamlExtra:    "log:\n  level: info\n  web: logs/legacy-web.log\nstrm:\n  videoExt: [.avi]\n  minVideoSize: 999\n  cron: \"0 0 * * *\"\n",
+			withLog:      true,
+			wantHasCache: false,
 		},
 	}
 
@@ -938,8 +919,8 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 				if err := LoadExistingConfig(); err != nil {
 					t.Fatalf("LoadExistingConfig() error = %v", err)
 				}
-				if GlobalConfig.CacheSize != tc.wantCache {
-					t.Fatalf("GlobalConfig.CacheSize = %d, want %d", GlobalConfig.CacheSize, tc.wantCache)
+				if GetLegacyClassAConfig().HasCacheSizeBytes != tc.wantHasCache {
+					t.Fatalf("GetLegacyClassAConfig().HasCacheSizeBytes = %v, want %v", GetLegacyClassAConfig().HasCacheSizeBytes, tc.wantHasCache)
 				}
 				if GetLegacyClassAConfig().HasBaiduPanAppID != tc.wantHasBaidu {
 					t.Fatalf("GetLegacyClassAConfig().HasBaiduPanAppID = %v, want %v", GetLegacyClassAConfig().HasBaiduPanAppID, tc.wantHasBaidu)
@@ -952,8 +933,8 @@ func TestLoadExistingConfigCacheSizeClampAndDefaults(t *testing.T) {
 					t.Fatalf("GlobalConfig.Strm did not use canonical defaults: %+v", GlobalConfig.Strm)
 				}
 				hasWarn := strings.Contains(logBuf.String(), "[WARN]")
-				if tc.withLog && hasWarn != tc.wantWarn {
-					t.Fatalf("warn log mismatch: got=%v (%q), want=%v", hasWarn, logBuf.String(), tc.wantWarn)
+				if tc.withLog && hasWarn {
+					t.Fatalf("unexpected warn log: %q", logBuf.String())
 				}
 			})
 		})
@@ -1191,7 +1172,7 @@ baiDuPanAppId: CustomBaiduApp
 			!got.HasTrustedOrigins || !slices.Equal(got.TrustedOrigins, []string{"https://panel.example.com"}) ||
 			!got.HasEmby302InsecureSkip || !got.Emby302InsecureSkipVerify ||
 			!got.HasEmby302ImagesOriginal || got.Emby302ImagesOriginal ||
-			!got.HasCacheSizeBytes || got.CacheSizeBytes != 64*1024*1024 ||
+			!got.HasCacheSizeBytes ||
 			!got.HasAuthServer || !got.HasNewAuthServer || !got.HasBaiduPanAppID {
 			t.Fatalf("unexpected captured legacy Class A config: %+v", got)
 		}

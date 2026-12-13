@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 
 	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/cloud/clients"
 	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/providers/tmdb"
@@ -71,6 +74,11 @@ type scrapeImpl interface {
 type Scrape struct {
 	// 刮削路径
 	scrapePath     *models.ScrapePath
+	categoryState  *CategoryState
+	stateMu        sync.Mutex
+	started        bool
+	stopped        bool
+	running        atomic.Bool
 	scanImpl       scanImpl
 	scrapeImpl     scrapeImpl
 	ctx            context.Context    // 用来控制是否取消任务
@@ -85,9 +93,49 @@ type Scrape struct {
 func NewScrape(scrapePath *models.ScrapePath) *Scrape {
 	cancelCtx, ctxCancel := context.WithCancel(context.Background())
 	return &Scrape{
-		scrapePath: scrapePath,
-		ctx:        cancelCtx,
-		ctxCancel:  ctxCancel,
+		scrapePath:    scrapePath,
+		categoryState: &CategoryState{},
+		ctx:           cancelCtx,
+		ctxCancel:     ctxCancel,
+	}
+}
+
+func (s *Scrape) IsRunning() bool {
+	return s != nil && s.running.Load()
+}
+
+func (s *Scrape) beginStart() (uint, bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.stopped || s.started {
+		return 0, false
+	}
+	s.started = true
+	s.running.Store(true)
+	if s.scrapePath == nil {
+		return 0, true
+	}
+	s.scrapePath.IsScraping = true
+	return s.scrapePath.ID, true
+}
+
+func (s *Scrape) finishStart() uint {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.running.Store(false)
+	if s.scrapePath == nil {
+		return 0
+	}
+	s.scrapePath.IsScraping = false
+	return s.scrapePath.ID
+}
+
+func (s *Scrape) persistScrapingState(scrapePathID uint, isScraping bool) {
+	if scrapePathID == 0 || db.Db == nil {
+		return
+	}
+	if err := db.Db.Model(&models.ScrapePath{}).Where("id = ?", scrapePathID).Update("is_scraping", isScraping).Error; err != nil {
+		helpers.AppLogger.Errorf("更新刮削目录 %d 状态失败：%v", scrapePathID, err)
 	}
 }
 
@@ -113,8 +161,7 @@ func (s *Scrape) initOpenClient() error {
 
 func (s *Scrape) CreateTmpRotDir() {
 	// 创建临时目录
-	s.scrapePath.ScrapeRootPath = s.scrapePath.BuildScrapeRootPath()
-	if err := os.MkdirAll(s.scrapePath.ScrapeRootPath, 0700); err != nil {
+	if err := os.MkdirAll(s.scrapePath.BuildScrapeRootPath(), 0700); err != nil {
 		helpers.AppLogger.Errorf("创建临时目录失败：%v", err)
 		return
 	}
@@ -141,22 +188,36 @@ func (s *Scrape) init() error {
 	}
 	// 确定扫描接口，识别接口，刮削接口，重命名接口
 	if s.scrapePath.MediaType == models.MediaTypeTvShow {
-		s.scrapeImpl, err = NewTvShowScrapeImpl(s.scrapePath, s.ctx, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
+		s.scrapeImpl, err = NewTvShowScrapeImpl(s.scrapePath, s.categoryState, s.ctx, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
 	} else {
-		s.scrapeImpl, err = NewMovieScrapeImpl(s.scrapePath, s.ctx, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
+		s.scrapeImpl, err = NewMovieScrapeImpl(s.scrapePath, s.categoryState, s.ctx, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
 	}
 	return err
 }
 
 // 开始扫描识别和刮削
 func (s *Scrape) Start() bool {
-	// 启动一个协程定时监控是否需要退出
-	helpers.AppLogger.Infof("开始刮削目录 %s", s.scrapePath.SourcePath)
-	s.scrapePath.SetRunning()
+	if s == nil || s.scrapePath == nil {
+		return false
+	}
+	scrapePathID, ok := s.beginStart()
+	if !ok {
+		return false
+	}
 	defer func() {
 		s.ctxCancel()
-		s.scrapePath.SetNotRunning()
+		id := s.finishStart()
+		s.persistScrapingState(id, false)
 	}()
+	// 启动一个协程定时监控是否需要退出
+	helpers.AppLogger.Infof("开始刮削目录 %s", s.scrapePath.SourcePath)
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.persistScrapingState(scrapePathID, true)
+	if s.ctx.Err() != nil {
+		return false
+	}
 	// 把刮削中的全部改成待刮削
 	models.UpdateScrapeMediaStatus(models.ScrapeMediaStatusScraping, models.ScrapeMediaStatusScanned, s.scrapePath.ID)
 	if err := s.init(); err != nil {
@@ -171,7 +232,7 @@ func (s *Scrape) Start() bool {
 		return false
 	}
 	// 先生成所有二级分类
-	GenerateCategory(s.ctx, s.scrapePath, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
+	GenerateCategory(s.ctx, s.scrapePath, s.categoryState, s.V115Client, s.OpenlistClient, s.BaiduPanClient)
 	// 获取视频文件列表并从文件名中提取媒体信息用来刮削
 	eerr := s.scanImpl.GetNetFileFiles()
 	if eerr != nil {
@@ -189,14 +250,38 @@ func (s *Scrape) Start() bool {
 }
 
 // Cancel 只撤销执行 context，目录运行态由真实执行退出时收尾。
-func (s *Scrape) Cancel() { s.ctxCancel() }
+func (s *Scrape) Cancel() {
+	if s != nil && s.ctxCancel != nil {
+		s.ctxCancel()
+	}
+}
 
 func (s *Scrape) Stop() {
-	helpers.AppLogger.Infof("停止刮削目录 %s", s.scrapePath.SourcePath)
+	if s == nil {
+		return
+	}
+	sourcePath := ""
+	s.stateMu.Lock()
+	s.stopped = true
+	s.running.Store(false)
+	started := s.started
+	var scrapePathID uint
+	if s.scrapePath != nil {
+		sourcePath = s.scrapePath.SourcePath
+		s.scrapePath.IsScraping = false
+		scrapePathID = s.scrapePath.ID
+	}
+	s.stateMu.Unlock()
+
+	helpers.AppLogger.Infof("停止刮削目录 %s", sourcePath)
 	// 取消上下文，通知其他协程取消任务
-	s.ctxCancel()
-	helpers.AppLogger.Debugf("刮削目录 %s 停止信号已发送", s.scrapePath.SourcePath)
-	s.scrapePath.SetNotRunning()
+	if s.ctxCancel != nil {
+		s.ctxCancel()
+	}
+	helpers.AppLogger.Debugf("刮削目录 %s 停止信号已发送", sourcePath)
+	if !started {
+		s.persistScrapingState(scrapePathID, false)
+	}
 }
 
 // 识别错误就回滚所有刮削好的元数据

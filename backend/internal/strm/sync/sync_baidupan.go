@@ -25,22 +25,22 @@ func (s *SyncStrm) StartBaiduPanSync() {
 			s.FullSync = true
 		}
 	}
-	s.Sync.Logger.Infof("最后同步时间：%s", helpers.FormatUnixLogTime(s.LastSyncAt))
+	s.Logger.Infof("最后同步时间：%s", helpers.FormatUnixLogTime(s.LastSyncAt))
 	if s.FullSync || s.LastSyncAt == 0 {
 		s.FullSync = true
-		s.Sync.Logger.Infof("执行百度网盘全量同步")
+		s.Logger.Infof("执行百度网盘全量同步")
 		s.StartOther()
 		return
 	}
 	incScanner, ok := s.SyncDriver.(IncrementalScanner)
 	if !ok {
 		s.FullSync = true
-		s.Sync.Logger.Infof("当前存储驱动不支持增量游标枚举，回退为全量同步")
+		s.Logger.Infof("当前存储驱动不支持增量游标枚举，回退为全量同步")
 		s.StartOther()
 		return
 	}
 	_ = incScanner
-	s.Sync.Logger.Infof("从修改时间 %s 开始增量同步", helpers.FormatUnixLogTime(s.LastSyncAt))
+	s.Logger.Infof("从修改时间 %s 开始增量同步", helpers.FormatUnixLogTime(s.LastSyncAt))
 	if err := s.StartBaiduPanSyncByMtime(s.LastSyncAt); err != nil {
 		// 只有入口发送一次最终错误；普通扫描缺页按根范围记录，不取消已完成的独立文件。
 		if isFatalSyncError(err) {
@@ -149,7 +149,7 @@ func (s *SyncStrm) StartBaiduPanSyncByMtime(lastSyncAt int64) error {
 
 // LoadSyncFileToCache 仅补入本轮未观察到的旧记录，并按当前规则重新检查。
 func (s *SyncStrm) LoadSyncFileToCache(observed map[string]struct{}, observedDirs map[string]string) error {
-	s.Sync.Logger.Debugf("从数据库中查询上次同步的文件")
+	s.Logger.Debugf("从数据库中查询上次同步的文件")
 	const limit = 1000
 	for offset := 0; ; offset += limit {
 		var syncFiles []*models.SyncFile

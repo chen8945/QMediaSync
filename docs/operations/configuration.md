@@ -11,7 +11,7 @@
 ## 配置文件与默认端口
 
 - **最小引导 `config/config.yaml`**：兼容读取旧 `config.yml`，统一使用 `go.yaml.in/yaml/v3` 解析并**严格拒绝重复键**（解析失败不覆写原文件、不退回 `config.yml`）。首次启动缺主配置时进入配置向导，原子以 `0600` 生成最小引导文件，仅持久化：`httpHost`、`httpsHost`、`db.*`（`engine`、`sqliteFile`、`postgresConfig`）、`jwtSecret` 与日志文件路径（`log.{app,v115,openList,tmdb,baiduPan,syncLogDir}`）。
-- **已剥离／移除的旧字段**：原 YAML 运行业务项（`log.level`/`maxSizeMB` 等、`cacheSize`、`trustedOrigins`、`emby302.*` 与磁盘 `custom-js/`/`custom-css/`）在 `74 → 75` 迁移入库后自动从 `config.yaml` 剥离；旧版 `strm.*`、`log.web`、已移除的 `authServer`/`newAuthServer`/`baiDuPanAppId` 及旧 `DB_*` 环境变量加载时忽略并在写入引导配置时清除（OAuth 中转地址与百度 AppID 改用内置常量，可选通过 `.env`／环境变量覆盖，见下方 [第三方密钥与本机敏感数据](#第三方密钥与本机敏感数据)）。
+- **已剥离／移除的旧字段**：原 YAML 运行业务项（`log.level`/`maxSizeMB` 等、`trustedOrigins`、`emby302.*` 与磁盘 `custom-js/`/`custom-css/`）在 `74 → 75` 迁移入库后自动从 `config.yaml` 剥离；旧版 `cacheSize`、`strm.*`、`log.web`、已移除的 `authServer`/`newAuthServer`/`baiDuPanAppId` 及旧 `DB_*` 环境变量加载时不入库并在写入引导配置时剥离清除（内存缓存容量固定内置 `20 MiB`，OAuth 中转地址与百度 AppID 改用内置常量，后者可选通过 `.env`／环境变量覆盖，见下方 [第三方密钥与本机敏感数据](#第三方密钥与本机敏感数据)）。
 - **默认端口与数据库连接**：Web 默认 HTTP `12333` / HTTPS `12332`（非 Release 开发构建中主站与飞牛反代读取的 `httpsHost` 固定为 `localhost:12332`）；Emby 302 默认 HTTP `8095` / HTTPS `8094`；飞牛反代固定 HTTP `9005` / HTTPS `9006`。默认数据库引擎为 PostgreSQL（需外置 PostgreSQL 15+；新配置不再写 `db.postgresType`，显式 `embedded` 拒绝启动，详见 [数据库运维](database.md#旧内嵌数据库)）；完整引导样例见 [config.yaml](../examples/config.yaml)。
 - **fnOS 配置目录与离线恢复**：fnOS 原生包共享目录 `config/` 存放主配置、SQLite、日志与加密密钥（不得整体软链接根目录 `config/`）；`.env` 与 `server.crt`/`server.key` 统一通过 `helpers.ResolveConfigFilePath(".env")` 与 `helpers.ResolveTLSCertPair()` 按 `ConfigDir` 优先、`RootDir/config` 回退顺序查找且不跨目录混配。管理员离线恢复参数 `--reset-admin-password` / `--delete-admin --yes`（可选 `--config-dir`）见 [管理员恢复](deployment.md#管理员恢复)。
 
@@ -21,7 +21,7 @@
 
 ### 数据库热生效配置汇总
 
-下表覆盖全部 `/api/setting/*` **7 个设置域**（外加位于刮削页面的 `/api/scrape/*` 设置与通知渠道 `/api/setting/notification/*`）：
+下表覆盖全部 `/api/setting/*` **6 个设置域**（外加位于刮削页面的 `/api/scrape/*` 设置与通知渠道 `/api/setting/notification/*`）：
 
 | 设置域 | 持久化表与列 | 接口入口（均含相应网页设置入口） | 默认值、范围与热生效行为 |
 | --- | --- | --- | --- |
@@ -31,7 +31,6 @@
 | 4. 媒体服务器与代理 | `media_server_configs.*`（`proxy_options_json`、`custom_assets_json`、`path_mappings_json`）；`fnos_proxy_configs.*` | `GET/POST /api/setting/{emby-config,jellyfin-config,fnos-proxy}`（写接口仅浏览器会话） | Emby/Jellyfin 双端独立；Emby 302 `proxy_options` 与 `custom_assets` 经 `emby302.Service.Apply()` 热生效；飞牛反代保存即时重应用（不重启主站／Emby） |
 | 5. 传输并发与网盘速率 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_*, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | `GET/POST /api/setting/transfer-providers`（兼容 `/api/setting/threads`） | 控制下载并发与 QPS、上传并发（`1–10`）、115 QPS（`2–10`）与分页（`100–1150`）、OpenList 并发／重试、百度 QPS（`1–10`，调 `baidupan.SetAPIRateLimit`）与秒传等待 |
 | 6. STRM 默认与播放加速 | `settings.*`（STRM 默认规则、扩展名、排除项 + `local_proxy`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | `GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback`（兼容 `/api/setting/strm-config`） | 保存更新 `configruntime`、播放原子快照与全局 Cron；多端播放、预加载与 115 链接 HEAD 检查（`1–9s`，默认 `3s`）即时切换 |
-| 7. 高级参数与内存缓存 | `settings.{cache_size_bytes, log_level}` | `GET/POST /api/setting/advanced`（仅浏览器会话） | 缓存默认 `20 MiB`（`8–512 MiB`），保存调 `db.Cache.Resize()` 温迁移未过期条目热生效；同步支持热改 `log_level` |
 | 补充：刮削与 AI 多协议 | `scrape_settings.*`（`ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds` 等） | `/api/scrape/tmdb`、`/api/scrape/ai-settings`、`POST /api/scrape/ai-test` | 支持 `openai_chat`/`openai_responses`/`anthropic_messages`/`gemini` 四协议与出站代理开关，单次任务／测试按快照热生效 |
 
 ### 已有 HTTPS 监听的 TLS 证书热重载
@@ -57,9 +56,8 @@
 
 ## 内存缓存容量
 
-- `settings.cache_size_bytes` 默认 `20 MiB`（`20971520`），合法范围 `8–512 MiB`（`<= 0` 回落默认，越界正数裁剪并警告）；`74 → 75` 自动迁入旧 YAML `cacheSize`。
-- 启动期在 `Migrate()` 与 `LoadSettings()` 完成后以 `configruntime.Current().Advanced.CacheSizeBytes` 初始化 `db.Cache`。
-- `db.Cache` 封装 `atomic.Pointer[cacheState]`；保存 `POST /api/setting/advanced` 后在互斥保护下通过 `db.Cache.Resize(sizeBytes)` 逐条温迁移未过期条目及其原始 16 字节 MD5 键（保留剩余 TTL）后原子切换，免重启热生效。
+- 进程内内存缓存容量固定内置为 `20 MiB`（`db.DefaultCacheSizeBytes = 20 * 1024 * 1024`），不提供数据库列、环境变量覆盖或 HTTP 配置接口，也不写回本地 `config.yaml`。
+- 启动期在 `Migrate()` 与 `LoadSettings()` 完成后通过 `db.InitCache()` 以固定 `20 MiB` 初始化 `db.Cache`；`74 → 75` 升级仅只读探测旧 `config.yaml` 中的 `cacheSize` 以触发剥离收敛。
 
 ## 飞牛影视反代
 
@@ -136,7 +134,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 
 ## 出站代理与 GitHub 更新镜像
 
-系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理**（`GET/POST /api/setting/network`、`POST /api/setting/network/test`，兼容 `/api/setting/http-proxy` 与 `/api/setting/test-http-proxy`；写／测接口仅限浏览器会话）管理：
+系统出站代理与 GitHub 更新加速镜像统一在 **系统设置 → 系统运维 → 网络代理**（`GET/POST /api/setting/network`、`POST /api/setting/network/test` 读写与测试均仅限浏览器会话；兼容 `/api/setting/http-proxy` 写接口与 `/api/setting/test-http-proxy` 仅限浏览器会话）管理：
 
 - **出站代理（`settings.outbound_proxy_url`）**：支持 `http`/`https`/`socks5`/`socks5h`（可带 `user:pass@`），不读取系统环境变量。保存按顺序写库后发布完整快照：新刮削／搜索／测试按入口捕获独立客户端，GitHub 访问管理器与通知管理器同步重载（探测／重载结束释放旧私有空闲池，失败仍保留旧缓存客户端）。
 - **GitHub 4 级更新通道优先级（唯一权威说明）**：
@@ -165,7 +163,7 @@ TMDB 与 Fanart 字段同页原子提交并在每次刮削／搜索／测试独�
 | 配置项 | 载体与字段 | 默认值 / 范围 | 行为与轮转契约 |
 | --- | --- | --- | --- |
 | 启动覆盖 | `QMS_BOOT_LOG_LEVEL`（环境变量） | 空（不覆盖） | 仅启动期内存覆盖日志等级并优先于库值，直至进程内保存 `/api/setting/log` 解除；非法值 `RequiredWarnf` 告警忽略 |
-| 运行等级 | `settings.log_level` | `info`（`debug`/`info`/`warn`/`error`） | `GET/POST /api/setting/log` 与 `advanced` 共同热生效；`helpers.ApplyRuntimeLogSettings` 不回写 YAML |
+| 运行等级 | `settings.log_level` | `info`（`debug`/`info`/`warn`/`error`） | 经 `GET/POST /api/setting/log` 热生效；`helpers.ApplyRuntimeLogSettings` 不回写 YAML |
 | 轮转容量／份数／天数 | `settings.{log_max_size_mb, log_max_backups, log_max_age_days}` | `10` MiB（`1–1024`）/ `15` 份（`1–100`）/ `7` 天（`1–365`） | 仅全局日志按 MiB（1024² 字节）于下条超限时轮转并后台维护（仅压缩/删除精确匹配的普通备份文件，不处理活动文件、符号链接、同步日志或相似前缀文件；先完成压缩再发布 `.gz`，失败保留源文件，POSIX 默认 `0600`）；同步任务日志不轮转（按 7 天清理） |
 | 引导路径 | `config.yaml` `log.*` | `logs/{app,115,openList,tmdb,baidupan}.log`、`logs/sync` | 兼容旧 `log.file` 回退 `log.app`；`log.syncLogDir` 经 `helpers.SyncLogDir()` 强制限制在 `logs/` 目录下（越界回退 `logs/sync`）。单次写入超 `log_max_size_mb` 或写入异常向 `stderr` 输出短告警并丢弃该条（不自动分片）；Windows 打开句柄均允许共享删除 |
 

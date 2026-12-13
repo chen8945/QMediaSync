@@ -10,21 +10,23 @@ import (
 // 分类电影文件
 type CategoryMovieImpl struct {
 	scrapePath *models.ScrapePath
+	categories *CategoryState
 }
 
-func NewCategoryMovieImpl(scrapePath *models.ScrapePath) *CategoryMovieImpl {
+func NewCategoryMovieImpl(scrapePath *models.ScrapePath, categories *CategoryState) *CategoryMovieImpl {
 	return &CategoryMovieImpl{
 		scrapePath: scrapePath,
+		categories: categories,
 	}
 }
 
 // 分类电影文件
 func (cm *CategoryMovieImpl) DoCategory(mediaFile *models.ScrapeMediaFile) (string, *models.ScrapePathCategory) {
-	if cm == nil || cm.scrapePath == nil || mediaFile == nil || mediaFile.Media == nil {
+	if cm == nil || cm.scrapePath == nil || cm.categories == nil || mediaFile == nil || mediaFile.Media == nil {
 		return "", nil
 	}
-	categories := make([]*models.MovieCategory, 0, len(cm.scrapePath.Category.MovieCategory))
-	for _, item := range cm.scrapePath.Category.MovieCategory {
+	categories := make([]*models.MovieCategory, 0, len(cm.categories.MovieCategory))
+	for _, item := range cm.categories.MovieCategory {
 		if item != nil {
 			categories = append(categories, item)
 		}
@@ -162,7 +164,7 @@ func (cm *CategoryMovieImpl) DoCategory(mediaFile *models.ScrapeMediaFile) (stri
 		return "", nil
 	}
 	// 取 c 对应的 ScrapePathCategory
-	for _, spC := range cm.scrapePath.Category.PathCategory {
+	for _, spC := range cm.categories.PathCategory {
 		if spC != nil && spC.CategoryId == c.ID {
 			return c.Name, spC
 		}

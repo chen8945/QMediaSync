@@ -287,8 +287,9 @@ func TestStage3BStrmWebhookCanonicalRoutesAndHardCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	fileReplay := env.doJSON(t, http.MethodPost, "/api/strm/webhook/files", map[string]any{
-		"sync_path_id": env.syncPath.ID,
-		"remote_path":  "/Movies/Inception.mkv",
+		"sync_path_id":          env.syncPath.ID,
+		"remote_path":           "/Movies/Inception.mkv",
+		"refresh_media_servers": true,
 	}, "session", map[string]string{"Idempotency-Key": "e2e-file-1"})
 	if fileReplay.Code != http.StatusAccepted {
 		t.Fatalf("Session 幂等重放失败：code=%d body=%s", fileReplay.Code, fileReplay.Body.String())

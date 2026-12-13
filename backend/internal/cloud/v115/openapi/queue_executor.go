@@ -901,15 +901,16 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*cloudkit.Response,
 		return ckResp, resp, resBytes, nil
 	}
 
-	if req.DeletionDetail && IsAlreadyDeleted(deletionDetailAbsenceError(resBytes,
-		NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 文件详情未成功"))) {
+	fields := parseResponseLogFields(resBytes)
+	deletionAbsent := req.DeletionDetail && IsAlreadyDeleted(deletionDetailAbsenceError(resBytes,
+		NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 文件详情未成功")))
+	if deletionAbsent {
 		fileID := ""
 		if req.Request != nil {
 			fileID = req.Request.spec.Query.Get("file_id")
 		}
 		helpers.V115Log.Infof("115 删除核验：确认目标已不存在，账号=%d，file_id=%.128q", req.AccountID, fileID)
 	} else {
-		fields := parseResponseLogFields(resBytes)
 		state := strings.TrimSpace(string(fields.State))
 		if state == "" || state == "null" {
 			state = "unknown"
@@ -936,17 +937,21 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*cloudkit.Response,
 	}
 
 	// 检查错误码
-	switch resp.Code {
+	authCode := resp.Code
+	if authCode == 0 {
+		authCode = resp.Errno
+	}
+	switch authCode {
 	case ACCESS_TOKEN_AUTH_FAIL, ACCESS_AUTH_INVALID, ACCESS_TOKEN_EXPIRY_CODE:
 		helpers.V115Log.Warn("访问凭证已过期")
-		return ckResp, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
+		return ckResp, resp, resBytes, NewOpenAPIError(authCode, "访问凭证（Token）过期")
 	case REFRESH_TOKEN_INVALID:
 		helpers.V115Log.Error("访问凭证无效，请重新登录")
-		return ckResp, resp, resBytes, NewOpenAPIError(resp.Code, "访问凭证（Token）过期")
+		return ckResp, resp, resBytes, NewOpenAPIError(authCode, "访问凭证（Token）过期")
 	}
 
-	if resp.Code != 0 {
-		return ckResp, resp, resBytes, NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 开放平台请求失败")
+	if isExplicitFalseState(fields.State) || resp.Code != 0 || resp.Errno != 0 {
+		return ckResp, resp, resBytes, openAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 开放平台请求失败")
 	}
 
 	return ckResp, resp, resBytes, nil

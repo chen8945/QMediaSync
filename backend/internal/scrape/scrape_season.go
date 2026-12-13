@@ -128,7 +128,7 @@ func (t *tvShowScrapeImpl) MakeSeasonPath(seasonMediaFile *models.ScrapeMediaFil
 		return err
 	}
 	// 非仅刮削需要创建目标目录
-	parentPath, parentId := resolveDestParentPathAndID(seasonMediaFile, t.scrapePath.CategoryMap)
+	parentPath, parentId := resolveDestParentPathAndID(seasonMediaFile, t.categoryMap())
 	if seasonMediaFile.NewPathId != "" {
 		parentPath = seasonMediaFile.GetDestFullTvshowPath()
 		parentId = seasonMediaFile.NewPathId

@@ -452,7 +452,7 @@ func (c *OpenClient) Move(ctx context.Context, fileIds []string, toFileId string
 // POST 域名 + /open/ufile/copy
 // 多个文件用半角逗号分隔
 func (c *OpenClient) Copy(ctx context.Context, fileIds []string, toFileId string, overwrite bool) (bool, error) {
-	resp, _, err := c.copyFiles(ctx, fileIds, toFileId, overwrite)
+	resp, err := c.copyFiles(ctx, fileIds, toFileId, overwrite)
 	if err != nil {
 		return false, err
 	}
@@ -469,12 +469,9 @@ func (c *OpenClient) CopyWithResult(ctx context.Context, fileIDs []string, targe
 			return nil, fmt.Errorf("复制文件 ID 不能为空")
 		}
 	}
-	resp, secrets, err := c.copyFiles(ctx, fileIDs, targetID, allowDuplicates)
+	resp, err := c.copyFiles(ctx, fileIDs, targetID, allowDuplicates)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.State {
-		return nil, helpers.WithLogSecrets(NewOpenAPIResponseError(resp.Code, resp.Errno, resp.Message, resp.Error, "115 文件复制失败"), secrets...)
 	}
 	result := &CopyResult{Data: resp.Data}
 	var entries []json.RawMessage
@@ -517,7 +514,7 @@ func copyFileID(raw json.RawMessage) string {
 	return value
 }
 
-func (c *OpenClient) copyFiles(ctx context.Context, fileIDs []string, targetID string, allowDuplicates bool) (*RespBaseBool[json.RawMessage], []string, error) {
+func (c *OpenClient) copyFiles(ctx context.Context, fileIDs []string, targetID string, allowDuplicates bool) (*RespBaseBool[json.RawMessage], error) {
 	data := make(map[string]string)
 	data["file_id"] = strings.Join(fileIDs, ",")
 	data["pid"] = targetID
@@ -533,13 +530,16 @@ func (c *OpenClient) copyFiles(ctx context.Context, fileIDs []string, targetID s
 	secrets := requestLogSecrets(req)
 	if err != nil {
 		helpers.V115Log.Errorf("调用文件复制接口失败：错误类型=%T", err)
-		return nil, secrets, err
+		return nil, err
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
 	if jsonErr != nil {
-		return nil, secrets, helpers.WithLogSecrets(jsonErr, secrets...)
+		return nil, helpers.WithLogSecrets(jsonErr, secrets...)
 	}
-	return &respData, secrets, nil
+	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
+		return nil, helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 文件复制失败"), secrets...)
+	}
+	return &respData, nil
 }
 
 // 批量删除文件（夹）

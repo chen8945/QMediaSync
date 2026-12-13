@@ -189,7 +189,7 @@ func (c *OpenClient) GetDownloadURLWithError(ctx context.Context, pickCode, user
 	if jsonErr != nil {
 		return nil, fmt.Errorf("解析 115 下载地址失败：%w", jsonErr)
 	}
-	if !respData.State {
+	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
 		return nil, NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 下载地址获取失败")
 	}
 	data := respData.Data

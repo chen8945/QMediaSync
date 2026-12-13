@@ -1,7 +1,9 @@
 package emby
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -903,5 +906,278 @@ func TestEmbyRefreshTargetWaitsForSameSyncPathDownloads(t *testing.T) {
 		if ready || reason != "download_running" {
 			t.Fatalf("下载状态 %s 时 ready=%v reason=%s，期望等待同 sync_path_id 下载完成", status, ready, reason)
 		}
+	}
+}
+
+func setupEmbyMultiLibraryRefreshFixture(t *testing.T) {
+	t.Helper()
+	setupEmbyRefreshTestDB(t)
+	if err := db.Db.AutoMigrate(&models.EmbyLibrary{}); err != nil {
+		t.Fatalf("迁移 media_server_libraries 失败: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/emby/System/Info/Public", "/System/Info/Public":
+			_, _ = w.Write([]byte(`{"Id":"refresh-test","ServerName":"Emby"}`))
+		case "/emby/Items", "/Items":
+			_, _ = w.Write([]byte(`{"Items":[],"TotalRecordCount":0}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	if err := db.Db.Model(&models.MediaServerConfig{}).
+		Where("media_server_type = ?", models.MediaServerEmby).
+		Updates(map[string]any{
+			"server_url":         server.URL,
+			"path_mappings_json": `[{"emby_root":"/media","local_root":"/strm"}]`,
+		}).Error; err != nil {
+		t.Fatalf("更新 Emby 配置失败: %v", err)
+	}
+
+	for _, item := range []struct {
+		id   string
+		name string
+		locs []string
+	}{
+		{id: "lib-movie", name: "电影", locs: []string{"/media/movies"}},
+		{id: "lib-tv", name: "剧集", locs: []string{"/media/tv"}},
+		{id: "lib-anime", name: "动漫", locs: []string{"/media/anime"}},
+	} {
+		lib := models.EmbyLibrary{
+			MediaServerType: models.MediaServerEmby,
+			LibraryId:       item.id,
+			Name:            item.name,
+		}
+		lib.SetLocations(item.locs)
+		if err := db.Db.Create(&lib).Error; err != nil {
+			t.Fatalf("创建媒体库 %s 失败: %v", item.id, err)
+		}
+	}
+}
+
+func TestSingleSyncPathMultiLibraryPartialBindingMatchesMovieWithoutMissing(t *testing.T) {
+	setupEmbyMultiLibraryRefreshFixture(t)
+	if err := db.Db.Create(&models.EmbyLibrarySyncPath{
+		MediaServerType: models.MediaServerEmby,
+		LibraryId:       "lib-tv",
+		LibraryName:     "剧集",
+		SyncPathId:      10,
+	}).Error; err != nil {
+		t.Fatalf("创建部分关联失败: %v", err)
+	}
+
+	syncFile := createEmbyRefreshSyncFile(t, 10, "/movies/NewMovie", "NewMovie.mkv", "new-movie-partial")
+	target, err := ResolveEmbyRefreshTarget(syncFile)
+	if err != nil {
+		t.Fatalf("解析新电影刷新目标失败: %v", err)
+	}
+	if target.TargetType != models.EmbyRefreshTargetTypeLibrary || target.FallbackLibraryId != "lib-movie" || target.LocalPath != syncFile.LocalFilePath {
+		t.Fatalf("解析目标 = %+v，期望 library/lib-movie 且保留 LocalPath", target)
+	}
+
+	if err := RequestEmbyRefreshTargets(10, []models.EmbyRefreshTarget{target}); err != nil {
+		t.Fatalf("提交新电影刷新目标失败: %v", err)
+	}
+	var tasks []models.EmbyLibraryRefreshTask
+	if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+		t.Fatalf("查询刷新任务失败: %v", err)
+	}
+	if len(tasks) != 1 || tasks[0].LibraryId != "lib-movie" {
+		t.Fatalf("刷新任务 = %+v，期望仅刷新 lib-movie 不漏刷也不误刷 lib-tv", tasks)
+	}
+}
+
+func TestSingleSyncPathMultiLibraryFullBindingAvoidsUnrelatedLibraries(t *testing.T) {
+	setupEmbyMultiLibraryRefreshFixture(t)
+	for _, lib := range []struct{ id, name string }{
+		{"lib-movie", "电影"},
+		{"lib-tv", "剧集"},
+		{"lib-anime", "动漫"},
+	} {
+		if err := db.Db.Create(&models.EmbyLibrarySyncPath{
+			MediaServerType: models.MediaServerEmby,
+			LibraryId:       lib.id,
+			LibraryName:     lib.name,
+			SyncPathId:      10,
+		}).Error; err != nil {
+			t.Fatalf("创建全关联失败: %v", err)
+		}
+	}
+
+	mergedTargets := models.NormalizeEmbyRefreshTargets([]models.EmbyRefreshTarget{
+		{
+			MediaServerType: models.MediaServerEmby,
+			TargetType:      models.EmbyRefreshTargetTypeLibrary,
+			SyncPathID:      10,
+			LocalPath:       "/strm/movies/NewMovie/NewMovie.strm",
+		},
+		{
+			MediaServerType: models.MediaServerEmby,
+			TargetType:      models.EmbyRefreshTargetTypeLibrary,
+			SyncPathID:      10,
+			LocalPath:       "/strm/anime/NewAnime/S01E01.strm",
+		},
+	})
+	if err := RequestEmbyRefreshTargets(10, mergedTargets); err != nil {
+		t.Fatalf("提交合并路径刷新目标失败: %v", err)
+	}
+
+	var tasks []models.EmbyLibraryRefreshTask
+	if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+		t.Fatalf("查询刷新任务失败: %v", err)
+	}
+	if len(tasks) != 2 || tasks[0].LibraryId != "lib-anime" || tasks[1].LibraryId != "lib-movie" {
+		t.Fatalf("刷新任务 = %+v，期望仅刷新 lib-anime 与 lib-movie，不误刷 lib-tv", tasks)
+	}
+}
+
+func TestSingleSyncPathMultiLibraryUnmatchedPathFallsBackToBoundLibraries(t *testing.T) {
+	setupEmbyMultiLibraryRefreshFixture(t)
+	for _, lib := range []struct{ id, name string }{
+		{"lib-movie", "电影"},
+		{"lib-tv", "剧集"},
+	} {
+		if err := db.Db.Create(&models.EmbyLibrarySyncPath{
+			MediaServerType: models.MediaServerEmby,
+			LibraryId:       lib.id,
+			LibraryName:     lib.name,
+			SyncPathId:      10,
+		}).Error; err != nil {
+			t.Fatalf("创建关联失败: %v", err)
+		}
+	}
+
+	if err := RequestEmbyRefreshTargets(10, []models.EmbyRefreshTarget{{
+		MediaServerType: models.MediaServerEmby,
+		TargetType:      models.EmbyRefreshTargetTypeLibrary,
+		SyncPathID:      10,
+		LocalPath:       "/strm/other/Unknown/Video.strm",
+	}}); err != nil {
+		t.Fatalf("提交未命中路径刷新目标失败: %v", err)
+	}
+
+	var tasks []models.EmbyLibraryRefreshTask
+	if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+		t.Fatalf("查询刷新任务失败: %v", err)
+	}
+	if len(tasks) != 2 || tasks[0].LibraryId != "lib-movie" || tasks[1].LibraryId != "lib-tv" {
+		t.Fatalf("刷新任务 = %+v，期望未命中路径时回退展开全部关联库 lib-movie 与 lib-tv", tasks)
+	}
+}
+
+func TestSingleSyncPathGenericAndPathFallbackRefreshExpandsAllBoundAndMatchedLibraries(t *testing.T) {
+	t.Run("全关联目录合并通用回退与单路径时展开全部关联库", func(t *testing.T) {
+		setupEmbyMultiLibraryRefreshFixture(t)
+		for _, lib := range []struct{ id, name string }{
+			{"lib-movie", "电影"},
+			{"lib-tv", "剧集"},
+			{"lib-anime", "动漫"},
+		} {
+			if err := db.Db.Create(&models.EmbyLibrarySyncPath{
+				MediaServerType: models.MediaServerEmby,
+				LibraryId:       lib.id,
+				LibraryName:     lib.name,
+				SyncPathId:      10,
+			}).Error; err != nil {
+				t.Fatalf("创建关联失败: %v", err)
+			}
+		}
+
+		mergedTargets := models.NormalizeEmbyRefreshTargets([]models.EmbyRefreshTarget{
+			{
+				MediaServerType: models.MediaServerEmby,
+				TargetType:      models.EmbyRefreshTargetTypeLibrary,
+				SyncPathID:      10,
+			},
+			{
+				MediaServerType: models.MediaServerEmby,
+				TargetType:      models.EmbyRefreshTargetTypeLibrary,
+				SyncPathID:      10,
+				LocalPath:       "/strm/movies/NewMovie/NewMovie.strm",
+			},
+		})
+		if err := RequestEmbyRefreshTargets(10, mergedTargets); err != nil {
+			t.Fatalf("提交混合刷新目标失败: %v", err)
+		}
+
+		var tasks []models.EmbyLibraryRefreshTask
+		if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+			t.Fatalf("查询刷新任务失败: %v", err)
+		}
+		if len(tasks) != 3 || tasks[0].LibraryId != "lib-anime" || tasks[1].LibraryId != "lib-movie" || tasks[2].LibraryId != "lib-tv" {
+			t.Fatalf("刷新任务 = %+v，期望展开全部关联库 lib-anime、lib-movie、lib-tv", tasks)
+		}
+	})
+
+	t.Run("部分关联目录合并通用回退与路径目标时同时刷新关联库与路径命中库", func(t *testing.T) {
+		setupEmbyMultiLibraryRefreshFixture(t)
+		if err := db.Db.Create(&models.EmbyLibrarySyncPath{
+			MediaServerType: models.MediaServerEmby,
+			LibraryId:       "lib-tv",
+			LibraryName:     "剧集",
+			SyncPathId:      10,
+		}).Error; err != nil {
+			t.Fatalf("创建部分关联失败: %v", err)
+		}
+
+		mergedTargets := models.NormalizeEmbyRefreshTargets([]models.EmbyRefreshTarget{
+			{
+				MediaServerType: models.MediaServerEmby,
+				TargetType:      models.EmbyRefreshTargetTypeLibrary,
+				SyncPathID:      10,
+				LocalPath:       "/strm/movies/NewMovie/NewMovie.strm",
+			},
+			{
+				MediaServerType: models.MediaServerEmby,
+				TargetType:      models.EmbyRefreshTargetTypeLibrary,
+				SyncPathID:      10,
+			},
+		})
+		if err := RequestEmbyRefreshTargets(10, mergedTargets); err != nil {
+			t.Fatalf("提交混合刷新目标失败: %v", err)
+		}
+
+		var tasks []models.EmbyLibraryRefreshTask
+		if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+			t.Fatalf("查询刷新任务失败: %v", err)
+		}
+		if len(tasks) != 2 || tasks[0].LibraryId != "lib-movie" || tasks[1].LibraryId != "lib-tv" {
+			t.Fatalf("刷新任务 = %+v，期望同时刷新路径命中库 lib-movie 与关联库 lib-tv", tasks)
+		}
+	})
+}
+
+func TestSingleSyncPathZeroBoundPartialMatchRefreshWarnsUnmatchedPaths(t *testing.T) {
+	setupEmbyMultiLibraryRefreshFixture(t)
+	var logBuf bytes.Buffer
+	prevLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = prevLogger })
+
+	if err := RequestEmbyRefreshTargets(10, []models.EmbyRefreshTarget{{
+		MediaServerType: models.MediaServerEmby,
+		TargetType:      models.EmbyRefreshTargetTypeLibrary,
+		SyncPathID:      10,
+		LocalPaths: []string{
+			"/strm/movies/Hit/Hit.strm",
+			"/strm/other/Miss/Miss.strm",
+		},
+	}}); err != nil {
+		t.Fatalf("提交部分命中刷新目标失败: %v", err)
+	}
+
+	var tasks []models.EmbyLibraryRefreshTask
+	if err := db.Db.Order("library_id ASC").Find(&tasks).Error; err != nil {
+		t.Fatalf("查询刷新任务失败: %v", err)
+	}
+	if len(tasks) != 1 || tasks[0].LibraryId != "lib-movie" {
+		t.Fatalf("刷新任务 = %+v，期望刷新已命中的 lib-movie", tasks)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "[WARN]") || !strings.Contains(logged, "/strm/other/Miss/Miss.strm") {
+		t.Fatalf("期望对未命中路径输出 WARN 提示，got=%q", logged)
 	}
 }

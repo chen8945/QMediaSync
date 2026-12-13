@@ -138,7 +138,7 @@ func TestStoreImmutabilityAndDefaultFallback(t *testing.T) {
 	next := DefaultAppSettingsSnapshot()
 	next.AccessSecurity = sec
 	next.StrmDefaults.VideoExts = []string{".mkv"}
-	next.Advanced.CacheSizeBytes = 64 * 1024 * 1024
+	next.Advanced.OutboundProxyURL = "http://proxy.example:7890"
 
 	published := Publish(next)
 	if published.Generation != 1 {
@@ -164,7 +164,7 @@ func TestStoreImmutabilityAndDefaultFallback(t *testing.T) {
 	}
 
 	batch := CaptureBatch()
-	if batch.Generation != 1 || batch.Advanced.CacheSizeBytes != 64*1024*1024 || !slices.Equal(batch.StrmDefaults.VideoExts, []string{".mkv"}) {
+	if batch.Generation != 1 || batch.Advanced.OutboundProxyURL != "http://proxy.example:7890" || !slices.Equal(batch.StrmDefaults.VideoExts, []string{".mkv"}) {
 		t.Fatalf("CaptureBatch() = %+v, unexpected values", batch)
 	}
 	batch.StrmDefaults.VideoExts[0] = ".mp4"
@@ -210,7 +210,7 @@ func TestStoreConcurrentPublishAndLockFreeReads(t *testing.T) {
 				lastGen = snap.Generation
 				if snap.Generation > 0 {
 					marker := snap.Transfer.UploadThreads
-					if snap.Advanced.CacheSizeBytes != marker*1024 ||
+					if snap.Advanced.OutboundProxyURL != fmt.Sprintf("http://proxy-%d.example:7890", marker) ||
 						snap.StrmDefaults.Cron != fmt.Sprintf("%d * * * *", marker) ||
 						len(snap.AccessSecurity.TrustedOrigins) != 1 ||
 						snap.AccessSecurity.TrustedOrigins[0] != fmt.Sprintf("https://marker-%d.example", marker) {
@@ -227,7 +227,7 @@ func TestStoreConcurrentPublishAndLockFreeReads(t *testing.T) {
 				lastBatchGen = batch.Generation
 				if batch.Generation > 0 {
 					marker := batch.Transfer.UploadThreads
-					if batch.Advanced.CacheSizeBytes != marker*1024 ||
+					if batch.Advanced.OutboundProxyURL != fmt.Sprintf("http://proxy-%d.example:7890", marker) ||
 						batch.StrmDefaults.Cron != fmt.Sprintf("%d * * * *", marker) {
 						t.Errorf("reader %d observed torn batch snapshot: %+v", r, batch)
 						return
@@ -257,7 +257,7 @@ func TestStoreConcurrentPublishAndLockFreeReads(t *testing.T) {
 				next := DefaultAppSettingsSnapshot()
 				next.AccessSecurity = sec
 				next.Transfer.UploadThreads = marker
-				next.Advanced.CacheSizeBytes = marker * 1024
+				next.Advanced.OutboundProxyURL = fmt.Sprintf("http://proxy-%d.example:7890", marker)
 				next.StrmDefaults.Cron = fmt.Sprintf("%d * * * *", marker)
 
 				pub := store.Publish(next)

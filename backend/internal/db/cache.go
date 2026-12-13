@@ -3,10 +3,8 @@ package db
 import (
 	"crypto/md5"
 	"errors"
-	"math"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/coocood/freecache"
 
@@ -14,12 +12,8 @@ import (
 )
 
 const (
-	// DefaultCacheSizeBytes 表示内存缓存默认大小（20 MiB）。
+	// DefaultCacheSizeBytes 表示内置固定内存缓存大小（20 MiB）。
 	DefaultCacheSizeBytes = 20 * 1024 * 1024
-	// MinCacheSizeBytes 表示内存缓存允许的最小容量（8 MiB）。
-	MinCacheSizeBytes = 8 * 1024 * 1024
-	// MaxCacheSizeBytes 表示内存缓存允许的最大容量（512 MiB）。
-	MaxCacheSizeBytes = 512 * 1024 * 1024
 	// DefaultExpire 表示未指定过期时间时的默认缓存有效期（秒）。
 	DefaultExpire = 300
 )
@@ -27,8 +21,6 @@ const (
 var (
 	// ErrCacheUnavailable 表示内存缓存尚未初始化。
 	ErrCacheUnavailable = errors.New("缓存未初始化")
-	// ErrInvalidCacheSize 表示内存缓存容量超出允许范围。
-	ErrInvalidCacheSize = errors.New("内存缓存大小必须在 8 MiB 到 512 MiB 之间")
 )
 
 type cacheState struct {
@@ -36,11 +28,11 @@ type cacheState struct {
 	size     int
 }
 
-// CacheGlobal 封装进程内内存缓存实例，读写路径无锁，支持运行时热调整容量。
+// CacheGlobal 封装进程内固定容量内存缓存实例，读写路径无锁。
 // 该结构包含 sync.Mutex 和原子字段，不得按值复制。
 type CacheGlobal struct {
-	state    atomic.Pointer[cacheState]
-	resizeMu sync.Mutex
+	state atomic.Pointer[cacheState]
+	mu    sync.Mutex
 }
 
 // Cache 为全局内存缓存实例，初始化前处于不可用状态。
@@ -58,45 +50,14 @@ func NewCache(sizeBytes int) *CacheGlobal {
 	return c
 }
 
-// ClampCacheSizeBytes 将配置的缓存容量裁剪到允许范围；<= 0 时回落到默认值 20 MiB。
-func ClampCacheSizeBytes(sizeBytes int) (clamped int, adjusted bool) {
-	if sizeBytes <= 0 {
-		return DefaultCacheSizeBytes, true
-	}
-	if sizeBytes < MinCacheSizeBytes {
-		return MinCacheSizeBytes, true
-	}
-	if sizeBytes > MaxCacheSizeBytes {
-		return MaxCacheSizeBytes, true
-	}
-	return sizeBytes, false
-}
-
-// ValidateCacheSizeBytes 严格校验缓存容量是否位于 [MinCacheSizeBytes, MaxCacheSizeBytes]。
-func ValidateCacheSizeBytes(sizeBytes int) error {
-	if sizeBytes < MinCacheSizeBytes || sizeBytes > MaxCacheSizeBytes {
-		return ErrInvalidCacheSize
-	}
-	return nil
-}
-
-// InitCache 按全局配置初始化内存缓存，超出范围时自动裁剪并记录警告日志。
+// InitCache 按固定内置容量（20 MiB）初始化全局内存缓存。
 func InitCache() {
-	InitCacheWithSize(helpers.GlobalConfig.CacheSize)
-}
-
-// InitCacheWithSize 按指定字节数初始化或重置全局内存缓存，超出范围时自动裁剪并记录警告日志。
-func InitCacheWithSize(sizeBytes int) {
-	clamped, adjusted := ClampCacheSizeBytes(sizeBytes)
-	if adjusted && helpers.AppLogger != nil {
-		helpers.AppLogger.Warnf("内存缓存大小配置 %d 字节超出允许范围，已调整为 %d 字节", sizeBytes, clamped)
-	}
 	if Cache == nil {
 		Cache = NewCache(0)
 	}
-	Cache.InitWithSize(clamped)
+	Cache.InitWithSize(DefaultCacheSizeBytes)
 	if helpers.AppLogger != nil {
-		helpers.AppLogger.Infof("成功初始化内存缓存组件，容量：%d 字节", clamped)
+		helpers.AppLogger.Infof("成功初始化内存缓存组件，容量：%d 字节", DefaultCacheSizeBytes)
 	}
 }
 
@@ -105,8 +66,8 @@ func (c *CacheGlobal) InitWithSize(sizeBytes int) {
 	if c == nil {
 		return
 	}
-	c.resizeMu.Lock()
-	defer c.resizeMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if sizeBytes <= 0 {
 		c.state.Store(nil)
 		return
@@ -115,58 +76,6 @@ func (c *CacheGlobal) InitWithSize(sizeBytes int) {
 		instance: freecache.NewCache(sizeBytes),
 		size:     sizeBytes,
 	})
-}
-
-// Resize 校验新容量后创建新缓存并热迁移未过期条目，随后原子切换底层实例。
-func (c *CacheGlobal) Resize(sizeBytes int) error {
-	if c == nil {
-		return ErrCacheUnavailable
-	}
-	if err := ValidateCacheSizeBytes(sizeBytes); err != nil {
-		return err
-	}
-	c.resizeMu.Lock()
-	defer c.resizeMu.Unlock()
-
-	oldState := c.state.Load()
-	var old *freecache.Cache
-	if oldState != nil && oldState.instance != nil {
-		if oldState.size == sizeBytes {
-			return nil
-		}
-		old = oldState.instance
-	}
-
-	newCache := freecache.NewCache(sizeBytes)
-	if old != nil {
-		it := old.NewIterator()
-		for entry := it.Next(); entry != nil; entry = it.Next() {
-			ttl := 0
-			if entry.ExpireAt != 0 {
-				now := time.Now().Unix()
-				remaining := int64(entry.ExpireAt) - now
-				if remaining <= 0 {
-					continue
-				}
-				if remaining > math.MaxInt {
-					remaining = math.MaxInt
-				}
-				ttl = int(remaining)
-			}
-			// entry.Key 已是 16 字节 MD5 摘要，直接写入新缓存，不得重复哈希。
-			if err := newCache.Set(entry.Key, entry.Value, ttl); err != nil && !errors.Is(err, freecache.ErrLargeEntry) {
-				if helpers.AppLogger != nil {
-					helpers.AppLogger.Warnf("内存缓存热迁移条目失败，已跳过：%v", err)
-				}
-			}
-		}
-	}
-
-	c.state.Store(&cacheState{
-		instance: newCache,
-		size:     sizeBytes,
-	})
-	return nil
 }
 
 func (c *CacheGlobal) loadState() *cacheState {
@@ -231,13 +140,12 @@ func (c *CacheGlobal) Delete(key string) bool {
 }
 
 // Clear 清空内存缓存中的全部条目；缓存未初始化或接收者为 nil 时安全忽略。
-// 与 Resize 共用 resizeMu，防止并发热迁移把已清空的旧条目写回新缓存实例。
 func (c *CacheGlobal) Clear() {
 	if c == nil {
 		return
 	}
-	c.resizeMu.Lock()
-	defer c.resizeMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	state := c.state.Load()
 	if state == nil || state.instance == nil {
 		return
@@ -259,8 +167,8 @@ func (c *CacheGlobal) SwapInstance(next *freecache.Cache, sizeBytes int) (*freec
 	if c == nil {
 		return nil, 0
 	}
-	c.resizeMu.Lock()
-	defer c.resizeMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var nextState *cacheState
 	if next != nil {
 		if sizeBytes < 0 {

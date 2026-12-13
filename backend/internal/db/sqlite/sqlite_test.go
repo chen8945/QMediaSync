@@ -466,3 +466,77 @@ func TestTimeFormatSQLiteRoundtrip(t *testing.T) {
 		t.Fatalf("time.Now() 回读时间不匹配：got=%v want=%v", gotNow.CreatedAt, now)
 	}
 }
+
+func TestSavePointAndRollbackTo(t *testing.T) {
+	conn, err := gorm.Open(Open(":memory:"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("打开 SQLite 失败：%v", err)
+	}
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	type item struct {
+		ID   uint `gorm:"primaryKey"`
+		Name string
+	}
+	if err := conn.AutoMigrate(&item{}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("正常保存点回滚仅撤销保存点之后写入", func(t *testing.T) {
+		if err := conn.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&item{ID: 1, Name: "before"}).Error; err != nil {
+				return err
+			}
+			if err := tx.SavePoint("sp1").Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&item{ID: 2, Name: "after"}).Error; err != nil {
+				return err
+			}
+			if err := tx.RollbackTo("sp1").Error; err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("事务执行失败：%v", err)
+		}
+
+		var rows []item
+		if err := conn.Order("id ASC").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != 1 || rows[0].Name != "before" {
+			t.Fatalf("保存点回滚结果不符：got=%+v", rows)
+		}
+	})
+
+	t.Run("RollbackTo不存在的保存点返回错误", func(t *testing.T) {
+		tx := conn.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+
+		if err := tx.RollbackTo("missing_savepoint").Error; err == nil {
+			t.Fatal("RollbackTo 不存在的保存点应返回错误，实际为 nil")
+		}
+	})
+
+	t.Run("SavePoint语法错误传播而非吞错", func(t *testing.T) {
+		tx := conn.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+
+		if err := tx.SavePoint("invalid savepoint name").Error; err == nil {
+			t.Fatal("SavePoint 非法名称应返回错误，实际为 nil")
+		}
+	})
+}

@@ -260,7 +260,7 @@ func cleanupPureUploadSourceFallback(task *models.DbUploadTask, rule *models.Dir
 	}
 	switch task.UploadResult {
 	case models.UploadResultRapidUpload, models.UploadResultMultipartUploaded, models.UploadResultRemoteExists:
-		if task.RemoteFileId == "" && task.RemotePickCode == "" {
+		if !hasPureUploadCleanupLocator(task) {
 			return nil
 		}
 	default:
@@ -648,6 +648,18 @@ func hasStrmGenerationCompletionLocator(task *models.DbUploadTask) bool {
 	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
 		return strings.TrimSpace(task.RemoteFullPath) != "" ||
 			(task.Source == models.UploadSourceStrm && task.SyncFileId > 0)
+	default:
+		return strings.TrimSpace(task.RemoteFileId) != "" || strings.TrimSpace(task.RemotePickCode) != ""
+	}
+}
+
+func hasPureUploadCleanupLocator(task *models.DbUploadTask) bool {
+	if task == nil {
+		return false
+	}
+	switch task.SourceType {
+	case models.SourceTypeBaiduPan, models.SourceTypeOpenList:
+		return strings.TrimSpace(task.RemoteFullPath) != "" || strings.TrimSpace(task.RemoteFileId) != ""
 	default:
 		return strings.TrimSpace(task.RemoteFileId) != "" || strings.TrimSpace(task.RemotePickCode) != ""
 	}

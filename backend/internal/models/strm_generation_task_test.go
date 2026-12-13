@@ -457,6 +457,87 @@ func TestStrmGenerationTaskRefreshTargetsMergeAndLibraryOverride(t *testing.T) {
 	}
 }
 
+func TestMergeRefreshLibraryTargetMergesAndDeduplicatesLocalPaths(t *testing.T) {
+	task := &StrmGenerationTask{}
+	task.MergeRefreshTargets([]EmbyRefreshTarget{
+		{
+			MediaServerType: MediaServerEmby,
+			TargetType:      EmbyRefreshTargetTypeLibrary,
+			SyncPathID:      10,
+			LocalPath:       "/strm/movies/A.strm",
+			LocalPaths:      []string{"/strm/movies/A.strm", "/strm/anime/B.strm"},
+		},
+		{
+			MediaServerType: MediaServerEmby,
+			TargetType:      EmbyRefreshTargetTypeLibrary,
+			SyncPathID:      10,
+			LocalPath:       " /strm/anime/B.strm ",
+			LocalPaths:      []string{"/strm/tv/C.strm", ""},
+		},
+	})
+
+	got := task.GetRefreshTargets()
+	if len(got) != 1 {
+		t.Fatalf("合并后目标数量 = %d，期望 1: %+v", len(got), got)
+	}
+	wantPaths := []string{"/strm/movies/A.strm", "/strm/anime/B.strm", "/strm/tv/C.strm"}
+	collected := got[0].CollectedLocalPaths()
+	if len(collected) != len(wantPaths) {
+		t.Fatalf("合并后路径 = %v，期望 %v", collected, wantPaths)
+	}
+	for idx := range wantPaths {
+		if collected[idx] != wantPaths[idx] {
+			t.Fatalf("合并后路径[%d] = %q，期望 %q（完整=%v）", idx, collected[idx], wantPaths[idx], collected)
+		}
+	}
+	if got[0].LocalPath != wantPaths[0] || len(got[0].LocalPaths) != len(wantPaths) {
+		t.Fatalf("LocalPath=%q LocalPaths=%v，期望保留合并去重后的路径切片", got[0].LocalPath, got[0].LocalPaths)
+	}
+}
+
+func TestMergeRefreshLibraryTargetPreservesGenericFallbackWhenMixedWithLocalPaths(t *testing.T) {
+	generic := EmbyRefreshTarget{
+		MediaServerType: MediaServerEmby,
+		TargetType:      EmbyRefreshTargetTypeLibrary,
+		SyncPathID:      10,
+	}
+	scoped := EmbyRefreshTarget{
+		MediaServerType: MediaServerEmby,
+		TargetType:      EmbyRefreshTargetTypeLibrary,
+		SyncPathID:      10,
+		LocalPath:       "/strm/movies/A.strm",
+	}
+
+	for _, tc := range []struct {
+		name    string
+		targets []EmbyRefreshTarget
+	}{
+		{name: "generic_then_scoped", targets: []EmbyRefreshTarget{generic, scoped}},
+		{name: "scoped_then_generic", targets: []EmbyRefreshTarget{scoped, generic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &StrmGenerationTask{}
+			task.MergeRefreshTargets(tc.targets)
+			got := task.GetRefreshTargets()
+			if len(got) != 2 {
+				t.Fatalf("合并后应保留无路径通用回退与精准路径目标，got=%+v", got)
+			}
+			if len(got[0].CollectedLocalPaths()) != 0 {
+				t.Fatalf("无路径通用回退目标被窄化为带路径目标：%#v", got[0])
+			}
+			if paths := got[1].CollectedLocalPaths(); len(paths) != 1 || paths[0] != "/strm/movies/A.strm" {
+				t.Fatalf("精准路径目标丢失：got=%v", paths)
+			}
+		})
+	}
+
+	// 防御性校验：直接合并无路径通用回退与带路径目标时，不应窄化为仅刷新单路径。
+	direct := mergeRefreshLibraryTarget(scoped, generic)
+	if len(direct.CollectedLocalPaths()) != 0 {
+		t.Fatalf("mergeRefreshLibraryTarget 混入通用回退时应保持无路径通用语义，got=%+v", direct)
+	}
+}
+
 func TestStrmGenerationParentReadyForRefresh(t *testing.T) {
 	parent := &StrmGenerationTask{
 		TotalItems:    3,
@@ -1532,5 +1613,41 @@ func TestMarkDirectoryScanExpandedPreservesConcurrentChildProgressAndConverges(t
 	}
 	if parentC.Status != StrmGenerationStatusCancelled {
 		t.Fatalf("场景 C 展开后应收敛为 cancelled，got=%+v", parentC)
+	}
+}
+
+func TestStrmGenerationTaskManualSourceAndLocalTargetDir(t *testing.T) {
+	setupStrmGenerationTaskTestDB(t)
+
+	created, err := EnqueueStrmGenerationTask(&StrmGenerationTask{
+		Source:         StrmGenerationSourceManual,
+		TaskType:       StrmGenerationTaskTypeFile,
+		SyncPathId:     0,
+		AccountId:      9,
+		LocalTargetDir: "/data/manual-strm",
+		FileId:         "manual-file-1",
+		Path:           "/Movies",
+		FileName:       "clip.mkv",
+		Status:         StrmGenerationStatusPending,
+		RequestHash:    BuildStrmRequestHash("manual:file", "9", "manual-file-1", "/Movies", "clip.mkv", "/data/manual-strm"),
+	})
+	if err != nil {
+		t.Fatalf("EnqueueStrmGenerationTask(manual) failed: %v", err)
+	}
+
+	reloaded, err := GetStrmGenerationTaskByID(created.ID)
+	if err != nil {
+		t.Fatalf("GetStrmGenerationTaskByID failed: %v", err)
+	}
+	if reloaded.Source != StrmGenerationSourceManual || reloaded.LocalTargetDir != "/data/manual-strm" || reloaded.SyncPathId != 0 {
+		t.Fatalf("manual 任务持久化异常：%+v", reloaded)
+	}
+
+	pending, err := GetPendingStrmGenerationTasks(10)
+	if err != nil {
+		t.Fatalf("GetPendingStrmGenerationTasks failed: %v", err)
+	}
+	if len(pending) != 1 || pending[0].ID != created.ID || pending[0].Source != StrmGenerationSourceManual || pending[0].LocalTargetDir != "/data/manual-strm" {
+		t.Fatalf("待处理列表中的 manual 任务异常：%+v", pending)
 	}
 }

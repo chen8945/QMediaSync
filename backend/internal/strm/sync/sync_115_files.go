@@ -29,7 +29,7 @@ func (s *SyncStrm) Start115FileDispathcer(total int64) error {
 		pageCount++
 	}
 	if pageCount == 0 {
-		s.Sync.Logger.Infof("无需处理文件列表，总数为 0")
+		s.Logger.Infof("无需处理文件列表，总数为 0")
 		return nil
 	}
 	// 取 pageCount 和 s.PathWorkerMax 之间的较小值
@@ -57,7 +57,7 @@ func (s *SyncStrm) Start115FileDispathcer(total int64) error {
 			return nil
 		})
 	}
-	s.Sync.Logger.Debugf("所有文件任务已加入队列，等待处理器完成")
+	s.Logger.Debugf("所有文件任务已加入队列，等待处理器完成")
 	if err := eg.Wait(); err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 	}
 
 	offset := page * int(limit)
-	s.Sync.Logger.Debugf("文件处理器开始处理文件列表，offset=%d，limit=%d", offset, limit)
+	s.Logger.Debugf("文件处理器开始处理文件列表，offset=%d，limit=%d", offset, limit)
 	// 查询 115 网盘文件
 	scanner, ok := s.SyncDriver.(Flat115Scanner)
 	if !ok {
@@ -125,7 +125,7 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 	var err error
 	files, err = scanner.GetFilesByPathId(ctx, s.SourcePathId, offset, limit)
 	if err != nil {
-		s.Sync.Logger.Errorf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T", s.SourcePathId, offset, limit, err)
+		s.Logger.Errorf("获取 115 网盘文件列表失败：目录 ID %s，offset=%d，limit=%d，错误类型=%T", s.SourcePathId, offset, limit, err)
 		return err
 	}
 	s.sync115.pageMu.Lock()
@@ -192,13 +192,13 @@ func (s *SyncStrm) process115FilePage(ctx context.Context, page, limit int) erro
 		// 放入同步缓存
 		err := s.memSyncCache.Insert(&syncFile)
 		if err != nil {
-			s.Sync.Logger.Errorf("文件 %s => %s 插入同步缓存失败：%v", syncFile.FileId, syncFile.FileName, err)
+			s.Logger.Errorf("文件 %s => %s 插入同步缓存失败：%v", syncFile.FileId, syncFile.FileName, err)
 			return err
 		}
-		// s.Sync.Logger.Infof("文件 %s => %s 插入同步缓存成功，路径 %s", syncFile.FileId, syncFile.FileName, syncFile.LocalFilePath)
+		// s.Logger.Infof("文件 %s => %s 插入同步缓存成功，路径 %s", syncFile.FileId, syncFile.FileName, syncFile.LocalFilePath)
 		// 文件和路径收集完成后统一处理，避免同 basename 视频竞争同一个 STRM。
 	}
-	s.Sync.Logger.Debugf("文件处理器处理完成，offset=%d，limit=%d，共处理 %d 个文件", offset, limit, len(files))
+	s.Logger.Debugf("文件处理器处理完成，offset=%d，limit=%d，共处理 %d 个文件", offset, limit, len(files))
 	return nil
 }
 

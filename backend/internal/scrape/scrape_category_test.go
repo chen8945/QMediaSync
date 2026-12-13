@@ -117,7 +117,7 @@ func TestMakeParentPath拒绝跨出目标根目录(t *testing.T) {
 				VideoFilename:  "影片.mkv",
 				Media:          &models.Media{Name: "影片"},
 			}
-			impl, err := NewMovieScrapeImpl(scrapePath, context.Background(), nil, nil, nil)
+			impl, err := NewMovieScrapeImpl(scrapePath, &CategoryState{}, context.Background(), nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,8 +232,9 @@ func TestMakePathsPropagateCategoryAndTvshowParentID(t *testing.T) {
 		}
 		categoryMap := map[uint]string{9: "cat-cid-9"}
 		impl := &tvShowScrapeImpl{ScrapeBase: ScrapeBase{
-			scrapePath: &models.ScrapePath{CategoryMap: categoryMap},
-			renameImpl: capture,
+			scrapePath:    &models.ScrapePath{},
+			categoryState: &CategoryState{CategoryMap: categoryMap},
+			renameImpl:    capture,
 		}}
 
 		if err := impl.MakeTvshowPath(mediaFile, categoryMap); err != nil {
@@ -287,18 +288,19 @@ func TestCategoryDoCategoryHandlesEmptySlicesWithoutPanic(t *testing.T) {
 
 	t.Run("Movie空分类列表与空PathCategory", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			sp   *models.ScrapePath
+			name  string
+			sp    *models.ScrapePath
+			state *CategoryState
 		}{
-			{name: "nil ScrapePath", sp: nil},
-			{name: "空 MovieCategory", sp: &models.ScrapePath{}},
-			{name: "仅含 nil 元素", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{MovieCategory: []*models.MovieCategory{nil}}}},
-			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{
+			{name: "nil ScrapePath", sp: nil, state: &CategoryState{}},
+			{name: "空 MovieCategory", sp: &models.ScrapePath{}, state: &CategoryState{}},
+			{name: "仅含 nil 元素", sp: &models.ScrapePath{}, state: &CategoryState{MovieCategory: []*models.MovieCategory{nil}}},
+			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{}, state: &CategoryState{
 				MovieCategory: []*models.MovieCategory{{BaseModel: models.BaseModel{ID: 1}, Name: "华语电影", LanguageArray: []string{"zh"}}},
-			}}},
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				cm := NewCategoryMovieImpl(tc.sp)
+				cm := NewCategoryMovieImpl(tc.sp, tc.state)
 				name, spc := cm.DoCategory(movieFile)
 				if name != "" || spc != nil {
 					t.Fatalf("期望返回空分类，实际 name=%q spc=%+v", name, spc)
@@ -309,18 +311,19 @@ func TestCategoryDoCategoryHandlesEmptySlicesWithoutPanic(t *testing.T) {
 
 	t.Run("TvShow空分类列表与空PathCategory", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			sp   *models.ScrapePath
+			name  string
+			sp    *models.ScrapePath
+			state *CategoryState
 		}{
-			{name: "nil ScrapePath", sp: nil},
-			{name: "空 TvShowCategory", sp: &models.ScrapePath{}},
-			{name: "仅含 nil 元素", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{TvShowCategory: []*models.TvShowCategory{nil}}}},
-			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{Category: models.ScrapePathCategoryCollection{
+			{name: "nil ScrapePath", sp: nil, state: &CategoryState{}},
+			{name: "空 TvShowCategory", sp: &models.ScrapePath{}, state: &CategoryState{}},
+			{name: "仅含 nil 元素", sp: &models.ScrapePath{}, state: &CategoryState{TvShowCategory: []*models.TvShowCategory{nil}}},
+			{name: "有分类但空 PathCategory", sp: &models.ScrapePath{}, state: &CategoryState{
 				TvShowCategory: []*models.TvShowCategory{{BaseModel: models.BaseModel{ID: 1}, Name: "国产剧", CountryArray: []string{"CN"}}},
-			}}},
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				ct := NewCategoryTvShowImpl(tc.sp)
+				ct := NewCategoryTvShowImpl(tc.sp, tc.state)
 				name, spc := ct.DoCategory(tvFile)
 				if name != "" || spc != nil {
 					t.Fatalf("期望返回空分类，实际 name=%q spc=%+v", name, spc)

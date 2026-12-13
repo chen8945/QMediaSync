@@ -28,7 +28,7 @@ var (
 	sensitiveLogPercentKeyValueRegexp  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_]|%[0-9a-f]{2})(?:(?:x-api-|api_?)key|(?:x-emby-|access_|refresh_|auth_|csrf_|x-csrf-|security)?token|password|accesskeysecrett?|(?:set-)?cookie)\b(?:%20|\s)*(?:%3d|%3a)(?:%20|\s)*("[^"]*"|'[^']*'|[^\s&;"'%]+(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)*|(?:%(?:0[^ad\s&;"'%]|2[^06\s&;"'%]|3[^b\s&;"'%]|[^023\s&;"'%])[^\s&;"'%]*)+)`)
 	sensitiveLogTelegramBotRegexp      = regexp.MustCompile(`(?i)(?:/|\b)(bot\d+:[A-Za-z0-9_-]{20,})`)
 	logURLPattern                      = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	sensitiveLogURLUserinfoRegexp      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@]*@`)
+	sensitiveLogURLUserinfoRegexp      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>?#]*@`)
 	logJSONKeyRegexp                   = regexp.MustCompile(`(?:^|[{,])\s*"(?:\\.|[^"\\])*"\s*:`)
 	logJSONStringRegexp                = regexp.MustCompile(`"(?:\\.|[^"\\])*"(?:\s*:)?`)
 )
@@ -41,6 +41,7 @@ const (
 	hintPassword
 	hintOtherKey
 	hintBot
+	hintURLUserinfo
 )
 
 // RedactSensitiveLog 脱敏常见凭据字段；已知密钥也可用于清理路径或上游原文中的回显。
@@ -122,11 +123,15 @@ func RedactSensitiveLog(input string, secrets ...string) string {
 	if hints&hintBot != 0 && hasColon {
 		output = redactLogValue(sensitiveLogTelegramBotRegexp, output)
 	}
+	if hints&hintURLUserinfo != 0 {
+		output = sensitiveLogURLUserinfoRegexp.ReplaceAllString(output, "${1}"+redactedLogValue+"@")
+	}
 	return output
 }
 
 func scanSensitiveLogHints(input string) sensitiveLogHints {
 	var hints sensitiveLogHints
+	hasSchemeSep := false
 	for i := 0; i < len(input); i++ {
 		switch input[i] {
 		case 'a', 'A':
@@ -153,6 +158,14 @@ func scanSensitiveLogHints(input string) sensitiveLogHints {
 		case 'b', 'B':
 			if hints&hintBot == 0 && hasASCIIPrefixFold(input[i:], "bot") {
 				hints |= hintBot
+			}
+		case ':':
+			if !hasSchemeSep && i+2 < len(input) && input[i+1] == '/' && input[i+2] == '/' {
+				hasSchemeSep = true
+			}
+		case '@':
+			if hasSchemeSep {
+				hints |= hintURLUserinfo
 			}
 		case 0xC5:
 			// U+017F (ſ) 在正则 (?i) 中可折叠匹配 s，回退完整扫描避免遗漏。
@@ -189,6 +202,9 @@ func scanSensitiveLogHintsSlow(input string) sensitiveLogHints {
 	}
 	if strings.Contains(lower, "bot") {
 		hints |= hintBot
+	}
+	if idx := strings.Index(lower, "://"); idx >= 0 && strings.IndexByte(lower[idx+3:], '@') >= 0 {
+		hints |= hintURLUserinfo
 	}
 	return hints
 }

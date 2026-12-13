@@ -50,7 +50,11 @@ func TestProxySubtitlesCachesOnlyCompleteResponses(t *testing.T) {
 			}))
 			defer origin.Close()
 			oldConfig, oldLogger := config.C, helpers.AppLogger
-			config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}}
+			cacheCfg := &config.Cache{Enable: true, Expired: "1h"}
+			if err := cacheCfg.Init(); err != nil {
+				t.Fatal(err)
+			}
+			config.C = &config.Config{Emby: &config.Emby{Host: origin.URL}, Cache: cacheCfg}
 			helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 			t.Cleanup(func() { config.C, helpers.AppLogger = oldConfig, oldLogger })
 
@@ -163,9 +167,13 @@ func TestProxyPassHandlersDoNotRetryPartialResponses(t *testing.T) {
 			}))
 			defer origin.Close()
 			oldConfig, oldLogger := config.C, helpers.AppLogger
+			cacheCfg := &config.Cache{Enable: true, Expired: "1h"}
+			if err := cacheCfg.Init(); err != nil {
+				t.Fatal(err)
+			}
 			config.C = &config.Config{Emby: &config.Emby{
 				Host: origin.URL, DownloadStrategy: config.DlStrategyOrigin, ProxyErrorStrategy: config.PeStrategyOrigin,
-			}}
+			}, Cache: cacheCfg}
 			helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 			t.Cleanup(func() { config.C, helpers.AppLogger = oldConfig, oldLogger })
 			router := gin.New()
@@ -196,4 +204,73 @@ type partialFailingResponseWriter struct {
 func (w partialFailingResponseWriter) Write(body []byte) (int, error) {
 	n, _ := w.ResponseWriter.Write(body[:min(2, len(body))])
 	return n, errors.New("client write failed")
+}
+
+func TestHandlersSkipInternalCacheHeadersWhenCacheDisabled(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Items":[]}`)
+	}))
+	defer origin.Close()
+	oldConfig, oldLogger := config.C, helpers.AppLogger
+	cacheCfg := &config.Cache{Enable: false, Expired: "1h"}
+	if err := cacheCfg.Init(); err != nil {
+		t.Fatal(err)
+	}
+	config.C = &config.Config{
+		Emby: &config.Emby{
+			Host:               origin.URL,
+			DownloadStrategy:   config.DlStrategy403,
+			ProxyErrorStrategy: config.PeStrategyReject,
+		},
+		Cache: cacheCfg,
+	}
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { config.C, helpers.AppLogger = oldConfig, oldLogger })
+
+	session := newTestSession(t)
+	assertNoInternalHeaders := func(t *testing.T, name string, header http.Header) {
+		t.Helper()
+		for _, key := range []string{cache.HeaderKeyExpired, cache.HeaderKeySpace, cache.HeaderKeySpaceKey} {
+			if got := header.Get(key); got != "" {
+				t.Fatalf("%s 禁用缓存时不应写入内部头 %s=%q", name, key, got)
+			}
+		}
+	}
+
+	t.Run("subtitles", func(t *testing.T) {
+		router := gin.New()
+		router.GET("/Videos/1/Subtitles/0/Stream.vtt", session.ProxySubtitles)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/Videos/1/Subtitles/0/Stream.vtt", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		assertNoInternalHeaders(t, "ProxySubtitles", rec.Header())
+	})
+
+	t.Run("random_items_with_limit", func(t *testing.T) {
+		router := gin.New()
+		router.GET("/Users/1/Items/with_limit", session.RandomItemsWithLimit)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/Users/1/Items/with_limit?Limit=50", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		assertNoInternalHeaders(t, "RandomItemsWithLimit", rec.Header())
+	})
+
+	t.Run("download_strategy_403", func(t *testing.T) {
+		router := gin.New()
+		router.Use(session.DownloadStrategyChecker())
+		router.Any("/Items/1/Download", func(c *gin.Context) { c.Status(http.StatusOK) })
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(method, "/Items/1/Download", nil))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403", method, rec.Code)
+			}
+			assertNoInternalHeaders(t, "DownloadStrategyChecker/"+method, rec.Header())
+		}
+	})
 }

@@ -48,6 +48,7 @@ func setupCascadeCleanupTestDB(t *testing.T) *gorm.DB {
 		&SyncPathIdempotencyRecord{},
 		&DirectoryUploadRule{},
 		&DirectoryUploadProcessedFile{},
+		&DbUploadTask{},
 		&EmbyLibrarySyncPath{},
 		&EmbyMediaSyncFile{},
 	); err != nil {
@@ -387,5 +388,108 @@ func TestDeleteSyncPathWithCommitCascadesAllRelations(t *testing.T) {
 		if err := conn.Model(check.model).Where("sync_path_id = ?", keptSP.ID).Count(&keptCount).Error; err != nil || keptCount != 1 {
 			t.Fatalf("%s 误删了其他同步目录记录: keptCount=%d err=%v", check.name, keptCount, err)
 		}
+	}
+}
+
+func TestDeleteSyncPathWithCommitCancelsPendingDirectoryUploadCleanup(t *testing.T) {
+	conn := setupCascadeCleanupTestDB(t)
+
+	deletedSP := &SyncPath{
+		SourceType: SourceType115,
+		AccountId:  1,
+		BaseCid:    "cid-delete-cleanup",
+		LocalPath:  t.TempDir(),
+		RemotePath: "/remote/delete-cleanup",
+	}
+	keptSP := &SyncPath{
+		SourceType: SourceType115,
+		AccountId:  1,
+		BaseCid:    "cid-keep-cleanup",
+		LocalPath:  t.TempDir(),
+		RemotePath: "/remote/keep-cleanup",
+	}
+	if err := conn.Create(deletedSP).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(keptSP).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	deletedRule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(deletedSP.ID),
+		AccountId:                1,
+		SourceType:               SourceType115,
+		MonitorPath:              t.TempDir(),
+		RemoteRootPath:           "/remote/delete-cleanup",
+		DeleteSourceAfterSuccess: true,
+	}
+	keptRule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(keptSP.ID),
+		AccountId:                1,
+		SourceType:               SourceType115,
+		MonitorPath:              t.TempDir(),
+		RemoteRootPath:           "/remote/keep-cleanup",
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := conn.Create(deletedRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(keptRule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	deletedTask := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		Status:                UploadStatusCompleted,
+		DirectoryUploadRuleId: UintPtr(deletedRule.ID),
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	keptTask := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		Status:                UploadStatusCompleted,
+		DirectoryUploadRuleId: UintPtr(keptRule.ID),
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	if err := conn.Create(deletedTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(keptTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&DirectoryUploadProcessedFile{
+		RuleId:       deletedRule.ID,
+		SyncPathId:   deletedSP.ID,
+		SourceKey:    "src-deleted",
+		UploadTaskId: deletedTask.ID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeleteSyncPathWithCommit(t.Context(), deletedSP.ID, nil); err != nil {
+		t.Fatalf("DeleteSyncPathWithCommit 失败: %v", err)
+	}
+
+	var updatedDeletedTask DbUploadTask
+	if err := conn.First(&updatedDeletedTask, deletedTask.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updatedDeletedTask.SourceCleanupStatus != UploadSourceCleanupStatusNone || updatedDeletedTask.SourceCleanupError == "" {
+		t.Fatalf("级联删除未取消待清理源文件意图: status=%s err=%q", updatedDeletedTask.SourceCleanupStatus, updatedDeletedTask.SourceCleanupError)
+	}
+
+	var updatedKeptTask DbUploadTask
+	if err := conn.First(&updatedKeptTask, keptTask.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updatedKeptTask.SourceCleanupStatus != UploadSourceCleanupStatusPending {
+		t.Fatalf("不应影响其他同步目录的待清理任务: status=%s", updatedKeptTask.SourceCleanupStatus)
+	}
+
+	var ruleCount, processedCount int64
+	if err := conn.Model(&DirectoryUploadRule{}).Where("id = ?", deletedRule.ID).Count(&ruleCount).Error; err != nil || ruleCount != 0 {
+		t.Fatalf("关联目录监控规则未删除: count=%d err=%v", ruleCount, err)
+	}
+	if err := conn.Model(&DirectoryUploadProcessedFile{}).Where("rule_id = ?", deletedRule.ID).Count(&processedCount).Error; err != nil || processedCount != 0 {
+		t.Fatalf("关联目录监控已处理账本未删除: count=%d err=%v", processedCount, err)
 	}
 }

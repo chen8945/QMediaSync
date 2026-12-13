@@ -117,7 +117,7 @@ func TestProxyLogsDoNotLeakCredentials(t *testing.T) {
 			t.Fatalf("期望写出代理探测日志，实际为：%s", got)
 		}
 		assertNoProxyCredentials(t, "TestHttpProxy 日志", got)
-		if !strings.Contains(got, "xxxxx") {
+		if !strings.Contains(got, "socks5://******@127.0.0.1:1080") {
 			t.Fatalf("日志中的代理地址应为脱敏结果，实际为：%s", got)
 		}
 	})

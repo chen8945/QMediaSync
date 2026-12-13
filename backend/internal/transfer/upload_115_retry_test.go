@@ -418,7 +418,7 @@ func TestUploadMultipartCallbackFailureKeepsErrorWithoutLoggingBody(t *testing.T
 	})
 
 	result, err := Open115UploadRunner{}.UploadMultipart(context.Background(), task, nil, session, Upload115LocalFileInfo{FileSize: task.FileSize})
-	if err == nil || err.Error() != "115 callback 返回失败："+message {
+	if err == nil || err.Error() != "115 接口错误："+message {
 		t.Fatalf("callback 失败应保留原始业务错误，得到 %v", err)
 	}
 	if result != (Upload115TaskResult{}) {

@@ -40,7 +40,7 @@ func TestOpen115DriverFailureLogsDoNotExposeUpstreamCause(t *testing.T) {
 	driver := NewOpen115Driver(nil)
 	driver.SetSyncStrm(&SyncStrm{
 		threadSettings: models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
-		Sync:           &models.Sync{Logger: &helpers.QLogger{Logger: log.New(&output, "", 0)}},
+		Sync:           &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(&output, "", 0)},
 	})
 	files, err := driver.GetNetFileFiles(t.Context(), "/media", "dir-1")
 	if files != nil || err != requestErr || calls != 1 {
@@ -86,8 +86,8 @@ func TestOpen115DriverGetNetFileFilesAccumulatesAllPages(t *testing.T) {
 
 	driver := NewOpen115Driver(nil)
 	driver.SetSyncStrm(&SyncStrm{
-		threadSettings:          models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
-		Sync:                    &models.Sync{Logger: helpers.AppLogger},
+		threadSettings: models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
+		Sync:           &models.Sync{}, Logger: helpers.AppLogger,
 		lastProgressPublishedAt: time.Now(),
 	})
 
@@ -140,8 +140,8 @@ func TestOpen115DriverExcludesPlaybackFilesAfterResolvingPath(t *testing.T) {
 			}
 			driver := NewOpen115Driver(nil)
 			driver.SetSyncStrm(&SyncStrm{
-				threadSettings:          models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
-				Sync:                    &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+				threadSettings: models.SettingThreadAndRapidWait{SettingThreads: models.SettingThreads{FileListPageSize: 100}},
+				Sync:           &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 				lastProgressPublishedAt: time.Now(),
 			})
 			files, err := driver.GetNetFileFiles(context.Background(), tt.parent, "parent")
@@ -164,7 +164,7 @@ func TestOpen115DriverCreateDirPreservesAuthenticationFailure(t *testing.T) {
 			t.Cleanup(func() { helpers.V115Log = oldLogger })
 			target := t.TempDir()
 			driver := NewOpen115Driver(v115open.NewClient(9902, "fixture", "", ""))
-			driver.SetSyncStrm(&SyncStrm{TargetPath: target, Sync: &models.Sync{Logger: logger}})
+			driver.SetSyncStrm(&SyncStrm{TargetPath: target, Sync: &models.Sync{}, Logger: logger})
 			path, prefix := filepath.Join(target, "media", "extras"), "查询目录失败"
 			if stage == "create" {
 				// 根目录详情在客户端本地拒绝；既有创建分支随后由缺失凭证终止，不发远端请求。
@@ -347,7 +347,7 @@ func TestOpen115DriverMappedUploadUsesParentIdentity(t *testing.T) {
 				MetaExt: []string{".nfo"}, EnableDownloadMeta: 1,
 				NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
 			}, false, 0, false, false)
-			t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+			t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
 			s.sync115 = &Sync115{}
 			hostID, hostPath := "20", "Media/A"
 			parts := []v115open.FileParentPath{{FileId: "10", Name: "Media"}, {FileId: "20", Name: "A"}}

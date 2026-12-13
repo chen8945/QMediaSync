@@ -1137,3 +1137,178 @@ func TestSaveSyncPathExplicitEmptyDirectoryUploadStillClearsRules(t *testing.T) 
 		t.Fatalf("显式清空后数据库仍残留规则：count=%d err=%v", count, err)
 	}
 }
+
+func TestBoundRuleSourceTypeBackfillAndRemoteRootIDValidation(t *testing.T) {
+	t.Run("SaveSyncPath位置更新保留百度与OpenList旧绑定规则并回填SourceType", func(t *testing.T) {
+		sources := []struct {
+			name       string
+			sourceType models.SourceType
+			baseCid    string
+			remotePath string
+			remoteRoot string
+		}{
+			{
+				name:       "baidupan",
+				sourceType: models.SourceTypeBaiduPan,
+				baseCid:    "/apps/media",
+				remotePath: "apps/media",
+				remoteRoot: "/apps/media/uploads",
+			},
+			{
+				name:       "openlist",
+				sourceType: models.SourceTypeOpenList,
+				baseCid:    "/alist/media",
+				remotePath: "alist/media",
+				remoteRoot: "/alist/media/uploads",
+			},
+		}
+
+		for _, tc := range sources {
+			t.Run(tc.name, func(t *testing.T) {
+				database := setupSyncConfigServiceTest(t)
+				account := &models.Account{SourceType: tc.sourceType, Name: tc.name + "-account"}
+				if err := database.Create(account).Error; err != nil {
+					t.Fatal(err)
+				}
+				oldLocal := t.TempDir()
+				syncPath := &models.SyncPath{
+					SourceType: tc.sourceType,
+					AccountId:  account.ID,
+					BaseCid:    tc.baseCid,
+					LocalPath:  oldLocal,
+					RemotePath: tc.remotePath,
+				}
+				if err := database.Create(syncPath).Error; err != nil {
+					t.Fatal(err)
+				}
+				// 模拟历史绑定规则：初始 SourceType == "" 且 RemoteRootId == ""。
+				legacyRule := &models.DirectoryUploadRule{
+					SyncPathId:               models.UintPtr(syncPath.ID),
+					AccountId:                account.ID,
+					SourceType:               "",
+					Enabled:                  true,
+					MonitorPath:              t.TempDir(),
+					RemoteRootPath:           tc.remoteRoot,
+					RemoteRootId:             "",
+					Recursive:                true,
+					WatchMode:                models.DirectoryUploadWatchModePolling,
+					ProcessedCacheTTLSeconds: 600,
+					StrmEnabled:              true,
+					LocalStrmPath:            oldLocal,
+				}
+				if err := database.Select("*").Create(legacyRule).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				service := NewService(ServiceOptions{DB: database})
+				newLocal := t.TempDir()
+				res, err := service.Save(t.Context(), SaveSyncPathCommand{
+					ID: syncPath.ID,
+					SyncPath: SyncPathInput{
+						SourceType: tc.sourceType,
+						AccountID:  account.ID,
+						BaseCid:    tc.baseCid,
+						LocalPath:  newLocal,
+						RemotePath: tc.remotePath,
+					},
+					DirectoryUpload: nil,
+				})
+				if err != nil {
+					t.Fatalf("%s 绑定规则位置更新应校验通过: %v", tc.name, err)
+				}
+				if len(res.DirectoryUpload.Rules) != 1 {
+					t.Fatalf("规则数量 = %d，期望 1", len(res.DirectoryUpload.Rules))
+				}
+				got := res.DirectoryUpload.Rules[0]
+				if got.SourceType != tc.sourceType || got.RemoteRootId != "" || got.LocalStrmPath != newLocal {
+					t.Fatalf("更新后规则异常：got=%+v wantSource=%s wantLocal=%q", got, tc.sourceType, newLocal)
+				}
+			})
+		}
+	})
+
+	t.Run("buildRulesWithDB补齐SourceType并按来源校验RemoteRootId", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			sourceType   models.SourceType
+			remotePath   string
+			remoteRoot   string
+			remoteRootID string
+			wantErr      bool
+		}{
+			{
+				name:         "百度网盘允许空RemoteRootId并补齐SourceType",
+				sourceType:   models.SourceTypeBaiduPan,
+				remotePath:   "/apps/media",
+				remoteRoot:   "/apps/media/uploads",
+				remoteRootID: "",
+				wantErr:      false,
+			},
+			{
+				name:         "OpenList允许空RemoteRootId并补齐SourceType",
+				sourceType:   models.SourceTypeOpenList,
+				remotePath:   "/alist/media",
+				remoteRoot:   "/alist/media/uploads",
+				remoteRootID: "",
+				wantErr:      false,
+			},
+			{
+				name:         "115空RemoteRootId严格拒绝",
+				sourceType:   models.SourceType115,
+				remotePath:   "/remote",
+				remoteRoot:   "/remote/uploads",
+				remoteRootID: "",
+				wantErr:      true,
+			},
+			{
+				name:         "115非空RemoteRootId通过并补齐SourceType",
+				sourceType:   models.SourceType115,
+				remotePath:   "/remote",
+				remoteRoot:   "/remote/uploads",
+				remoteRootID: "cid-uploads",
+				wantErr:      false,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				database := setupSyncConfigServiceTest(t)
+				syncPath := &models.SyncPath{
+					SourceType: tt.sourceType,
+					AccountId:  7,
+					BaseCid:    "root",
+					LocalPath:  t.TempDir(),
+					RemotePath: tt.remotePath,
+				}
+				if err := database.Create(syncPath).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				rules, err := buildRulesWithDB(database, syncPath, []DirectoryUploadRuleInput{{
+					ClientID:       "rule-1",
+					Enabled:        true,
+					MonitorPath:    t.TempDir(),
+					RemoteRootPath: tt.remoteRoot,
+					RemoteRootID:   tt.remoteRootID,
+					Recursive:      true,
+				}})
+				if tt.wantErr {
+					saveErr, ok := errors.AsType[*SaveError](err)
+					if !ok || saveErr.Code != ErrorCodeRuleBoundary {
+						t.Fatalf("期望返回 %s，实际 err=%v", ErrorCodeRuleBoundary, err)
+					}
+					if len(saveErr.FieldErrors) != 1 || saveErr.FieldErrors[0].Field != "remote_root_id" {
+						t.Fatalf("期望定位 remote_root_id，实际 field_errors=%+v", saveErr.FieldErrors)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("buildRulesWithDB 不应报错: %v", err)
+				}
+				if len(rules) != 1 || rules[0].SourceType != tt.sourceType {
+					t.Fatalf("规则应补齐 SourceType=%s，实际=%+v", tt.sourceType, rules)
+				}
+			})
+		}
+	})
+}

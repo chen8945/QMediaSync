@@ -1,9 +1,11 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1238,5 +1240,216 @@ func TestGetBestConnectionFallbackMirrorRewrite(t *testing.T) {
 	// 非官方 URL 不得被镜像重写。
 	if _, err := RewriteMirrorURL(mirrorURL, "https://evil.example.com/payload.tar.gz"); err == nil {
 		t.Fatal("非官方 URL 应当拒绝镜像重写")
+	}
+}
+
+func TestDirectAndMirrorIgnoreEnvProxy(t *testing.T) {
+	var envProxyHits atomic.Int32
+	envProxyTrap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envProxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer envProxyTrap.Close()
+
+	t.Setenv("HTTP_PROXY", envProxyTrap.URL)
+	t.Setenv("HTTPS_PROXY", envProxyTrap.URL)
+	t.Setenv("http_proxy", envProxyTrap.URL)
+	t.Setenv("https_proxy", envProxyTrap.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	originServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/releases":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.0.0"}]`)
+		case r.URL.Path == "/checksums.txt",
+			strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt"),
+			strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/checksums.txt"):
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = io.WriteString(w, "deadbeef  QMediaSync_linux_x86_64.tar.gz\n")
+			}
+		case r.URL.Path == "/QMediaSync_linux_x86_64.tar.gz",
+			strings.HasSuffix(r.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "pkg-payload")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer originServer.Close()
+
+	var appProxyHits atomic.Int32
+	appProxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		appProxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.WriteString(w, "via-app-proxy")
+		}
+	}))
+	defer appProxyServer.Close()
+
+	oldDefaultTransport := http.DefaultTransport
+	oldReleaseProbe := githubReleaseProbeURL
+	oldDownloadProbe := githubDownloadProbeURL
+	t.Cleanup(func() {
+		http.DefaultTransport = oldDefaultTransport
+		githubReleaseProbeURL = oldReleaseProbe
+		githubDownloadProbeURL = oldDownloadProbe
+	})
+
+	baseTransport, ok := oldDefaultTransport.(*http.Transport)
+	if !ok || baseTransport == nil {
+		t.Fatalf("http.DefaultTransport 类型异常：%T", oldDefaultTransport)
+	}
+	// 保留 http.ProxyFromEnvironment，使用非环回域名路由到本地 httptest.Server；
+	// 若实现遗漏 Proxy: nil，请求会命中 envProxyTrap 导致用例失败。
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	testDefaultTransport := baseTransport.Clone()
+	testDefaultTransport.Proxy = http.ProxyFromEnvironment
+	testDefaultTransport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch addr {
+		case "github-direct.example.test:80", "mirror.example.test:80":
+			return dialer.DialContext(ctx, network, originServer.Listener.Addr().String())
+		default:
+			return dialer.DialContext(ctx, network, addr)
+		}
+	}
+	http.DefaultTransport = testDefaultTransport
+
+	t.Run("direct probe and download bypass env proxy", func(t *testing.T) {
+		githubReleaseProbeURL = "http://github-direct.example.test/releases"
+		githubDownloadProbeURL = "http://github-direct.example.test/checksums.txt"
+
+		m := newManager("", "")
+		m.testTimeout = 2 * time.Second
+		t.Cleanup(m.ClearCache)
+
+		apiAccess, err := m.GetAPIAccess(t.Context())
+		if err != nil {
+			t.Fatalf("直连 API 探测失败：%v", err)
+		}
+		if apiAccess.Type != ConnectionTypeDirect {
+			t.Fatalf("API 连接类型 = %s，期望 %s", apiAccess.Type, ConnectionTypeDirect)
+		}
+		apiTransport, ok := apiAccess.Client.Transport.(*http.Transport)
+		if !ok || apiTransport == nil || apiTransport.Proxy != nil {
+			t.Fatalf("直连 API 客户端必须使用 Proxy=nil 的 *http.Transport，实际：%T", apiAccess.Client.Transport)
+		}
+
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("直连下载探测失败：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeDirect {
+			t.Fatalf("下载连接类型 = %s，期望 %s", dlAccess.Type, ConnectionTypeDirect)
+		}
+		dlTransport, ok := dlAccess.Client.Transport.(*http.Transport)
+		if !ok || dlTransport == nil || dlTransport.Proxy != nil {
+			t.Fatalf("直连下载客户端必须使用 Proxy=nil 的 *http.Transport，实际：%T", dlAccess.Client.Transport)
+		}
+
+		for _, target := range []struct {
+			url  string
+			want string
+		}{
+			{"http://github-direct.example.test/QMediaSync_linux_x86_64.tar.gz", "pkg-payload"},
+			{"http://github-direct.example.test/checksums.txt", "deadbeef"},
+		} {
+			resp, err := dlAccess.Client.Get(target.url)
+			if err != nil {
+				t.Fatalf("直连下载 %s 失败：%v", target.url, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), target.want) {
+				t.Fatalf("直连下载 %s 响应异常：status=%d body=%q", target.url, resp.StatusCode, string(body))
+			}
+		}
+	})
+
+	t.Run("mirror probe and download bypass env proxy", func(t *testing.T) {
+		githubDownloadProbeURL = oldDownloadProbe
+
+		if _, err := TestMirrorConnection(t.Context(), "http://mirror.example.test", ""); err != nil {
+			t.Fatalf("无应用代理的镜像连通性测试应绕过环境代理：%v", err)
+		}
+
+		m := newManager("", "http://mirror.example.test")
+		m.testTimeout = 2 * time.Second
+		t.Cleanup(m.ClearCache)
+
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("自定义镜像下载探测失败：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeGitHubProxy {
+			t.Fatalf("下载连接类型 = %s，期望 %s", dlAccess.Type, ConnectionTypeGitHubProxy)
+		}
+		mirrorRT, ok := dlAccess.Client.Transport.(*mirrorRoundTripper)
+		if !ok || mirrorRT == nil {
+			t.Fatalf("镜像下载客户端 Transport 应为 *mirrorRoundTripper，实际：%T", dlAccess.Client.Transport)
+		}
+		baseTr, ok := mirrorRT.base.(*http.Transport)
+		if !ok || baseTr == nil || baseTr.Proxy != nil {
+			t.Fatalf("未配应用代理的镜像底层传输必须为 Proxy=nil 的 *http.Transport，实际：%T", mirrorRT.base)
+		}
+
+		for _, target := range []struct {
+			url  string
+			want string
+		}{
+			{"https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz", "pkg-payload"},
+			{"https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/checksums.txt", "deadbeef"},
+		} {
+			resp, err := dlAccess.Client.Get(target.url)
+			if err != nil {
+				t.Fatalf("镜像下载 %s 失败：%v", target.url, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), target.want) {
+				t.Fatalf("镜像下载 %s 响应异常：status=%d body=%q", target.url, resp.StatusCode, string(body))
+			}
+		}
+	})
+
+	t.Run("explicit app proxy still takes effect", func(t *testing.T) {
+		githubDownloadProbeURL = oldDownloadProbe
+		before := appProxyHits.Load()
+		if _, err := TestMirrorConnection(t.Context(), "http://mirror.example.test", appProxyServer.URL); err != nil {
+			t.Fatalf("显式配置应用代理测试镜像失败：%v", err)
+		}
+		if appProxyHits.Load() <= before {
+			t.Fatal("TestMirrorConnection 显式传入应用代理时未命中应用代理")
+		}
+
+		githubDownloadProbeURL = "http://github-direct.example.test/checksums.txt"
+		m := newManager(appProxyServer.URL, "")
+		m.testTimeout = 2 * time.Second
+		t.Cleanup(m.ClearCache)
+
+		before = appProxyHits.Load()
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("显式应用代理下载探测失败：%v", err)
+		}
+		if dlAccess.Type != ConnectionTypeProxy {
+			t.Fatalf("下载连接类型 = %s，期望 %s", dlAccess.Type, ConnectionTypeProxy)
+		}
+		resp, err := dlAccess.Client.Get("http://github-direct.example.test/QMediaSync_linux_x86_64.tar.gz")
+		if err != nil {
+			t.Fatalf("经应用代理下载失败：%v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "via-app-proxy" || appProxyHits.Load() <= before {
+			t.Fatalf("应用代理下载异常：status=%d body=%q hits=%d", resp.StatusCode, string(body), appProxyHits.Load())
+		}
+	})
+
+	if hits := envProxyHits.Load(); hits != 0 {
+		t.Fatalf("直连/镜像/应用代理测试均不得命中进程环境代理，实际命中 %d 次", hits)
 	}
 }

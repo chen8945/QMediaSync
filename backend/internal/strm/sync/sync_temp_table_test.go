@@ -28,7 +28,7 @@ func TestHandleTempTableDiffDeletesExactIDs(t *testing.T) {
 			if err := db.Db.CreateInBatches(rows, 100).Error; err != nil {
 				t.Fatal(err)
 			}
-			s := &SyncStrm{Context: t.Context(), Account: &models.Account{}, SyncPathId: 1, Sync: &models.Sync{Logger: helpers.AppLogger}, memSyncCache: NewMemorySyncCache(1)}
+			s := &SyncStrm{Context: t.Context(), Account: &models.Account{}, SyncPathId: 1, Sync: &models.Sync{}, Logger: helpers.AppLogger, memSyncCache: NewMemorySyncCache(1)}
 			if err := s.handleTempTableDiff(); err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestHandleTempTableDiffPreservesPartialDeleteOnFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := &SyncStrm{Context: t.Context(), Account: &models.Account{}, SyncPathId: 1, Sync: &models.Sync{Logger: helpers.AppLogger}, memSyncCache: NewMemorySyncCache(1)}
+	s := &SyncStrm{Context: t.Context(), Account: &models.Account{}, SyncPathId: 1, Sync: &models.Sync{}, Logger: helpers.AppLogger, memSyncCache: NewMemorySyncCache(1)}
 	if err := s.handleTempTableDiff(); !errors.Is(err, wantErr) {
 		t.Fatalf("错误 = %v，期望 %v", err, wantErr)
 	}
@@ -127,9 +127,9 @@ func TestHandleTempTableDiffRefreshesOpenListRemoteIdentity(t *testing.T) {
 	}
 
 	syncer := &SyncStrm{
-		Context:      t.Context(),
-		Account:      &models.Account{},
-		Sync:         &models.Sync{Logger: helpers.AppLogger},
+		Context: t.Context(),
+		Account: &models.Account{},
+		Sync:    &models.Sync{}, Logger: helpers.AppLogger,
 		SyncPathId:   1,
 		memSyncCache: cache,
 	}
@@ -183,9 +183,9 @@ func TestHandleTempTableDiffKeepsBaiduPathShapedSyncFile(t *testing.T) {
 	}
 
 	syncer := &SyncStrm{
-		Context:      t.Context(),
-		Account:      &models.Account{},
-		Sync:         &models.Sync{Logger: helpers.AppLogger},
+		Context: t.Context(),
+		Account: &models.Account{},
+		Sync:    &models.Sync{}, Logger: helpers.AppLogger,
 		SyncPathId:   1,
 		memSyncCache: cache,
 	}

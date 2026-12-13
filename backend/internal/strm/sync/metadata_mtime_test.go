@@ -24,7 +24,7 @@ func newMetadataMtimeTestSync() *SyncStrm {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
 	return &SyncStrm{
-		Sync: &models.Sync{Logger: helpers.AppLogger},
+		Sync: &models.Sync{}, Logger: helpers.AppLogger,
 		Config: SyncStrmConfig{
 			CheckMetaMtime:        1,
 			NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,

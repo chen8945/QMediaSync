@@ -42,14 +42,14 @@ type tvshowTask struct {
 	seasons   []uint
 }
 
-func NewTvShowScrapeImpl(scrapePath *models.ScrapePath, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (*tvShowScrapeImpl, error) {
-	base, err := newScrapeBase(scrapePath, ctx, v115Client, openlistClient, baiduPanClient)
+func NewTvShowScrapeImpl(scrapePath *models.ScrapePath, categoryState *CategoryState, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (*tvShowScrapeImpl, error) {
+	base, err := newScrapeBase(scrapePath, categoryState, ctx, v115Client, openlistClient, baiduPanClient)
 	if err != nil {
 		return nil, err
 	}
 	tmdbImpl := NewTmdbTvShowImpl(scrapePath, ctx, base.tmdbClient, base.settings)
 	base.identifyImpl = NewIdTvShowImpl(scrapePath, ctx, tmdbImpl, base.aiClient, base.aiPrompt())
-	base.categoryImpl = NewCategoryTvShowImpl(scrapePath)
+	base.categoryImpl = NewCategoryTvShowImpl(scrapePath, categoryState)
 	base.renameImpl = NewRenameTvShowImpl(scrapePath, ctx, v115Client, openlistClient, baiduPanClient)
 	return &tvShowScrapeImpl{ScrapeBase: base}, nil
 }
@@ -144,7 +144,7 @@ func (t *tvShowScrapeImpl) scrapeTvShow(taskIndex int, wg *sync.WaitGroup, episo
 		helpers.AppLogger.Debugf("电视剧工作线程 %d 完成处理电视剧 %s", taskIndex, filepath.Base(tt.mediaFile.TvshowPath))
 	seasonloop:
 		for _, seasonMediaFileID := range tt.seasons {
-			if !t.scrapePath.IsRunning() {
+			if t.ctx.Err() != nil {
 				helpers.AppLogger.Debugf("电视剧工作线程 %d 检测到刮削任务已停止，退出", taskIndex)
 				break seasonloop
 			}
@@ -164,7 +164,7 @@ func (t *tvShowScrapeImpl) scrapeTvShow(taskIndex int, wg *sync.WaitGroup, episo
 				continue seasonloop
 			}
 			for _, episodeMediaFileID := range episodeMediaFileIds {
-				if !t.scrapePath.IsRunning() {
+				if t.ctx.Err() != nil {
 					helpers.AppLogger.Debugf("电视剧工作线程 %d 检测到刮削任务已停止，退出", taskIndex)
 					break seasonloop
 				}
@@ -215,7 +215,7 @@ func (t *tvShowScrapeImpl) ProcessTvShow(tt *tvshowTask) error {
 		// 上传电视剧的元数据
 		// 修改季下所有集的数据
 		// 将所有集加入处理队列
-		if err := t.MakeTvshowPath(mediaFile, t.scrapePath.CategoryMap); err != nil {
+		if err := t.MakeTvshowPath(mediaFile, t.categoryMap()); err != nil {
 			// 目标目录创建失败或目标路径不合法时不继续整理
 			t.RenamedFailedAllEdpisode(mediaFile, err.Error())
 			return err

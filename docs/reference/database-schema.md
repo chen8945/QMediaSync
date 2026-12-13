@@ -56,7 +56,7 @@
 |`upload_tasks.upload_result` / `resume_state`|`unknown`、`rapid_upload`、`multipart_uploaded`、`remote_exists`、`skipped_after_rapid_wait` / `none`、`new_session`、`resumed_session`、`session_expired_restarted`|
 |`upload_tasks.source_cleanup_status`|`none`、`pending`、`completed`、`failed`|
 |`directory_upload_processed_files.result`|`queued`、`pending_replace`、`uploaded_pending_strm`、`remote_exists_pending_strm`、`strm_enqueue_failed`、`uploaded`、`remote_exists`、`skipped_existing`、`failed`|
-|`strm_generation_tasks` (`source`/`task_type`/`status`)|`upload_completed`、`webhook`、`remote_exists`、`scrape` / `file`、`file_delete`、`directory_scan`、`batch_files` / `pending`、`running`、`finalizing`、`waiting_children`、`completed`、`failed`、`cancelled`、`skipped`|
+|`strm_generation_tasks` (`source`/`task_type`/`status`)|`upload_completed`、`webhook`、`remote_exists`、`scrape`、`manual` / `file`、`file_delete`、`directory_scan`、`batch_files` / `pending`、`running`、`finalizing`、`waiting_children`、`completed`、`failed`、`cancelled`、`skipped`|
 |`media_server_webhook_records.status` / `targets.outcome`|`pending`、`running`、`retry`、`unresolved`、`done` / 空、`deleted`、`already_absent`、`unresolved`、`failed`|
 |`media_server_refresh_tasks.target_type`|`library`、`item`|
 |`backup_records.status` / `backup_type`|`pending`、`running`、`completed`、`failed`、`cancelled`、`timeout`、`unconfirmed` / `manual`、`auto`|
@@ -203,7 +203,6 @@ API Key 认证表。
 |`log_max_age_days`|int,def:7|日志保留天数(v75)|
 |`trusted_origins_json`|text|可信跨源列表(v75)|
 |`trusted_proxies_json`|text|可信代理 CIDR(v75)|
-|`cache_size_bytes`|int,def:20971520|内存缓存字节(8–512 MiB,v75)|
 
 ### `fnos_proxy_configs`
 
@@ -464,7 +463,7 @@ API Key 认证表。
 |`delete_keywords_json`|str|删关键词(←`deleted_keyword`)|
 |`category_enabled`|bool|启用分类(←`enable_category`)|
 |`video_exts_json`|str|视频扩展名(←`video_ext`)|
-|`min_video_size_bytes`|i64|最小视频字节(←`min_video_file_size`)|
+|`min_video_size_mb`|i64|最小视频 MiB(←`min_video_file_size`)|
 |`exclude_no_image_actor`|bool|排除无图演员|
 |`ai_mode`|enum|AI 模式(←`enable_ai`)|
 |`ai_prompt`|str|AI 提示词|
@@ -1080,7 +1079,7 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 
 ### `strm_generation_tasks`
 
-异步 `StrmGenerationPipeline` 任务表(上传、刮削与 [STRM Webhook](strm-webhook.md) 共用)；状态机见 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
+异步 `StrmGenerationPipeline` 任务表(上传、刮削、手动单文件与 [STRM Webhook](strm-webhook.md) 共用)；状态机见 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 
 |列|类型|说明|
 |---|---|---|
@@ -1092,6 +1091,7 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`directory_upload_rule_id`|*u,idx|目录监控规则 ID(v75)|
 |`request_id`|str(128),idx|请求/批次标识(v75)|
 |`account_id`|u,idx|账号 ID|
+|`local_target_dir`|text,def:''|手动单文件本地目标目录(v75)|
 |`download_meta`|bool,def:0|下载同名元数据|
 |`refresh_media_servers`|bool,def:0|刷新媒体服务器(←`refresh_emby`)|
 |`file_id`|str(128),idx|远端文件 ID|
@@ -1290,6 +1290,6 @@ Server 酱渠道配置表。
 |71|72|`syncs` 新增可空 `net_file_duration_ms`、`local_file_duration_ms`、`generation_duration_ms`、`total_duration_ms`。|
 |72|73|`strm_generation_tasks.remote_paths_str`/`sync_paths.root_paths_str` 默认空串；重建活跃上传真实目标索引与 Windows 大小写索引。|
 |73|74|新增 `directory_operations` 表持久化目录操作待办与检查点。|
-|74|75|单事务升级：18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名并删废弃列、拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；重写 6 张媒体表摘要键；7 张 `notification_*` 转 `int64` Unix 秒并建 `idx_notification_rules_channel_event`；补齐 53 表与 v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
+|74|75|单事务升级：18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名并删废弃列、拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；重写 6 张媒体表摘要键；7 张 `notification_*` 转 `int64` Unix 秒并建 `idx_notification_rules_channel_event`；补齐 53 表与 v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
 
 > **版本 61、62 升级与回退说明**：升级前须先备份；v61 删旧完成列且 v62 建部分唯一索引后，禁止回退混用不识别新约束的旧二进制。

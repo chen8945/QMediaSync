@@ -354,8 +354,15 @@ func (c *OpenClient) doRequest(rawURL string, req *openAPIRequest, options *Requ
 			return nil, nil, fmt.Errorf("115 请求未返回结果")
 		}
 
-		if queueResp.Error == nil && queueResp.RespData != nil && (queueResp.RespData.State || ctx.Err() == nil) {
-			return queueResp.Response, respBoolToRespBase(queueResp.RespData), nil
+		if queueResp.Error == nil && queueResp.RespData != nil {
+			if responseExplicitlyFailed(queueResp.RespBytes, queueResp.RespData) {
+				return queueResp.Response, respBoolToRespBase(queueResp.RespData), openAPIResponseError(
+					queueResp.RespData.Code, queueResp.RespData.Errno, queueResp.RespData.Message, queueResp.RespData.Error, "115 开放平台请求失败",
+				)
+			}
+			if queueResp.RespData.State || ctx.Err() == nil {
+				return queueResp.Response, respBoolToRespBase(queueResp.RespData), nil
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -482,12 +489,17 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, rawURL string, req *open
 		}
 
 		if queueResp.Error == nil && queueResp.RespData != nil {
+			if responseExplicitlyFailed(queueResp.RespBytes, queueResp.RespData) {
+				return queueResp.Response, queueResp.RespBytes, openAPIResponseError(
+					queueResp.RespData.Code, queueResp.RespData.Errno, queueResp.RespData.Message, queueResp.RespData.Error, "115 开放平台请求失败",
+				)
+			}
 			// 请求成功
-			if respData != nil && queueResp.RespData.State {
+			if respData != nil {
 				if unmarshalErr := json.Unmarshal(queueResp.RespData.Data, respData); unmarshalErr != nil {
 					helpers.V115Log.Errorf("115 %s %s 解包响应数据失败，账号=%d，原因=%q，错误类型=%T",
 						method, requestLogEndpoint(rawURL), c.AccountId, helpers.SafeLogError(unmarshalErr, logSecrets...), unmarshalErr)
-					return queueResp.Response, queueResp.RespBytes, nil
+					return queueResp.Response, queueResp.RespBytes, fmt.Errorf("解析 115 响应数据失败：%w", unmarshalErr)
 				}
 			}
 			return queueResp.Response, queueResp.RespBytes, nil
@@ -499,12 +511,16 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, rawURL string, req *open
 
 		// Token 相关错误处理
 		if queueResp.RespData != nil {
-			switch queueResp.RespData.Code {
+			code := queueResp.RespData.Code
+			if code == 0 {
+				code = queueResp.RespData.Errno
+			}
+			switch code {
 			case ACCESS_TOKEN_AUTH_FAIL, ACCESS_AUTH_INVALID, ACCESS_TOKEN_EXPIRY_CODE:
 				helpers.V115Log.Errorf("访问凭证过期，等待自动刷新后下次重试")
-				lastErr = NewOpenAPIError(queueResp.RespData.Code, "访问凭证（Token）过期")
+				lastErr = NewOpenAPIError(code, "访问凭证（Token）过期")
 			case REFRESH_TOKEN_INVALID:
-				lastErr = NewOpenAPIError(queueResp.RespData.Code, "访问凭证（Token）无效，请重新登录")
+				lastErr = NewOpenAPIError(code, "访问凭证（Token）无效，请重新登录")
 				return lastResp, lastRespBytes, lastErr
 			}
 		}
@@ -564,18 +580,44 @@ func logResponseCode(code *int) any {
 	return *code
 }
 
+func isExplicitFalseState(raw json.RawMessage) bool {
+	state := strings.TrimSpace(string(raw))
+	return state == "false" || state == "0"
+}
+
+func openAPIResponseError(code, errno int, message, errorText, fallback string) *OpenAPIError {
+	if code == 0 {
+		code = errno
+	}
+	if message == "" {
+		message = errorText
+	}
+	if message == "" {
+		message = fallback
+	}
+	return NewOpenAPIError(code, message)
+}
+
+func responseExplicitlyFailed(raw []byte, resp *RespBaseBool[json.RawMessage]) bool {
+	if resp != nil && (resp.Code != 0 || resp.Errno != 0) {
+		return true
+	}
+	fields := parseResponseLogFields(raw)
+	if isExplicitFalseState(fields.State) {
+		return true
+	}
+	return (fields.Code != nil && *fields.Code != 0) || (fields.Errno != nil && *fields.Errno != 0)
+}
+
 // requestLogFailureCause 只补诊断，不把缺失 state 的默认 false 当成失败或改变返回值。
 func requestLogFailureCause(result *RequestResponse, err error) error {
 	if err != nil || result == nil || result.RespData == nil {
 		return err
 	}
-	fields := parseResponseLogFields(result.RespBytes)
-	state := strings.TrimSpace(string(fields.State))
-	if state != "false" && state != "0" &&
-		(fields.Code == nil || *fields.Code == 0) && (fields.Errno == nil || *fields.Errno == 0) {
+	if !responseExplicitlyFailed(result.RespBytes, result.RespData) {
 		return nil
 	}
-	return NewOpenAPIResponseError(result.RespData.Code, result.RespData.Errno, result.RespData.Message, result.RespData.Error, "115 开放平台请求未成功")
+	return openAPIResponseError(result.RespData.Code, result.RespData.Errno, result.RespData.Message, result.RespData.Error, "115 开放平台请求未成功")
 }
 
 func (c *OpenClient) logRequestFailure(method, rawURL string, result *RequestResponse, err error, secrets ...string) {

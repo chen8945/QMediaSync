@@ -28,7 +28,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
-	"qmediasync/internal/scheduler/cron"
+	synccron "qmediasync/internal/scheduler/cron"
 	"qmediasync/internal/transfer"
 	"qmediasync/internal/updater/github"
 	"qmediasync/internal/validation"
@@ -886,8 +886,6 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 	r.GET("/setting/network", GetNetworkSettings)
 	r.POST("/setting/network", UpdateNetworkSettings)
 	r.POST("/setting/network/test", TestNetworkSettings)
-	r.GET("/setting/advanced", GetAdvancedSettings)
-	r.POST("/setting/advanced", UpdateAdvancedSettings)
 	r.GET("/client-ip-probe", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ip": httpapi.ClientIP(c), "https": httpapi.IsHTTPS(c)})
 	})
@@ -1061,29 +1059,6 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		}
 		if got := configruntime.Current().Advanced.GitHubMirrorURL; got != mirrorServer.URL {
 			t.Fatalf("configruntime Advanced.GitHubMirrorURL = %q, want %q", got, mirrorServer.URL)
-		}
-	})
-
-	t.Run("advanced updates cache size live via db.Cache.Resize", func(t *testing.T) {
-		if err := db.Cache.Set("warm-key", []byte("warm-value"), 300); err != nil {
-			t.Fatal(err)
-		}
-		rec := doJSON(http.MethodPost, "/setting/advanced", `{"cache_size_mb":16,"log_level":"debug"}`)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("POST /setting/advanced failed: %d %s", rec.Code, rec.Body)
-		}
-		if strings.Contains(rec.Body.String(), "auth_server") || strings.Contains(rec.Body.String(), "baidupan_app_id") {
-			t.Fatalf("POST /setting/advanced should not expose removed OAuth fields: %s", rec.Body)
-		}
-		if got := db.Cache.SizeBytes(); got != 16*1024*1024 {
-			t.Fatalf("db.Cache.SizeBytes() = %d, want %d", got, 16*1024*1024)
-		}
-		if got := string(db.Cache.Get("warm-key")); got != "warm-value" {
-			t.Fatalf("db.Cache warm migration lost entry: got %q", got)
-		}
-		snap := configruntime.Current()
-		if snap.Advanced.CacheSizeBytes != 16*1024*1024 || snap.LogPolicy.Level != "debug" {
-			t.Fatalf("configruntime Advanced/LogPolicy mismatch: %+v", snap)
 		}
 	})
 }

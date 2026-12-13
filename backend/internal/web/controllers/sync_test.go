@@ -24,7 +24,7 @@ func TestTaskStartRejectsDuplicate(t *testing.T) {
 	}{
 		{name: "saved sync", path: "/api/sync/path/start", body: `{"id":7}`, handler: StartSyncByPath, taskType: synccron.SyncTaskTypeStrm},
 		{name: "full sync", path: "/api/sync/path/full-start", body: `{"id":7}`, handler: FullStart115Sync, taskType: synccron.SyncTaskTypeStrm},
-		{name: "manual sync", path: "/api/sync/manual", body: `{"account_id":3,"path_id":"remote-7","path":"/movies/movie.mkv","target_path":"/strm","is_file":true}`, handler: ManualSync, taskType: synccron.SyncTaskTypeStrm},
+		{name: "manual sync", path: "/api/sync/manual", body: `{"account_id":3,"path_id":"remote-7","path":"/movies","target_path":"/strm","is_file":false}`, handler: ManualSync, taskType: synccron.SyncTaskTypeStrm},
 		{name: "scrape scan", path: "/api/scrape/paths/start", body: `{"id":7}`, handler: ScanScrapePath, taskType: synccron.SyncTaskTypeScrape},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -406,5 +406,87 @@ func TestSyncSaveRelScrapePathCanonical(t *testing.T) {
 	}
 	if bad.Code != http.StatusBadRequest || failure.ErrorCode != "INVALID_REQUEST" || len(failure.FieldErrors) != 1 || failure.FieldErrors[0].Field != "scrape_path_ids" {
 		t.Fatalf("invalid scrape_path_ids = %d %s", bad.Code, bad.Body.String())
+	}
+}
+
+func TestManualSyncSingleFileUsesGenerationPipeline(t *testing.T) {
+	conn := setupControllerTestDB(t, &models.Account{}, &models.Sync{}, &models.StrmGenerationTask{})
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	if err := conn.Create(&models.Account{
+		BaseModel:  models.BaseModel{ID: 3},
+		SourceType: models.SourceType115,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	manager := setupPausedTaskQueue(t, models.SourceType115)
+	router := gin.New()
+	router.POST("/api/sync/manual", ManualSync)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/sync/manual", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	fileBody := `{"account_id":3,"path_id":"file-99","path":"/movies/2026/hero.mkv","target_path":"/strm/out","is_file":true}`
+	first := post(fileBody)
+	var accepted httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(first.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if first.Code != http.StatusAccepted || accepted.Status != http.StatusAccepted || accepted.Data["status"] != "accepted" || accepted.Data["task_id"] == nil {
+		t.Fatalf("手动单文件首次提交失败：status=%d body=%s", first.Code, first.Body.String())
+	}
+
+	// 验证不进批量同步队列，也不创建临时 syncs 记录。
+	queueStatus := manager.GetQueueStatus(models.SourceType115)
+	if queueStatus["waiting_count"] != 0 {
+		t.Fatalf("手动单文件不应进入批量同步队列：%+v", queueStatus)
+	}
+	var syncCount int64
+	if err := conn.Model(&models.Sync{}).Count(&syncCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if syncCount != 0 {
+		t.Fatalf("手动单文件不应创建 syncs 记录，got=%d", syncCount)
+	}
+
+	var tasks []models.StrmGenerationTask
+	if err := conn.Find(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].Source != models.StrmGenerationSourceManual || tasks[0].SyncPathId != 0 ||
+		tasks[0].LocalTargetDir != "/strm/out" || tasks[0].FileId != "file-99" ||
+		tasks[0].Path != "/movies/2026" || tasks[0].FileName != "hero.mkv" {
+		t.Fatalf("入队的 StrmGenerationTask 字段异常：%+v", tasks)
+	}
+
+	// 重复提交活跃手动单文件任务返回 409 TASK_ALREADY_EXISTS。
+	dup := post(fileBody)
+	var conflict httpapi.APIResponse[any]
+	if err := json.Unmarshal(dup.Body.Bytes(), &conflict); err != nil {
+		t.Fatal(err)
+	}
+	if dup.Code != http.StatusConflict || conflict.ErrorCode != "TASK_ALREADY_EXISTS" {
+		t.Fatalf("重复提交手动单文件应返回 409 TASK_ALREADY_EXISTS：status=%d body=%s", dup.Code, dup.Body.String())
+	}
+
+	// 手动目录同步仍正常走 BulkSyncPipeline 队列，不受影响。
+	dirBody := `{"account_id":3,"path_id":"dir-1","path":"/movies/2026","target_path":"/strm/out","is_file":false}`
+	dirResp := post(dirBody)
+	if dirResp.Code != http.StatusAccepted {
+		t.Fatalf("手动目录同步提交失败：status=%d body=%s", dirResp.Code, dirResp.Body.String())
+	}
+	queueStatus = manager.GetQueueStatus(models.SourceType115)
+	if queueStatus["waiting_count"] != 1 {
+		t.Fatalf("手动目录同步应进入批量同步队列：%+v", queueStatus)
 	}
 }

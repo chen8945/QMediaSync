@@ -14,14 +14,24 @@ import (
 )
 
 // GenerateCategory 为刮削目录生成或同步二级分类文件夹，并填充 sp.Category 与 sp.CategoryMap。
+// CategoryState 保存单次刮削运行期的二级分类目录集合与映射，不持久化到模型。
+type CategoryState struct {
+	MovieCategory  []*models.MovieCategory
+	TvShowCategory []*models.TvShowCategory
+	PathCategory   []*models.ScrapePathCategory
+	CategoryMap    map[uint]string
+}
+
+// GenerateCategory 为刮削目录生成或同步二级分类文件夹，并填充运行期分类状态。
 func GenerateCategory(
 	ctx context.Context,
 	sp *models.ScrapePath,
+	state *CategoryState,
 	v115Client *v115open.OpenClient,
 	openlistClient *openlist.Client,
 	baiduPanClient *baidupan.Client,
 ) {
-	if sp == nil {
+	if sp == nil || state == nil {
 		return
 	}
 	if ctx == nil {
@@ -40,14 +50,14 @@ func GenerateCategory(
 		Name       string
 		CategoryId uint
 	}
-	sp.Category = models.ScrapePathCategoryCollection{}
+	*state = CategoryState{}
 	added := make([]categoryTmp, 0)
 	deleted := make([]*models.ScrapePathCategory, 0)
 	spCList := make([]*models.ScrapePathCategory, 0)
 
 	if sp.MediaType == models.MediaTypeMovie {
 		categories := models.GetMovieCategory()
-		sp.Category.MovieCategory = categories
+		state.MovieCategory = categories
 		for _, category := range categories {
 			exists := false
 			var existsScrapeCategory *models.ScrapePathCategory
@@ -91,7 +101,7 @@ func GenerateCategory(
 		}
 	} else if sp.MediaType == models.MediaTypeTvShow {
 		categories := models.GetTvshowCategory()
-		sp.Category.TvShowCategory = categories
+		state.TvShowCategory = categories
 		for _, category := range categories {
 			exists := false
 			var existsScrapeCategory *models.ScrapePathCategory
@@ -251,6 +261,6 @@ func GenerateCategory(
 		}
 	}
 
-	sp.Category.PathCategory = spCList
-	sp.CategoryMap = sp.GetAllScrapePathCategory()
+	state.PathCategory = spCList
+	state.CategoryMap = sp.GetAllScrapePathCategory()
 }

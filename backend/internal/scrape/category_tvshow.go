@@ -10,21 +10,23 @@ import (
 // 分类电视剧文件
 type CategoryTvShowImpl struct {
 	scrapePath *models.ScrapePath
+	categories *CategoryState
 }
 
-func NewCategoryTvShowImpl(scrapePath *models.ScrapePath) *CategoryTvShowImpl {
+func NewCategoryTvShowImpl(scrapePath *models.ScrapePath, categories *CategoryState) *CategoryTvShowImpl {
 	return &CategoryTvShowImpl{
 		scrapePath: scrapePath,
+		categories: categories,
 	}
 }
 
 // 分类电视剧文件
 func (ct *CategoryTvShowImpl) DoCategory(mediaFile *models.ScrapeMediaFile) (string, *models.ScrapePathCategory) {
-	if ct == nil || ct.scrapePath == nil || mediaFile == nil || mediaFile.Media == nil {
+	if ct == nil || ct.scrapePath == nil || ct.categories == nil || mediaFile == nil || mediaFile.Media == nil {
 		return "", nil
 	}
-	categories := make([]*models.TvShowCategory, 0, len(ct.scrapePath.Category.TvShowCategory))
-	for _, item := range ct.scrapePath.Category.TvShowCategory {
+	categories := make([]*models.TvShowCategory, 0, len(ct.categories.TvShowCategory))
+	for _, item := range ct.categories.TvShowCategory {
 		if item != nil {
 			categories = append(categories, item)
 		}
@@ -196,7 +198,7 @@ func (ct *CategoryTvShowImpl) DoCategory(mediaFile *models.ScrapeMediaFile) (str
 		return "", nil
 	}
 	// 取 c 对应的 ScrapePathCategory
-	for _, spC := range ct.scrapePath.Category.PathCategory {
+	for _, spC := range ct.categories.PathCategory {
 		if spC != nil && spC.CategoryId == c.ID {
 			return c.Name, spC
 		}

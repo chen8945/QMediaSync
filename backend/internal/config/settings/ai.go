@@ -30,7 +30,7 @@ func GetAIProtocol(s *models.ScrapeSettings) string {
 // GetAIProxyURL 返回 AI 请求生效的出站代理地址；代理开关关闭时返回空（直连）。
 func GetAIProxyURL(s *models.ScrapeSettings) string {
 	if s != nil && s.AIEnableProxy {
-		return s.HttpProxy
+		return GetHTTPProxy()
 	}
 	return ""
 }

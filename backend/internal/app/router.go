@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -12,6 +13,34 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const defaultAPIBodyLimitBytes int64 = 16 << 20
+
+func defaultAPIBodyLimitMiddleware(maxBytes int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if maxBytes <= 0 || c.Request == nil || c.Request.URL == nil {
+			c.Next()
+			return
+		}
+		path := c.Request.URL.Path
+		if !strings.HasPrefix(path, "/api/") || path == "/api/backup/upload-restore" {
+			c.Next()
+			return
+		}
+		if c.Request.ContentLength > maxBytes {
+			c.Abort()
+			httpapi.Failure(c, http.StatusRequestEntityTooLarge, httpapi.Error{
+				Code:    "REQUEST_TOO_LARGE",
+				Message: "请求内容过大",
+			})
+			return
+		}
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		}
+		c.Next()
+	}
+}
 
 // parseBuildUnixTime 把构建期发布日期换算成 Unix 秒，供 /api/version 的 build_time 使用。
 // 正式构建注入 RFC3339，本地构建是纯日期，因此兼容多种布局；无法识别时返回 0，由前端回退展示 date。
@@ -56,6 +85,7 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	configureHTTPResponses(r)
 	r.Use(securityHeadersMiddleware())
 	r.Use(controllers.RestoreMaintenanceMiddleware())
+	r.Use(defaultAPIBodyLimitMiddleware(defaultAPIBodyLimitBytes))
 	webStatisPath := filepath.Join(helpers.RootDir, "web_statics")
 	// if helpers.IsFnOS {
 	// 	webStatisPath = filepath.Join(helpers.RootDir, "www")
@@ -163,7 +193,7 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		sessionAPI.POST("/user/change", controllers.ChangePassword)                                // 修改当前用户密码
 
 		// 系统设置分域接口 + 旧版兼容别名
-		api.GET("/setting/network", controllers.GetNetworkSettings)                           // 获取网络代理与 GitHub 更新镜像设置
+		sessionAPI.GET("/setting/network", controllers.GetNetworkSettings)                    // 获取网络代理与 GitHub 更新镜像设置
 		sessionAPI.POST("/setting/network", controllers.UpdateNetworkSettings)                // 更新网络代理与 GitHub 更新镜像设置
 		sessionAPI.POST("/setting/network/test", controllers.TestNetworkSettings)             // 测试网络代理与 GitHub 更新镜像连通性
 		api.GET("/setting/http-proxy", controllers.GetHttpProxy)                              // 获取 HTTP 代理（旧版兼容别名）
@@ -171,52 +201,50 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		sessionAPI.POST("/setting/test-http-proxy", controllers.TestHttpProxy)                // 测试 HTTP 代理（旧版兼容别名）
 		sessionAPI.GET("/setting/access-security", controllers.GetAccessSecuritySettings)     // 获取受信任来源与反代安全设置
 		sessionAPI.POST("/setting/access-security", controllers.UpdateAccessSecuritySettings) // 更新受信任来源与反代安全设置
-		sessionAPI.GET("/setting/advanced", controllers.GetAdvancedSettings)                  // 获取高级系统参数设置
-		sessionAPI.POST("/setting/advanced", controllers.UpdateAdvancedSettings)              // 更新高级系统参数设置
 		api.GET("/setting/log", controllers.GetLogSetting)                                    // 获取日志设置
 		api.POST("/setting/log", controllers.UpdateLogSetting)                                // 更新日志设置
 		// api.GET("/setting/telegram", controllers.GetTelegram)                                      // 获取 Telegram 消息通知配置
 		// api.POST("/setting/telegram", controllers.UpdateTelegram)                                  // 更改 Telegram 消息通知配置
 		// api.POST("/telegram/test", controllers.TestTelegram)                                       // 测试 Telegram 连通性
-		api.GET("/setting/notification/channels", controllers.GetNotificationChannels)             // 获取所有通知渠道
-		api.POST("/setting/notification/channels/telegram", controllers.CreateTelegramChannel)     // 创建 Telegram 渠道
-		api.GET("/setting/notification/channels/telegram/:id", controllers.GetTelegramChannel)     // 查询 Telegram 渠道
-		api.PUT("/setting/notification/channels/telegram", controllers.UpdateTelegramChannel)      // 更新 Telegram 渠道
-		api.POST("/setting/notification/channels/meow", controllers.CreateMeoWChannel)             // 创建 MeoW 渠道
-		api.GET("/setting/notification/channels/meow/:id", controllers.GetMeoWChannel)             // 查询 MeoW 渠道
-		api.PUT("/setting/notification/channels/meow", controllers.UpdateMeoWChannel)              // 更新 MeoW 渠道
-		api.POST("/setting/notification/channels/bark", controllers.CreateBarkChannel)             // 创建 Bark 渠道
-		api.GET("/setting/notification/channels/bark/:id", controllers.GetBarkChannel)             // 查询 Bark 渠道
-		api.PUT("/setting/notification/channels/bark", controllers.UpdateBarkChannel)              // 更新 Bark 渠道
-		api.POST("/setting/notification/channels/serverchan", controllers.CreateServerChanChannel) // 创建 Server 酱渠道
-		api.GET("/setting/notification/channels/serverchan/:id", controllers.GetServerChanChannel) // 查询 Server 酱渠道
-		api.PUT("/setting/notification/channels/serverchan", controllers.UpdateServerChanChannel)  // 更新 Server 酱渠道
-		api.POST("/setting/notification/channels/webhook", controllers.CreateCustomWebhookChannel) // 创建自定义 Webhook 渠道
-		api.GET("/setting/notification/channels/webhook/:id", controllers.GetCustomWebhookChannel) // 查询自定义 Webhook 渠道
-		api.PUT("/setting/notification/channels/webhook", controllers.UpdateCustomWebhookChannel)  // 更新自定义 Webhook 渠道
-		api.POST("/setting/notification/channels/status", controllers.UpdateChannelStatus)         // 启用/禁用渠道
-		api.DELETE("/setting/notification/channels/:id", controllers.DeleteChannel)                // 删除渠道
-		api.GET("/setting/notification/rules", controllers.GetNotificationRules)                   // 获取通知规则
-		api.PUT("/setting/notification/rules", controllers.UpdateNotificationRule)                 // 更新通知规则
-		api.POST("/setting/notification/channels/test", controllers.TestChannelConnection)         // 测试通知渠道连接
-		api.GET("/setting/strm-defaults", controllers.GetStrmDefaults)                             // 获取 STRM 生成默认规则
-		api.POST("/setting/strm-defaults", controllers.UpdateStrmDefaults)                         // 更新 STRM 生成默认规则
-		api.GET("/setting/playback", controllers.GetPlaybackSettings)                              // 获取全局播放与加速设置
-		api.POST("/setting/playback", controllers.UpdatePlaybackSettings)                          // 更新全局播放与加速设置
-		api.GET("/setting/strm-config", controllers.GetStrmConfig)                                 // 获取 STRM 配置（旧版兼容别名）
-		api.POST("/setting/strm-config", controllers.UpdateStrmConfig)                             // 更新 STRM 配置（旧版兼容别名）
-		api.GET("/setting/cron", controllers.GetCronNextTime)                                      // 获取 Cron 表达式的下 5 次执行时间
-		api.POST("/cron/validate", controllers.ValidateCron)                                       // 验证 Cron 表达式并返回描述
-		api.POST("/setting/emby/parse", controllers.ParseEmby)                                     // 解析 Emby 媒体信息
-		api.GET("/setting/emby-config", controllers.GetEmbyConfig)                                 // 获取 Emby 配置
-		sessionAPI.POST("/setting/emby-config", mediaSettings.UpdateEmby)                          // 更新 Emby 配置（含 proxy_options 与 custom_assets）
-		api.POST("/setting/jellyfin/parse", controllers.ParseJellyfin)                             // 解析 Jellyfin 媒体信息
-		api.GET("/setting/jellyfin-config", controllers.GetJellyfinConfig)                         // 获取 Jellyfin 配置
-		sessionAPI.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                  // 更新 Jellyfin 配置
-		api.GET("/setting/transfer-providers", controllers.GetTransferProviders)                   // 获取网盘与传输策略配置
-		api.POST("/setting/transfer-providers", controllers.UpdateTransferProviders)               // 更新网盘与传输策略配置
-		api.POST("/setting/threads", controllers.UpdateThreads)                                    // 更新线程数（旧版兼容别名）
-		api.GET("/setting/threads", controllers.GetThreads)                                        // 获取线程数（旧版兼容别名）
+		api.GET("/setting/notification/channels", controllers.GetNotificationChannels)                    // 获取所有通知渠道
+		sessionAPI.POST("/setting/notification/channels/telegram", controllers.CreateTelegramChannel)     // 创建 Telegram 渠道
+		sessionAPI.GET("/setting/notification/channels/telegram/:id", controllers.GetTelegramChannel)     // 查询 Telegram 渠道
+		sessionAPI.PUT("/setting/notification/channels/telegram", controllers.UpdateTelegramChannel)      // 更新 Telegram 渠道
+		sessionAPI.POST("/setting/notification/channels/meow", controllers.CreateMeoWChannel)             // 创建 MeoW 渠道
+		sessionAPI.GET("/setting/notification/channels/meow/:id", controllers.GetMeoWChannel)             // 查询 MeoW 渠道
+		sessionAPI.PUT("/setting/notification/channels/meow", controllers.UpdateMeoWChannel)              // 更新 MeoW 渠道
+		sessionAPI.POST("/setting/notification/channels/bark", controllers.CreateBarkChannel)             // 创建 Bark 渠道
+		sessionAPI.GET("/setting/notification/channels/bark/:id", controllers.GetBarkChannel)             // 查询 Bark 渠道
+		sessionAPI.PUT("/setting/notification/channels/bark", controllers.UpdateBarkChannel)              // 更新 Bark 渠道
+		sessionAPI.POST("/setting/notification/channels/serverchan", controllers.CreateServerChanChannel) // 创建 Server 酱渠道
+		sessionAPI.GET("/setting/notification/channels/serverchan/:id", controllers.GetServerChanChannel) // 查询 Server 酱渠道
+		sessionAPI.PUT("/setting/notification/channels/serverchan", controllers.UpdateServerChanChannel)  // 更新 Server 酱渠道
+		sessionAPI.POST("/setting/notification/channels/webhook", controllers.CreateCustomWebhookChannel) // 创建自定义 Webhook 渠道
+		sessionAPI.GET("/setting/notification/channels/webhook/:id", controllers.GetCustomWebhookChannel) // 查询自定义 Webhook 渠道
+		sessionAPI.PUT("/setting/notification/channels/webhook", controllers.UpdateCustomWebhookChannel)  // 更新自定义 Webhook 渠道
+		sessionAPI.POST("/setting/notification/channels/status", controllers.UpdateChannelStatus)         // 启用/禁用渠道
+		sessionAPI.DELETE("/setting/notification/channels/:id", controllers.DeleteChannel)                // 删除渠道
+		api.GET("/setting/notification/rules", controllers.GetNotificationRules)                          // 获取通知规则
+		api.PUT("/setting/notification/rules", controllers.UpdateNotificationRule)                        // 更新通知规则
+		sessionAPI.POST("/setting/notification/channels/test", controllers.TestChannelConnection)         // 测试通知渠道连接
+		api.GET("/setting/strm-defaults", controllers.GetStrmDefaults)                                    // 获取 STRM 生成默认规则
+		api.POST("/setting/strm-defaults", controllers.UpdateStrmDefaults)                                // 更新 STRM 生成默认规则
+		api.GET("/setting/playback", controllers.GetPlaybackSettings)                                     // 获取全局播放与加速设置
+		api.POST("/setting/playback", controllers.UpdatePlaybackSettings)                                 // 更新全局播放与加速设置
+		api.GET("/setting/strm-config", controllers.GetStrmConfig)                                        // 获取 STRM 配置（旧版兼容别名）
+		api.POST("/setting/strm-config", controllers.UpdateStrmConfig)                                    // 更新 STRM 配置（旧版兼容别名）
+		api.GET("/setting/cron", controllers.GetCronNextTime)                                             // 获取 Cron 表达式的下 5 次执行时间
+		api.POST("/cron/validate", controllers.ValidateCron)                                              // 验证 Cron 表达式并返回描述
+		api.POST("/setting/emby/parse", controllers.ParseEmby)                                            // 解析 Emby 媒体信息
+		sessionAPI.GET("/setting/emby-config", controllers.GetEmbyConfig)                                 // 获取 Emby 配置
+		sessionAPI.POST("/setting/emby-config", mediaSettings.UpdateEmby)                                 // 更新 Emby 配置（含 proxy_options 与 custom_assets）
+		api.POST("/setting/jellyfin/parse", controllers.ParseJellyfin)                                    // 解析 Jellyfin 媒体信息
+		sessionAPI.GET("/setting/jellyfin-config", controllers.GetJellyfinConfig)                         // 获取 Jellyfin 配置
+		sessionAPI.POST("/setting/jellyfin-config", mediaSettings.UpdateJellyfin)                         // 更新 Jellyfin 配置
+		api.GET("/setting/transfer-providers", controllers.GetTransferProviders)                          // 获取网盘与传输策略配置
+		api.POST("/setting/transfer-providers", controllers.UpdateTransferProviders)                      // 更新网盘与传输策略配置
+		api.POST("/setting/threads", controllers.UpdateThreads)                                           // 更新线程数（旧版兼容别名）
+		api.GET("/setting/threads", controllers.GetThreads)                                               // 获取线程数（旧版兼容别名）
 
 		api.POST("/emby/sync/start", controllers.StartEmbySync)             // 手动启动 Emby 同步
 		api.GET("/emby/sync/status", controllers.GetEmbySyncStatus)         // 获取 Emby 同步状态
@@ -281,12 +309,12 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/scrape/tvshow-genre", controllers.GetTvshowGenre)                   // 获取电视剧类别
 		api.GET("/scrape/language", controllers.GetLanguage)                          // 获取语言数组
 		api.GET("/scrape/countries", controllers.GetCountries)                        // 获取国家数组
-		api.GET("/scrape/tmdb", controllers.GetTmdbSettings)                          // 获取 TMDB 设置
-		api.POST("/scrape/tmdb", controllers.SaveTmdbSettings)                        // 保存 TMDB 设置
-		api.POST("/scrape/tmdb-test", controllers.TestTmdbSettings)                   // 测试 TMDB 设置
-		api.GET("/scrape/ai-settings", controllers.GetAiSettings)                     // 获取 AI 识别设置
-		api.POST("/scrape/ai-settings", controllers.SaveAiSettings)                   // 保存 AI 识别设置
-		api.POST("/scrape/ai-test", controllers.TestAiSettings)                       // 测试 AI 识别设置
+		sessionAPI.GET("/scrape/tmdb", controllers.GetTmdbSettings)                   // 获取 TMDB 设置
+		sessionAPI.POST("/scrape/tmdb", controllers.SaveTmdbSettings)                 // 保存 TMDB 设置
+		sessionAPI.POST("/scrape/tmdb-test", controllers.TestTmdbSettings)            // 测试 TMDB 设置
+		sessionAPI.GET("/scrape/ai-settings", controllers.GetAiSettings)              // 获取 AI 识别设置
+		sessionAPI.POST("/scrape/ai-settings", controllers.SaveAiSettings)            // 保存 AI 识别设置
+		sessionAPI.POST("/scrape/ai-test", controllers.TestAiSettings)                // 测试 AI 识别设置
 		api.GET("/scrape/movie-categories", controllers.GetMovieCategories)           // 获取电影分类列表
 		api.GET("/scrape/tvshow-categories", controllers.GetTvshowCategories)         // 获取电视剧分类列表
 		api.POST("/scrape/movie-categories", controllers.SaveMovieCategory)           // 保存电影分类

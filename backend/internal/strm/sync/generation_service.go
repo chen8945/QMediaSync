@@ -143,6 +143,9 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 		if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
 			return service.generateUnbound(ctx, task)
 		}
+		if task.Source == models.StrmGenerationSourceManual {
+			return service.generateManualFile(ctx, task)
+		}
 		return nil, errors.New("STRM 生成任务缺少同步目录")
 	}
 
@@ -570,6 +573,9 @@ func (service *StrmGenerationService) buildFileCache(ctx context.Context, syncer
 	}
 	if file.SourceType == "" && account != nil {
 		file.SourceType = account.SourceType
+	}
+	if file.SourceType == models.SourceTypeOpenList && task.PickCode != "" {
+		file.OpenlistSign = task.PickCode
 	}
 	if file.SourceType == models.SourceType115 && task.RemotePathsStr != "" {
 		if err := json.Unmarshal([]byte(task.RemotePathsStr), &file.Paths); err != nil {

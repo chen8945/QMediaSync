@@ -172,9 +172,8 @@ type TransferSnapshot struct {
 	UploadRapidWaitSkipUpload      bool
 }
 
-// AdvancedSnapshot 表示缓存容量与外部网络地址的不可变快照。
+// AdvancedSnapshot 表示外部网络地址的不可变快照。
 type AdvancedSnapshot struct {
-	CacheSizeBytes   int
 	OutboundProxyURL string
 	GitHubMirrorURL  string
 }
@@ -243,9 +242,7 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 			FileListPageSize:               1150,
 			UploadRapidWaitIntervalSeconds: 60,
 		},
-		Advanced: AdvancedSnapshot{
-			CacheSizeBytes: 20 * 1024 * 1024,
-		},
+		Advanced: AdvancedSnapshot{},
 	}
 }
 

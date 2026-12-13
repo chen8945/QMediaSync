@@ -50,3 +50,20 @@ func TestRotatingLogFilePreservesPermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestNonRotatingLogFileUsesDefaultMode(t *testing.T) {
+	previousMask := syscall.Umask(0022)
+	defer syscall.Umask(previousMask)
+	path := filepath.Join(t.TempDir(), "sync-task.log")
+	r := NewRuntime()
+	logger := r.NewLogger(path, nil, false)
+	defer logger.Close()
+	logger.Info("sync started")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("%s permissions=%#o, want 0600", path, got)
+	}
+}

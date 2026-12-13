@@ -136,7 +136,7 @@ func (s *SyncStrm) backgroundLedgerView(record *models.Sync) *SyncStrm {
 	account := &models.Account{BaseModel: models.BaseModel{ID: s.Account.ID}, SourceType: s.Account.SourceType, BaseUrl: s.Account.BaseUrl}
 	s.scanMu.Lock()
 	view := &SyncStrm{
-		Sync: record, Account: account,
+		Sync: record, Logger: s.Logger, timing: s.timing, Account: account,
 		SourcePath: s.SourcePath, SourcePathId: s.SourcePathId, TargetPath: s.TargetPath, SyncPathId: s.SyncPathId,
 		memSyncCache: s.memSyncCache, scopeRelease: s.scopeRelease, scopeLocalRoot: s.scopeLocalRoot,
 		scanSucceededCount: s.scanSucceededCount, scanSkippedCount: s.scanSkippedCount, scanFailedCount: s.scanFailedCount,
@@ -183,6 +183,10 @@ func (s *SyncStrm) startBackground(withLedger bool) {
 		service = defaultSyncBackgroundService
 	}
 	record := generationSnapshot(s.Sync)
+	logger := s.Logger
+	if logger == nil {
+		logger = effectiveSyncLogger()
+	}
 	sourceType, ownsLogger := s.Account.SourceType, s.ownsLogger
 	targets := s.drainEmbyRefreshTargets()
 	var ledger *SyncStrm
@@ -194,13 +198,13 @@ func (s *SyncStrm) startBackground(withLedger bool) {
 	}
 	run := func(ctx context.Context) {
 		if ownsLogger {
-			defer record.Logger.Close()
+			defer logger.Close()
 		}
 		// 通知送达、下游队列与账本互不等待；所有日志使用者退出后才关闭句柄。
 		var callbacks sync.WaitGroup
 		callbacks.Go(func() { notifySyncGeneration(ctx, &record, sourceType) })
 		if withLedger {
-			callbacks.Go(func() { submitGenerationDownstream(ctx, &record, targets) })
+			callbacks.Go(func() { submitGenerationDownstream(ctx, &record, logger, targets) })
 			ledger.Context = ctx
 			ledger.runBackgroundLedger()
 		}
@@ -215,9 +219,9 @@ func (s *SyncStrm) startBackground(withLedger bool) {
 		ledger.finishBackgroundLedger(realtime.SyncLedgerInterrupted, fmt.Errorf("后台服务已停止，同步文件记录更新未开始"))
 		ledger.releaseScope()
 	}
-	record.Logger.Warnf("后台服务已停止，跳过尚未发送的生成通知及下游提交：sync_id=%d", record.ID)
+	logger.Warnf("后台服务已停止，跳过尚未发送的生成通知及下游提交：sync_id=%d", record.ID)
 	if ownsLogger {
-		record.Logger.Close()
+		logger.Close()
 	}
 }
 
@@ -228,11 +232,11 @@ func (s *SyncStrm) runBackgroundLedger() {
 		return
 	}
 	// 删除历史只移除展示记录，不能丢弃已经生成的文件账本。
-	if err := s.Sync.UpdateLedger(s.Context, realtime.SyncLedgerRunning, nil, ""); err != nil && !errors.Is(err, models.ErrSyncLedgerRecordDeleted) {
+	if err := s.Sync.UpdateLedger(s.Context, realtime.SyncLedgerRunning, nil, "", &s.timing); err != nil && !errors.Is(err, models.ErrSyncLedgerRecordDeleted) {
 		s.finishBackgroundLedger(realtime.SyncLedgerFailed, fmt.Errorf("保存同步文件记录更新的开始状态失败：%w", err))
 		return
 	}
-	s.Sync.Logger.Debugf("开始更新同步文件记录：sync_id=%d，sync_path_id=%d", s.Sync.ID, s.SyncPathId)
+	s.Logger.Debugf("开始更新同步文件记录：sync_id=%d，sync_path_id=%d", s.Sync.ID, s.SyncPathId)
 	err := s.handleTempTableDiff()
 	status := realtime.SyncLedgerCompleted
 	if s.Context.Err() != nil {
@@ -257,7 +261,7 @@ func (s *SyncStrm) finishBackgroundLedger(status realtime.SyncLedgerStatus, caus
 	reason := ""
 	if cause != nil {
 		reason = helpers.RedactSensitiveLog(cause.Error())
-		s.Sync.Logger.Errorf(
+		s.Logger.Errorf(
 			"%s：sync_id=%d，结果=%s，错误=%s",
 			message,
 			s.Sync.ID,
@@ -265,7 +269,7 @@ func (s *SyncStrm) finishBackgroundLedger(status realtime.SyncLedgerStatus, caus
 			reason,
 		)
 	} else {
-		s.Sync.Logger.Infof(
+		s.Logger.Infof(
 			"%s：sync_id=%d，结果=%s",
 			message,
 			s.Sync.ID,
@@ -275,8 +279,8 @@ func (s *SyncStrm) finishBackgroundLedger(status realtime.SyncLedgerStatus, caus
 	// 服务停止后仍留出 5 秒保存结果；保存失败就保留未确认状态。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.Context), 5*time.Second)
 	defer cancel()
-	if err := s.Sync.UpdateLedger(ctx, status, &finishedAt, reason); err != nil && !errors.Is(err, models.ErrSyncLedgerRecordDeleted) {
-		s.Sync.Logger.Errorf("同步文件记录更新结果未能保存，结束时间暂不可确认：sync_id=%d，错误=%v", s.Sync.ID, err)
+	if err := s.Sync.UpdateLedger(ctx, status, &finishedAt, reason, &s.timing); err != nil && !errors.Is(err, models.ErrSyncLedgerRecordDeleted) {
+		s.Logger.Errorf("同步文件记录更新结果未能保存，结束时间暂不可确认：sync_id=%d，错误=%v", s.Sync.ID, err)
 		effectiveSyncLogger().Errorf("同步文件记录更新结果未能保存，结束时间暂不可确认：sync_id=%d，错误=%v", s.Sync.ID, err)
 	}
 }
@@ -295,38 +299,41 @@ func notifySyncGeneration(ctx context.Context, record *models.Sync, sourceType m
 
 // SubmitGenerationDownstream 触发同步完成后的媒体库刷新与关联刮削下游动作。
 func SubmitGenerationDownstream(ctx context.Context, record *models.Sync, targets []models.EmbyRefreshTarget) {
-	submitGenerationDownstream(ctx, record, targets)
+	submitGenerationDownstream(ctx, record, effectiveSyncLogger(), targets)
 }
 
-func submitGenerationDownstream(ctx context.Context, record *models.Sync, targets []models.EmbyRefreshTarget) {
+func submitGenerationDownstream(ctx context.Context, record *models.Sync, logger *helpers.QLogger, targets []models.EmbyRefreshTarget) {
 	if ctx.Err() != nil {
 		return
 	}
+	if logger == nil {
+		logger = effectiveSyncLogger()
+	}
 	if shouldRequestEmbyLibraryRefresh(int64(record.NewMeta), int64(record.NewStrm)) {
-		record.Logger.Info("检测到新的元数据或 STRM 文件，将根据媒体库设置安排是否刷新媒体库")
+		logger.Info("检测到新的元数据或 STRM 文件，将根据媒体库设置安排是否刷新媒体库")
 		if len(targets) == 0 {
 			targets = []models.EmbyRefreshTarget{{MediaServerType: models.MediaServerEmby, TargetType: models.EmbyRefreshTargetTypeLibrary}, {MediaServerType: models.MediaServerJellyfin, TargetType: models.EmbyRefreshTargetTypeLibrary}}
 		}
 		if err := models.RequestMediaLibraryRefreshTargets(record.SyncPathId, targets); err != nil {
-			record.Logger.Errorf("提交媒体库刷新任务失败：%v", err)
+			logger.Errorf("提交媒体库刷新任务失败：%v", err)
 		}
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	if record.NewStrm <= 0 {
-		record.Logger.Info("没有新的 STRM 生成，跳过关联的刮削任务")
+		logger.Info("没有新的 STRM 生成，跳过关联的刮削任务")
 		return
 	}
-	record.Logger.Info("准备触发关联的刮削任务")
+	logger.Info("准备触发关联的刮削任务")
 	var syncPath models.SyncPath
 	if err := db.Db.WithContext(ctx).First(&syncPath, record.SyncPathId).Error; err != nil {
-		record.Logger.Errorf("查询关联刮削目录失败：%v", err)
+		logger.Errorf("查询关联刮削目录失败：%v", err)
 		return
 	}
 	if ids := syncPath.GetScrapePathIds(); len(ids) > 0 {
 		notifyStrmSyncComplete(ids)
 	} else {
-		record.Logger.Info("关联的刮削目录为空，跳过触发刮削任务")
+		logger.Info("关联的刮削目录为空，跳过触发刮削任务")
 	}
 }

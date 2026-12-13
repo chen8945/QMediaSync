@@ -685,3 +685,82 @@ func TestRemoveEmptyParentsHandlesCaseInsensitiveRoot(t *testing.T) {
 		t.Fatalf("直接从根目录调用 removeEmptyParents 应返回 nil，实际: %v", err)
 	}
 }
+
+func TestCleanupAllowsPathBasedLocatorForBaiduAndOpenList(t *testing.T) {
+	for _, sourceType := range []models.SourceType{models.SourceTypeBaiduPan, models.SourceTypeOpenList} {
+		t.Run(string(sourceType)+"_pure_upload_and_strm", func(t *testing.T) {
+			setupDirectoryUploadServiceTestDB(t)
+			account := &models.Account{Name: string(sourceType) + "-cleanup", SourceType: sourceType}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+			monitorPath := t.TempDir()
+			filePath := filepath.Join(monitorPath, "Season 01", "ep01.mkv")
+			if err := ensureDir(filepath.Dir(filePath)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filePath, []byte("path-based-video"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(filePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule := &models.DirectoryUploadRule{
+				AccountId:                account.ID,
+				SourceType:               sourceType,
+				Enabled:                  true,
+				MonitorPath:              monitorPath,
+				RemoteRootPath:           "/remote",
+				Recursive:                true,
+				StrmEnabled:              false,
+				DeleteSourceAfterSuccess: true,
+			}
+			if err := models.CreateDirectoryUploadRule(rule); err != nil {
+				t.Fatal(err)
+			}
+			task := &models.DbUploadTask{
+				Source:                models.UploadSourceDirectoryMonitor,
+				AccountId:             account.ID,
+				DirectoryUploadRuleId: models.UintPtr(rule.ID),
+				SourceType:            sourceType,
+				LocalFullPath:         filePath,
+				RemoteFullPath:        "/remote/Season 01/ep01.mkv",
+				FileName:              "ep01.mkv",
+				FileSize:              info.Size(),
+				SourceFingerprint:     models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano()),
+				Status:                models.UploadStatusCompleted,
+				UploadResult:          models.UploadResultMultipartUploaded,
+				SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
+			}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if err := CleanupPureUploadSourceTask(task, rule); err != nil {
+				t.Fatalf("路径型来源纯上传清理失败: %v", err)
+			}
+			assertPathMissing(t, filePath)
+			assertPathExists(t, monitorPath)
+			if task.SourceCleanupStatus != models.UploadSourceCleanupStatusCompleted {
+				t.Fatalf("清理状态 = %s，期望 completed", task.SourceCleanupStatus)
+			}
+		})
+	}
+
+	t.Run("missing_remote_path_and_115_without_id_rejected", func(t *testing.T) {
+		if hasSafeCleanupRemoteLocator(&models.DbUploadTask{
+			SourceType:   models.SourceTypeOpenList,
+			UploadResult: models.UploadResultMultipartUploaded,
+		}) {
+			t.Fatal("OpenList 缺少 RemoteFullPath 且缺少 RemoteFileId 时不应允许清理")
+		}
+		if hasSafeCleanupRemoteLocator(&models.DbUploadTask{
+			SourceType:     models.SourceType115,
+			UploadResult:   models.UploadResultMultipartUploaded,
+			RemoteFullPath: "/remote/only-path.mkv",
+		}) {
+			t.Fatal("115 缺少 RemoteFileId 与 RemotePickCode 时不应允许清理")
+		}
+	})
+}

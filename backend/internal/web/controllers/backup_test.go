@@ -333,3 +333,83 @@ func TestRestoreBackupAcceptsFileAndExistingRecordWithoutTrustingStatus(t *testi
 		})
 	}
 }
+
+type repeatByteReader byte
+
+func (r repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(r)
+	}
+	return len(p), nil
+}
+
+func TestCreateBackupBodyLimitAndEmptyBody(t *testing.T) {
+	const maxBodyBytes = int64(16 << 20)
+	setupControllerTestDB(t, &models.BackupRecord{}, &models.BackupConfig{})
+	setupBackupControllerFiles(t)
+	previousService := models.GlobalBackupService
+	models.GlobalBackupService = nil
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for backup.IsRunning() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		models.GlobalBackupService = previousService
+	})
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+		c.Next()
+	})
+	router.POST("/create", CreateBackup)
+
+	t.Run("oversized body returns 413 REQUEST_TOO_LARGE", func(t *testing.T) {
+		stream := io.MultiReader(
+			strings.NewReader(`{"reason":"`),
+			io.LimitReader(repeatByteReader('a'), maxBodyBytes+1024),
+			strings.NewReader(`"}`),
+		)
+		request := httptest.NewRequest(http.MethodPost, "/create", stream)
+		request.ContentLength = -1
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析响应失败：%v，body=%s", err, response.Body)
+		}
+		if response.Code != http.StatusRequestEntityTooLarge ||
+			body.Status != http.StatusRequestEntityTooLarge ||
+			body.ErrorCode != "REQUEST_TOO_LARGE" ||
+			body.Message != "请求内容过大" ||
+			body.Instance == "" {
+			t.Fatalf("超限创建备份请求应返回 413 REQUEST_TOO_LARGE：HTTP=%d body=%s", response.Code, response.Body)
+		}
+		if backup.IsRunning() {
+			t.Fatal("超限请求不应启动备份任务")
+		}
+	})
+
+	t.Run("empty body still starts default backup", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodPost, "/create", nil)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+
+		var body httpapi.APIResponse[any]
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil ||
+			response.Code != http.StatusAccepted ||
+			body.Status != http.StatusAccepted {
+			t.Fatalf("空请求体应按默认逻辑启动备份：HTTP=%d body=%s err=%v", response.Code, response.Body, err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for backup.IsRunning() {
+			if time.Now().After(deadline) {
+				t.Fatal("backup task did not finish")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+}

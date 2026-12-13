@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const defaultLogFileMode = os.FileMode(0600)
+
 type fileWriter struct {
 	reserved  func(string) bool
 	mu        sync.Mutex
@@ -66,7 +68,7 @@ func (w *fileWriter) open() error {
 	if open == nil {
 		open = openAppendLogFile
 	}
-	mode := os.FileMode(0600)
+	mode := defaultLogFileMode
 	if w.mode != nil {
 		mode = *w.mode
 	}

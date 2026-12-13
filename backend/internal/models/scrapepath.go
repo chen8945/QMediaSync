@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"qmediasync/internal/db"
@@ -58,84 +57,47 @@ var SubtitleExtArr = []string{".ass", ".srt", ".ssa", ".vtt", ".sup", ".idx", ".
 var ImageExtArr = []string{".jpg", ".png", ".jpeg", ".gif"}
 var AllowdExtArr = append(SubtitleExtArr, append(ImageExtArr, []string{".nfo", ".mp3", ".flac", ".aas"}...)...)
 
-type ScrapePathCategoryCollection struct {
-	MovieCategory  []*MovieCategory      `json:"-" gorm:"-"`
-	TvShowCategory []*TvShowCategory     `json:"-" gorm:"-"`
-	PathCategory   []*ScrapePathCategory `json:"-" gorm:"-"`
-}
-
 // 刮削目录
 // 开启分类最终路径为：DestPath/Category/文件夹名称模板/文件名称模板
 // 关闭分类最终路径为：DestPath/文件夹名称模板/文件名称模板
 type ScrapePath struct {
 	BaseModel
-	AccountId             uint                         `json:"account_id" form:"account_id"`                                                      // 账号 ID
-	SourceType            SourceType                   `json:"source_type" form:"source_type"`                                                    // 同步路径类型
-	MediaType             MediaType                    `json:"media_type" form:"media_type"`                                                      // 媒体类型
-	SourcePath            string                       `json:"source_path" form:"source_path"`                                                    // 源路径，绝对路径
-	SourcePathId          string                       `json:"source_path_id" form:"source_path_id"`                                              // 源路径 ID，如果是 115 则是 FileId，如果是本地则为空字符串，如果是 OpenList 则是远程路径 ID
-	DestPath              string                       `json:"dest_path" form:"dest_path"`                                                        // 目标路径，绝对路径
-	DestPathId            string                       `json:"dest_path_id" form:"dest_path_id"`                                                  // 目标路径 ID，如果是 115 则是 FileId，如果是本地则为空字符串，如果是 OpenList 则是远程路径 ID
-	ScrapeType            ScrapeType                   `json:"scrape_type" form:"scrape_type"`                                                    // 刮削类型
-	RenameType            RenameType                   `json:"rename_type" form:"rename_type"`                                                    // 重命名类型，非本地仅支持移动重命名
-	FolderNameTemplate    string                       `json:"folder_name_template" form:"folder_name_template"`                                  // 文件夹名称模板，支持{{title}}、{{year}}、{{season}}、{{episode}}
-	FileNameTemplate      string                       `json:"file_name_template" form:"file_name_template"`                                      // 文件名称模板，支持{{title}}、{{year}}、{{season}}、{{episode}}
-	DeletedKeyword        string                       `json:"-" form:"-" gorm:"column:delete_keywords_json"`                                     // 要删除的关键词，JSON 字符串数组，识别时会将数组中包含的关键字全部替换为空字符串
-	DeleteKeyword         []string                     `json:"delete_keyword" form:"delete_keyword" gorm:"-"`                                     // 要删除的关键词，字符串数组，识别时会将数组中包含的关键字全部替换为空字符串
-	EnableCategory        bool                         `json:"enable_category" form:"enable_category" gorm:"column:category_enabled"`             // 是否启用分类，开启时会根据分类名称创建文件夹
-	VideoExt              string                       `json:"-" form:"-" gorm:"column:video_exts_json"`                                          // 视频文件扩展名，JSON 字符串数组，例如："[\"mp4\",\"mkv\",\"avi\"]"
-	VideoExtList          []string                     `json:"video_ext_list" form:"video_ext_list" gorm:"-"`                                     // 视频文件扩展名列表，字符串数组，例如：["mp4","mkv","avi"]
-	MinVideoFileSize      int64                        `json:"min_video_file_size" form:"min_video_file_size" gorm:"column:min_video_size_bytes"` // 最小视频文件大小，单位为字节，默认值为 0，即不限制最小文件大小
-	ExcludeNoImageActor   bool                         `json:"exclude_no_image_actor" form:"exclude_no_image_actor"`                              // 是否排除没有图片的演员，开启时会将没有图片的演员从演员列表中排除
-	EnableAi              AiAction                     `json:"enable_ai" form:"enable_ai" gorm:"column:ai_mode"`                                  // 是否启用 AI 识别，开启时会使用 AI 识别视频文件的元数据
-	AiPrompt              string                       `json:"ai_prompt" form:"ai_prompt"`                                                        // AI 识别提示词，用于自定义 AI 识别的元数据
-	ForceDeleteSourcePath bool                         `json:"force_delete_source_path" form:"force_delete_source_path"`                          // 是否强制删除源路径，开启时会强制删除源路径下的所有文件，包括子目录
-	EnableCron            bool                         `json:"enable_cron" form:"enable_cron" gorm:"column:cron_enabled;default:false"`           // 是否启用定时任务，开启时会根据定时任务规则定时刮削
-	CronExpression        string                       `json:"cron_expression" form:"cron_expression"`                                            // Cron 表达式（如：0 3 * * *）
-	CronDescription       string                       `json:"cron_description" form:"cron_description"`                                          // Cron 表达式描述（如：每天 3 点）
-	LastCronRunAt         int64                        `json:"last_cron_run_at" form:"last_cron_run_at" gorm:"column:last_cron_run_at"`           // 上次执行时间（Unix 秒）
-	NextCronRunAt         int64                        `json:"next_cron_run_at" form:"next_cron_run_at" gorm:"column:next_cron_run_at"`           // 下次执行时间（Unix 秒）
-	EnableFanartTv        bool                         `json:"enable_fanart_tv" form:"enable_fanart_tv" gorm:"column:fanart_tv_enabled"`          // 是否启用 fanart.tv，开启时会从 fanart.tv 下载高清图
-	IsScraping            bool                         `json:"is_scraping" form:"is_scraping"`                                                    // 是否正在刮削
-	MaxThreads            int                          `json:"max_threads" form:"max_threads"`                                                    // 刮削最大线程数，默认值为 5
-	ScrapeRootPath        string                       `json:"-" gorm:"-"`                                                                        // 刮削根路径
-	Category              ScrapePathCategoryCollection `json:"-" gorm:"-"`
-	CategoryMap           map[uint]string              `json:"-" gorm:"-"`
-	Running               bool                         `json:"-" gorm:"-"`                   // 是否运行中
-	mutex                 sync.RWMutex                 `json:"-" gorm:"-"`                   // 读写锁
-	IsTaskRunning         int                          `json:"is_running" form:"-" gorm:"-"` // 是否正在运行
+	AccountId             uint       `json:"account_id" form:"account_id"`                                                   // 账号 ID
+	SourceType            SourceType `json:"source_type" form:"source_type"`                                                 // 同步路径类型
+	MediaType             MediaType  `json:"media_type" form:"media_type"`                                                   // 媒体类型
+	SourcePath            string     `json:"source_path" form:"source_path"`                                                 // 源路径，绝对路径
+	SourcePathId          string     `json:"source_path_id" form:"source_path_id"`                                           // 源路径 ID，如果是 115 则是 FileId，如果是本地则为空字符串，如果是 OpenList 则是远程路径 ID
+	DestPath              string     `json:"dest_path" form:"dest_path"`                                                     // 目标路径，绝对路径
+	DestPathId            string     `json:"dest_path_id" form:"dest_path_id"`                                               // 目标路径 ID，如果是 115 则是 FileId，如果是本地则为空字符串，如果是 OpenList 则是远程路径 ID
+	ScrapeType            ScrapeType `json:"scrape_type" form:"scrape_type"`                                                 // 刮削类型
+	RenameType            RenameType `json:"rename_type" form:"rename_type"`                                                 // 重命名类型，非本地仅支持移动重命名
+	FolderNameTemplate    string     `json:"folder_name_template" form:"folder_name_template"`                               // 文件夹名称模板，支持{{title}}、{{year}}、{{season}}、{{episode}}
+	FileNameTemplate      string     `json:"file_name_template" form:"file_name_template"`                                   // 文件名称模板，支持{{title}}、{{year}}、{{season}}、{{episode}}
+	DeletedKeyword        string     `json:"-" form:"-" gorm:"column:delete_keywords_json"`                                  // 要删除的关键词，JSON 字符串数组，识别时会将数组中包含的关键字全部替换为空字符串
+	DeleteKeyword         []string   `json:"delete_keyword" form:"delete_keyword" gorm:"-"`                                  // 要删除的关键词，字符串数组，识别时会将数组中包含的关键字全部替换为空字符串
+	EnableCategory        bool       `json:"enable_category" form:"enable_category" gorm:"column:category_enabled"`          // 是否启用分类，开启时会根据分类名称创建文件夹
+	VideoExt              string     `json:"-" form:"-" gorm:"column:video_exts_json"`                                       // 视频文件扩展名，JSON 字符串数组，例如："[\"mp4\",\"mkv\",\"avi\"]"
+	VideoExtList          []string   `json:"video_ext_list" form:"video_ext_list" gorm:"-"`                                  // 视频文件扩展名列表，字符串数组，例如：["mp4","mkv","avi"]
+	MinVideoFileSize      int64      `json:"min_video_file_size" form:"min_video_file_size" gorm:"column:min_video_size_mb"` // 最小视频文件大小，单位为 MiB，默认值为 0，即不限制最小文件大小
+	ExcludeNoImageActor   bool       `json:"exclude_no_image_actor" form:"exclude_no_image_actor"`                           // 是否排除没有图片的演员，开启时会将没有图片的演员从演员列表中排除
+	EnableAi              AiAction   `json:"enable_ai" form:"enable_ai" gorm:"column:ai_mode"`                               // 是否启用 AI 识别，开启时会使用 AI 识别视频文件的元数据
+	AiPrompt              string     `json:"ai_prompt" form:"ai_prompt"`                                                     // AI 识别提示词，用于自定义 AI 识别的元数据
+	ForceDeleteSourcePath bool       `json:"force_delete_source_path" form:"force_delete_source_path"`                       // 是否强制删除源路径，开启时会强制删除源路径下的所有文件，包括子目录
+	EnableCron            bool       `json:"enable_cron" form:"enable_cron" gorm:"column:cron_enabled;default:false"`        // 是否启用定时任务，开启时会根据定时任务规则定时刮削
+	CronExpression        string     `json:"cron_expression" form:"cron_expression"`                                         // Cron 表达式（如：0 3 * * *）
+	CronDescription       string     `json:"cron_description" form:"cron_description"`                                       // Cron 表达式描述（如：每天 3 点）
+	LastCronRunAt         int64      `json:"last_cron_run_at" form:"last_cron_run_at" gorm:"column:last_cron_run_at"`        // 上次执行时间（Unix 秒）
+	NextCronRunAt         int64      `json:"next_cron_run_at" form:"next_cron_run_at" gorm:"column:next_cron_run_at"`        // 下次执行时间（Unix 秒）
+	EnableFanartTv        bool       `json:"enable_fanart_tv" form:"enable_fanart_tv" gorm:"column:fanart_tv_enabled"`       // 是否启用 fanart.tv，开启时会从 fanart.tv 下载高清图
+	IsScraping            bool       `json:"is_scraping" form:"is_scraping"`                                                 // 是否正在刮削
+	MaxThreads            int        `json:"max_threads" form:"max_threads"`                                                 // 刮削最大线程数，默认值为 5
+	IsTaskRunning         int        `json:"is_running" form:"-" gorm:"-"`                                                   // 是否正在运行
 }
 
 type ScrapeStrmPath struct {
 	BaseModel
 	ScrapePathID uint `json:"scrape_path_id" form:"scrape_path_id" gorm:"uniqueIndex:idx_scrape_strm_paths_pair"`                       // 刮削目录 ID
 	StrmPathID   uint `json:"strm_path_id" form:"strm_path_id" gorm:"column:sync_path_id;uniqueIndex:idx_scrape_strm_paths_pair;index"` // 同步目录 ID
-}
-
-func (sp *ScrapePath) IsRunning() bool {
-	sp.mutex.RLock()
-	defer sp.mutex.RUnlock()
-	return sp.Running
-}
-
-func (sp *ScrapePath) SetRunning() {
-	sp.mutex.Lock()
-	defer sp.mutex.Unlock()
-	sp.Running = true
-	sp.IsScraping = true
-	if err := db.Db.Model(sp).Update("is_scraping", sp.IsScraping).Error; err != nil {
-		helpers.AppLogger.Errorf("更新刮削目录 %d 状态失败：%v", sp.ID, err)
-	}
-}
-
-func (sp *ScrapePath) SetNotRunning() {
-	sp.mutex.Lock()
-	defer sp.mutex.Unlock()
-	sp.Running = false
-	sp.IsScraping = false
-	if err := db.Db.Model(sp).Update("is_scraping", sp.IsScraping).Error; err != nil {
-		helpers.AppLogger.Errorf("更新刮削目录 %d 状态失败：%v", sp.ID, err)
-	}
 }
 
 // 添加或者编辑同步目录
@@ -231,7 +193,7 @@ func (m *ScrapePath) SaveWithDB(handle *gorm.DB) error {
 			"delete_keywords_json":     m.DeletedKeyword,
 			"category_enabled":         m.EnableCategory,
 			"video_exts_json":          m.VideoExt,
-			"min_video_size_bytes":     m.MinVideoFileSize,
+			"min_video_size_mb":        m.MinVideoFileSize,
 			"ai_prompt":                m.AiPrompt,
 			"ai_mode":                  m.EnableAi,
 			"exclude_no_image_actor":   m.ExcludeNoImageActor,

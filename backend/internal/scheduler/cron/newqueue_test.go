@@ -13,7 +13,7 @@ import (
 
 	"qmediasync/internal/models"
 	"qmediasync/internal/scrape"
-	"qmediasync/internal/strm/sync"
+	syncstrm "qmediasync/internal/strm/sync"
 )
 
 func cleanupTestSyncQueue(t *testing.T, queue *NewSyncQueuePerType) {

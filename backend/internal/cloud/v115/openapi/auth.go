@@ -97,14 +97,13 @@ func (c *OpenClient) GetQrCode() (*QrCodeDataReturn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if respData.State != 1 {
+	if respData.State != 1 || respData.Code != 0 || respData.Errno != 0 {
 		err := helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "获取 115 开放平台授权二维码失败"), requestLogSecrets(req)...)
 		helpers.V115Log.Errorf("获取 115 开放平台授权二维码失败，state=%d，code=%d，errno=%d，原因=%q", respData.State, respData.Code, respData.Errno, helpers.SafeLogError(err))
 		return nil, err
 	}
 	// 解析 respData.Data
-	qrData.UnmarshalJSON(respData.Data)
-	if qrData.Value == nil {
+	if err := qrData.UnmarshalJSON(respData.Data); err != nil || qrData.Value == nil {
 		// 获取二维码失败
 		helpers.V115Log.Errorf("获取二维码失败：响应数据格式无效")
 		return nil, fmt.Errorf("获取二维码失败")
@@ -128,14 +127,13 @@ func (c *OpenClient) QrCodeScanStatus(codeData *QrCodeData) (QrCodeScanStatus, e
 	if err != nil {
 		return QrCodeScanStatusExpired, err
 	}
-	if respData.State != 1 {
+	if respData.State != 1 || respData.Code != 0 || respData.Errno != 0 {
 		err := helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "获取二维码状态失败"), requestLogSecrets(req)...)
 		helpers.V115Log.Errorf("获取二维码状态失败，state=%d，code=%d，errno=%d，原因=%q", respData.State, respData.Code, respData.Errno, helpers.SafeLogError(err))
 		return QrCodeScanStatusExpired, err
 	}
 	qrStatusData := StructOrArray[QrCodeStatus]{}
-	qrStatusData.UnmarshalJSON(respData.Data)
-	if qrStatusData.Value == nil {
+	if err := qrStatusData.UnmarshalJSON(respData.Data); err != nil || qrStatusData.Value == nil {
 		helpers.V115Log.Errorf("获取二维码状态失败：响应数据格式无效")
 		return QrCodeScanStatusExpired, fmt.Errorf("获取二维码状态失败")
 	}
@@ -192,13 +190,17 @@ func (c *OpenClient) GetToken(codeData *QrCodeDataReturn) (*TokenData, error) {
 	if err != nil {
 		return nil, err
 	}
+	if respData.State != 1 || respData.Code != 0 || respData.Errno != 0 {
+		err := helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "获取访问凭证失败"), requestLogSecrets(req)...)
+		helpers.V115Log.Errorf("获取访问凭证失败，state=%d，code=%d，errno=%d，原因=%q", respData.State, respData.Code, respData.Errno, helpers.SafeLogError(err))
+		return nil, err
+	}
 	tokenDataOrArray := StructOrArray[TokenData]{}
-	tokenDataOrArray.UnmarshalJSON(respData.Data)
-	tokenData := tokenDataOrArray.Value
-	if tokenData == nil {
+	if err := tokenDataOrArray.UnmarshalJSON(respData.Data); err != nil || tokenDataOrArray.Value == nil {
 		helpers.V115Log.Errorf("获取访问凭证失败：响应数据格式无效")
 		return nil, fmt.Errorf("获取访问凭证失败")
 	}
+	tokenData := tokenDataOrArray.Value
 	helpers.V115Log.Infof("115 开放平台获取访问凭证成功")
 	// 给客户端设置新的 Token
 	c.SetAuthToken(tokenData.AccessToken, tokenData.RefreshToken)
@@ -242,7 +244,7 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 	_, respData, err := c.doRequest("https://passportapi.115.com/open/refreshToken", req, refreshConfig, expectedAccessToken, expectedRefreshToken)
 	if err != nil {
 		refreshErr := err
-		if respData != nil && respData.Code != 0 {
+		if respData != nil && (respData.Code != 0 || respData.Errno != 0) {
 			refreshErr = NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 开放平台刷新访问凭证失败")
 		}
 		refreshErr = helpers.WithLogSecrets(refreshErr, requestLogSecrets(req)...)
@@ -264,7 +266,7 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 			helpers.SafeLogError(refreshErr), refreshErr)
 		return nil, refreshErr
 	}
-	if respData.State != 1 {
+	if respData.State != 1 || respData.Code != 0 || respData.Errno != 0 {
 		// 无错误码的失败响应按可重试处理，保留凭据等待下一轮定时刷新
 		refreshErr := helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 开放平台刷新访问凭证失败"), requestLogSecrets(req)...)
 		helpers.AppLogger.Errorf("115 开放平台刷新访问凭证失败，保留凭据等待下轮重试，原因=%q，错误类型=%T",
@@ -272,12 +274,11 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 		return nil, refreshErr
 	}
 	tokenDataOrArray := StructOrArray[TokenData]{}
-	tokenDataOrArray.UnmarshalJSON(respData.Data)
-	tokenData := tokenDataOrArray.Value
-	if tokenData == nil {
+	if err := tokenDataOrArray.UnmarshalJSON(respData.Data); err != nil || tokenDataOrArray.Value == nil {
 		helpers.AppLogger.Errorf("115 获取访问凭证失败：响应数据格式无效")
 		return nil, fmt.Errorf("115 获取访问凭证失败")
 	}
+	tokenData := tokenDataOrArray.Value
 	helpers.AppLogger.Debugf("115 开放平台刷新访问凭证成功")
 	// 给客户端设置新的 Token
 	c.SetAuthToken(tokenData.AccessToken, tokenData.RefreshToken)

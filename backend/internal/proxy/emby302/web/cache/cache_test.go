@@ -458,3 +458,91 @@ func TestRequestCacherStripsInternalCacheHeadersFromClientResponses(t *testing.T
 		}
 	})
 }
+
+func TestStripInternalHeadersMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	assertNoInternalHeaders := func(t *testing.T, label string, header http.Header) {
+		t.Helper()
+		for _, key := range []string{HeaderKeyExpired, HeaderKeySpace, HeaderKeySpaceKey} {
+			if got := header.Get(key); got != "" {
+				t.Fatalf("%s leaked internal header %s=%q", label, key, got)
+			}
+		}
+	}
+
+	t.Run("strips_without_request_cacher", func(t *testing.T) {
+		router := gin.New()
+		router.Use(StripInternalHeaders())
+		router.GET("/body", func(c *gin.Context) {
+			c.Header("X-Visible", "ok")
+			c.Header(HeaderKeyExpired, Duration(time.Minute))
+			c.Header(HeaderKeySpace, "items")
+			c.Header(HeaderKeySpaceKey, "k1")
+			c.String(http.StatusOK, "done")
+		})
+		router.HEAD("/abort", func(c *gin.Context) {
+			c.Header("X-Visible", "abort")
+			c.Header(HeaderKeyExpired, "-1")
+			c.AbortWithStatus(http.StatusForbidden)
+		})
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/body", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "done" || rec.Result().Header.Get("X-Visible") != "ok" {
+			t.Fatalf("unexpected /body response: %d %q %v", rec.Code, rec.Body.String(), rec.Result().Header)
+		}
+		assertNoInternalHeaders(t, "/body", rec.Result().Header)
+
+		recAbort := httptest.NewRecorder()
+		router.ServeHTTP(recAbort, httptest.NewRequest(http.MethodHead, "/abort", nil))
+		if recAbort.Code != http.StatusForbidden || recAbort.Result().Header.Get("X-Visible") != "abort" {
+			t.Fatalf("unexpected /abort response: %d %v", recAbort.Code, recAbort.Result().Header)
+		}
+		assertNoInternalHeaders(t, "/abort", recAbort.Result().Header)
+	})
+
+	t.Run("preserves_inner_request_cacher_capture", func(t *testing.T) {
+		scope := newCacheScope(t)
+		calls := 0
+		router := gin.New()
+		router.Use(StripInternalHeaders(), func(c *gin.Context) {
+			if c.Query("early") == "1" {
+				c.Header(HeaderKeyExpired, "-1")
+				c.String(http.StatusForbidden, "denied")
+				c.Abort()
+				return
+			}
+			c.Next()
+		}, scope.RequestCacher())
+		router.GET("/cached", func(c *gin.Context) {
+			calls++
+			c.Header(HeaderKeyExpired, Duration(time.Minute))
+			c.Header(HeaderKeySpace, "items")
+			c.Header(HeaderKeySpaceKey, "k1")
+			c.String(http.StatusOK, "cached-body")
+		})
+
+		earlyRec := httptest.NewRecorder()
+		router.ServeHTTP(earlyRec, httptest.NewRequest(http.MethodGet, "/cached?early=1", nil))
+		if earlyRec.Code != http.StatusForbidden {
+			t.Fatalf("early abort status = %d, want 403", earlyRec.Code)
+		}
+		assertNoInternalHeaders(t, "early_abort", earlyRec.Result().Header)
+
+		for i := range 2 {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cached", nil))
+			if rec.Code != http.StatusOK || rec.Body.String() != "cached-body" {
+				t.Fatalf("attempt %d unexpected response: %d %q", i, rec.Code, rec.Body.String())
+			}
+			assertNoInternalHeaders(t, "cached", rec.Result().Header)
+		}
+		if calls != 1 {
+			t.Fatalf("handler calls = %d, want 1", calls)
+		}
+		if rc, ok := scope.GetSpaceCache("items", "k1"); !ok || rc.Header(HeaderKeyExpired) == "" {
+			t.Fatalf("expected outer StripInternalHeaders not to block inner RequestCacher capture")
+		}
+	})
+}

@@ -23,7 +23,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
-	"qmediasync/internal/strm/sync"
+	syncstrm "qmediasync/internal/strm/sync"
 )
 
 func setupSyncLedgerPostgresForEmby(t *testing.T) string {
@@ -154,7 +154,8 @@ func TestSyncLedgerPostgresSerializesBeforeSourceRows(t *testing.T) {
 			syncer := &syncstrm.SyncStrm{
 				Context: ctx, SyncPathId: 1, SourcePath: "/remote", TargetPath: "/target",
 				Account: &models.Account{BaseModel: models.BaseModel{ID: 7}, SourceType: models.SourceType115},
-				Sync:    &models.Sync{Logger: helpers.AppLogger},
+				Sync:    &models.Sync{},
+				Logger:  helpers.AppLogger,
 			}
 			if models.SameSyncFilePosition(&video, cachedVideo.GetSyncFile(syncer, "")) == changed {
 				t.Fatal("fixture did not exercise the intended position-change branch")

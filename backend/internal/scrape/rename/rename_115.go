@@ -423,6 +423,37 @@ func (r *Rename115) CheckAndMkDir(destFullPath string, rootPath, rootPathId stri
 	return currentParentId, nil
 }
 
+const rename115ListPageLimit = 1150
+
+// inspectDirEntries 从 offset=0 开始按 limit=1150 全量分页遍历 115 目录，
+// match 返回 true 时提前结束并返回 matched=true，同时返回目录总条目数。
+func (r *Rename115) inspectDirEntries(dirID string, match func(v115open.File) bool) (int, bool, error) {
+	offset := 0
+	totalCount := 0
+	for {
+		fsList, err := r.client.GetFsList(r.ctx, dirID, true, false, true, offset, rename115ListPageLimit)
+		if err != nil {
+			return 0, false, err
+		}
+		if offset == 0 {
+			totalCount = fsList.Count
+		}
+		for _, item := range fsList.Data {
+			if match(item) {
+				return totalCount, true, nil
+			}
+		}
+		if len(fsList.Data) == 0 {
+			break
+		}
+		offset += len(fsList.Data)
+		if offset >= fsList.Count {
+			break
+		}
+	}
+	return totalCount, false, nil
+}
+
 func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
 	hasSeason := true
 	sourcePathId := mediaFile.PathId
@@ -432,25 +463,26 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		sourcePath = mediaFile.TvshowPath
 		hasSeason = false
 	}
-	if sourcePathId == mediaFile.SourcePathId {
+	if sourcePathId == "" {
+		return nil
+	}
+	if sourcePathId == mediaFile.SourcePathId || (sp != nil && sourcePathId == sp.SourcePathId) {
 		helpers.AppLogger.Warnf("视频文件 %s 所在目录 %s 是来源根路径，不删除", mediaFile.Path, sourcePath)
 		return nil
 	}
 	// 查询 mediaFile.PathId 下是否为空
-	fsList, err := r.client.GetFsList(r.ctx, sourcePathId, true, false, true, 1, 10)
+	sourceCount, hasVideo, err := r.inspectDirEntries(sourcePathId, func(file v115open.File) bool {
+		return sp.IsVideoFile(file.FileName)
+	})
 	if err != nil {
 		helpers.AppLogger.Errorf("获取 115 文件详情失败：路径：%s，文件夹 ID：%s，错误类型=%T", sourcePath, sourcePathId, err)
 		return err
 	}
-	if fsList.Count > 0 {
-		for _, file := range fsList.Data {
-			if sp.IsVideoFile(file.FileName) {
-				helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePathId)
-				return nil
-			}
-		}
+	if hasVideo {
+		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePathId)
+		return nil
 	}
-	if fsList.Count == 0 || sp.ForceDeleteSourcePath {
+	if sourceCount == 0 || sp.ForceDeleteSourcePath {
 		// 取父文件夹，从 fsDetail.Paths 中取最后一个
 		parentId := ""
 		// 查询父目录
@@ -473,8 +505,8 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		helpers.AppLogger.Debugf("刮削完成，已尝试删除 115 中的文件夹，路径：%s，文件夹 ID：%s", sourcePath, sourcePathId)
 	}
 	// 再删除电视剧文件夹
-	if mediaFile.PathId != "" {
-		if mediaFile.TvshowPathId == sp.SourcePathId {
+	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId != "" && mediaFile.TvshowPathId != "" {
+		if mediaFile.TvshowPathId == sp.SourcePathId || mediaFile.TvshowPathId == mediaFile.SourcePathId || mediaFile.TvshowPathId == sourcePathId {
 			helpers.AppLogger.Debugf("电视剧目录 %s 是来源根路径，不删除", mediaFile.TvshowPath)
 			return nil
 		}
@@ -484,26 +516,28 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		}
 		if hasSeason {
 			// 如果含有季目录，需要检查电视剧目录下是否已经没有季目录
-			tvshowFileList, err := r.client.GetFsList(r.ctx, mediaFile.TvshowPathId, true, false, true, 1, 10)
+			var otherDirName string
+			_, hasOtherDir, err := r.inspectDirEntries(mediaFile.TvshowPathId, func(tvshowFile v115open.File) bool {
+				if tvshowFile.FileCategory == v115open.TypeDir {
+					otherDirName = tvshowFile.FileName
+					return true
+				}
+				return false
+			})
 			if err != nil {
 				helpers.AppLogger.Errorf("获取 115 文件详情失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.TvshowPath, mediaFile.TvshowPathId, err)
 				return err
 			}
-			for _, tvshowFile := range tvshowFileList.Data {
-				if tvshowFile.FileCategory == v115open.TypeDir {
-					helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录 %s，不删除", mediaFile.TvshowPath, tvshowFile.FileName)
-					return nil
-				}
+			if hasOtherDir {
+				helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录 %s，不删除", mediaFile.TvshowPath, otherDirName)
+				return nil
 			}
 		}
 		if fsDetail.Count == "0" || sp.ForceDeleteSourcePath {
-			// 删除 115 文件
-			// 查询 mediaFile.TvshowPathId 的详情
-			tvshowDetail, err := r.client.GetFsDetailByCid(r.ctx, mediaFile.TvshowPathId)
-			if err != nil {
-				return err
+			tvshowParentId := ""
+			if len(fsDetail.Paths) > 0 {
+				tvshowParentId = fsDetail.Paths[len(fsDetail.Paths)-1].FileId
 			}
-			tvshowParentId := tvshowDetail.Paths[len(fsDetail.Paths)-1].FileId
 			ok, err := r.client.Del(r.ctx, []string{mediaFile.TvshowPathId}, tvshowParentId)
 			if err != nil {
 				helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.TvshowPath, mediaFile.TvshowPathId, err)

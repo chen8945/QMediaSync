@@ -150,7 +150,6 @@ type Settings struct {
 	LogMaxAgeDays        int    `json:"log_max_age_days" gorm:"column:log_max_age_days;default:7"`         // 日志保留天数
 	TrustedOriginsJSON   string `json:"trusted_origins_json" gorm:"column:trusted_origins_json;type:text"` // 受信任来源列表 JSON
 	TrustedProxiesJSON   string `json:"trusted_proxies_json" gorm:"column:trusted_proxies_json;type:text"` // 受信任代理网段列表 JSON
-	CacheSizeBytes       int    `json:"cache_size_bytes" gorm:"column:cache_size_bytes;default:20971520"`  // 内存缓存大小（字节，默认 20 MiB）
 }
 
 // DefaultV75Settings 返回 v75 全新安装与 74->75 迁移等价的默认全局设置。
@@ -199,7 +198,6 @@ func DefaultV75Settings() Settings {
 		LogMaxAgeDays:      logging.DefaultMaxAgeDays,
 		TrustedOriginsJSON: "[]",
 		TrustedProxiesJSON: string(trustedProxiesBytes),
-		CacheSizeBytes:     db.DefaultCacheSizeBytes,
 	}
 }
 
@@ -454,7 +452,6 @@ const (
 // ScrapeSettings 刮削基本设置。
 type ScrapeSettings struct {
 	BaseModel
-	HttpProxy         string   `gorm:"-" json:"-"`                                                                         // 捕获本轮使用的出站代理
 	TmdbUrl           string   `json:"tmdb_url" form:"tmdb_url"`                                                           // TMDB API URL，如果不设置则使用默认值
 	TmdbImageUrl      string   `json:"tmdb_image_url" form:"tmdb_image_url"`                                               // TMDB 图片 URL，如果不设置则使用默认值
 	TmdbApiKey        string   `json:"tmdb_api_key" form:"tmdb_api_key" gorm:"column:tmdb_api_key"`                        // TMDB API Key，如果不设置则使用默认值
@@ -522,21 +519,21 @@ func (s *ScrapeSettings) GetTmdbImageUrl() string {
 	return s.TmdbImageUrl
 }
 
-// GetProxyUrl 返回生效的通用代理地址：代理开关开启时用全局 HttpProxy，否则返回空（直连）。TMDB、Fanart 等刮削客户端共用。
-func (s *ScrapeSettings) GetProxyUrl() string {
+// GetProxyUrl 返回生效的通用代理地址：代理开关开启时使用传入的全局出站代理，否则返回空（直连）。TMDB、Fanart 等刮削客户端共用。
+func (s *ScrapeSettings) GetProxyUrl(httpProxy string) string {
 	if s.TmdbEnableProxy {
-		return s.HttpProxy
+		return httpProxy
 	}
 	return ""
 }
 
-func (s *ScrapeSettings) GetTmdbClient() (*tmdb.Client, error) {
-	return tmdb.NewClient(s.GetTmdbApiKey(), s.GetTmdbAccessToken(), s.GetTmdbApiUrl(), s.GetTmdbLanguage(), s.GetProxyUrl())
+func (s *ScrapeSettings) GetTmdbClient(httpProxy string) (*tmdb.Client, error) {
+	return tmdb.NewClient(s.GetTmdbApiKey(), s.GetTmdbAccessToken(), s.GetTmdbApiUrl(), s.GetTmdbLanguage(), s.GetProxyUrl(httpProxy))
 }
 
 // TestTmdb 测试独立草稿客户端，不发布业务配置。
-func (s *ScrapeSettings) TestTmdb(ctx context.Context) bool {
-	client, err := s.GetTmdbClient()
+func (s *ScrapeSettings) TestTmdb(ctx context.Context, httpProxy string) bool {
+	client, err := s.GetTmdbClient(httpProxy)
 	if err != nil {
 		return false
 	}

@@ -124,7 +124,8 @@ func TestGenerateReusesOwnerDirectoryForMetadata(t *testing.T) {
 			service.buildSyncer = func(p *models.SyncPath, a *models.Account, c *SyncStrmConfig) (*SyncStrm, error) {
 				s, err := build(p, a, c)
 				s.SyncDriver = driver
-				s.Sync = &models.Sync{Logger: helpers.AppLogger}
+				s.Sync = &models.Sync{}
+				s.Logger = helpers.AppLogger
 				s.Config.MetaExt = []string{".nfo", ".jpg"}
 				return s, err
 			}
@@ -306,7 +307,8 @@ func TestProcessPendingReusesDirectoryWithinBatch(t *testing.T) {
 		s, err := build(p, a, c)
 		s.SyncDriver = driver
 		s.Config.MetaExt = []string{".nfo"}
-		s.Sync = &models.Sync{Logger: helpers.AppLogger}
+		s.Sync = &models.Sync{}
+		s.Logger = helpers.AppLogger
 		return s, err
 	}
 	if n, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 2); err != nil || n != 2 {
@@ -360,7 +362,8 @@ func TestGenerationBatchOwnerReadsCurrentDirectory(t *testing.T) {
 		return cloneGenerationDirectory([]*SyncFileCache{file, &old}), nil
 	}
 	syncer.SyncDriver = driver
-	syncer.Sync = &models.Sync{Logger: helpers.AppLogger}
+	syncer.Sync = &models.Sync{}
+	syncer.Logger = helpers.AppLogger
 	batch := &generationDirectories{now: time.Now}
 	for run, want := range []bool{true, false} {
 		if run == 1 {

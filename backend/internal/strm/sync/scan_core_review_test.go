@@ -131,7 +131,7 @@ func TestScanRetryNewInstanceConvergesWithoutRewritingSuccessfulFiles(t *testing
 	for run := 0; run < 2; run++ {
 		s := newSyncStrm(account, path.ID, "/media", "root", target, SyncStrmConfig{VideoExt: []string{".mkv"}, StrmBaseUrl: "http://qms.test", StrmUrlNeedPath: 1}, true, 11, false, true)
 		s.threadSettings.OpenlistRetry = 0
-		t.Cleanup(func() { s.Cancel(); s.Sync.Logger.Close() })
+		t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
 		urlDriver := NewBaiduPanDriver(nil)
 		urlDriver.SetSyncStrm(s)
 		s.SyncDriver = &failureScanDriver{list: func(context.Context, string, string) ([]*SyncFileCache, error) {
@@ -253,44 +253,6 @@ func TestBaiduPositiveMoveDoesNotReturnFromOldLedgerNextIncrement(t *testing.T) 
 			}
 			if file, err := next.memSyncCache.GetByFileId("/media/new.mkv"); err != nil || file.PickCode != "1" {
 				t.Fatalf("new fact lost: %+v %v", file, err)
-			}
-		})
-	}
-}
-
-func TestStartFileRecordsKnownOutcome(t *testing.T) {
-	for _, mode := range []string{"success", "failure", "excluded", "masked"} {
-		t.Run(mode, func(t *testing.T) {
-			s := newFailureScanSyncer(t)
-			s.TmpSyncPath, s.IsFile = true, true
-			file := &SyncFileCache{SourceType: models.SourceType115, FileType: v115open.TypeFile, FileId: s.SourcePathId, Path: "/media", FileName: "movie.mkv", PickCode: "pick", IsVideo: true}
-			content := "http://qms.test/video"
-			if mode == "failure" {
-				content = ""
-			}
-			if mode == "excluded" {
-				s.Config.ExcludeNames = []string{file.FileName}
-			}
-			if mode == "masked" {
-				file.Path = "/media/**"
-			}
-			s.SyncDriver = &fakeDirectoryScanDriver{detailsByID: map[string]*SyncFileCache{s.SourcePathId: file}, strmContent: content}
-			err := s.StartFile()
-			if (err != nil) != (mode == "failure") {
-				t.Fatalf("error=%v", err)
-			}
-			result := s.scanResultSnapshot()
-			var success, failed, skipped int
-			switch mode {
-			case "success":
-				success = 1
-			case "failure":
-				failed = 1
-			default:
-				skipped = 1
-			}
-			if result.SucceededFiles != success || result.FailedFiles != failed || result.SkippedFiles != skipped {
-				t.Fatalf("outcome=%+v", result)
 			}
 		})
 	}

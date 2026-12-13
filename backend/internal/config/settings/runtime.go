@@ -305,6 +305,7 @@ func URLValidityCheckTimeout() time.Duration {
 type settingsSnapshot struct {
 	Scrape          models.ScrapeSettings
 	Threads         models.SettingThreadAndRapidWait
+	HTTPProxy       string
 	GitHubMirrorURL string
 	SettingsID      uint
 }
@@ -338,7 +339,7 @@ func GetThreadSettingsSnapshot() models.SettingThreadAndRapidWait {
 
 // GetHTTPProxy 返回已提交的通用出站代理，不应用刮削代理开关。
 func GetHTTPProxy() string {
-	return GetScrapeSettingsSnapshot().HttpProxy
+	return currentSettingsSnapshot().HTTPProxy
 }
 
 // GetGitHubMirrorURL 返回已提交的用户自定义 GitHub 更新加速镜像地址。
@@ -361,7 +362,7 @@ func publishLoadedSettings(s models.Settings) {
 	next := currentSettingsSnapshot()
 	next.SettingsID = s.ID
 	next.Threads = s.ThreadAndRapidWait()
-	next.Scrape.HttpProxy = s.HttpProxy
+	next.HTTPProxy = s.HttpProxy
 	next.GitHubMirrorURL = s.GithubMirrorURL
 	committedSettings.Store(&next)
 }
@@ -380,7 +381,6 @@ func loadScrapeSettingsLocked() (*models.ScrapeSettings, error) {
 		}
 	}
 	next := currentSettingsSnapshot()
-	loaded.HttpProxy = next.Scrape.HttpProxy
 	next.Scrape = loaded
 	committedSettings.Store(&next)
 	return &loaded, nil
@@ -786,8 +786,8 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		case settingsSaveNetwork:
 			update = make(map[string]any, 2)
 			if command.network.OutboundProxyURL != nil {
-				next.Scrape.HttpProxy = ResolveHTTPProxy(*command.network.OutboundProxyURL, next.Scrape.HttpProxy, command.network.PreserveCredentials)
-				update["outbound_proxy_url"] = next.Scrape.HttpProxy
+				next.HTTPProxy = ResolveHTTPProxy(*command.network.OutboundProxyURL, next.HTTPProxy, command.network.PreserveCredentials)
+				update["outbound_proxy_url"] = next.HTTPProxy
 			}
 			if command.network.GitHubMirrorURL != nil {
 				rawMirror := strings.TrimSpace(*command.network.GitHubMirrorURL)
@@ -827,7 +827,7 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		if SettingsGlobal != nil {
 			switch command.kind {
 			case settingsSaveNetwork:
-				SettingsGlobal.HttpProxy = next.Scrape.HttpProxy
+				SettingsGlobal.HttpProxy = next.HTTPProxy
 				SettingsGlobal.GithubMirrorURL = next.GitHubMirrorURL
 				publishCurrentConfigRuntimeSnapshotLocked()
 			case settingsSaveThreads:
@@ -841,13 +841,13 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 		warnings := make([]string, 0)
 		switch command.kind {
 		case settingsSaveNetwork:
-			github.UpdateNetworkConfig(next.Scrape.HttpProxy, next.GitHubMirrorURL)
+			github.UpdateNetworkConfig(next.HTTPProxy, next.GitHubMirrorURL)
 			if command.network.OutboundProxyURL != nil {
-				if err := baidupan.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+				if err := baidupan.SetHTTPProxy(next.HTTPProxy); err != nil {
 					helpers.AppLogger.Warnf("代理已保存，百度网盘客户端应用失败：%v", err)
 					warnings = append(warnings, "设置已保存，百度网盘客户端代理应用失败，请重新保存重试")
 				}
-				if err := openlist.SetHTTPProxy(next.Scrape.HttpProxy); err != nil {
+				if err := openlist.SetHTTPProxy(next.HTTPProxy); err != nil {
 					helpers.AppLogger.Warnf("代理已保存，OpenList 客户端应用失败：%v", err)
 					warnings = append(warnings, "设置已保存，OpenList 客户端代理应用失败，请重新保存重试")
 				}

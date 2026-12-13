@@ -107,7 +107,7 @@ func (s *SyncStrm) has115UploadCandidate(localDir string) (bool, error) {
 		if cached, _ := s.memSyncCache.GetByLocalPath(local); cached == nil {
 			canUpload, err := models.CheckCanUploadByLocalPath(s.Context, models.UploadSourceStrm, local)
 			if err != nil {
-				s.Sync.Logger.Warnf("查询本地元数据上传任务失败：local_path=%s，错误=%v", local, err)
+				s.Logger.Warnf("查询本地元数据上传任务失败：local_path=%s，错误=%v", local, err)
 				s.recordLocalFileFailure(local, err)
 				return false, fatalSyncError(err)
 			}

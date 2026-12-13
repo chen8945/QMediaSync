@@ -108,7 +108,7 @@ func runOtherOnlyRename(t *testing.T, nfoContent, folderTemplate, fileTemplate s
 		t.Fatalf("保存刮削文件记录失败: %v", err)
 	}
 
-	impl, err := NewMovieScrapeImpl(scrapePath, context.Background(), nil, nil, nil)
+	impl, err := NewMovieScrapeImpl(scrapePath, &CategoryState{}, context.Background(), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

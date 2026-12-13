@@ -293,10 +293,26 @@ func ParseCompleteCallbackResult(result map[string]any) (UploadCompleteResult, e
 	if result == nil {
 		return UploadCompleteResult{}, errors.New("OSS complete callback 结果为空")
 	}
-	if state, ok := result["state"].(bool); ok && !state {
-		return UploadCompleteResult{}, fmt.Errorf("115 callback 返回失败：%s", anyToString(result["message"]))
+	code := int(anyToInt64(result["code"]))
+	errno := int(anyToInt64(result["errno"]))
+	message := anyToString(result["message"])
+	errorText := anyToString(result["error"])
+	if rawState, exists := result["state"]; exists && rawState != nil {
+		switch stateValue := rawState.(type) {
+		case bool:
+			if !stateValue {
+				return UploadCompleteResult{}, openAPIResponseError(code, errno, message, errorText, "115 callback 返回失败")
+			}
+		case float64, int, int64, json.Number:
+			if anyToInt64(stateValue) == 0 {
+				return UploadCompleteResult{}, openAPIResponseError(code, errno, message, errorText, "115 callback 返回失败")
+			}
+		}
 	}
-	if message := anyToString(result["message"]); message != "" {
+	if code != 0 || errno != 0 {
+		return UploadCompleteResult{}, openAPIResponseError(code, errno, message, errorText, "115 callback 返回失败")
+	}
+	if message != "" {
 		return UploadCompleteResult{}, fmt.Errorf("115 callback 返回错误：%s", message)
 	}
 	data, ok := result["data"].(map[string]any)

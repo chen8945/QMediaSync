@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
 
 	"gorm.io/gorm"
@@ -35,7 +34,7 @@ func TestSyncLedgerPreservesGenerationAndPublishesPersistedSnapshot(t *testing.T
 		t.Fatal(err)
 	}
 	pending := realtime.SyncLedgerPending
-	task := &Sync{SyncPathId: path.ID, Status: SyncStatusInProgress, IsFullSync: true, Total: 7, NewStrm: 3, Logger: helpers.AppLogger, LedgerStatus: &pending}
+	task := &Sync{SyncPathId: path.ID, Status: SyncStatusInProgress, IsFullSync: true, Total: 7, NewStrm: 3, LedgerStatus: &pending}
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +90,7 @@ func TestSyncLedgerPreservesGenerationAndPublishesPersistedSnapshot(t *testing.T
 func TestSyncLedgerRequiredWritesFailWithoutPublishing(t *testing.T) {
 	setupSyncLedgerTestDB(t)
 	pending := realtime.SyncLedgerPending
-	task := &Sync{Status: SyncStatusInProgress, SyncPathId: 42, Logger: helpers.AppLogger, LedgerStatus: &pending}
+	task := &Sync{Status: SyncStatusInProgress, SyncPathId: 42, LedgerStatus: &pending}
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +172,7 @@ func TestSyncLedgerRecoveryKeepsUnknownTimesAndHistoricalRows(t *testing.T) {
 
 func TestSyncLedgerNoWorkAndObservedInterruption(t *testing.T) {
 	setupSyncLedgerTestDB(t)
-	task := &Sync{Status: SyncStatusInProgress, Logger: helpers.AppLogger}
+	task := &Sync{Status: SyncStatusInProgress}
 	if err := db.Db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}

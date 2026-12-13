@@ -8,7 +8,6 @@ import (
 
 	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
-	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/updater/github"
@@ -666,59 +665,4 @@ func (r TestNetworkSettingsRequest) Validate() error {
 		}
 	}
 	return nil
-}
-
-// UpdateAdvancedSettingsRequest 更新高级系统参数请求（全部免重启热生效）。
-type UpdateAdvancedSettingsRequest struct {
-	CacheSizeBytes *int    `form:"cache_size_bytes" json:"cache_size_bytes"`
-	CacheSizeMB    *int    `form:"cache_size_mb" json:"cache_size_mb"`
-	LogLevel       *string `form:"log_level" json:"log_level"`
-}
-
-// EffectiveCacheSizeBytes 解析 cache_size_bytes 或 cache_size_mb 对应的字节数。
-func (r UpdateAdvancedSettingsRequest) EffectiveCacheSizeBytes() *int {
-	if r.CacheSizeBytes != nil {
-		v := *r.CacheSizeBytes
-		return &v
-	}
-	if r.CacheSizeMB != nil {
-		v := *r.CacheSizeMB * 1024 * 1024
-		return &v
-	}
-	return nil
-}
-
-// Validate 校验高级系统参数请求。
-func (r UpdateAdvancedSettingsRequest) Validate() error {
-	const (
-		minCacheSizeMB = db.MinCacheSizeBytes / (1024 * 1024)
-		maxCacheSizeMB = db.MaxCacheSizeBytes / (1024 * 1024)
-	)
-	if r.CacheSizeBytes != nil {
-		if err := db.ValidateCacheSizeBytes(*r.CacheSizeBytes); err != nil {
-			return validation.New("cache_size_bytes", err.Error())
-		}
-	}
-	if r.CacheSizeMB != nil {
-		if err := validation.RangeInt("cache_size_mb", *r.CacheSizeMB, minCacheSizeMB, maxCacheSizeMB); err != nil {
-			return validation.New("cache_size_mb", db.ErrInvalidCacheSize.Error())
-		}
-	}
-	if r.CacheSizeBytes != nil && r.CacheSizeMB != nil && *r.CacheSizeBytes != *r.CacheSizeMB*1024*1024 {
-		return validation.New("cache_size_bytes", "cache_size_bytes 与 cache_size_mb 不一致")
-	}
-	if r.LogLevel != nil {
-		if _, ok := helpers.ParseLogLevel(*r.LogLevel); !ok {
-			return validation.New("log_level", "必须是 debug、info、warn 或 error")
-		}
-	}
-	return nil
-}
-
-// ToUpdate 转换为高级系统参数更新补丁。
-func (r UpdateAdvancedSettingsRequest) ToUpdate() configsettings.AdvancedSettingsUpdate {
-	return configsettings.AdvancedSettingsUpdate{
-		CacheSizeBytes: r.EffectiveCacheSizeBytes(),
-		LogLevel:       r.LogLevel,
-	}
 }

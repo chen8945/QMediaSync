@@ -21,7 +21,7 @@ import (
 	"qmediasync/internal/medialibrary/emby"
 	"qmediasync/internal/models"
 	"qmediasync/internal/proxy/playback"
-	"qmediasync/internal/scheduler/cron"
+	synccron "qmediasync/internal/scheduler/cron"
 )
 
 func restoreTestPreloader(t *testing.T) *playback.Preloader {

@@ -1,22 +1,26 @@
 package controllers
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	pathpkg "path"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	synccron "qmediasync/internal/scheduler/cron"
 	"qmediasync/internal/scheduler/directoryops"
 	"qmediasync/internal/scheduler/taskcontrol"
+	syncstrm "qmediasync/internal/strm/sync"
 	"qmediasync/internal/web/requests"
 )
 
@@ -385,23 +389,49 @@ func ManualSync(c *gin.Context) {
 		httpapi.Failure(c, status, httpapi.Error{Code: code, Message: message, Cause: err})
 		return
 	}
+	manualFileReq := syncstrm.ManualFileStrmEnqueueRequest{
+		AccountID:      req.AccountID,
+		SourceType:     account.SourceType,
+		LocalTargetDir: req.TargetPath,
+		FileID:         req.PathID,
+		Path:           req.Path,
+	}
 	if req.Path == "" {
 		// 使用文件 ID 查询详情
 		switch account.SourceType {
 		case models.SourceType115:
 			client := clients.Get115Client(account)
 			// 115 网盘文件详情接口
-			fileDetail, err := client.GetFsDetailByCid(context.Background(), req.PathID)
+			fileDetail, err := client.GetFsDetailByCid(c.Request.Context(), req.PathID)
 			if err != nil {
 				writeCloudUpstreamError(c, err, "获取文件详情失败", account.Token, account.RefreshToken, account.Password)
 				return
 			}
 			req.Path = resolve115ManualSyncPath(fileDetail)
 			req.IsFile = fileDetail.FileCategory == v115open.TypeFile
+			if req.IsFile {
+				parentID := ""
+				if len(fileDetail.Paths) > 0 {
+					parentID = fileDetail.Paths[len(fileDetail.Paths)-1].FileId
+				}
+				parentPath := fileDetail.Path
+				if parentPath == "" {
+					parentPath = "/"
+				}
+				manualFileReq.FileID = fileDetail.FileId
+				manualFileReq.ParentID = parentID
+				manualFileReq.PickCode = fileDetail.PickCode
+				manualFileReq.Path = parentPath
+				manualFileReq.RemotePaths = []cloudtypes.PathSegment(fileDetail.Paths)
+				manualFileReq.FileName = fileDetail.FileName
+				manualFileReq.FileSize = fileDetail.FileSizeByte
+				manualFileReq.Sha1 = fileDetail.Sha1
+				manualFileReq.Mtime = fileDetail.ModifiedAt()
+			}
 		case models.SourceTypeBaiduPan:
 			client := clients.GetBaiDuPanClient(account)
 			// 百度网盘文件详情接口
-			fileDetail, err := client.FileExists(context.Background(), req.PathID)
+			fileDetail, err := client.FileExists(c.Request.Context(), req.PathID)
 			if err != nil {
 				writeCloudUpstreamError(c, err, "获取文件详情失败", account.Token, account.RefreshToken, account.Password)
 				return
@@ -413,11 +443,26 @@ func ManualSync(c *gin.Context) {
 			}
 			req.Path = fileDetail.Path
 			req.IsFile = fileDetail.IsDir == 0
+			if req.IsFile {
+				parentPath, fileName := syncstrm.SplitRemotePath(models.SourceTypeBaiduPan, fileDetail.Path)
+				if fileDetail.ServerFilename != "" {
+					fileName = fileDetail.ServerFilename
+				}
+				manualFileReq.FileID = fileDetail.Path
+				manualFileReq.ParentID = parentPath
+				manualFileReq.Path = parentPath
+				manualFileReq.FileName = fileName
+				manualFileReq.FileSize = int64(fileDetail.Size)
+				manualFileReq.Mtime = int64(fileDetail.ServerMtime)
+				if fileDetail.FsId > 0 {
+					manualFileReq.PickCode = strconv.FormatUint(fileDetail.FsId, 10)
+				}
+			}
 		case models.SourceTypeOpenList:
 			client := clients.GetOpenListClient(account)
 			// OpenList 以完整路径作为文件 ID，详情只用于确认存在和区分目录
 			remotePath := normalizeOpenListPath(req.PathID)
-			fileDetail, err := client.FileDetail(remotePath)
+			fileDetail, err := client.FileDetailContext(c.Request.Context(), remotePath)
 			if err != nil {
 				writeCloudUpstreamError(c, err, "获取文件详情失败", account.Token, account.RefreshToken, account.Password)
 				return
@@ -430,6 +475,25 @@ func ManualSync(c *gin.Context) {
 			// 归一后的路径同时作为入口 ID，避免单文件同步和队列去重用到未归一的原始值
 			req.PathID = remotePath
 			req.IsFile = !fileDetail.IsDir
+			if req.IsFile {
+				parentPath, fileName := syncstrm.SplitRemotePath(models.SourceTypeOpenList, remotePath)
+				if fileDetail.Name != "" {
+					fileName = fileDetail.Name
+				}
+				sha1, _ := openlist.KnownHashes(fileDetail.HashInfoMap)
+				var mtime int64
+				if parsed, parseErr := time.Parse(time.RFC3339, fileDetail.Modified); parseErr == nil {
+					mtime = parsed.Unix()
+				}
+				manualFileReq.FileID = remotePath
+				manualFileReq.ParentID = parentPath
+				manualFileReq.Path = parentPath
+				manualFileReq.FileName = fileName
+				manualFileReq.FileSize = fileDetail.Size
+				manualFileReq.PickCode = fileDetail.Sign
+				manualFileReq.Sha1 = sha1
+				manualFileReq.Mtime = mtime
+			}
 		default:
 			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "不支持的文件类型", Cause: nil, Data: nil})
 			return
@@ -440,14 +504,27 @@ func ManualSync(c *gin.Context) {
 			return
 		}
 	}
-	// 手动触发同步
+	if req.IsFile {
+		task, reused, err := syncstrm.EnqueueManualFileStrmTask(c.Request.Context(), manualFileReq)
+		if err != nil {
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "添加同步任务失败", Cause: err})
+			return
+		}
+		if reused {
+			writeTaskEnqueueError(c, synccron.ErrTaskAlreadyExists, "添加同步任务失败")
+			return
+		}
+		httpapi.Success(c, http.StatusAccepted, gin.H{"status": "accepted", "task_id": task.ID}, "同步任务已添加到队列")
+		return
+	}
+	// 手动目录同步走批量同步管道
 	taskObj := &synccron.NewSyncTask{
 		ID:           0,
 		TaskType:     synccron.SyncTaskTypeStrm,
 		SourcePath:   req.Path,
 		SourcePathId: req.PathID,
 		TargetPath:   req.TargetPath,
-		IsFile:       req.IsFile,
+		IsFile:       false,
 		SourceType:   account.SourceType,
 		AccountId:    req.AccountID,
 	}

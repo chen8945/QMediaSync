@@ -6,19 +6,17 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import AppNetworkSettings from './tabs/AppNetworkSettings.vue'
 import AppLogSettings from './tabs/AppLogSettings.vue'
 import AppAppearanceSettings from './tabs/AppAppearanceSettings.vue'
-import AppAdvancedSettings from './tabs/AppAdvancedSettings.vue'
 
-type SystemOperationsTab = 'network' | 'log' | 'appearance' | 'advanced'
+type SystemOperationsTab = 'network' | 'log' | 'appearance'
 
 const tabOptions: Array<{ label: string; value: SystemOperationsTab }> = [
   { label: '网络代理', value: 'network' },
   { label: '日志设置', value: 'log' },
   { label: '外观主题', value: 'appearance' },
-  { label: '高级参数', value: 'advanced' },
 ]
 
 const isSystemOperationsTab = (value: string | number | boolean): value is SystemOperationsTab =>
-  value === 'network' || value === 'log' || value === 'appearance' || value === 'advanced'
+  value === 'network' || value === 'log' || value === 'appearance'
 
 const route = useRoute()
 const router = useRouter()
@@ -89,13 +87,6 @@ const selectTab = (tab: string | number | boolean) => {
         class="settings-tab-panel"
       >
         <AppAppearanceSettings :embedded="true" />
-      </div>
-      <div
-        v-if="visited.has('advanced')"
-        v-show="activeTab === 'advanced'"
-        class="settings-tab-panel"
-      >
-        <AppAdvancedSettings :embedded="true" />
       </div>
     </div>
   </div>

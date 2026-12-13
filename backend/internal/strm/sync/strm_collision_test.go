@@ -69,8 +69,8 @@ func TestProcess115CollectedFilesWritesOnlyLatestCollisionOwner(t *testing.T) {
 	setupStrmExclusionTestDB(t)
 	targetPath := t.TempDir()
 	syncer := &SyncStrm{
-		Account:       &models.Account{SourceType: models.SourceType115, UserId: "user-115"},
-		Sync:          &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+		Account: &models.Account{SourceType: models.SourceType115, UserId: "user-115"},
+		Sync:    &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 		Context:       context.Background(),
 		SourcePath:    "Media",
 		TargetPath:    targetPath,
@@ -308,7 +308,7 @@ func TestResolveLatest115StrmOwner(t *testing.T) {
 				SourcePath: syncPath.RemotePath,
 				TargetPath: syncPath.LocalPath,
 				Account:    account,
-				Sync:       &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+				Sync:       &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 				SyncDriver: driver,
 				Config: SyncStrmConfig{
 					VideoExt:     []string{".mkv", ".mp4", ".avi"},
@@ -401,7 +401,7 @@ func TestExpandDirectoryScanChildrenEnqueuesOnlyLatestCollisionOwner(t *testing.
 		SourcePath: syncPath.RemotePath,
 		TargetPath: syncPath.LocalPath,
 		Account:    account,
-		Sync:       &models.Sync{Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}},
+		Sync:       &models.Sync{}, Logger: &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
 		SyncDriver: driver,
 		Config: SyncStrmConfig{
 			VideoExt: []string{".mkv", ".mp4"},

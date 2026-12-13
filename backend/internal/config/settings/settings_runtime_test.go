@@ -72,7 +72,7 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 		ai       *ai.Client
 	}
 	oldSettings := GetScrapeSettingsSnapshot()
-	oldClient, err := oldSettings.GetTmdbClient()
+	oldClient, err := oldSettings.GetTmdbClient(GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 	draft.TmdbApiKey, draft.TmdbLanguage = "draft-tmdb", "ja-JP"
 	draft.AiApiKey, draft.AiModelName = "draft-ai", "draft-model"
 	for _, config := range []models.ScrapeSettings{current, draft} {
-		client, err := config.GetTmdbClient()
+		client, err := config.GetTmdbClient(GetHTTPProxy())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -561,12 +561,9 @@ func TestSettingsRuntimeAdmissionCoversLogCacheAndLegacyUpdateStrm(t *testing.T)
 		t.Fatalf("存在在途 UpdateLogSettingPatchInDB 时 StopSettingsRuntime 必须等待而非提前退出：%v", err)
 	}
 
-	// 停止接纳后，日志补丁、缓存容量和旧版 UpdateStrm 均须被准入控制拒绝。
+	// 停止接纳后，日志补丁和旧版 UpdateStrm 均须被准入控制拒绝。
 	if _, err := UpdateLogSettingPatchInDB(context.Background(), helpers.LogSettingPatch{Level: helpers.LogLevelWarn}); err == nil {
 		t.Fatal("停机期间 UpdateLogSettingPatchInDB 应被拒绝")
-	}
-	if err := UpdateCacheSizeBytes(context.Background(), db.MinCacheSizeBytes); err == nil {
-		t.Fatal("停机期间 UpdateCacheSizeBytes 应被拒绝")
 	}
 	if UpdateStrm(models.SettingStrm{Cron: "0 * * * *", StrmBaseUrl: "http://rejected.local"}, 0) {
 		t.Fatal("停机期间 UpdateStrm 应被拒绝")

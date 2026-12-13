@@ -36,12 +36,12 @@ mainloop:
 	for {
 		select {
 		case <-ctx.Done():
-			d.s.Sync.Logger.Infof("获取百度网盘文件列表的上下文已取消，path=%s，page=%d，pageSize=%d", parentPath, page, pageSize)
+			d.s.Logger.Infof("获取百度网盘文件列表的上下文已取消，path=%s，page=%d，pageSize=%d", parentPath, page, pageSize)
 			return nil, ctx.Err()
 		default:
 			resp, err := d.client.GetFileList(ctx, parentPath, 0, 1, int32((page-1)*pageSize), int32(pageSize))
 			if err != nil {
-				d.s.Sync.Logger.Errorf("获取百度网盘文件列表失败：%v", err)
+				d.s.Logger.Errorf("获取百度网盘文件列表失败：%v", err)
 				return nil, err
 			}
 			if len(resp) == 0 {

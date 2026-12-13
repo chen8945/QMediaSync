@@ -14,7 +14,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/realtime"
 	"qmediasync/internal/scrape"
-	"qmediasync/internal/strm/sync"
+	syncstrm "qmediasync/internal/strm/sync"
 )
 
 type SyncTaskType string

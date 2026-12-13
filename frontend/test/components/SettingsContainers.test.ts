@@ -140,7 +140,7 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
     expect((hiddenApiKeysPanel.element as HTMLElement).style.display).toBe('none')
   })
 
-  it('系统运维容器支持 #network/#log/#appearance/#advanced 切换并保留 ?safe_theme=1，#update 重定向至 /settings/update', async () => {
+  it('系统运维容器支持 #network/#log/#appearance 切换并保留 ?safe_theme=1，#update 重定向至 /settings/update', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -169,7 +169,6 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
           AppNetworkSettings: { template: '<div data-panel="network" />' },
           AppLogSettings: { template: '<div data-panel="log" />' },
           AppAppearanceSettings: { template: '<div data-panel="appearance" />' },
-          AppAdvancedSettings: { template: '<div data-panel="advanced" />' },
         },
       },
     })
@@ -180,7 +179,6 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
       '网络代理',
       '日志设置',
       '外观主题',
-      '高级参数',
     ])
     expect(wrapper.find('[data-panel="appearance"]').exists()).toBe(true)
     expect(wrapper.find('[data-panel="network"]').exists()).toBe(false)
@@ -188,7 +186,6 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
     for (const [label, hash, panel] of [
       ['网络代理', '#network', 'network'],
       ['日志设置', '#log', 'log'],
-      ['高级参数', '#advanced', 'advanced'],
     ] as const) {
       await wrapper
         .findAll('.el-segmented__item')

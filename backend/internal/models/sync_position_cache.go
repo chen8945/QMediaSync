@@ -12,6 +12,8 @@ import (
 
 const maxSyncPositionCacheEntries = 256
 
+var ErrSyncPositionCacheActiveTx = errors.New("sync position cache 不允许传入活跃事务句柄")
+
 type syncPositionWaiter struct {
 	count   int
 	changed chan struct{}
@@ -226,6 +228,9 @@ func syncPositionVersion() uint64 {
 }
 
 func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, allFiles bool, fileID, pickCode string) ([]SyncFile, error) {
+	if isGormDBInTransaction(handle) {
+		return nil, ErrSyncPositionCacheActiveTx
+	}
 	if allFiles {
 		return readAllSyncLogicalPositions(ctx, handle, id)
 	}
@@ -292,6 +297,9 @@ func readSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint, all
 }
 
 func readAllSyncLogicalPositions(ctx context.Context, handle *gorm.DB, id uint) ([]SyncFile, error) {
+	if isGormDBInTransaction(handle) {
+		return nil, ErrSyncPositionCacheActiveTx
+	}
 	key := syncPositionFlightKey{config: handle.Config, syncPathID: id}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -458,6 +466,9 @@ func SameSyncFilePosition(a, b *SyncFile) bool {
 
 // SaveSyncFilePosition 保存单文件或元数据记录，同时维护逻辑位置版本。
 func SaveSyncFilePosition(handle *gorm.DB, file *SyncFile) error {
+	if isGormDBInTransaction(handle) {
+		return ErrSyncPositionCacheActiveTx
+	}
 	var old SyncFile
 	changed := file.ID == 0
 	if !changed {

@@ -70,11 +70,11 @@ func (s *SyncStrm) recordScanFailure(remotePath string, err error) {
 	s.scanFailures["directory:"+remotePath+"\x00"+reason] = realtime.SyncScanFailure{Kind: "directory", Path: remotePath, Reason: reason}
 	s.scanMu.Unlock()
 	if s.Sync != nil {
-		logf := s.Sync.Logger.Errorf
+		logf := s.Logger.Errorf
 		if errors.Is(err, context.Canceled) {
-			logf = s.Sync.Logger.Debugf
+			logf = s.Logger.Debugf
 		} else if _, ok := errors.AsType[*name115Conflict](err); ok {
-			logf = s.Sync.Logger.Warnf
+			logf = s.Logger.Warnf
 		}
 		logf("STRM 同步目录未完成：sync_id=%d，目录=%q，原因=%q", s.Sync.ID, remotePath, helpers.SafeLogError(err))
 	}
@@ -215,11 +215,11 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 	}
 	s.scanMu.Unlock()
 	if s.Sync != nil {
-		logf := s.Sync.Logger.Errorf
+		logf := s.Logger.Errorf
 		if errors.Is(err, context.Canceled) {
-			logf = s.Sync.Logger.Debugf
+			logf = s.Logger.Debugf
 		} else if _, ok := errors.AsType[*name115Conflict](err); ok {
-			logf = s.Sync.Logger.Warnf
+			logf = s.Logger.Warnf
 		}
 		logf("STRM 同步文件未完成：sync_id=%d，file_id=%q，路径=%q，原因=%q", s.Sync.ID, file.GetFileId(), file.GetFullRemotePath(), helpers.SafeLogError(err))
 	}

@@ -536,12 +536,44 @@ type mirrorRoundTripper struct {
 	base         http.RoundTripper
 }
 
+// newNoEnvProxyTransport 从 http.DefaultTransport 克隆独立的 *http.Transport 并显式禁用进程环境代理。
+func newNoEnvProxyTransport() *http.Transport {
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		cloned := dt.Clone()
+		cloned.Proxy = nil
+		return cloned
+	}
+	return &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+// newNoEnvProxyRoundTripper 返回显式禁用进程环境代理的直连传输层；
+// 当测试将 http.DefaultTransport 替换为自定义 RoundTripper 时沿用该替身以保留单测拦截能力。
+func newNoEnvProxyRoundTripper() http.RoundTripper {
+	if _, ok := http.DefaultTransport.(*http.Transport); ok {
+		return newNoEnvProxyTransport()
+	}
+	if http.DefaultTransport != nil {
+		return http.DefaultTransport
+	}
+	return newNoEnvProxyTransport()
+}
+
 func newMirrorRoundTripper(normalizedMirror string, base http.RoundTripper) *mirrorRoundTripper {
 	parsed, _ := url.Parse(normalizedMirror)
 	scheme, host := "", ""
 	if parsed != nil {
 		scheme = strings.ToLower(parsed.Scheme)
 		host = strings.ToLower(parsed.Host)
+	}
+	if base == nil {
+		base = newNoEnvProxyRoundTripper()
 	}
 	return &mirrorRoundTripper{
 		mirrorURL:    normalizedMirror,
@@ -555,7 +587,7 @@ func (rt *mirrorRoundTripper) transport() http.RoundTripper {
 	if rt.base != nil {
 		return rt.base
 	}
-	return http.DefaultTransport
+	return newNoEnvProxyRoundTripper()
 }
 
 func (rt *mirrorRoundTripper) CloseIdleConnections() {
@@ -695,8 +727,11 @@ func TestMirrorConnection(ctx context.Context, rawMirrorURL, httpProxy string) (
 	probeCtx, cancel := context.WithTimeout(ctx, mirrorTestTimeout)
 	defer cancel()
 
+	mirrorRT := newMirrorRoundTripper(mirror, baseRoundTripper)
+	defer mirrorRT.CloseIdleConnections()
+
 	client := &http.Client{
-		Transport: newMirrorRoundTripper(mirror, baseRoundTripper),
+		Transport: mirrorRT,
 	}
 
 	start := time.Now()
@@ -722,7 +757,12 @@ func (m *Manager) probeTarget(connType ConnectionType, proxyURL, probeURL string
 
 	switch connType {
 	case ConnectionTypeDirect:
-		// 直连探测直接使用默认传输，不配置代理或镜像前缀。
+		// 直连探测显式禁用进程环境代理，避免受 HTTP_PROXY/HTTPS_PROXY 干扰。
+		transport := newNoEnvProxyRoundTripper()
+		client.Transport = transport
+		if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
+			defer closer.CloseIdleConnections()
+		}
 	case ConnectionTypeProxy:
 		if strings.TrimSpace(proxyURL) == "" {
 			return errors.New("代理地址为空")
@@ -751,7 +791,9 @@ func (m *Manager) probeTarget(connType ConnectionType, proxyURL, probeURL string
 			emitInfo("GitHub 镜像探测 URL 重写失败：%v", err)
 			return err
 		}
-		client.Transport = newMirrorRoundTripper(mirror, nil)
+		mirrorRT := newMirrorRoundTripper(mirror, nil)
+		client.Transport = mirrorRT
+		defer mirrorRT.CloseIdleConnections()
 	default:
 		return fmt.Errorf("不支持的连接类型：%s", connType)
 	}
@@ -929,8 +971,11 @@ func (m *Manager) probeAPIConnection(httpProxy, customMirrorURL string) (*GitHub
 	// 未配置代理时优先直连 api.github.com。
 	if err := m.probeTarget(ConnectionTypeDirect, "", githubReleaseProbeURL, false); err == nil {
 		access := &GitHubAccess{
-			Type:       ConnectionTypeDirect,
-			Client:     &http.Client{Timeout: 30 * time.Second},
+			Type: ConnectionTypeDirect,
+			Client: &http.Client{
+				Timeout:   30 * time.Second,
+				Transport: newNoEnvProxyRoundTripper(),
+			},
 			LastTested: time.Now(),
 			Cached:     false,
 		}
@@ -1046,8 +1091,11 @@ func (m *Manager) probeDownloadConnection(httpProxy, customMirrorURL string) (*G
 	// Tier 3：直连 GitHub。
 	if err := m.probeTarget(ConnectionTypeDirect, "", githubDownloadProbeURL, true); err == nil {
 		access := &GitHubAccess{
-			Type:       ConnectionTypeDirect,
-			Client:     &http.Client{Timeout: 30 * time.Second},
+			Type: ConnectionTypeDirect,
+			Client: &http.Client{
+				Timeout:   30 * time.Second,
+				Transport: newNoEnvProxyRoundTripper(),
+			},
 			LastTested: time.Now(),
 			Cached:     false,
 		}

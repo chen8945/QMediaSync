@@ -107,8 +107,8 @@ func (config *SyncStrmConfig) compileExcludeNameRegexes() error {
 func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 	eval := s.filterEvaluator()
 	if s.isExcludedFile(file) {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Warnf("文件 %s 的名称或父目录被排除，跳过", file.GetFullRemotePath())
+		if s.Logger != nil {
+			s.Logger.Warnf("文件 %s 的名称或父目录被排除，跳过", file.GetFullRemotePath())
 		}
 		return false
 	}
@@ -116,15 +116,15 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 	file.IsVideo = eval.IsVideoExt(file.FileName)
 	file.IsMeta = eval.IsMetaExt(file.FileName)
 	if !file.IsVideo && !file.IsMeta {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Debugf("文件 %s 不是视频或元数据，跳过", file.FileName)
+		if s.Logger != nil {
+			s.Logger.Debugf("文件 %s 不是视频或元数据，跳过", file.FileName)
 		}
 		return false
 	}
 	minSize := eval.MinVideoSizeBytes()
 	if file.IsVideo && file.FileSize < minSize {
-		if s.Sync != nil && s.Sync.Logger != nil {
-			s.Sync.Logger.Debugf("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
+		if s.Logger != nil {
+			s.Logger.Debugf("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
 		}
 		return false
 	}
