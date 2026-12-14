@@ -13,13 +13,14 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import { LOG_ROTATION_LIMITS } from '@/constants/validation'
 import {
-  BYTES_PER_MIB,
   createLosslessMiBBaseline,
   formatExactBytesHint,
   resolveLosslessBytes,
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
+import { validateIntegerRange } from '@/utils/formValidation'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -47,14 +48,6 @@ const { isMobile: checkIsMobile } = useDeviceType()
 const loading = shallowRef(false)
 const configLoaded = shallowRef(false)
 const loadError = shallowRef<SettingsFeedback | null>(null)
-const LOG_ROTATION_LIMITS = {
-  maxSizeBytes: { min: 1 * BYTES_PER_MIB, max: 1024 * BYTES_PER_MIB },
-  maxSizeMiB: { min: 1, max: 1024 },
-  maxBackups: { min: 1, max: 100 },
-  maxAgeDays: { min: 1, max: 365 },
-} as const
-
-const DEFAULT_LOG_MAX_SIZE_BYTES = 10 * BYTES_PER_MIB
 
 interface LogFormState {
   level: LogLevel
@@ -70,12 +63,12 @@ interface LogDirtySnapshot {
 
 const formData = reactive<LogFormState>({
   level: 'info',
-  maxSizeMiB: 10,
-  maxBackups: 15,
-  maxAgeDays: 7,
+  maxSizeMiB: LOG_ROTATION_LIMITS.maxSizeMiB.default,
+  maxBackups: LOG_ROTATION_LIMITS.maxBackups.default,
+  maxAgeDays: LOG_ROTATION_LIMITS.maxAgeDays.default,
 })
 const maxSizeBaseline = reactive<LosslessMiBBaseline>(
-  createLosslessMiBBaseline(DEFAULT_LOG_MAX_SIZE_BYTES),
+  createLosslessMiBBaseline(LOG_ROTATION_LIMITS.maxSizeBytes.default),
 )
 const maxSizeExactHint = computed(() => formatExactBytesHint(maxSizeBaseline))
 const {
@@ -104,16 +97,6 @@ function normalizeNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
-function validateRange(label: string, value: number, min: number, max: number): string | null {
-  if (!Number.isInteger(value)) {
-    return `${label}必须是整数`
-  }
-  if (value < min || value > max) {
-    return `${label}必须在 ${min}-${max} 之间`
-  }
-  return null
-}
-
 function validateLogSettingForm(): string | null {
   const maxSizeBytes = resolveLosslessBytes(maxSizeBaseline, formData.maxSizeMiB)
   if (
@@ -124,21 +107,21 @@ function validateLogSettingForm(): string | null {
     return `单文件最大大小必须在 ${LOG_ROTATION_LIMITS.maxSizeMiB.min}-${LOG_ROTATION_LIMITS.maxSizeMiB.max} MiB 之间`
   }
 
-  const backupsError = validateRange(
-    '保留备份数',
+  const backupsError = validateIntegerRange(
     formData.maxBackups,
     LOG_ROTATION_LIMITS.maxBackups.min,
     LOG_ROTATION_LIMITS.maxBackups.max,
+    '保留备份数',
   )
   if (backupsError) {
     return backupsError
   }
 
-  return validateRange(
-    '保留天数',
+  return validateIntegerRange(
     formData.maxAgeDays,
     LOG_ROTATION_LIMITS.maxAgeDays.min,
     LOG_ROTATION_LIMITS.maxAgeDays.max,
+    '保留天数',
   )
 }
 
@@ -153,12 +136,18 @@ async function fetchLogSetting() {
     Object.assign(
       maxSizeBaseline,
       createLosslessMiBBaseline(
-        normalizeNumber(settings.max_size_bytes, DEFAULT_LOG_MAX_SIZE_BYTES),
+        normalizeNumber(settings.max_size_bytes, LOG_ROTATION_LIMITS.maxSizeBytes.default),
       ),
     )
     formData.maxSizeMiB = maxSizeBaseline.displayMiB
-    formData.maxBackups = normalizeNumber(settings.max_backups, 15)
-    formData.maxAgeDays = normalizeNumber(settings.max_age_days, 7)
+    formData.maxBackups = normalizeNumber(
+      settings.max_backups,
+      LOG_ROTATION_LIMITS.maxBackups.default,
+    )
+    formData.maxAgeDays = normalizeNumber(
+      settings.max_age_days,
+      LOG_ROTATION_LIMITS.maxAgeDays.default,
+    )
     configLoaded.value = true
     markSaved()
   } catch (error) {
@@ -247,7 +236,7 @@ onMounted(() => {
   <div class="main-content-container log-settings-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form :model="formData" class="log-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="log-form" @submit.prevent>
       <SettingSection title="日志输出">
         <SettingRow
           label="日志等级"
@@ -358,7 +347,11 @@ onMounted(() => {
       </SettingSection>
     </el-form>
 
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <SettingsDirtyBar
       :dirty="isDirty"

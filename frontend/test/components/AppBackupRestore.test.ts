@@ -155,6 +155,45 @@ describe('AppBackupRestore', () => {
       wrapper.unmount()
     }
   })
+
+  it('在本地备份与上传备份间切换时通过 v-show 保留已加载文件列表，不重复请求接口', async () => {
+    const get = vi.fn().mockResolvedValue({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          directory: '/config/backups',
+          files: [{ file_name: 'kept.zip', file_size: 1024, modified_at: 1000 }],
+        },
+      },
+    })
+    const wrapper = mount(AppBackupRestore, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: { [httpKey]: { get } },
+        stubs: { PageHeader: true },
+      },
+    })
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.restore-source-panel').isVisible()).toBe(true)
+    expect(wrapper.get('.restore-upload-card').isVisible()).toBe(false)
+
+    const findOption = (label: string) =>
+      wrapper.findAll('.el-segmented__item').find((item) => item.text().trim() === label)!
+
+    await findOption('上传备份').get('input').setValue(true)
+    await flushPromises()
+    expect(wrapper.get('.restore-source-panel').isVisible()).toBe(false)
+    expect(wrapper.get('.restore-upload-card').isVisible()).toBe(true)
+
+    await findOption('本地备份').get('input').setValue(true)
+    await flushPromises()
+    expect(wrapper.get('.restore-source-panel').isVisible()).toBe(true)
+    expect(wrapper.get('.restore-upload-card').isVisible()).toBe(false)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('恢复结果与重启服务交互', () => {

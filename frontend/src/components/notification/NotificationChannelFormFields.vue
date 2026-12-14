@@ -333,7 +333,7 @@ const updateField = <K extends keyof NotificationChannelFormData>(
   gap: 10px;
   width: 100%;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.55;
   color: var(--qms-text-secondary);
   margin-top: 8px;

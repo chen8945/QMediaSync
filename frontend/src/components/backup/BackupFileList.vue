@@ -171,6 +171,8 @@ onUnmounted(() => {
 
 .backup-file-name {
   font-size: var(--qms-font-size-caption, 12.5px);
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 @media (max-width: 768px) {

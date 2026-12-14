@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, shallowRef } from 'vue'
+import { defineComponent, h, onMounted, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, Refresh } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -11,12 +11,32 @@ import {
   type LoginSession,
 } from '@/api/userSettings'
 import { formatDateTime } from '@/utils/timeUtils'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+
+const PanelHeaderWrapper = defineComponent({
+  name: 'LoginSessionsPanelHeaderWrapper',
+  props: {
+    embedded: { type: Boolean, required: true },
+    title: { type: String, required: true },
+    description: { type: String, required: true },
+  },
+  setup(wrapperProps, { slots }) {
+    return () =>
+      wrapperProps.embedded
+        ? h('header', { class: 'qms-setting-group__header embedded-panel-header' }, [
+            h('div', { class: 'qms-setting-group__heading' }, [
+              h('h2', { class: 'qms-setting-group__title' }, wrapperProps.title),
+              h('p', { class: 'qms-setting-group__desc' }, wrapperProps.description),
+            ]),
+            h('div', { class: 'qms-setting-group__actions' }, slots.actions?.()),
+          ])
+        : h(PageHeader, null, { actions: () => slots.actions?.() })
+  },
+})
 
 withDefaults(
   defineProps<{
@@ -36,12 +56,7 @@ const revokingOthers = shallowRef(false)
 const sessionsRequestGate = useActiveRequestGate()
 const sessionMutationGate = useActiveRequestGate()
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  notifyHttpError(error, fallbackMessage, {
-    publicMessages: userSettingsPublicMessages,
-    fallbackMessage,
-  })
-}
+const reportError = createErrorReporter(userSettingsPublicMessages)
 
 const loadSessions = async () => {
   const requestId = sessionsRequestGate.next()
@@ -109,9 +124,13 @@ onMounted(() => {
 
 <template>
   <div class="main-content-container login-sessions-container">
-    <PageHeader v-if="!embedded">
+    <PanelHeaderWrapper
+      :embedded="embedded"
+      title="登录设备"
+      description="查看当前已登录的浏览器会话，可随时撤销其他设备的登录状态"
+    >
       <template #actions>
-        <div class="action-bar">
+        <div class="action-bar qms-btn-stack-reset">
           <el-button
             :size="isMobile ? 'small' : 'default'"
             :icon="Refresh"
@@ -144,49 +163,7 @@ onMounted(() => {
           </InlineConfirmPopover>
         </div>
       </template>
-    </PageHeader>
-    <header v-else class="qms-setting-group__header embedded-panel-header">
-      <div class="qms-setting-group__heading">
-        <h2 class="qms-setting-group__title">登录设备</h2>
-        <p class="qms-setting-group__desc">
-          查看当前已登录的浏览器会话，可随时撤销其他设备的登录状态
-        </p>
-      </div>
-      <div class="qms-setting-group__actions">
-        <div class="action-bar">
-          <el-button
-            :size="isMobile ? 'small' : 'default'"
-            :icon="Refresh"
-            :loading="loading"
-            @click="loadSessions"
-          >
-            刷新
-          </el-button>
-          <InlineConfirmPopover
-            title="确定撤销除当前设备外的所有登录设备吗？"
-            description="撤销后其他设备需要重新登录。"
-            confirm-text="撤销"
-            confirm-type="danger"
-            placement="bottom-end"
-            :disabled="loading || revokingOthers || revokingId !== null"
-            :loading="revokingOthers"
-            @confirm="revokeOthers"
-          >
-            <template #reference>
-              <el-button
-                type="danger"
-                plain
-                :size="isMobile ? 'small' : 'default'"
-                :loading="revokingOthers"
-                :disabled="loading || revokingId !== null"
-              >
-                撤销其他设备
-              </el-button>
-            </template>
-          </InlineConfirmPopover>
-        </div>
-      </div>
-    </header>
+    </PanelHeaderWrapper>
 
     <section class="qms-card table-card">
       <el-table
@@ -199,14 +176,14 @@ onMounted(() => {
         empty-text="暂无登录设备"
       >
         <template v-if="!isMobile">
-          <el-table-column label="状态" width="120">
+          <el-table-column label="状态" width="104">
             <template #default="{ row }">
               <el-tag :type="row.current ? 'success' : 'info'">
                 {{ row.current ? '当前设备' : '其他设备' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="ip_address" label="登录 IP" width="150">
+          <el-table-column prop="ip_address" label="登录 IP" width="140">
             <template #default="{ row }">
               <span class="qms-mono qms-tabular">{{ row.ip_address }}</span>
             </template>
@@ -214,15 +191,15 @@ onMounted(() => {
           <el-table-column
             prop="user_agent"
             label="设备"
-            min-width="260"
+            min-width="180"
             :show-overflow-tooltip="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
           />
-          <el-table-column label="最后活跃" width="180">
+          <el-table-column label="最后活跃" width="160">
             <template #default="{ row }">
               <span class="qms-tabular">{{ formatDateTime(row.last_seen_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="过期时间" width="180">
+          <el-table-column label="过期时间" width="160">
             <template #default="{ row }">
               <span class="qms-tabular">{{ formatDateTime(row.expires_at) }}</span>
             </template>
@@ -251,7 +228,7 @@ onMounted(() => {
         </el-table-column>
         <el-table-column
           label="操作"
-          :width="isMobile ? 92 : 130"
+          :width="isMobile ? 76 : 104"
           :fixed="isMobile ? false : 'right'"
           :align="isMobile ? 'right' : 'left'"
         >
@@ -262,7 +239,7 @@ onMounted(() => {
               description="撤销后该设备需要重新登录。"
               confirm-text="撤销"
               confirm-type="danger"
-              placement="left"
+              :placement="isMobile ? 'top-end' : 'left'"
               :disabled="row.current || revokingOthers || revokingId !== null"
               :loading="revokingId === row.session_id"
               @confirm="revokeSession(row)"
@@ -306,7 +283,7 @@ onMounted(() => {
   min-width: 0;
 }
 
-.embedded-panel-header {
+.login-sessions-container :deep(.embedded-panel-header) {
   margin-bottom: 10px;
 }
 
@@ -315,10 +292,6 @@ onMounted(() => {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
-}
-
-.action-bar :deep(.el-button + .el-button) {
-  margin-left: 0;
 }
 
 .session-mobile-row {

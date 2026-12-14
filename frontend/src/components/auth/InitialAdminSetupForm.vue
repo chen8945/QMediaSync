@@ -157,7 +157,7 @@ const handleSubmit = async () => {
 
 .setup-hint {
   margin: 0 0 18px;
-  color: var(--el-text-color-regular);
+  color: var(--qms-text-regular, var(--el-text-color-regular));
   font-size: var(--qms-font-size-body, 14px);
   text-align: center;
 }
@@ -168,8 +168,8 @@ const handleSubmit = async () => {
 
 .setup-button {
   width: 100%;
-  height: 40px;
-  font-size: 15px;
+  height: var(--qms-control-height-cta, 40px);
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 500;
 }
 

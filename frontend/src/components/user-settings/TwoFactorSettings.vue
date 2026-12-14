@@ -18,9 +18,7 @@ import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
-import type { APIFieldError, APIResponse } from '@/api/types'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 import type * as QRCodeNamespace from 'qrcode'
 
@@ -126,13 +124,6 @@ const clearEnableFieldErrors = () => {
 const clearDisableFieldErrors = () => {
   disableFieldErrors.password = ''
   disableFieldErrors.totpCode = ''
-}
-
-const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
 }
 
 const localizeFieldMessage = (field: string, message: string): string =>
@@ -564,7 +555,7 @@ onMounted(() => {
 
     <SettingsFeedbackAlert
       :status="loadError"
-      class="two-factor-load-error"
+      class="two-factor-load-error qms-settings-save-status"
       @close="loadError = null"
     />
   </div>
@@ -578,16 +569,13 @@ onMounted(() => {
   gap: 10px;
 }
 
-.two-factor-load-error {
-  margin-top: 16px;
-}
-
 .two-factor-bind {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
   width: 100%;
+  animation: qms-fade-up-in var(--qms-duration-base, 180ms) var(--qms-ease-out, ease-out) both;
 }
 
 .two-factor-qr {
@@ -595,7 +583,7 @@ onMounted(() => {
   height: 180px;
   padding: 8px;
   box-sizing: border-box;
-  background: #ffffff;
+  background: var(--qms-qr-bg);
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
 }

@@ -99,7 +99,7 @@ const handleSubmit = async () => {
         name="one-time-code"
         aria-label="动态验证码"
         autocomplete="one-time-code"
-        placeholder="动态验证码"
+        placeholder="动态验证码（启用两步验证时填写）"
         :prefix-icon="Key"
         :disabled="loading"
         maxlength="6"
@@ -136,8 +136,8 @@ const handleSubmit = async () => {
 
 .login-button {
   width: 100%;
-  height: 40px;
-  font-size: 15px;
+  height: var(--qms-control-height-cta, 40px);
+  font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 500;
 }
 

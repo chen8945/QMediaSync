@@ -63,7 +63,7 @@
             description="当前备份目录内关联的文件也将删除。"
             confirm-text="确定删除"
             confirm-type="danger"
-            placement="left"
+            :placement="isMobile ? 'top-end' : 'left'"
             :disabled="deletingIds.has(row.id)"
             :loading="deletingIds.has(row.id)"
             @confirm="deleteBackupRecord(row.id)"
@@ -113,7 +113,6 @@
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :total="totalRecords"
-      :page-sizes="[10, 20, 50, 100]"
       :is-mobile="isMobile"
       @current-change="loadBackupRecords"
       @size-change="handlePageSizeChange"
@@ -132,16 +131,15 @@ import { ElMessage } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import * as backupAPI from '@/api/backup'
 import { confirmDatabaseRestore } from '@/components/backup/backupRestoreConfirm'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
 import { useBackupStore } from '@/stores/backup'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { BackupRecordListItem, BackupStatus } from '@/types/backup'
 import type { RecordColumn } from '@/types/recordTable'
+import { triggerBlobDownload } from '@/utils/fileDownload'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatDateTime, formatDurationMs } from '@/utils/timeUtils'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 
 const http = useHttpClient()
 const showBackupOperationResult = (
@@ -171,13 +169,9 @@ const clearRecordsRefreshTimer = () => {
   recordsRefreshTimer = null
 }
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  if (isMessageBoxCancelError(error)) return
-  notifyHttpError(error, fallbackMessage, {
-    fallbackMessage,
-    publicMessages: backupAPI.backupPublicMessages,
-  })
-}
+const reportError = createErrorReporter(backupAPI.backupPublicMessages, {
+  isActive: () => recordsGate.isActive(),
+})
 
 const backupRecordColumns: RecordColumn<BackupRecordListItem>[] = [
   {
@@ -362,16 +356,8 @@ const downloadBackup = async (recordId: number, filename: string) => {
   try {
     const data = await backupAPI.downloadBackup(http, recordId)
     if (!recordsGate.isActive()) return
-    const url = window.URL.createObjectURL(new Blob([data]))
-    const link = document.createElement('a')
-    link.href = url
-    link.setAttribute('download', filename)
-    document.body.appendChild(link)
-    link.click()
-    setTimeout(() => {
-      link.remove()
-      window.URL.revokeObjectURL(url)
-    }, 100)
+    const blob = data instanceof Blob ? data : new Blob([data])
+    triggerBlobDownload(blob, filename)
   } catch (error: unknown) {
     if (!recordsGate.isActive()) return
     reportError(error, '下载备份文件失败')
@@ -520,6 +506,8 @@ onBeforeUnmount(() => {
 
 .backup-file-path {
   font-size: var(--qms-font-size-caption, 12.5px);
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .record-actions {

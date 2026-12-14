@@ -2,7 +2,14 @@
   <div class="main-content-container ai-settings-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form ref="formRef" :model="formData" :rules="formRules" class="ai-form" @submit.prevent>
+    <el-form
+      ref="formRef"
+      :model="formData"
+      :rules="formRules"
+      scroll-to-error
+      class="ai-form"
+      @submit.prevent
+    >
       <SettingSection
         title="模型与接口配置"
         description="配置全局默认 AI 识别模式、接口协议、代理与模型连接参数"
@@ -203,7 +210,11 @@
     </el-form>
 
     <!-- 初始读取失败状态显示 -->
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <div class="security-content">
       <div class="warning-section">
@@ -237,7 +248,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { AI_TIMEOUT_LIMITS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
-import { parseHttpError } from '@/http/errors'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import {
   fetchAiSettings as getAiSettings,
   saveAiSettings,
@@ -427,23 +438,16 @@ const clearServerFieldErrors = (fields?: AiServerErrorField[]): boolean => {
   return cleared
 }
 
-const applyServerFieldErrors = (responseData: unknown) => {
-  if (!responseData || typeof responseData !== 'object') return
-  const rawFieldErrors = (responseData as { field_errors?: unknown }).field_errors
-  if (!Array.isArray(rawFieldErrors)) return
-  for (const item of rawFieldErrors) {
-    if (!item || typeof item !== 'object') continue
-    const field = (item as { field?: unknown }).field
-    const message = (item as { message?: unknown }).message
-    if (typeof field !== 'string' || typeof message !== 'string') continue
-    const formField = backendFieldMap[field]
+const applyServerFieldErrors = (failure: ParsedHttpError) => {
+  for (const item of extractFieldErrors(failure)) {
+    const formField = backendFieldMap[item.field]
     if (!formField) continue
-    const compositeKey = `${field}：${message}`
+    const compositeKey = `${item.field}：${item.message}`
     const localized = Object.hasOwn(scrapeSettingsPublicMessages, compositeKey)
       ? scrapeSettingsPublicMessages[compositeKey]!
-      : message === '必须填写'
-        ? (backendFieldRequiredMessageMap[field] ?? '请填写必填项')
-        : message
+      : item.message === '必须填写'
+        ? (backendFieldRequiredMessageMap[item.field] ?? '请填写必填项')
+        : item.message
     serverFieldErrors[formField] = localized
   }
 }
@@ -717,7 +721,7 @@ async function saveSettings() {
       fallbackMessage: '保存 AI 设置失败，请稍后重试',
       publicMessages: scrapeSettingsPublicMessages,
     })
-    applyServerFieldErrors(parsed.response?.data)
+    applyServerFieldErrors(parsed)
     if (!parsed.shouldNotify) return
     console.error('保存 AI 设置失败：', parsed.diagnostics)
     notify({ title: '保存失败', type: 'error', description: parsed.message }, { scope: saveScope })
@@ -751,7 +755,7 @@ async function testConnection() {
       fallbackMessage: 'AI 服务连通性测试失败，请检查设置',
       publicMessages: scrapeSettingsPublicMessages,
     })
-    applyServerFieldErrors(parsed.response?.data)
+    applyServerFieldErrors(parsed)
     if (!parsed.shouldNotify) return
     console.error('测试 AI 连通性失败：', parsed.diagnostics)
     notify({ title: '测试失败', type: 'error', description: parsed.message }, { scope: testScope })
@@ -764,10 +768,6 @@ async function testConnection() {
 <style scoped>
 .ai-form {
   margin: 0;
-}
-
-.save-status {
-  margin-top: 16px;
 }
 
 .security-content {

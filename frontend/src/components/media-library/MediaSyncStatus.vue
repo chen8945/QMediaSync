@@ -197,7 +197,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 
       <div v-if="isSyncRunning" class="sync-progress">
         <div class="progress-indicator">
-          <el-icon class="sync-progress-loading-icon" :size="18"><Loading /></el-icon>
+          <el-icon class="qms-spin" :size="18"><Loading /></el-icon>
           <span>{{ currentSyncModeLabel }}进行中，请稍候…</span>
         </div>
       </div>
@@ -338,22 +338,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
   align-items: center;
   gap: 8px;
   color: var(--qms-brand);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 500;
-}
-
-.sync-progress-loading-icon {
-  animation: rotating 2s linear infinite;
-}
-
-@keyframes rotating {
-  0% {
-    transform: rotate(0deg);
-  }
-
-  100% {
-    transform: rotate(360deg);
-  }
 }
 
 .sync-empty {
@@ -393,12 +379,6 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 @media (max-width: 360px) {
   .sync-info-grid {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sync-progress-loading-icon {
-    animation: none;
   }
 }
 </style>

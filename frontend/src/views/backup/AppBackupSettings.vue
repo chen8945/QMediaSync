@@ -13,6 +13,7 @@
       :model="configForm"
       :disabled="configLoading || configSaving"
       hide-required-asterisk
+      scroll-to-error
       class="backup-form"
       @submit.prevent
     >
@@ -113,7 +114,7 @@
 
     <SettingsFeedbackAlert
       :status="loadError"
-      class="backup-save-status"
+      class="qms-settings-save-status backup-save-status"
       @close="loadError = null"
     />
 
@@ -135,6 +136,7 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import * as backupAPI from '@/api/backup'
 import { systemSettingsPublicMessages } from '@/api/systemSettings'
+import { BACKUP_DEFAULT_CRON, BACKUP_LIMITS } from '@/constants/validation'
 import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
@@ -147,6 +149,7 @@ import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
+import { validateIntegerRange } from '@/utils/formValidation'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['backup-settings'])
@@ -154,11 +157,6 @@ const http = useHttpClient()
 const { isMobile } = useDeviceType()
 
 type OptionalNumber = number | null | undefined
-
-const BACKUP_LIMITS = {
-  retention: { min: 1, max: 365 },
-  maxCount: { min: 0, max: 1000 },
-} as const
 
 interface BackupConfigForm {
   backup_enabled: 0 | 1
@@ -170,7 +168,7 @@ interface BackupConfigForm {
 
 const configForm = reactive<BackupConfigForm>({
   backup_enabled: 1,
-  backup_cron: '0 3 * * *',
+  backup_cron: BACKUP_DEFAULT_CRON,
   backup_retention: 7,
   backup_max_count: 10,
   backup_compress: 1,
@@ -217,7 +215,7 @@ const loadBackupConfig = async () => {
     const config = await backupAPI.fetchBackupConfig(http)
     if (!isActive()) return
     if (config) {
-      const cronExpression = config.backup_cron || '0 3 * * *'
+      const cronExpression = config.backup_cron || BACKUP_DEFAULT_CRON
 
       Object.assign(configForm, {
         backup_enabled: config.backup_enabled,
@@ -252,31 +250,19 @@ const loadBackupConfig = async () => {
   }
 }
 
-const validateIntegerField = (
-  label: string,
-  value: OptionalNumber,
-  min: number,
-  max: number,
-): string | null => {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    return `${label}必须是 ${min} 到 ${max} 的整数`
-  }
-  return null
-}
-
 const buildValidatedPayload = (): { payload: backupAPI.BackupConfigInput } | { error: string } => {
   const error =
-    validateIntegerField(
-      '保留天数',
+    validateIntegerRange(
       configForm.backup_retention,
       BACKUP_LIMITS.retention.min,
       BACKUP_LIMITS.retention.max,
+      '保留天数',
     ) ??
-    validateIntegerField(
-      '最大备份数',
+    validateIntegerRange(
       configForm.backup_max_count,
       BACKUP_LIMITS.maxCount.min,
       BACKUP_LIMITS.maxCount.max,
+      '最大备份数',
     )
 
   if (error) {
@@ -352,9 +338,5 @@ onMounted(() => {
 
 .backup-cron-field :deep(.qms-cron-preview) {
   width: 100%;
-}
-
-.backup-save-status {
-  margin-top: 16px;
 }
 </style>

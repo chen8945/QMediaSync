@@ -97,7 +97,64 @@ describe('AppLogin', () => {
     expect(passwordInput.attributes('autocomplete')).toBe('current-password')
     expect(passwordInput.attributes('aria-label')).toBe('密码')
     expect(totpInput.attributes('aria-label')).toBe('动态验证码')
+    expect(totpInput.attributes('placeholder')).toContain('两步验证')
     expect(loginButton.attributes('type')).toBe('submit')
+  })
+
+  it('初始化状态加载中展示稳定占位骨架，加载完成后平滑展示表单', async () => {
+    let resolveSetup!: (value: {
+      data: { status: number; data: { required: boolean } }
+      status: number
+    }) => void
+    const http = {
+      get: vi.fn(
+        () =>
+          new Promise<{ data: { status: number; data: { required: boolean } }; status: number }>(
+            (resolve) => {
+              resolveSetup = resolve
+            },
+          ),
+      ),
+      post: vi.fn(),
+    }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/login', component: AppLogin },
+      ],
+    })
+    await router.push('/login')
+    await router.isReady()
+
+    const wrapper = mount(AppLogin, {
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [httpKey]: http },
+        stubs: {
+          ElForm: {
+            name: 'ElForm',
+            props: ['model', 'rules'],
+            methods: { validate: async () => true },
+            template: '<form v-bind="$attrs" @submit="$emit(\'submit\', $event)"><slot /></form>',
+          },
+          ElFormItem: { props: ['prop'], template: '<div><slot /></div>' },
+          ElInput: { template: '<input />' },
+          ElCheckbox: { template: '<input type="checkbox" />' },
+          ElButton: { template: '<button><slot /></button>' },
+        },
+      },
+    })
+
+    expect(wrapper.find('.login-skeleton').exists()).toBe(true)
+    expect(wrapper.find('form').exists()).toBe(false)
+
+    resolveSetup({ data: { status: 200, data: { required: false } }, status: 200 })
+    await flushPromises()
+
+    expect(wrapper.find('.login-skeleton').exists()).toBe(false)
+    expect(wrapper.find('.login-form-reveal').exists()).toBe(true)
+    expect(wrapper.find('form').exists()).toBe(true)
   })
 
   it('登录页校验用户名非空和长度上限，密码只校验非空', async () => {

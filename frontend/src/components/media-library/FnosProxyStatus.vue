@@ -62,8 +62,8 @@ const status = computed(() => {
   min-height: 28px;
 }
 .runtime-label {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  font-size: var(--qms-font-size-sub, 13px);
 }
 .runtime-status {
   border-color: transparent;

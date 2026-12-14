@@ -330,14 +330,15 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
             </el-button>
           </div>
         </div>
-        <div v-else class="empty-state">
+        <div v-else-if="!versionLoading" class="empty-state">
           <el-empty description="无法获取版本信息" :image-size="40" />
         </div>
+        <div v-else class="loading-placeholder" aria-hidden="true" />
       </section>
     </div>
 
     <div class="update-section" v-if="!isFnOS">
-      <section class="qms-card section-card" v-loading="isFnOSLoading">
+      <section class="qms-card section-card" v-loading="isFnOSLoading || updateLoading">
         <div class="section-header">
           <div class="section-header-left">
             <el-icon class="section-icon"><Promotion /></el-icon>
@@ -426,9 +427,10 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
           </el-collapse>
         </div>
 
-        <div v-else class="empty-state">
+        <div v-else-if="!isFnOSLoading && !updateLoading" class="empty-state">
           <el-empty description="暂无版本信息" :image-size="80" />
         </div>
+        <div v-else class="loading-placeholder loading-placeholder--list" aria-hidden="true" />
       </section>
     </div>
 
@@ -451,7 +453,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       v-model="showUpdateCompleteDialog"
       title="正在安装更新"
       class="update-complete-dialog"
-      width="min(500px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-md)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
       :show-close="false"
@@ -538,7 +540,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   border-radius: 6px;
   background: var(--qms-code-bg, var(--el-fill-color-light));
   color: var(--qms-text-regular);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   word-break: break-all;
 }
 
@@ -744,7 +746,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   min-width: 120px;
 }
@@ -752,6 +754,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 .empty-state {
   padding: 36px 20px;
   text-align: center;
+}
+
+.loading-placeholder {
+  min-height: 92px;
+}
+
+.loading-placeholder--list {
+  min-height: 160px;
 }
 
 :deep(.update-complete-dialog.el-dialog),

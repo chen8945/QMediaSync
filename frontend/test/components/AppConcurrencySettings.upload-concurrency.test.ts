@@ -213,7 +213,7 @@ describe('AppConcurrencySettings 并发与限流', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存失败',
-        message: '同时上传任务数必须是 1 到 10 的整数',
+        message: '同时上传任务数必须是整数',
         duration: 0,
       }),
     )
@@ -231,7 +231,7 @@ describe('AppConcurrencySettings 并发与限流', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存失败',
-        message: '百度网盘接口每秒请求数量必须是 1 到 10 的整数',
+        message: '百度网盘接口每秒请求数量必须是整数',
         duration: 0,
       }),
     )

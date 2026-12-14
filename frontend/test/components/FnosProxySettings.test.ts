@@ -1,6 +1,6 @@
 import axios, { AxiosError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElNotification, type NotificationOptions } from 'element-plus'
+import { ElForm, ElNotification, type NotificationOptions } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import FnosProxySettings from '@/components/media-library/FnosProxySettings.vue'
@@ -490,5 +490,29 @@ describe('FnosProxySettings 飞牛影视反代设置', () => {
     }
     wrapper.unmount()
     expect(secondHandle.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('移动端表单切换 label-width 为 auto 并启用 scroll-to-error', async () => {
+    const setViewport = async (width: number) => {
+      vi.stubGlobal('innerWidth', width)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+    }
+
+    try {
+      await setViewport(1280)
+      const { wrapper } = await mountSettings()
+      const form = wrapper.getComponent(ElForm)
+      expect(form.props('labelWidth')).toBe(180)
+      expect(form.props('labelPosition')).toBe('left')
+      expect(form.props('scrollToError')).toBe(true)
+
+      await setViewport(390)
+      expect(form.props('labelWidth')).toBe('auto')
+      expect(form.props('labelPosition')).toBe('top')
+    } finally {
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
   })
 })

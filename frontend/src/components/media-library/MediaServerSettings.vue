@@ -15,7 +15,6 @@ import {
   type MediaLibraryLibraryOption,
   type MediaServerType,
 } from '@/api/mediaLibrary'
-import type { APIFieldError, APIResponse } from '@/api/types'
 import { CRON_DEFAULTS, HTTP_URL_PATTERN } from '@/constants/validation'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
@@ -24,8 +23,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import { extractFieldErrors, parseHttpError } from '@/http/errors'
 import CronPreviewInput from '@/components/common/CronPreviewInput.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -190,12 +188,6 @@ const failureMessage = (error: unknown, title: string) => {
   if (!failure.shouldNotify) return null
   console.error(title, failure.diagnostics)
   return failure
-}
-const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
 }
 const showActionFailure = (
   error: unknown,
@@ -818,11 +810,6 @@ onMounted(loadSettings)
   </div>
 </template>
 <style scoped>
-.media-server-settings {
-  display: block;
-  background: transparent;
-}
-
 .emby-settings-wrapper {
   min-width: 0;
 }

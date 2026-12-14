@@ -1,6 +1,15 @@
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSwitch, ElTableColumn } from 'element-plus'
+import {
+  ElButton,
+  ElDialog,
+  ElForm,
+  ElMessage,
+  ElMessageBox,
+  ElSwitch,
+  ElTableColumn,
+} from 'element-plus'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppApiKeys from '@/views/settings/tabs/AppApiKeys.vue'
 import { httpKey } from '@/http/client'
@@ -596,5 +605,48 @@ describe('API Key 请求失败行为', () => {
     expect(switches()[0]!.props('loading')).toBe(false)
     expect(wrapper.findAll('[role="switch"]')[0]!.attributes('aria-checked')).toBe('true')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('API Key 操作失败，请稍后重试')
+  })
+
+  it('弹窗宽度使用语义 Token，移动端表单 label-width 为 auto 且确认气泡使用 top-end，嵌入模式复用单份操作栏', async () => {
+    const originalWidth = window.innerWidth
+    try {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 375,
+      })
+      const http = createHTTP()
+      const wrapper = mount(AppApiKeys, {
+        props: { embedded: true },
+        attachTo: document.body,
+        global: {
+          provide: { [httpKey]: http },
+        },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      expect(wrapper.find('.embedded-panel-header').exists()).toBe(true)
+      expect(wrapper.findAll('button').filter((b) => b.text() === '生成 API Key')).toHaveLength(1)
+      expect(wrapper.findAll('button').filter((b) => b.text() === '刷新')).toHaveLength(1)
+
+      const confirmPopover = wrapper.findComponent(InlineConfirmPopover)
+      expect(confirmPopover.props('placement')).toBe('top-end')
+
+      const dialogs = wrapper.findAllComponents(ElDialog)
+      expect(dialogs[0]!.props('width')).toBe('var(--qms-dialog-width-sm)')
+      expect(dialogs[1]!.props('width')).toBe('var(--qms-dialog-width-md)')
+
+      await clickButton(wrapper, '生成 API Key')
+      const form = dialogs[0]!.findComponent(ElForm)
+      expect(form.props('labelWidth')).toBe('auto')
+      expect(form.props('labelPosition')).toBe('top')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalWidth,
+      })
+    }
   })
 })

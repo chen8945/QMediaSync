@@ -622,7 +622,8 @@ describe('云盘账号请求失败', () => {
 
     const addDialog = await openAddForm(wrapper)
     expect(addDialog.props('closeOnClickModal')).toBe(false)
-    expect(addDialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+    expect(addDialog.props('width')).toBe('var(--qms-dialog-width-md)')
+    expect(addDialog.find('form button[type="submit"]').exists()).toBe(true)
 
     const addSubmit = new Event('submit', { bubbles: true, cancelable: true })
     addDialog.get('form').element.dispatchEvent(addSubmit)
@@ -650,7 +651,8 @@ describe('云盘账号请求失败', () => {
     await click(wrapper, '编辑账号')
     const editDialog = dialog(wrapper, '编辑账号')
     expect(editDialog.props('closeOnClickModal')).toBe(false)
-    expect(editDialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+    expect(editDialog.props('width')).toBe('var(--qms-dialog-width-md)')
+    expect(editDialog.find('form button[type="submit"]').exists()).toBe(true)
 
     const editSubmit = new Event('submit', { bubbles: true, cancelable: true })
     editDialog.get('form').element.dispatchEvent(editSubmit)
@@ -1009,7 +1011,7 @@ describe('网盘状态请求和列表生命周期', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('并发加载账号列表时拒绝过期响应，不覆写最新列表或提前结束加载', async () => {
+  it('并发加载账号列表时拒绝过期响应，刷新已有列表不闪烁底部加载卡片', async () => {
     const staleList = deferred<Reply>()
     const latestList = deferred<Reply>()
     let listCall = 0
@@ -1034,19 +1036,68 @@ describe('网盘状态请求和列表生命周期', () => {
     wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
     await flushPromises()
     expect(transport.calls('/api/account/list')).toHaveLength(3)
-    expect(wrapper.find('.loading-state').exists()).toBe(true)
+    // 刷新已有账号列表时不应闪烁 ListStateBlock 加载态
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
+    expect(wrapper.findAll('.account-card')).toHaveLength(1)
 
-    // 旧请求先返回：不得覆写列表也不得提前清除 loading
+    // 旧请求先返回：不得覆写列表
     staleList.resolve(success([{ ...account, id: 100, name: '过期账号' }]))
     await flushPromises()
     expect(wrapper.text()).not.toContain('过期账号')
-    expect(wrapper.find('.loading-state').exists()).toBe(true)
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
 
-    // 最新请求返回：更新列表并结束 loading
+    // 最新请求返回：更新列表
     latestList.resolve(success([{ ...account, id: 101, name: '最新账号' }]))
     await flushPromises()
     expect(wrapper.text()).toContain('最新账号')
-    expect(wrapper.find('.loading-state').exists()).toBe(false)
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
+  })
+
+  it('首屏列表为空加载期间通过 ListStateBlock 展示加载态，并发过期响应不提前结束加载', async () => {
+    const staleList = deferred<Reply>()
+    const latestList = deferred<Reply>()
+    let listCall = 0
+    const transport = createHTTP()
+    transport.request.mockImplementation(async (config) => {
+      if (config.url === '/api/account/list') {
+        listCall += 1
+        const reply = listCall === 1 ? await staleList.promise : await latestList.promise
+        return { ...reply, config, headers: {}, statusText: '' }
+      }
+      return { ...success(), config, headers: {}, statusText: '' }
+    })
+
+    const wrapper = mount(AppCloudAccounts, {
+      attachTo: document.body,
+      global: {
+        provide: { [httpKey]: transport.http },
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions"/><slot name="stats"/></header>' },
+          PageStats: true,
+          V115AppSelector: true,
+          V115AuthorizationDialog: true,
+          V115AuthorizationChangeDialog: true,
+          teleport: true,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(true)
+
+    wrapper.getComponent(V115AuthorizationDialog).vm.$emit('confirmed')
+    await flushPromises()
+    expect(transport.calls('/api/account/list')).toHaveLength(2)
+
+    staleList.resolve(success([{ ...account, id: 100, name: '过期账号' }]))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('过期账号')
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(true)
+
+    latestList.resolve(success([{ ...account, id: 101, name: '最新账号' }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('最新账号')
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
   })
 })
 

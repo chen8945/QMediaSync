@@ -127,9 +127,11 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(wrapper.get('[role="dialog"]').text()).toContain('正在导出数据表')
     expect(wrapper.get('[role="dialog"]').text()).toContain('已处理：2 / 5 个表')
+    expect(wrapper.find('.qms-live-dot').exists()).toBe(true)
 
     await vi.advanceTimersByTimeAsync(2000)
     expect(wrapper.get('[role="dialog"]').text()).toContain('备份已完成')
+    expect(wrapper.find('.qms-live-dot').exists()).toBe(false)
 
     await vi.advanceTimersByTimeAsync(1500)
     expect(store.showProgressDialog).toBe(false)

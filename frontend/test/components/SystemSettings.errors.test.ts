@@ -775,15 +775,15 @@ describe('并发与限流数值校验', () => {
     const cases = [
       {
         label: '百度网盘接口每秒请求数量',
-        expectedError: '百度网盘接口每秒请求数量必须是 1 到 10 的整数',
+        expectedError: '百度网盘接口每秒请求数量必须是整数',
       },
       { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效数字' },
-      { label: '等待间隔', expectedError: '等待间隔必须是 1 到 3600 的整数' },
-      { label: '等待超时', expectedError: '等待超时必须是 0 到 86400 的整数' },
-      { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是 1 到 10 的整数' },
+      { label: '等待间隔', expectedError: '等待间隔必须是整数' },
+      { label: '等待超时', expectedError: '等待超时必须是整数' },
+      { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是整数' },
       {
         label: '文件列表每页查询数量',
-        expectedError: '文件列表每页查询数量必须是 100 到 1150 的整数',
+        expectedError: '文件列表每页查询数量必须是整数',
       },
     ] as const
 

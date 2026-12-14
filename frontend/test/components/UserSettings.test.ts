@@ -11,6 +11,7 @@ import {
 } from 'element-plus'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import AppUserSettings from '@/views/settings/tabs/AppUserSettings.vue'
 import LoginSessions from '@/views/settings/tabs/LoginSessions.vue'
 import TwoFactorSettings from '@/components/user-settings/TwoFactorSettings.vue'
@@ -1256,6 +1257,11 @@ describe('LoginSessions 登录设备列表与撤销', () => {
         .findAllComponents(ElTableColumn)
         .find((column) => (column.props() as { label?: string }).label === '操作')!
       expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
+      expect((mobileActionColumn.props() as { width?: number | string }).width).toBe(76)
+      const mobileRowConfirm = mobileWrapper
+        .findAllComponents(InlineConfirmPopover)
+        .find((popover) => popover.props('title') === '确定撤销该登录设备吗？')!
+      expect(mobileRowConfirm.props('placement')).toBe('top-end')
     } finally {
       Object.defineProperty(window, 'innerWidth', {
         configurable: true,

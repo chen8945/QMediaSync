@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -662,69 +662,105 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     setAppearanceRoute('settings-appearance')
 
     const wrapper = mount(AppAppearanceSettings, {
+      attachTo: document.body,
       global: { plugins: [router] },
     })
 
-    expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
+    try {
+      expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
+      expect(wrapper.find('[data-theme-option="light"] .theme-card-check').exists()).toBe(true)
+      expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(false)
 
-    // 切换至星光暖瓷
-    await wrapper.get('[data-theme-option="starlight"]').trigger('click')
-    expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+      // 切换至星光暖瓷
+      await wrapper.get('[data-theme-option="starlight"]').trigger('click')
+      expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+      expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(true)
 
-    // 初始草稿为空时复制样式按钮禁用，输入草稿后可用并出现未应用更改保护条
-    const copyBtn = () =>
-      wrapper
+      // 初始草稿为空时复制样式按钮禁用，输入草稿后可用并出现未应用更改保护条
+      const copyBtn = () =>
+        wrapper
+          .findAll('button')
+          .find((btn) => btn.text().trim() === '复制样式' || btn.text().trim() === '已复制')!
+      expect(wrapper.find('.custom-css-actions.qms-action-bar').exists()).toBe(true)
+      expect(copyBtn().attributes('disabled')).toBeDefined()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+      // 输入草稿期间不实时注入（显式应用护栏），且原生编辑器关闭自动大写/纠错/补全
+      const textarea = wrapper.get('textarea')
+      expect(textarea.attributes('autocapitalize')).toBe('off')
+      expect(textarea.attributes('autocorrect')).toBe('off')
+      expect(textarea.attributes('autocomplete')).toBe('off')
+      const draftSnippet = '.qms-shell { --qms-brand: #5856d6; }'
+      await textarea.setValue(draftSnippet)
+      expect(wrapper.get('.editor-bytes').text()).toContain(`${draftSnippet.length} B / 32 KiB`)
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+      expect(copyBtn().attributes('disabled')).toBeUndefined()
+
+      // 一键复制自定义 CSS
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      await copyBtn().trigger('click')
+      await Promise.resolve()
+      expect(writeText).toHaveBeenCalledWith(draftSnippet)
+
+      // 点击「应用样式」后生效并清除脏状态
+      const applyBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '应用样式')
+      expect(applyBtn).toBeDefined()
+      await applyBtn!.trigger('click')
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+      // 修改草稿后可通过保护条「放弃更改」回滚到已应用样式
+      await textarea.setValue('.qms-card { opacity: 0.5; }')
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
+      const discardBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '放弃更改')!
+      await discardBtn.trigger('click')
+      expect((textarea.element as HTMLTextAreaElement).value).toBe(draftSnippet)
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+
+      // 尝试提交 @import：拒绝覆盖既有样式并展示错误提示
+      await textarea.setValue('@import "https://evil.example/x.css";')
+      await applyBtn!.trigger('click')
+      expect(wrapper.text()).toContain('@import')
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
+
+      // 点击「恢复默认」先弹出就地确认，取消不清空，确认后才清空并移除节点
+      const resetBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '恢复默认')
+      expect(resetBtn).toBeDefined()
+      await resetBtn!.trigger('click')
+      await flushPromises()
+      const visiblePopovers = () =>
+        new DOMWrapper(document.body)
+          .findAll('.qms-inline-confirm')
+          .filter((popover) => popover.isVisible())
+      await vi.waitFor(() => expect(visiblePopovers()).toHaveLength(1))
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
+
+      const cancelResetBtn = visiblePopovers()[0]!
         .findAll('button')
-        .find((btn) => btn.text().trim() === '复制样式' || btn.text().trim() === '已复制')!
-    expect(wrapper.find('.custom-css-actions.qms-action-bar').exists()).toBe(true)
-    expect(copyBtn().attributes('disabled')).toBeDefined()
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+        .find((btn) => btn.text().trim() === '取消')!
+      await cancelResetBtn.trigger('click')
+      await flushPromises()
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
 
-    // 输入草稿期间不实时注入（显式应用护栏）
-    const textarea = wrapper.get('textarea')
-    const draftSnippet = '.qms-shell { --qms-brand: #5856d6; }'
-    await textarea.setValue(draftSnippet)
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
-    expect(copyBtn().attributes('disabled')).toBeUndefined()
-
-    // 一键复制自定义 CSS
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    })
-    await copyBtn().trigger('click')
-    await Promise.resolve()
-    expect(writeText).toHaveBeenCalledWith(draftSnippet)
-
-    // 点击「应用样式」后生效并清除脏状态
-    const applyBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '应用样式')
-    expect(applyBtn).toBeDefined()
-    await applyBtn!.trigger('click')
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
-
-    // 修改草稿后可通过保护条「放弃更改」回滚到已应用样式
-    await textarea.setValue('.qms-card { opacity: 0.5; }')
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
-    const discardBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '放弃更改')!
-    await discardBtn.trigger('click')
-    expect((textarea.element as HTMLTextAreaElement).value).toBe(draftSnippet)
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
-
-    // 尝试提交 @import：拒绝覆盖既有样式并展示错误提示
-    await textarea.setValue('@import "https://evil.example/x.css";')
-    await applyBtn!.trigger('click')
-    expect(wrapper.text()).toContain('@import')
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)?.textContent).toBe(draftSnippet)
-
-    // 点击「恢复默认」后清空并移除节点
-    const resetBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '恢复默认')
-    expect(resetBtn).toBeDefined()
-    await resetBtn!.trigger('click')
-    expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
-    expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+      await resetBtn!.trigger('click')
+      await flushPromises()
+      await vi.waitFor(() => expect(visiblePopovers()).toHaveLength(1))
+      const confirmResetBtn = visiblePopovers()[0]!
+        .findAll('button')
+        .find((btn) => btn.text().trim() === '确定恢复')!
+      await confirmResetBtn.trigger('click')
+      await flushPromises()
+      expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
+      expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      document.body.innerHTML = ''
+    }
   })
 
   it('跟随系统外观时卡片徽章显示「跟随系统」，点击固定时轻量提示且校验报错/警告不重复弹 toast', async () => {

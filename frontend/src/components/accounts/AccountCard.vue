@@ -1,9 +1,9 @@
 <template>
   <EntityCard class="account-card" :status-tone="accountStatusTone">
     <template #header>
-      <div class="card-title-wrapper">
+      <div class="qms-entity-card__title-wrapper">
         <el-tooltip :content="'账号 ID：' + account.id" placement="bottom">
-          <span class="card-id qms-tabular">#{{ account.id }}</span>
+          <span class="qms-entity-card__id qms-tabular">#{{ account.id }}</span>
         </el-tooltip>
         <span class="card-name">{{ account.name }}</span>
       </div>
@@ -13,27 +13,29 @@
     </template>
 
     <div class="card-body">
-      <div class="qms-grouped-list info-list">
+      <div class="qms-grouped-list qms-entity-card__info-list">
         <div
-          class="qms-grouped-row info-row"
+          class="qms-grouped-row qms-entity-card__info-row"
           v-for="appInfo in v115AppInfoRows"
           :key="appInfo.label"
         >
-          <span class="info-label">
-            <el-icon class="info-icon"><Key /></el-icon>
+          <span class="qms-entity-card__info-label">
+            <el-icon class="qms-entity-card__info-icon"><Key /></el-icon>
             <span>{{ appInfo.label }}</span>
           </span>
-          <span class="info-value">{{ appInfo.value }}</span>
+          <span class="qms-entity-card__info-value">{{ appInfo.value }}</span>
         </div>
 
         <template v-if="account.source_type === 'openlist'">
-          <div class="qms-grouped-row info-row">
-            <span class="info-label">
-              <el-icon class="info-icon"><Link /></el-icon>
+          <div class="qms-grouped-row qms-entity-card__info-row">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Link /></el-icon>
               <span>访问地址</span>
             </span>
-            <div class="info-value-group">
-              <span class="info-value path-value qms-mono">{{ account.base_url }}</span>
+            <div class="qms-entity-card__info-value-group">
+              <span class="qms-entity-card__info-value qms-entity-card__path-value qms-mono">{{
+                account.base_url
+              }}</span>
               <CopyTextButton
                 v-if="account.base_url"
                 :text="account.base_url"
@@ -42,21 +44,23 @@
               />
             </div>
           </div>
-          <div class="qms-grouped-row info-row">
-            <span class="info-label">
-              <el-icon class="info-icon"><Postcard /></el-icon>
+          <div class="qms-grouped-row qms-entity-card__info-row">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Postcard /></el-icon>
               <span>用户 ID</span>
             </span>
-            <span class="info-value qms-mono">{{ account.user_id || '-' }}</span>
+            <span class="qms-entity-card__info-value qms-mono">{{ account.user_id || '-' }}</span>
           </div>
         </template>
 
-        <div class="qms-grouped-row info-row">
-          <span class="info-label">
-            <el-icon class="info-icon"><Calendar /></el-icon>
+        <div class="qms-grouped-row qms-entity-card__info-row">
+          <span class="qms-entity-card__info-label">
+            <el-icon class="qms-entity-card__info-icon"><Calendar /></el-icon>
             <span>添加时间</span>
           </span>
-          <span class="info-value qms-tabular">{{ formatDateTime(account.created_at) }}</span>
+          <span class="qms-entity-card__info-value qms-tabular">{{
+            formatDateTime(account.created_at)
+          }}</span>
         </div>
       </div>
 
@@ -80,24 +84,24 @@
             刷新
           </el-button>
         </div>
-        <div v-if="status" class="qms-grouped-list disk-status-list">
-          <div class="qms-grouped-row info-row" v-if="status.member_level">
-            <span class="info-label">
-              <el-icon class="info-icon"><Postcard /></el-icon>
+        <div v-if="status" class="qms-grouped-list qms-entity-card__info-list disk-status-list">
+          <div class="qms-grouped-row qms-entity-card__info-row" v-if="status.member_level">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Postcard /></el-icon>
               <span>用户 ID</span>
             </span>
-            <span class="info-value qms-mono">{{ account.user_id }}</span>
+            <span class="qms-entity-card__info-value qms-mono">{{ account.user_id }}</span>
           </div>
-          <div class="qms-grouped-row info-row" v-if="status.member_level">
-            <span class="info-label">
-              <el-icon class="info-icon"><Avatar /></el-icon>
+          <div class="qms-grouped-row qms-entity-card__info-row" v-if="status.member_level">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Avatar /></el-icon>
               <span>用户名</span>
             </span>
-            <span class="info-value">{{ account.username }}</span>
+            <span class="qms-entity-card__info-value">{{ account.username }}</span>
           </div>
-          <div class="qms-grouped-row info-row space-row">
-            <span class="info-label">
-              <el-icon class="info-icon"><PieChart /></el-icon>
+          <div class="qms-grouped-row qms-entity-card__info-row space-row">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><PieChart /></el-icon>
               <span>空间使用</span>
             </span>
             <div class="space-info">
@@ -114,23 +118,23 @@
               </span>
             </div>
           </div>
-          <div class="qms-grouped-row info-row" v-if="status.member_level">
-            <span class="info-label">
-              <el-icon class="info-icon"><Medal /></el-icon>
+          <div class="qms-grouped-row qms-entity-card__info-row" v-if="status.member_level">
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Medal /></el-icon>
               <span>会员等级</span>
             </span>
             <el-tag size="small" type="warning" effect="light">{{ status.member_level }}</el-tag>
           </div>
           <div
-            class="qms-grouped-row info-row"
+            class="qms-grouped-row qms-entity-card__info-row"
             v-if="status.expire_time && status.expire_time !== '0001-01-01T00:00:00Z'"
           >
-            <span class="info-label">
-              <el-icon class="info-icon"><Calendar /></el-icon>
+            <span class="qms-entity-card__info-label">
+              <el-icon class="qms-entity-card__info-icon"><Calendar /></el-icon>
               <span>到期时间</span>
             </span>
             <span
-              class="info-value qms-tabular"
+              class="qms-entity-card__info-value qms-tabular"
               :class="{ 'expire-warning': isExpiringSoon(status.expire_time) }"
             >
               {{ formatExpireTime(status.expire_time) }}
@@ -142,7 +146,7 @@
 
       <div class="status-block">
         <div class="status-row">
-          <div class="status-indicator" :class="statusClass">
+          <div class="qms-status-pill status-indicator" :class="statusClass">
             <el-icon v-if="account.token_failed_reason && !account.authorized">
               <CircleClose />
             </el-icon>
@@ -167,13 +171,13 @@
 
     <template #footer>
       <div
-        class="card-footer"
+        class="qms-entity-card__footer"
         :class="{
-          'card-footer--single-primary': !hasDualPrimaryActions,
-          'card-footer--no-primary': !hasPrimaryActions,
+          'qms-entity-card__footer--single-primary': !hasDualPrimaryActions,
+          'account-card__footer--no-primary': !hasPrimaryActions,
         }"
       >
-        <div v-if="hasPrimaryActions" class="card-footer__primary">
+        <div v-if="hasPrimaryActions" class="qms-entity-card__footer-primary">
           <template v-if="authorizable">
             <InlineConfirmPopover
               v-if="needsOAuthRedirectConfirm"
@@ -222,7 +226,7 @@
           </el-button>
         </div>
 
-        <div class="card-footer__secondary">
+        <div class="qms-entity-card__footer-secondary">
           <el-tooltip content="编辑账号" placement="top">
             <el-button
               class="qms-card-tool"
@@ -405,26 +409,6 @@ const isExpiringSoon = (expireTime: string): boolean => {
 </script>
 
 <style scoped>
-.card-title-wrapper {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.card-id {
-  display: inline-block;
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 500;
-  color: var(--qms-text-secondary);
-  background: var(--qms-bg-grouped);
-  padding: 2px 8px;
-  border-radius: var(--qms-radius-pill);
-  flex-shrink: 0;
-}
-
 .card-name {
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
@@ -435,50 +419,6 @@ const isExpiringSoon = (expireTime: string): boolean => {
 
 .source-tag {
   flex-shrink: 0;
-}
-
-.info-list,
-.disk-status-list {
-  width: 100%;
-}
-
-.info-row {
-  min-height: 40px;
-}
-
-.info-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
-}
-
-.info-icon {
-  font-size: 14px;
-  color: var(--qms-text-muted);
-}
-
-.info-value-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-width: 0;
-  max-width: 76%;
-}
-
-.info-value {
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-primary);
-  text-align: right;
-  word-break: break-word;
-}
-
-.path-value {
-  font-size: var(--qms-font-size-caption, 12.5px);
-  word-break: break-all;
 }
 
 .disk-status-section {
@@ -549,16 +489,6 @@ const isExpiringSoon = (expireTime: string): boolean => {
   gap: 8px;
 }
 
-.status-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--qms-radius-pill);
-  font-size: var(--qms-font-size-caption, 12.5px);
-  font-weight: 500;
-}
-
 .status-indicator.status-authorized {
   background: var(--qms-success-soft);
   color: var(--qms-success);
@@ -587,84 +517,16 @@ const isExpiringSoon = (expireTime: string): boolean => {
   word-break: break-word;
 }
 
-.card-footer {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.card-footer--no-primary {
+.account-card__footer--no-primary {
   grid-template-columns: auto;
   justify-content: end;
-}
-
-.card-footer__primary,
-.card-footer__secondary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.card-footer__primary {
-  flex-wrap: wrap;
-}
-
-.card-footer__secondary {
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-  width: max-content;
 }
 
 .card-tool-trigger {
   display: inline-flex;
 }
 
-.card-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-@media (max-width: 768px) {
-  .card-footer:not(.card-footer--single-primary) {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-
-  .card-footer:not(.card-footer--single-primary) .card-footer__primary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-    width: 100%;
-  }
-
-  .card-footer:not(.card-footer--single-primary) .card-footer__primary :deep(.el-button) {
-    width: 100%;
-  }
-
-  .card-footer:not(.card-footer--single-primary) .card-footer__secondary {
-    display: flex;
-    justify-content: flex-end;
-    width: 100%;
-  }
-}
-
 @media (max-width: 480px) {
-  .info-row {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-  }
-
-  .info-value-group {
-    max-width: 100%;
-    justify-content: flex-start;
-  }
-
-  .info-value {
-    text-align: left;
-  }
-
   .space-info {
     align-items: flex-start;
     width: 100%;

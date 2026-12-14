@@ -38,13 +38,11 @@
       />
     </div>
 
-    <BackupFileList
-      v-if="activeSource === 'server'"
-      :disabled="restoreDisabled"
-      @restore="restoreServerFile"
-    />
+    <div v-show="activeSource === 'server'" class="restore-source-panel">
+      <BackupFileList :disabled="restoreDisabled" @restore="restoreServerFile" />
+    </div>
 
-    <section v-else class="qms-card restore-upload-card">
+    <section v-show="activeSource === 'upload'" class="qms-card restore-upload-card">
       <p class="upload-retention-note">
         上传校验通过后，文件将保存到服务器备份目录。后续数据库恢复成功或失败都会保留，可在“本地备份”中再次选择，无需重复上传。
       </p>
@@ -92,7 +90,7 @@
 
       <div v-if="selectedFile" class="file-info qms-detail-card">
         <el-descriptions
-          class="file-info-descriptions"
+          class="qms-descriptions file-info-descriptions"
           :column="isMobile ? 1 : 2"
           direction="vertical"
           size="small"
@@ -120,9 +118,8 @@ import { ElMessage, type UploadFile, type UploadInstance } from 'element-plus'
 import { useHttpClient } from '@/http/client'
 import * as backupAPI from '@/api/backup'
 import { confirmDatabaseRestore } from '@/components/backup/backupRestoreConfirm'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { BACKUP_MAX_UPLOAD_BYTES } from '@/constants/validation'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { useBackupStore } from '@/stores/backup'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { formatDateTime } from '@/utils/timeUtils'
@@ -146,6 +143,9 @@ const restoreDisabled = computed(
   () => restoreStarting.value || backupStore.isRunning || backupStore.restartRequired,
 )
 let mounted = true
+const reportError = createErrorReporter(backupAPI.backupPublicMessages, {
+  isActive: () => mounted,
+})
 
 onBeforeUnmount(() => {
   mounted = false
@@ -165,8 +165,7 @@ const handleFileChange = (uploadFile: UploadFile) => {
     return
   }
 
-  const maxSize = 1073741824
-  if (file.size > maxSize) {
+  if (file.size > BACKUP_MAX_UPLOAD_BYTES) {
     ElMessage.error('文件大小不能超过 1 GiB')
     uploadRef.value?.clearFiles()
     return
@@ -219,11 +218,7 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
     showOperationResult(result, '恢复任务已启动', { includeFallbackWithWarnings: false })
     if (!serverFile) clearFile()
   } catch (error: unknown) {
-    if (!mounted || isMessageBoxCancelError(error)) return
-    notifyHttpError(error, '启动恢复任务失败', {
-      fallbackMessage: '启动恢复任务失败',
-      publicMessages: backupAPI.backupPublicMessages,
-    })
+    reportError(error, '启动恢复任务失败')
   } finally {
     if (mounted) {
       restoreStarting.value = false
@@ -264,7 +259,7 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   border-radius: 5px;
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
 }
 
 .restore-source-bar {
@@ -288,43 +283,6 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 .file-info {
   margin-top: 18px;
   min-width: 0;
-}
-
-.file-info-descriptions :deep(.el-descriptions__body) {
-  background: transparent;
-}
-
-.file-info-descriptions :deep(.el-descriptions__table) {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
-.file-info-descriptions
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
-  ) {
-  padding: 6px 12px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-secondary);
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
-}
-
-.file-info-descriptions
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
-  ) {
-  padding: 0 12px 10px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-primary);
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 .file-info__value--long {
@@ -361,17 +319,6 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
   .action-buttons .el-button {
     flex: 1 1 0;
-  }
-
-  .file-info-descriptions
-    :deep(
-      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
-    ),
-  .file-info-descriptions
-    :deep(
-      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
-    ) {
-    padding-right: 0;
   }
 }
 </style>

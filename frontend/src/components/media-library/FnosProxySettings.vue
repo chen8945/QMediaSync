@@ -199,7 +199,7 @@ onMounted(load)
         :rules="rules"
         :disabled="disabled"
         :label-position="isMobile ? 'top' : 'left'"
-        :label-width="180"
+        :label-width="isMobile ? 'auto' : 180"
         scroll-to-error
         @submit.prevent="save"
       >

@@ -59,6 +59,7 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
     })
     await flushPromises()
 
+    expect(wrapper.find('.qms-settings-tab-shell').exists()).toBe(true)
     expect(wrapper.findAll('h1')).toHaveLength(1)
     expect(wrapper.find('[data-panel="security"]').exists()).toBe(true)
     expect(wrapper.find('[data-panel="sessions"]').exists()).toBe(false)
@@ -214,6 +215,50 @@ describe('收敛后的设置标签容器（单 h1、懒挂载、hash 与 query �
 
     await router.replace('/settings/operations?safe_theme=1#update')
     await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/settings/update')
+    expect(router.currentRoute.value.query).toEqual({ safe_theme: '1' })
+  })
+
+  it('系统运维直接访问 #update 时抑制面板挂载并保留 query 跳转至 /settings/update', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/settings/operations',
+          name: 'settings-operations',
+          component: AppSystemOperationsSettings,
+          meta: { title: '系统运维', requiresAuth: true },
+        },
+        {
+          path: '/settings/update',
+          name: 'settings-update',
+          component: { template: '<div data-page="update" />' },
+          meta: { title: '版本更新', requiresAuth: true },
+        },
+      ],
+    })
+    await router.push('/settings/operations?safe_theme=1#update')
+    await router.isReady()
+
+    const networkMounted = vi.fn()
+    const wrapper = mount(AppSystemOperationsSettings, {
+      global: {
+        plugins: [createPinia(), router],
+        provide: { [httpKey]: createStubHttp() },
+        stubs: {
+          AppNetworkSettings: {
+            mounted: networkMounted,
+            template: '<div data-panel="network" />',
+          },
+          AppLogSettings: { template: '<div data-panel="log" />' },
+          AppAppearanceSettings: { template: '<div data-panel="appearance" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(networkMounted).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-panel="network"]').exists()).toBe(false)
     expect(router.currentRoute.value.path).toBe('/settings/update')
     expect(router.currentRoute.value.query).toEqual({ safe_theme: '1' })
   })

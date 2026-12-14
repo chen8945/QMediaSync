@@ -5,6 +5,7 @@ import {
   ElButton,
   ElDialog,
   ElEmpty,
+  ElForm,
   ElMessage,
   ElMessageBox,
   ElSwitch,
@@ -719,27 +720,16 @@ describe('通知渠道创建字段兼容', () => {
   })
 
   it.each([
-    {
-      initialWidth: 390,
-      nextWidth: 1280,
-      initialOrder: ['webhook-header-name', 'webhook-header-remove', 'webhook-header-value'],
-      nextOrder: ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'],
-    },
-    {
-      initialWidth: 1280,
-      nextWidth: 768,
-      initialOrder: ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'],
-      nextOrder: ['webhook-header-name', 'webhook-header-remove', 'webhook-header-value'],
-    },
+    { initialWidth: 390, nextWidth: 1280 },
+    { initialWidth: 1280, nextWidth: 768 },
   ])(
-    'Webhook 请求头按视口宽度（$initialWidth -> $nextWidth）保持 DOM 与视觉顺序一致',
-    async ({ initialWidth, nextWidth, initialOrder, nextOrder }) => {
+    'Webhook 请求头按视口宽度（$initialWidth -> $nextWidth）始终仅渲染单个删除按钮且 DOM 顺序稳定',
+    async ({ initialWidth, nextWidth }) => {
+      const expectedOrder = ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove']
       const rowChildOrder = (form: VueWrapper) => {
         const row = form.get('.webhook-header-row').element
         return Array.from(row.children).map((child) =>
-          ['webhook-header-name', 'webhook-header-value', 'webhook-header-remove'].find((cls) =>
-            child.classList.contains(cls),
-          ),
+          expectedOrder.find((cls) => child.classList.contains(cls)),
         )
       }
       const setViewport = async (width: number) => {
@@ -754,18 +744,104 @@ describe('通知渠道创建字段兼容', () => {
         const form = await createForm(wrapper, 'webhook')
         await click(form, '添加 Header')
 
-        expect(rowChildOrder(form)).toEqual(initialOrder)
+        const initialButtonEl = form.get('.webhook-header-row button').element
+        expect(rowChildOrder(form)).toEqual(expectedOrder)
         expect(form.findAll('.webhook-header-row button')).toHaveLength(1)
 
         await setViewport(nextWidth)
-        expect(rowChildOrder(form)).toEqual(nextOrder)
+        expect(rowChildOrder(form)).toEqual(expectedOrder)
         expect(form.findAll('.webhook-header-row button')).toHaveLength(1)
+        expect(form.get('.webhook-header-row button').element).toBe(initialButtonEl)
       } finally {
         vi.unstubAllGlobals()
         window.dispatchEvent(new Event('resize'))
       }
     },
   )
+
+  it('编辑按钮加载态按渠道 ID 隔离，卡片使用 EntityCard 与语义弹窗宽度', async () => {
+    const channelA = {
+      id: 7,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 A',
+      is_enabled: true,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const channelB = {
+      id: 8,
+      channel_type: 'telegram' as const,
+      channel_name: '渠道 B',
+      is_enabled: false,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const detailA = createDeferred<ReturnType<typeof success>>()
+    const transport = createHTTP('telegram')
+    transport.read
+      .mockResolvedValueOnce(success([channelA, channelB]))
+      .mockReturnValueOnce(detailA.promise)
+
+    const wrapper = await mountPage(transport)
+    expect(wrapper.find('.qms-card-grid').exists()).toBe(true)
+    const cards = wrapper.findAll('.qms-entity-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.classes()).toContain('qms-entity-card--running')
+    expect(cards[1]!.classes()).toContain('qms-entity-card--idle')
+
+    const editButtons = wrapper
+      .findAllComponents(ElButton)
+      .filter((button) => button.attributes('aria-label') === '编辑渠道')
+    expect(editButtons).toHaveLength(2)
+
+    await editButtons[0]!.trigger('click')
+    await flushPromises()
+    expect(editButtons[0]!.props('loading')).toBe(true)
+    expect(editButtons[1]!.props('loading')).toBe(false)
+
+    detailA.resolve(success({ channel: channelA, config: initialConfig }))
+    await flushPromises()
+    expect(editButtons[0]!.props('loading')).toBe(false)
+    expect(editButtons[1]!.props('loading')).toBe(false)
+
+    for (const dlg of wrapper.findAllComponents(ElDialog)) {
+      expect(dlg.props('width')).toBe('var(--qms-dialog-width-lg)')
+      expect(dlg.props('closeOnClickModal')).toBe(false)
+    }
+  })
+
+  it('创建与编辑弹窗按视口切换 label-width，且“重新选择类型”按钮不套空表单项', async () => {
+    const setViewport = async (width: number) => {
+      vi.stubGlobal('innerWidth', width)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+    }
+
+    try {
+      await setViewport(1280)
+      const wrapper = await mountPage(createHTTP('telegram'))
+      const createDlg = await createForm(wrapper, 'telegram')
+      expect(createDlg.getComponent(ElForm).props('labelWidth')).toBe('120px')
+      expect(createDlg.getComponent(ElForm).props('labelPosition')).toBe('left')
+      const reselectBtn = createDlg
+        .findAll('button')
+        .find((button) => button.text().includes('重新选择类型'))!
+      expect(reselectBtn.element.closest('.el-form-item')).toBeNull()
+
+      await setViewport(390)
+      expect(createDlg.getComponent(ElForm).props('labelWidth')).toBe('auto')
+      expect(createDlg.getComponent(ElForm).props('labelPosition')).toBe('top')
+
+      await click(createDlg, '取消')
+      await click(wrapper, '编辑渠道')
+      const editDlg = dialog(wrapper, '编辑渠道 - 通知渠道')
+      expect(editDlg.getComponent(ElForm).props('labelWidth')).toBe('auto')
+      expect(editDlg.getComponent(ElForm).props('labelPosition')).toBe('top')
+    } finally {
+      vi.unstubAllGlobals()
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
 
   it('渠道开关、测试、删除与表单提交具备防重入锁', async () => {
     const transport = createHTTP('telegram')

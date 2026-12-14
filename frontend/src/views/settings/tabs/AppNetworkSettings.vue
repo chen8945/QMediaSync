@@ -160,7 +160,11 @@
     </el-form>
 
     <!-- 首次加载失败提示 -->
-    <SettingsFeedbackAlert :status="loadError" class="proxy-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="proxy-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -187,7 +191,6 @@ import {
   type NetworkTestTarget,
   type TestNetworkSettingsPayload,
 } from '@/api/proxySettings'
-import type { APIFieldError, APIResponse } from '@/api/types'
 import type { UpdateChannelStatus } from '@/api/update'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -208,8 +211,7 @@ import {
   PROXY_URL_PLACEHOLDER,
 } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 const props = withDefaults(
@@ -464,13 +466,6 @@ const applyNetworkResponse = (data: NetworkSettings) => {
   proxyCredentialsEdited.value = false
   builtinGitHubMirrorUrl.value = data.builtin_github_mirror_url
   activeGitHubChannel.value = { ...data.active_github_channel }
-}
-
-const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
 }
 
 const applyServerFieldErrors = (failure: ParsedHttpError) => {
@@ -753,10 +748,10 @@ onMounted(() => {
 
 .active-channel-url {
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-sm, 6px);
   background: var(--qms-code-bg, var(--el-fill-color-light));
   color: var(--qms-text-regular);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   word-break: break-all;
 }
 
@@ -775,14 +770,10 @@ onMounted(() => {
 
 .builtin-mirror-url {
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: var(--qms-radius-xs, 4px);
   background: var(--qms-code-bg, var(--el-fill-color-light));
   color: var(--qms-text-regular);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   word-break: break-all;
-}
-
-.proxy-status {
-  margin-top: 16px;
 }
 </style>

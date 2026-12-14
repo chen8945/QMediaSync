@@ -59,43 +59,41 @@
         class="accounts-status-filter"
       />
 
-      <div class="accounts-grid" v-if="filteredAccountRows.length > 0">
-        <AccountCard
-          v-for="row in filteredAccountRows"
-          :key="row.account.id"
-          :account="row.account"
-          :status="row.status"
-          :status-loading="row.statusLoading"
-          :authorization-flow-busy="authorizationFlowBusy"
-          :authorizable="isAuthorizableSource(row.account.source_type)"
-          :deleting="deletingIds.has(row.account.id)"
-          @refresh-status="loadAccountStatus(row, true)"
-          @authorize="handleAuthorize"
-          @change-authorization="handleChangeAuthorization"
-          @edit="handleEdit"
-          @delete="handleDelete(row)"
-        />
-      </div>
+      <div class="accounts-state-block">
+        <ListStateBlock
+          :loading="loading && !accountRows.length"
+          :filtered-empty="accountRows.length > 0 && filteredAccountRows.length === 0"
+          :empty="accountRows.length === 0"
+          empty-description="暂无网盘账号"
+          filtered-empty-description="当前状态下暂无网盘账号"
+        >
+          <template #filtered-actions>
+            <el-button @click="statusFilter = 'all'">查看全部</el-button>
+          </template>
+          <template #empty-actions>
+            <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
+              添加账号
+            </el-button>
+          </template>
 
-      <div class="qms-card empty-state" v-else-if="accountRows.length > 0 && !loading">
-        <el-empty description="当前状态下暂无网盘账号" :image-size="80">
-          <el-button @click="statusFilter = 'all'">查看全部</el-button>
-        </el-empty>
-      </div>
-
-      <div class="qms-card empty-state" v-else-if="!loading">
-        <el-empty description="暂无网盘账号" :image-size="80">
-          <el-button type="primary" :icon="Plus" @click="showAddAccountDialog = true">
-            添加账号
-          </el-button>
-        </el-empty>
-      </div>
-
-      <div class="qms-card loading-state" v-if="loading">
-        <el-icon class="loading-icon rotating">
-          <Loading />
-        </el-icon>
-        <span>加载中…</span>
+          <TransitionGroup tag="div" :name="cardTransitionName" class="qms-card-grid">
+            <AccountCard
+              v-for="row in filteredAccountRows"
+              :key="row.account.id"
+              :account="row.account"
+              :status="row.status"
+              :status-loading="row.statusLoading"
+              :authorization-flow-busy="authorizationFlowBusy"
+              :authorizable="isAuthorizableSource(row.account.source_type)"
+              :deleting="deletingIds.has(row.account.id)"
+              @refresh-status="loadAccountStatus(row, true)"
+              @authorize="handleAuthorize"
+              @change-authorization="handleChangeAuthorization"
+              @edit="handleEdit"
+              @delete="handleDelete(row)"
+            />
+          </TransitionGroup>
+        </ListStateBlock>
       </div>
 
       <PageFooterTips title="使用说明">
@@ -197,6 +195,7 @@ import AccountFormDialog, {
 } from '@/components/accounts/AccountFormDialog.vue'
 import V115AuthorizationChangeDialog from '@/components/cloud-auth/V115AuthorizationChangeDialog.vue'
 import V115AuthorizationDialog from '@/components/cloud-auth/V115AuthorizationDialog.vue'
+import ListStateBlock from '@/components/common/ListStateBlock.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
@@ -208,18 +207,17 @@ import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import {
   CircleCheck,
   CircleClose,
   Key,
-  Loading,
   Plus,
   User,
   Warning,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 interface AccountRow {
   account: CloudAccount
@@ -232,18 +230,32 @@ type CloudAccountStatusFilter = 'all' | 'authorized' | 'unauthorized' | 'failed'
 const { isMobile } = useDeviceType()
 const http = useHttpClient()
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  notifyHttpError(error, fallbackMessage, {
-    publicMessages: authorizationPublicMessages,
-    fallbackMessage,
-  })
-}
-
 const accountRows = ref<AccountRow[]>([])
 const statusFilter = ref<CloudAccountStatusFilter>('all')
+const suppressCardTransition = ref(false)
+let filterTransitionToken = 0
+const cardTransitionName = computed(() => (suppressCardTransition.value ? '' : 'qms-card-list'))
 const deletingIds = ref(new Set<number>())
 const accountStatusRequests = new WeakMap<AccountRow, symbol>()
 const accountsListGate = useActiveRequestGate()
+
+const reportError = createErrorReporter(authorizationPublicMessages, {
+  isActive: () => accountsListGate.isActive(),
+})
+
+watch(
+  statusFilter,
+  () => {
+    suppressCardTransition.value = true
+    const token = ++filterTransitionToken
+    void nextTick(() => {
+      if (token === filterTransitionToken) {
+        suppressCardTransition.value = false
+      }
+    })
+  },
+  { flush: 'sync' },
+)
 const loading = ref(false)
 const showAddAccountDialog = ref(false)
 const addAccountLoading = ref(false)
@@ -552,63 +564,13 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
-.accounts-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 16px;
+.accounts-state-block :deep(.qms-list-state) {
   margin-bottom: 20px;
-}
-
-.rotating {
-  animation: rotate 1s linear infinite;
-}
-
-@keyframes rotate {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.empty-state {
-  padding: 40px 20px;
-  margin-bottom: 20px;
-  text-align: center;
-}
-
-.loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 20px;
-  margin-bottom: 20px;
-  color: var(--qms-text-secondary);
-  gap: 12px;
-}
-
-.loading-icon {
-  font-size: 28px;
-  color: var(--qms-brand);
 }
 
 @media (max-width: 768px) {
   .accounts-status-filter {
     margin-bottom: 12px;
-  }
-
-  .accounts-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rotating {
-    animation: none;
   }
 }
 </style>

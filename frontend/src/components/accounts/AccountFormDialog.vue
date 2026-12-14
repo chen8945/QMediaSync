@@ -3,7 +3,7 @@
     :model-value="visible"
     :title="dialogTitle"
     class="account-dialog"
-    width="min(500px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-md)"
     :align-center="isMobile"
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
@@ -51,14 +51,24 @@
           <el-input v-model="newAccountForm.username" placeholder="请输入用户名" />
         </el-form-item>
         <el-form-item label="密码">
-          <el-input type="password" v-model="newAccountForm.password" placeholder="请输入密码" />
+          <el-input
+            type="password"
+            v-model="newAccountForm.password"
+            placeholder="请输入密码"
+            show-password
+          />
         </el-form-item>
       </template>
       <el-form-item
         label="令牌"
         v-if="newAccountForm.type === 'openlist' && newAccountForm.auth_type === 'token'"
       >
-        <el-input type="password" v-model="newAccountForm.token" placeholder="请输入令牌" />
+        <el-input
+          type="password"
+          v-model="newAccountForm.token"
+          placeholder="请输入令牌"
+          show-password
+        />
       </el-form-item>
       <V115AppSelector
         v-if="newAccountForm.type === '115'"
@@ -68,6 +78,7 @@
         v-model:custom-app-id="newAccountForm.custom_v115_app_id"
         v-model:custom-app-name="newAccountForm.custom_v115_app_name"
       />
+      <button type="submit" class="account-form-hidden-submit" tabindex="-1" aria-hidden="true" />
     </el-form>
 
     <el-form
@@ -114,13 +125,20 @@
               type="password"
               v-model="editAccountForm.password"
               placeholder="请输入密码（留空则不修改）"
+              show-password
             />
           </el-form-item>
         </template>
         <el-form-item label="令牌" v-if="editAccountForm.auth_type === 'token'">
-          <el-input type="password" v-model="editAccountForm.token" placeholder="请输入令牌" />
+          <el-input
+            type="password"
+            v-model="editAccountForm.token"
+            placeholder="请输入令牌"
+            show-password
+          />
         </el-form-item>
       </template>
+      <button type="submit" class="account-form-hidden-submit" tabindex="-1" aria-hidden="true" />
     </el-form>
 
     <template #footer>
@@ -140,9 +158,11 @@ import V115AppSelector from '@/components/cloud-auth/V115AppSelector.vue'
 import {
   buildV115CreatePayload,
   defaultWebAuthProviderValue,
+  pinnedBuiltInAppIDs,
   type V115AuthMode,
   type V115SelectedQrApp,
 } from '@/components/cloud-auth/v115AuthSources'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import type { CloudAccount } from '@/types/account'
 import { isCustomV115App } from '@/utils/cloudAccountUtils'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
@@ -188,6 +208,8 @@ const emit = defineEmits<{
   'submit-edit': [payload: EditAccountSubmitPayload]
 }>()
 
+const defaultPinnedQrApp = pinnedBuiltInAppIDs[0]
+
 const createDefaultNewAccountForm = () => ({
   type: '',
   name: '',
@@ -197,7 +219,10 @@ const createDefaultNewAccountForm = () => ({
   token: '',
   auth_type: 'password',
   auth_mode: 'qr' as V115AuthMode,
-  selected_qr_app: { appId: '100197849', appName: 'QMediaSync' } as V115SelectedQrApp,
+  selected_qr_app: {
+    appId: defaultPinnedQrApp.value,
+    appName: defaultPinnedQrApp.appName,
+  } as V115SelectedQrApp,
   selected_web_provider: defaultWebAuthProviderValue,
   custom_v115_app_id: '',
   custom_v115_app_name: '',
@@ -382,20 +407,14 @@ const hasOpenListConfigChanged = (): boolean => {
   )
 }
 
-const handleBeforeClose = (done: () => void) => {
-  if (props.loading) return
-  done()
-}
+const { handleBeforeClose, createCancelHandler } = useDialogSubmitGuard(() => props.loading)
 
 const handleVisibleUpdate = (value: boolean) => {
   if (!value && props.loading) return
   emit('update:visible', value)
 }
 
-const handleCancel = () => {
-  if (props.loading) return
-  emit('update:visible', false)
-}
+const handleCancel = createCancelHandler(() => emit('update:visible', false))
 
 const handleSubmit = () => {
   if (props.loading) return
@@ -478,29 +497,19 @@ const handleSubmit = () => {
 </script>
 
 <style scoped>
+.account-form-hidden-submit {
+  position: absolute;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .dialog-footer {
   display: flex;
   justify-content: center;
   gap: 12px;
-}
-
-@media (max-width: 768px) {
-  .account-dialog {
-    display: flex;
-    flex-direction: column;
-    max-height: calc(100dvh - 32px);
-  }
-
-  .account-dialog :deep(.el-dialog__body) {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  .account-dialog :deep(.el-dialog__header),
-  .account-dialog :deep(.el-dialog__footer) {
-    flex-shrink: 0;
-  }
 }
 </style>

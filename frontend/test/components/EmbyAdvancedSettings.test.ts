@@ -2,6 +2,7 @@
 import axios from 'axios'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElNotification } from 'element-plus'
+import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import type { CustomAssetItem, EmbyProxyOptions, MediaServerType } from '@/api/mediaLibrary'
@@ -30,6 +31,32 @@ const defaultAssets: CustomAssetItem[] = [
     enabled: true,
   },
 ]
+
+const popoverStub = defineComponent({
+  name: 'ElPopover',
+  inheritAttrs: false,
+  props: {
+    visible: { type: Boolean, default: false },
+    disabled: { type: Boolean, default: false },
+  },
+  emits: ['update:visible'],
+  setup: (props, { slots, emit }) => {
+    return () =>
+      h('span', { class: 'el-popover-stub' }, [
+        h(
+          'span',
+          {
+            class: 'el-popover-stub__reference',
+            onClick: () => {
+              if (!props.disabled) emit('update:visible', !props.visible)
+            },
+          },
+          slots.reference?.(),
+        ),
+        props.visible ? h('div', { class: 'el-popover-stub__content' }, slots.default?.()) : null,
+      ])
+  },
+})
 
 const mountPanel = async (
   serverType: MediaServerType,
@@ -78,7 +105,7 @@ const mountPanel = async (
     attachTo: document.body,
     global: {
       provide: { [httpKey]: axios.create({ adapter }) },
-      stubs: { RouterLink: true },
+      stubs: { RouterLink: true, ElPopover: popoverStub },
     },
   })
   await flushPromises()
@@ -220,5 +247,47 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     expect(savedPayloads).toHaveLength(1)
     expect(savedPayloads[0]).not.toHaveProperty('proxy_options')
     expect(savedPayloads[0]).not.toHaveProperty('custom_assets')
+  })
+
+  it('高亮匹配的缓存预设按钮，删除自定义资源需经就地气泡二次确认', async () => {
+    const { wrapper, click } = await mountPanel('emby')
+    await wrapper.get('.emby-advanced-collapse .el-collapse-item__header').trigger('click')
+    await flushPromises()
+
+    const presetBtn = (label: string) =>
+      wrapper.findAll('.cache-preset-list button').find((item) => item.text().trim() === label)!
+
+    expect(presetBtn('12h').classes()).toContain('el-button--primary')
+    expect(presetBtn('12h').classes()).toContain('is-plain')
+    expect(presetBtn('7d').classes()).not.toContain('el-button--primary')
+
+    await presetBtn('7d').trigger('click')
+    await flushPromises()
+    expect(presetBtn('7d').classes()).toContain('el-button--primary')
+    expect(presetBtn('12h').classes()).not.toContain('el-button--primary')
+
+    // 点击删除弹出二次确认，取消保留资源，确认后才移除
+    await click('删除')
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
+    expect(wrapper.text()).toContain('首页样式')
+
+    await wrapper
+      .get('.qms-inline-confirm')
+      .findAll('button')
+      .find((item) => item.text().trim() === '取消')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(false)
+    expect(wrapper.text()).toContain('首页样式')
+
+    await click('删除')
+    await wrapper
+      .get('.qms-inline-confirm')
+      .findAll('button')
+      .find((item) => item.text().trim() === '确定删除')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('首页样式')
+    expect(wrapper.text()).toContain('暂未添加自定义脚本或样式')
   })
 })

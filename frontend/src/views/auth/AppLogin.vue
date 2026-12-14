@@ -99,12 +99,27 @@ onMounted(() => {
         <p class="login-subtitle">{{ subtitle }}</p>
       </div>
 
-      <InitialAdminSetupForm
-        v-if="setupStatusLoaded && setupRequired"
-        :loading="loading"
-        @submit="handleCreateInitialAdmin"
-      />
-      <LoginForm v-else-if="setupStatusLoaded" :loading="loading" @submit="handleLogin" />
+      <div class="login-body">
+        <div
+          v-if="!setupStatusLoaded"
+          class="login-skeleton"
+          role="status"
+          aria-busy="true"
+          aria-label="正在加载登录状态"
+        >
+          <div class="login-skeleton__field" />
+          <div class="login-skeleton__field" />
+          <div class="login-skeleton__field" />
+          <div class="login-skeleton__button" />
+        </div>
+        <InitialAdminSetupForm
+          v-else-if="setupRequired"
+          class="login-form-reveal"
+          :loading="loading"
+          @submit="handleCreateInitialAdmin"
+        />
+        <LoginForm v-else class="login-form-reveal" :loading="loading" @submit="handleLogin" />
+      </div>
     </div>
   </div>
 </template>
@@ -146,9 +161,35 @@ onMounted(() => {
 }
 
 .login-subtitle {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   color: var(--qms-text-secondary);
   margin: 0;
+}
+
+.login-body {
+  min-height: 296px;
+}
+
+.login-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.login-skeleton__field,
+.login-skeleton__button {
+  width: 100%;
+  height: var(--qms-control-height-cta, 40px);
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped);
+}
+
+.login-skeleton__button {
+  margin-top: 24px;
+}
+
+.login-form-reveal {
+  animation: qms-fade-in var(--qms-duration-base) var(--qms-ease-out) both;
 }
 
 @media (max-width: 768px) {
@@ -163,6 +204,14 @@ onMounted(() => {
 
   .login-title {
     font-size: 22px;
+  }
+
+  .login-body {
+    min-height: 268px;
+  }
+
+  .login-skeleton {
+    gap: 16px;
   }
 }
 

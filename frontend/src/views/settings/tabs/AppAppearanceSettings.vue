@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef, watch } from 'vue'
+import { Check } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
@@ -15,6 +17,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
+import { formatFileSize } from '@/utils/fileSizeUtils'
 
 withDefaults(
   defineProps<{
@@ -91,11 +94,6 @@ const warningFeedback = computed<SettingsFeedback | null>(() =>
       }
     : null,
 )
-
-const formatBytes = (bytes: number): string => {
-  if (bytes < 1024) return `${bytes} B`
-  return `${(bytes / 1024).toFixed(1)} KiB`
-}
 
 const isThemeCardSelected = (themeId: BuiltinThemeId): boolean => resolvedTheme.value.id === themeId
 
@@ -245,6 +243,9 @@ const handleExitSafeMode = () => {
               :style="{ background: theme.preview.canvas }"
               aria-hidden="true"
             >
+              <span v-if="isThemeCardSelected(theme.id)" class="theme-card-check">
+                <el-icon :size="12"><Check /></el-icon>
+              </span>
               <div class="theme-preview-sidebar" :style="{ background: theme.preview.sidebar }">
                 <span class="preview-bar is-accent" :style="{ background: theme.preview.brand }" />
                 <span class="preview-bar is-line" :style="{ background: theme.preview.ink }" />
@@ -299,7 +300,7 @@ const handleExitSafeMode = () => {
           <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
         </SettingRow>
 
-        <div class="custom-css-body">
+        <div class="qms-settings-section-body custom-css-body">
           <p class="custom-css-hint">
             点击「应用样式」后才会生效。若误写样式导致页面异常，在网址末尾加上
             <code class="qms-mono">?safe_theme=1</code> 即可临时跳过并恢复默认（登录页不受影响）。
@@ -310,6 +311,9 @@ const handleExitSafeMode = () => {
             class="custom-css-editor qms-mono"
             rows="7"
             spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
+            autocomplete="off"
             aria-label="自定义 CSS 样式内容"
             placeholder="html[data-theme] {
   --qms-brand: #5856d6;
@@ -319,7 +323,7 @@ const handleExitSafeMode = () => {
 
           <div class="editor-meta">
             <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
-              已用 {{ formatBytes(draftValidation.bytes) }} / 32 KiB
+              已用 {{ formatFileSize(draftValidation.bytes, { decimals: 1 }) }} / 32 KiB
             </span>
             <span v-if="hasUnsavedCss" class="editor-dirty">内容已修改，点击「应用样式」生效</span>
           </div>
@@ -331,7 +335,18 @@ const handleExitSafeMode = () => {
           <ResponsiveActionBar :is-mobile="checkIsMobile" embedded class="custom-css-actions">
             <template #actions>
               <el-button type="primary" size="large" @click="handleApplyCss">应用样式</el-button>
-              <el-button size="large" @click="handleResetCss">恢复默认</el-button>
+              <InlineConfirmPopover
+                title="确认恢复默认样式吗？"
+                description="将清空当前自定义 CSS 并恢复默认外观，此操作无法撤销。"
+                confirm-text="确定恢复"
+                confirm-type="danger"
+                placement="top"
+                @confirm="handleResetCss"
+              >
+                <template #reference>
+                  <el-button size="large">恢复默认</el-button>
+                </template>
+              </InlineConfirmPopover>
               <CopyTextButton
                 :text="draftCss"
                 label="复制样式"
@@ -456,7 +471,13 @@ const handleExitSafeMode = () => {
   color: inherit;
   font: inherit;
   /* 主题切换会同时变更 CSS 变量与 .is-selected，跳过 border-color 过渡避免旧选中卡视觉滞留 */
-  transition: transform 80ms ease;
+  transition: transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
+}
+
+@media (hover: hover) {
+  .theme-card:hover:not(:active) {
+    transform: translateY(-1px);
+  }
 }
 
 .theme-card.is-selected {
@@ -464,12 +485,36 @@ const handleExitSafeMode = () => {
 }
 
 .theme-preview {
+  position: relative;
   display: flex;
   height: 76px;
   border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-border-subtle);
   overflow: hidden;
   margin-bottom: 12px;
+}
+
+.theme-card-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--qms-radius-pill);
+  background: var(--qms-brand-solid, var(--qms-brand));
+  color: var(--qms-on-brand, #ffffff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--qms-shadow-sm);
+  animation: qms-theme-check-pop var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out) both;
+}
+
+@keyframes qms-theme-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
 }
 
 .theme-preview-sidebar {
@@ -496,7 +541,7 @@ const handleExitSafeMode = () => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--qms-shadow-sm);
 }
 
 .preview-bar {
@@ -569,11 +614,7 @@ const handleExitSafeMode = () => {
 }
 
 .custom-css-body {
-  padding: 16px 20px 20px;
   border-top: 1px solid var(--qms-hairline);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 }
 
 .custom-css-hint {
@@ -585,10 +626,10 @@ const handleExitSafeMode = () => {
 
 .custom-css-hint code {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-sm, 6px);
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
 }
 
 .custom-css-editor {
@@ -704,10 +745,6 @@ const handleExitSafeMode = () => {
     line-height: 1.4;
   }
 
-  .custom-css-body {
-    padding: 14px 16px 16px;
-  }
-
   .custom-css-editor {
     font-size: 12px;
     padding: 10px 12px;
@@ -724,9 +761,17 @@ const handleExitSafeMode = () => {
   }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 480px) {
   .theme-grid {
     grid-template-columns: 1fr;
+  }
+
+  .custom-css-actions :deep(.responsive-action-bar__actions > .el-button--primary) {
+    flex: 1 1 100%;
+  }
+
+  .custom-css-actions :deep(.responsive-action-bar__actions > *) {
+    flex: 1 1 calc(50% - 4px);
   }
 }
 </style>

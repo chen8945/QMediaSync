@@ -1,8 +1,12 @@
 <template>
   <div class="main-content-container api-keys-container">
-    <PageHeader v-if="!embedded">
+    <PanelHeaderWrapper
+      :embedded="embedded"
+      title="API Key"
+      description="管理供外部客户端或脚本调用的接口访问密钥"
+    >
       <template #actions>
-        <div class="action-bar">
+        <div class="action-bar qms-btn-stack-reset">
           <el-button
             type="primary"
             :size="isMobile ? 'small' : 'default'"
@@ -14,40 +18,14 @@
           <el-button
             :size="isMobile ? 'small' : 'default'"
             :icon="Refresh"
-            @click="loadKeys()"
             :loading="loading"
+            @click="loadKeys()"
           >
             刷新
           </el-button>
         </div>
       </template>
-    </PageHeader>
-    <header v-else class="qms-setting-group__header embedded-panel-header">
-      <div class="qms-setting-group__heading">
-        <h2 class="qms-setting-group__title">API Key</h2>
-        <p class="qms-setting-group__desc">管理供外部客户端或脚本调用的接口访问密钥</p>
-      </div>
-      <div class="qms-setting-group__actions">
-        <div class="action-bar">
-          <el-button
-            type="primary"
-            :size="isMobile ? 'small' : 'default'"
-            :icon="Plus"
-            @click="openCreateDialog"
-          >
-            生成 API Key
-          </el-button>
-          <el-button
-            :size="isMobile ? 'small' : 'default'"
-            :icon="Refresh"
-            @click="loadKeys()"
-            :loading="loading"
-          >
-            刷新
-          </el-button>
-        </div>
-      </div>
-    </header>
+    </PanelHeaderWrapper>
 
     <el-alert type="info" :closable="false" show-icon class="api-keys-alert">
       <template #title>
@@ -67,13 +45,13 @@
         empty-text="暂无 API Key"
       >
         <template v-if="!isMobile">
-          <el-table-column prop="name" label="名称" min-width="80" />
-          <el-table-column prop="key_prefix" label="API Key 前缀" width="160">
+          <el-table-column prop="name" label="名称" min-width="120" />
+          <el-table-column prop="key_prefix" label="API Key 前缀" width="150">
             <template #default="{ row }">
               <el-tag type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="is_active" label="状态" width="200">
+          <el-table-column prop="is_active" label="状态" width="128">
             <template #default="{ row }">
               <el-switch
                 :model-value="row.is_active"
@@ -86,12 +64,12 @@
               />
             </template>
           </el-table-column>
-          <el-table-column label="最后使用" min-width="200">
+          <el-table-column label="最后使用" min-width="168">
             <template #default="{ row }">
               <span class="qms-tabular">{{ formatUnixDateTime(row.last_used_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="200">
+          <el-table-column label="创建时间" min-width="168">
             <template #default="{ row }">
               <span class="qms-tabular">{{ formatUnixDateTime(row.created_at) }}</span>
             </template>
@@ -123,7 +101,7 @@
         </el-table-column>
         <el-table-column
           label="操作"
-          :width="isMobile ? 76 : 140"
+          :width="isMobile ? 72 : 104"
           :fixed="isMobile ? false : 'right'"
           :align="isMobile ? 'right' : 'left'"
         >
@@ -134,7 +112,7 @@
               :description="`前缀 ${row.key_prefix}，删除后无法恢复。`"
               confirm-text="确定删除"
               confirm-type="danger"
-              placement="left"
+              :placement="isMobile ? 'top-end' : 'left'"
               :disabled="isRowDeleting(row.id)"
               :loading="isRowDeleting(row.id)"
               @confirm="deleteKey(row)"
@@ -160,7 +138,7 @@
     <el-dialog
       v-model="createDialogVisible"
       title="生成 API Key"
-      width="min(480px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-sm)"
       :close-on-click-modal="false"
       :close-on-press-escape="!creating"
       :show-close="!creating"
@@ -169,7 +147,7 @@
       <el-form
         :model="createForm"
         :label-position="isMobile ? 'top' : 'left'"
-        label-width="100px"
+        :label-width="isMobile ? 'auto' : '100px'"
         @submit.prevent="createKey"
       >
         <el-form-item label="名称" required>
@@ -193,7 +171,7 @@
     <el-dialog
       v-model="createdKeyDialogVisible"
       title="请立即保存新密钥"
-      width="min(520px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-md)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
     >
@@ -243,7 +221,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Delete } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
@@ -257,13 +235,35 @@ import {
   type CreatedApiKey,
 } from '@/api/apiKeys'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { formatUnixDateTime } from '@/utils/timeUtils'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+
+const PanelHeaderWrapper = defineComponent({
+  name: 'ApiKeysPanelHeaderWrapper',
+  props: {
+    embedded: { type: Boolean, required: true },
+    title: { type: String, required: true },
+    description: { type: String, required: true },
+  },
+  setup(wrapperProps, { slots }) {
+    return () =>
+      wrapperProps.embedded
+        ? h('header', { class: 'qms-setting-group__header embedded-panel-header' }, [
+            h('div', { class: 'qms-setting-group__heading' }, [
+              h('h2', { class: 'qms-setting-group__title' }, wrapperProps.title),
+              h('p', { class: 'qms-setting-group__desc' }, wrapperProps.description),
+            ]),
+            h('div', { class: 'qms-setting-group__actions' }, slots.actions?.()),
+          ])
+        : h(PageHeader, null, { actions: () => slots.actions?.() })
+  },
+})
 
 withDefaults(
   defineProps<{
@@ -287,6 +287,12 @@ const deletingIds = ref(new Set<number>())
 const { isMobile } = useDeviceType()
 const keysRequestGate = useActiveRequestGate()
 const createSubmitGate = useActiveRequestGate({ isActive: () => createDialogVisible.value })
+const reportError = createErrorReporter(apiKeyPublicMessages)
+const { handleBeforeClose: handleCreateDialogBeforeClose, createCancelHandler } =
+  useDialogSubmitGuard(creating)
+const closeCreateDialog = createCancelHandler(() => {
+  createDialogVisible.value = false
+})
 
 const invalidateCreateSubmit = () => {
   createSubmitGate.invalidate()
@@ -327,16 +333,6 @@ const loadKeys = async (refreshAfterSuccess = false) => {
   }
 }
 
-const handleCreateDialogBeforeClose = (done: () => void) => {
-  if (creating.value) return
-  done()
-}
-
-const closeCreateDialog = () => {
-  if (creating.value) return
-  createDialogVisible.value = false
-}
-
 const openCreateDialog = () => {
   invalidateCreateSubmit()
   createForm.name = ''
@@ -363,10 +359,7 @@ const createKey = async () => {
     await loadKeys(true)
   } catch (error) {
     if (!createSubmitGate.isCurrent(requestId)) return
-    notifyHttpError(error, '创建 API Key 失败', {
-      fallbackMessage: '创建 API Key 失败',
-      publicMessages: apiKeyPublicMessages,
-    })
+    reportError(error, '创建 API Key 失败')
   } finally {
     if (createSubmitGate.isCurrent(requestId)) {
       creating.value = false
@@ -392,10 +385,7 @@ const toggleStatus = async (row: ApiKey, isActive: boolean) => {
     if (currentRow) {
       currentRow.is_active = original
     }
-    notifyHttpError(error, '更新 API Key 状态失败', {
-      fallbackMessage: '更新 API Key 状态失败',
-      publicMessages: apiKeyPublicMessages,
-    })
+    reportError(error, '更新 API Key 状态失败')
   } finally {
     updatingIds.value.delete(rowId)
   }
@@ -411,10 +401,7 @@ const deleteKey = async (row: ApiKey) => {
     await loadKeys(true)
   } catch (error) {
     if (keysRequestGate.isActive()) {
-      notifyHttpError(error, '删除 API Key 失败', {
-        fallbackMessage: '删除 API Key 失败',
-        publicMessages: apiKeyPublicMessages,
-      })
+      reportError(error, '删除 API Key 失败')
     }
   } finally {
     deletingIds.value.delete(row.id)
@@ -449,10 +436,6 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.action-bar :deep(.el-button + .el-button) {
-  margin-left: 0;
 }
 
 .alert-tip {
@@ -542,7 +525,7 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.embedded-panel-header {
+.api-keys-container :deep(.embedded-panel-header) {
   margin-bottom: 10px;
 }
 

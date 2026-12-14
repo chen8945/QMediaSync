@@ -1,5 +1,5 @@
 import { defineComponent, ref } from 'vue'
-import { ElForm } from 'element-plus'
+import { ElDialog, ElForm } from 'element-plus'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import FnosPathMappings from '@/components/media-library/FnosPathMappings.vue'
@@ -63,6 +63,12 @@ describe('飞牛影视 STRM 路径映射', () => {
     await flushPromises()
     expect(inputValue(wrapper, 1)).toBe('/local/first')
     expect(inputValue(wrapper, 2)).toBe('/selected')
+    const dialog = wrapper.getComponent(ElDialog)
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(dialog.props('destroyOnClose')).toBe(true)
+    expect(dialog.props('width')).toBe('var(--qms-dialog-width-lg)')
+    dialog.vm.$emit('closed')
+    await flushPromises()
     expect(wrapper.findComponent(DirectorySelectorStub).exists()).toBe(false)
   })
 
@@ -143,11 +149,38 @@ describe('飞牛影视 STRM 路径映射', () => {
     previous.vm.$emit('select')
     await flushPromises()
     expect(inputValue(wrapper, 1)).toBe('/local/first')
+    const dialog = wrapper.getComponent(ElDialog)
+    expect(dialog.props('modelValue')).toBe(false)
+    dialog.vm.$emit('closed')
+    await flushPromises()
     expect(wrapper.findComponent(DirectorySelectorStub).exists()).toBe(false)
     for (const label of ['选择文件夹', '删除此映射', '添加路径映射']) {
       expect(
         buttons(wrapper, label).every((button) => button.attributes('disabled') !== undefined),
       ).toBe(true)
     }
+  })
+
+  it('关闭过渡尚未结束时重新打开选择器，迟到的 closed 事件不清空新会话', async () => {
+    const wrapper = await mountMappings()
+    await buttons(wrapper, '选择文件夹')[0]!.trigger('click')
+    await flushPromises()
+    const first = wrapper.findComponent(DirectorySelectorStub)
+    first.vm.$emit('cancel')
+    await flushPromises()
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(false)
+
+    await buttons(wrapper, '选择文件夹')[1]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)
+
+    wrapper.getComponent(ElDialog).vm.$emit('closed')
+    await flushPromises()
+    const second = wrapper.findComponent(DirectorySelectorStub)
+    expect(second.exists()).toBe(true)
+    second.vm.$emit('update:modelValue', directory)
+    second.vm.$emit('select')
+    await flushPromises()
+    expect(inputValue(wrapper, 2)).toBe('/selected')
   })
 })

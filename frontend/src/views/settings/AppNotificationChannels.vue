@@ -15,130 +15,163 @@
             label="刷新"
             :is-mobile="checkIsMobile"
             :loading="loading"
-            @click="loadChannels"
+            @click="refreshChannels"
           />
         </div>
       </template>
     </PageHeader>
 
     <div class="main-content-container">
-      <div v-if="channels.length === 0 && !loading" class="qms-card empty-state">
+      <ListStateBlock
+        v-if="loading && channels.length === 0"
+        loading
+        loading-text="加载通知渠道中…"
+      />
+
+      <div v-else-if="channels.length === 0" class="qms-card empty-state">
         <el-empty description="暂无通知渠道" :image-size="80">
           <template #image>
             <el-icon :size="64" color="var(--el-text-color-placeholder)"><Bell /></el-icon>
           </template>
-          <el-button type="primary" :icon="Plus" @click="showCreateDialog"
-            >添加第一个渠道</el-button
-          >
+          <el-button type="primary" :icon="Plus" @click="showCreateDialog">
+            添加第一个渠道
+          </el-button>
         </el-empty>
       </div>
 
-      <div v-else class="channels-grid" v-loading="loading">
-        <el-card
+      <TransitionGroup
+        v-else
+        :name="cardListTransitionEnabled ? 'qms-card-list' : undefined"
+        :css="cardListTransitionEnabled"
+        tag="div"
+        class="qms-card-grid"
+        v-loading="loading"
+      >
+        <EntityCard
           v-for="channel in channels"
           :key="channel.id"
-          class="qms-card channel-card"
+          :status-tone="channel.is_enabled ? 'running' : 'idle'"
+          class="channel-card"
           :class="{ 'channel-disabled': !channel.is_enabled }"
-          shadow="never"
         >
-          <div class="channel-card-header">
-            <div class="channel-type-badge" :class="`type-${channel.channel_type}`">
-              <el-icon :size="20">
-                <component :is="getChannelIcon(channel.channel_type)" />
-              </el-icon>
+          <template #header>
+            <div class="channel-card-header">
+              <div class="channel-type-badge" :class="`type-${channel.channel_type}`">
+                <el-icon :size="20">
+                  <component :is="getChannelIcon(channel.channel_type)" />
+                </el-icon>
+              </div>
+              <div class="channel-info">
+                <h3 class="channel-name">{{ channel.channel_name }}</h3>
+                <span class="channel-type-label">
+                  {{ getChannelTypeName(channel.channel_type) }}
+                </span>
+              </div>
+              <el-switch
+                v-model="channel.is_enabled"
+                :aria-label="
+                  channel.channel_name ? `启用通知渠道：${channel.channel_name}` : '启用通知渠道'
+                "
+                :loading="switchingPending.isPending(channel.id)"
+                @change="toggleChannelStatus(channel)"
+              />
             </div>
-            <div class="channel-info">
-              <h3 class="channel-name">{{ channel.channel_name }}</h3>
-              <span class="channel-type-label">{{ getChannelTypeName(channel.channel_type) }}</span>
-            </div>
-            <el-switch
-              v-model="channel.is_enabled"
-              :aria-label="
-                channel.channel_name ? `启用通知渠道：${channel.channel_name}` : '启用通知渠道'
-              "
-              @change="toggleChannelStatus(channel)"
-              :loading="isChannelSwitching(channel.id)"
-            />
+          </template>
+
+          <div class="channel-meta">
+            <span class="meta-item qms-tabular">
+              <el-icon><Clock /></el-icon>
+              {{ formatDateTime(channel.created_at) }}
+            </span>
           </div>
 
-          <div class="channel-card-body">
-            <div class="channel-meta">
-              <span class="meta-item qms-tabular">
-                <el-icon><Clock /></el-icon>
-                {{ formatDateTime(channel.created_at) }}
-              </span>
-            </div>
-          </div>
-
-          <div class="channel-card-actions">
-            <div class="channel-card-actions__primary">
-              <el-button
-                size="small"
-                type="primary"
-                plain
-                :icon="Promotion"
-                @click="testChannel(channel)"
-                :loading="isChannelTesting(channel.id)"
-              >
-                测试
-              </el-button>
-            </div>
-            <div class="channel-card-actions__secondary">
-              <el-tooltip content="编辑渠道" placement="top">
+          <template #footer>
+            <div class="qms-entity-card__footer qms-entity-card__footer--single-primary">
+              <div class="qms-entity-card__footer-primary">
                 <el-button
-                  class="qms-card-tool"
-                  circle
-                  :icon="Edit"
-                  :loading="editLoading"
-                  aria-label="编辑渠道"
-                  @click="showEditDialog(channel)"
-                />
-              </el-tooltip>
-              <el-tooltip content="通知规则" placement="top">
-                <el-button
-                  class="qms-card-tool"
-                  circle
-                  :icon="Setting"
-                  aria-label="通知规则"
-                  @click="showRulesDialog(channel)"
-                />
-              </el-tooltip>
-              <InlineConfirmPopover
-                :title="`确定删除渠道“${channel.channel_name}”吗？`"
-                description="此操作将同时删除所有相关配置和规则。"
-                confirm-text="确定删除"
-                confirm-type="danger"
-                placement="top-end"
-                :loading="isChannelDeleting(channel.id)"
-                :disabled="isChannelDeleting(channel.id)"
-                @confirm="deleteChannel(channel)"
-              >
-                <template #reference="{ open }">
-                  <span class="card-tool-trigger">
-                    <el-tooltip :disabled="open" content="删除渠道" placement="top">
-                      <el-button
-                        class="qms-card-tool qms-card-tool--danger"
-                        circle
-                        :icon="Delete"
-                        :loading="isChannelDeleting(channel.id)"
-                        :disabled="isChannelDeleting(channel.id)"
-                        aria-label="删除渠道"
-                      />
-                    </el-tooltip>
-                  </span>
-                </template>
-              </InlineConfirmPopover>
+                  size="small"
+                  type="primary"
+                  plain
+                  :icon="Promotion"
+                  :loading="testingPending.isPending(channel.id)"
+                  @click="testChannel(channel)"
+                >
+                  测试
+                </el-button>
+              </div>
+              <div class="qms-entity-card__footer-secondary">
+                <el-tooltip
+                  content="编辑渠道"
+                  placement="top"
+                  popper-class="qms-contained-tooltip"
+                  :popper-options="{ strategy: 'fixed' }"
+                >
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Edit"
+                    :loading="editingPending.isPending(channel.id)"
+                    aria-label="编辑渠道"
+                    @click="showEditDialog(channel)"
+                  />
+                </el-tooltip>
+                <el-tooltip
+                  content="通知规则"
+                  placement="top"
+                  popper-class="qms-contained-tooltip"
+                  :popper-options="{ strategy: 'fixed' }"
+                >
+                  <el-button
+                    class="qms-card-tool"
+                    circle
+                    :icon="Setting"
+                    aria-label="通知规则"
+                    @click="showRulesDialog(channel)"
+                  />
+                </el-tooltip>
+                <InlineConfirmPopover
+                  :title="`确定删除渠道“${channel.channel_name}”吗？`"
+                  description="此操作将同时删除所有相关配置和规则。"
+                  confirm-text="确定删除"
+                  confirm-type="danger"
+                  placement="top-end"
+                  :loading="deletingPending.isPending(channel.id)"
+                  :disabled="deletingPending.isPending(channel.id)"
+                  @confirm="deleteChannel(channel)"
+                >
+                  <template #reference="{ open }">
+                    <span class="card-tool-trigger">
+                      <el-tooltip
+                        :disabled="open"
+                        content="删除渠道"
+                        placement="top"
+                        popper-class="qms-contained-tooltip"
+                        :popper-options="{ strategy: 'fixed' }"
+                      >
+                        <el-button
+                          class="qms-card-tool qms-card-tool--danger"
+                          circle
+                          :icon="Delete"
+                          :loading="deletingPending.isPending(channel.id)"
+                          :disabled="deletingPending.isPending(channel.id)"
+                          aria-label="删除渠道"
+                        />
+                      </el-tooltip>
+                    </span>
+                  </template>
+                </InlineConfirmPopover>
+              </div>
             </div>
-          </div>
-        </el-card>
-      </div>
+          </template>
+        </EntityCard>
+      </TransitionGroup>
     </div>
 
     <!-- 创建渠道对话框 -->
     <el-dialog
       v-model="createDialogVisible"
       title="添加通知渠道"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
       :close-on-press-escape="!creating"
       :show-close="!creating"
@@ -169,29 +202,29 @@
       </div>
 
       <!-- 渠道配置表单 -->
-      <el-form
-        v-else
-        :model="channelForm"
-        :label-position="checkIsMobile ? 'top' : 'left'"
-        label-width="120px"
-        @submit.prevent
-      >
-        <el-form-item>
+      <div v-else>
+        <div class="channel-form-toolbar">
           <el-button
             size="small"
             :disabled="creating"
-            @click="resetSelectedChannelType"
             :icon="Back"
+            @click="resetSelectedChannelType"
           >
             重新选择类型
           </el-button>
-        </el-form-item>
-
-        <NotificationChannelFormFields
-          v-model="channelFormModel"
-          :channel-type="selectedChannelType"
-        />
-      </el-form>
+        </div>
+        <el-form
+          :model="channelForm"
+          :label-position="checkIsMobile ? 'top' : 'left'"
+          :label-width="checkIsMobile ? 'auto' : '120px'"
+          @submit.prevent
+        >
+          <NotificationChannelFormFields
+            v-model="channelFormModel"
+            :channel-type="selectedChannelType"
+          />
+        </el-form>
+      </div>
 
       <template #footer>
         <el-button :disabled="creating" @click="closeCreateDialog">取消</el-button>
@@ -211,7 +244,8 @@
     <el-dialog
       v-model="rulesDialogVisible"
       :title="`${currentChannel?.channel_name} - 通知规则`"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
+      :close-on-click-modal="false"
       top="5vh"
     >
       <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading" style="width: 100%">
@@ -238,8 +272,8 @@
               v-if="$index >= 0"
               v-model="row.is_enabled"
               :aria-label="`启用通知规则：${getEventTypeName(row.event_type)}`"
-              @change="updateRule(row)"
               :loading="row._updating"
+              @change="updateRule(row)"
             />
           </template>
         </el-table-column>
@@ -254,7 +288,7 @@
     <el-dialog
       v-model="editDialogVisible"
       :title="`编辑渠道 - ${editingChannel?.channel_name}`"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
       :close-on-press-escape="!updating"
       :show-close="!updating"
@@ -264,7 +298,7 @@
       <el-form
         :model="channelForm"
         :label-position="checkIsMobile ? 'top' : 'left'"
-        label-width="120px"
+        :label-width="checkIsMobile ? 'auto' : '120px'"
         @submit.prevent
       >
         <NotificationChannelFormFields
@@ -284,7 +318,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, onMounted, computed, watch, type Component } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch, type Component } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   Plus,
@@ -315,12 +349,14 @@ import {
   updateNotificationChannel,
   type NotificationChannelPayload,
 } from '@/api/notificationSettings'
-import type { SettingsSaveResult } from '@/api/types'
 import { useHttpClient } from '@/http/client'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
+import { usePendingKeys } from '@/composables/usePendingKeys'
+import EntityCard from '@/components/common/EntityCard.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+import ListStateBlock from '@/components/common/ListStateBlock.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
 import NotificationChannelFormFields, {
@@ -334,36 +370,166 @@ import {
   webhookHeaderRecordToRows,
   webhookHeaderRowsToRecord,
   type NotificationChannel,
+  type NotificationConfig,
   type NotificationRule,
   type ChannelType,
 } from '@/utils/notificationUtils'
 
-// 规则状态扩展接口
 interface RuleWithStatus extends NotificationRule {
   _updating: boolean
 }
 
+const SAVE_RESULT_OPTIONS = { includeFallbackWithWarnings: false } as const
+
+const createDefaultChannelForm = (): NotificationChannelFormData => ({
+  channel_name: '',
+  bot_token: '',
+  chat_id: '',
+  nickname: '',
+  endpoint: '',
+  device_key: '',
+  server_url: '',
+  sound: '',
+  icon: '',
+  sc_key: '',
+  method: 'POST',
+  format: 'json',
+  template: '',
+  query_param: 'q',
+  auth_type: 'none',
+  auth_token: '',
+  auth_user: '',
+  auth_pass: '',
+  auth_header_key: '',
+  auth_query_key: '',
+  headers: [],
+  description: '',
+})
+
+const channelTypes: ReadonlyArray<{
+  value: ChannelType
+  label: string
+  icon: Component
+  description: string
+}> = [
+  {
+    value: 'telegram',
+    label: 'Telegram',
+    icon: Position,
+    description: 'Telegram Bot 推送',
+  },
+  {
+    value: 'meow',
+    label: 'MeoW',
+    icon: ChatDotRound,
+    description: 'MeoW 推送服务',
+  },
+  {
+    value: 'bark',
+    label: 'Bark',
+    icon: Apple,
+    description: 'iOS Bark 推送',
+  },
+  {
+    value: 'serverchan',
+    label: 'Server酱',
+    icon: Cellphone,
+    description: '微信推送服务',
+  },
+  {
+    value: 'webhook',
+    label: 'Webhook',
+    icon: Link,
+    description: '自定义 Webhook 推送',
+  },
+]
+
+const channelIconMap = Object.fromEntries(
+  channelTypes.map((item) => [item.value, item.icon]),
+) as Record<ChannelType, Component>
+
+const getChannelIcon = (type: ChannelType): Component => channelIconMap[type] || Link
+
+const buildChannelPayload = (
+  channelType: ChannelType,
+  form: NotificationChannelFormData,
+  mode: 'create' | 'update',
+): NotificationChannelPayload => {
+  const payload: NotificationChannelPayload = {
+    channel_name: form.channel_name,
+  }
+  const isCreate = mode === 'create'
+
+  switch (channelType) {
+    case 'telegram':
+      if (isCreate || form.bot_token) payload.bot_token = form.bot_token
+      if (isCreate || form.chat_id) payload.chat_id = form.chat_id
+      break
+    case 'meow':
+      if (isCreate || form.nickname) payload.nickname = form.nickname
+      if (form.endpoint) payload.endpoint = form.endpoint
+      break
+    case 'bark':
+      if (isCreate || form.device_key) payload.device_key = form.device_key
+      if (form.server_url) payload.server_url = form.server_url
+      if (form.sound) payload.sound = form.sound
+      if (form.icon) payload.icon = form.icon
+      break
+    case 'serverchan':
+      if (isCreate || form.sc_key) payload.sc_key = form.sc_key
+      if (form.endpoint) payload.endpoint = form.endpoint
+      break
+    case 'webhook': {
+      if (isCreate || form.endpoint) payload.endpoint = form.endpoint
+      if (isCreate || form.method) payload.method = form.method
+      if (isCreate || form.template) payload.template = form.template
+      if (form.method === 'POST' && (isCreate || form.format)) {
+        payload.format = form.format
+      }
+      if (form.method === 'GET' && form.query_param) {
+        payload.query_param = form.query_param
+      }
+      if (form.auth_type && (!isCreate || form.auth_type !== 'none')) {
+        payload.auth_type = form.auth_type
+        if (form.auth_type === 'bearer' || form.auth_type === 'query') {
+          if (isCreate || form.auth_token) payload.auth_token = form.auth_token
+          if (form.auth_type === 'query' && form.auth_query_key) {
+            payload.auth_query_key = form.auth_query_key
+          }
+        } else if (form.auth_type === 'basic') {
+          if (isCreate || form.auth_user) payload.auth_user = form.auth_user
+          if (isCreate || form.auth_pass) payload.auth_pass = form.auth_pass
+        } else if (form.auth_type === 'header') {
+          if (isCreate || form.auth_header_key) payload.auth_header_key = form.auth_header_key
+          if (isCreate || form.auth_token) payload.auth_token = form.auth_token
+        }
+      }
+      const headers = webhookHeaderRowsToRecord(form.headers)
+      if (!isCreate || Object.keys(headers).length > 0) {
+        payload.headers = headers
+      }
+      if (form.description) payload.description = form.description
+      break
+    }
+  }
+
+  return payload
+}
+
 const { isMobile: checkIsMobile } = useDeviceType()
 const http = useHttpClient()
-
-const reportError = (error: unknown, fallbackMessage: string) => {
-  notifyHttpError(error, fallbackMessage, {
-    publicMessages: notificationPublicMessages,
-    fallbackMessage,
-  })
-}
+const reportError = createErrorReporter(notificationPublicMessages)
 
 const loading = ref(false)
 const creating = ref(false)
 const updating = ref(false)
-const editLoading = ref(false)
+const hasLoadedChannels = ref(false)
+const cardListTransitionEnabled = ref(false)
 const channels = ref<NotificationChannel[]>([])
-const switchingChannelIds = ref(new Set<number>())
-const testingChannelIds = ref(new Set<number>())
-const deletingChannelIds = ref(new Set<number>())
-const isChannelSwitching = (id: number) => switchingChannelIds.value.has(id)
-const isChannelTesting = (id: number) => testingChannelIds.value.has(id)
-const isChannelDeleting = (id: number) => deletingChannelIds.value.has(id)
+const switchingPending = usePendingKeys<number>()
+const testingPending = usePendingKeys<number>()
+const deletingPending = usePendingKeys<number>()
+const editingPending = usePendingKeys<number>()
 const createDialogVisible = ref(false)
 const editDialogVisible = ref(false)
 const rulesDialogVisible = ref(false)
@@ -384,6 +550,7 @@ const formatRuleTimestamp = (rule: Partial<NotificationRule>): string => {
         : 0
   return formatDateTime(timestamp)
 }
+
 const channelsRequestGate = useActiveRequestGate()
 const rulesRequestGate = useActiveRequestGate({
   isActive: () => rulesDialogVisible.value,
@@ -395,13 +562,13 @@ const createSubmitGate = useActiveRequestGate({
 const editSubmitGate = useActiveRequestGate({
   isActive: () => editDialogVisible.value,
 })
+
 const invalidateRulesRequest = () => {
   rulesRequestGate.invalidate()
   rulesLoading.value = false
 }
 const invalidateEditRequest = () => {
   editRequestGate.invalidate()
-  editLoading.value = false
 }
 const invalidateCreateSubmit = () => {
   createSubmitGate.invalidate()
@@ -411,6 +578,7 @@ const invalidateEditSubmit = () => {
   editSubmitGate.invalidate()
   updating.value = false
 }
+
 watch(rulesDialogVisible, () => invalidateRulesRequest(), { flush: 'sync' })
 watch(
   createDialogVisible,
@@ -430,119 +598,94 @@ watch(
   { flush: 'sync' },
 )
 
-const handleCreateDialogBeforeClose = (done: () => void) => {
-  if (creating.value) return
-  done()
-}
-
-const closeCreateDialog = () => {
-  if (creating.value) return
+const {
+  handleBeforeClose: handleCreateDialogBeforeClose,
+  createCancelHandler: createCreateCancelHandler,
+} = useDialogSubmitGuard(creating)
+const closeCreateDialog = createCreateCancelHandler(() => {
   createDialogVisible.value = false
-}
+})
 
 const resetSelectedChannelType = () => {
   if (creating.value) return
   selectedChannelType.value = ''
 }
 
-const handleEditDialogBeforeClose = (done: () => void) => {
-  if (updating.value) return
-  done()
-}
-
-const closeEditDialog = () => {
-  if (updating.value) return
+const {
+  handleBeforeClose: handleEditDialogBeforeClose,
+  createCancelHandler: createEditCancelHandler,
+} = useDialogSubmitGuard(updating)
+const closeEditDialog = createEditCancelHandler(() => {
   editDialogVisible.value = false
-}
-
-// 所有渠道类型选项
-const allChannelTypes = [
-  {
-    value: 'telegram' as ChannelType,
-    label: 'Telegram',
-    icon: Position,
-    description: 'Telegram Bot 推送',
-  },
-  {
-    value: 'meow' as ChannelType,
-    label: 'MeoW',
-    icon: ChatDotRound,
-    description: 'MeoW 推送服务',
-  },
-  {
-    value: 'bark' as ChannelType,
-    label: 'Bark',
-    icon: Apple,
-    description: 'iOS Bark 推送',
-  },
-  {
-    value: 'serverchan' as ChannelType,
-    label: 'Server酱',
-    icon: Cellphone,
-    description: '微信推送服务',
-  },
-  {
-    value: 'webhook' as ChannelType,
-    label: 'Webhook',
-    icon: Link,
-    description: '自定义 Webhook 推送',
-  },
-]
-
-const getChannelIcon = (type: ChannelType): Component => {
-  const iconMap: Record<ChannelType, Component> = {
-    telegram: Position,
-    meow: ChatDotRound,
-    bark: Apple,
-    serverchan: Cellphone,
-    webhook: Link,
-  }
-  return iconMap[type] || Link
-}
-
-const channelTypes = computed(() => allChannelTypes)
-
-// 渠道表单
-const channelForm = reactive<NotificationChannelFormData>({
-  channel_name: '',
-  bot_token: '',
-  chat_id: '',
-  nickname: '',
-  endpoint: '',
-  device_key: '',
-  server_url: '',
-  sound: '',
-  icon: '',
-  sc_key: '',
-  // Webhook 字段
-  method: 'POST',
-  format: 'json',
-  template: '',
-  query_param: 'q',
-  auth_type: 'none',
-  auth_token: '',
-  auth_user: '',
-  auth_pass: '',
-  auth_header_key: '',
-  auth_query_key: '',
-  headers: [],
-  description: '',
 })
+
+const channelForm = reactive<NotificationChannelFormData>(createDefaultChannelForm())
 
 const channelFormModel = computed<NotificationChannelFormData>({
   get: () => channelForm,
   set: (value) => Object.assign(channelForm, value),
 })
 
-// 加载渠道列表
-const loadChannels = async () => {
+const resetChannelForm = () => {
+  Object.assign(channelForm, createDefaultChannelForm())
+}
+
+const applyChannelConfigToForm = (channelType: ChannelType, config: NotificationConfig) => {
+  switch (channelType) {
+    case 'telegram':
+      channelForm.bot_token = config.bot_token || ''
+      channelForm.chat_id = config.chat_id || ''
+      break
+    case 'meow':
+      channelForm.nickname = config.nickname || ''
+      channelForm.endpoint = config.endpoint || ''
+      break
+    case 'bark':
+      channelForm.device_key = config.device_key || ''
+      channelForm.server_url = config.server_url || ''
+      channelForm.sound = config.sound || ''
+      channelForm.icon = config.icon || ''
+      break
+    case 'serverchan':
+      channelForm.sc_key = config.sc_key || ''
+      channelForm.endpoint = config.endpoint || ''
+      break
+    case 'webhook':
+      channelForm.endpoint = config.endpoint || ''
+      channelForm.method = config.method || 'POST'
+      channelForm.format = config.format || 'json'
+      channelForm.template = config.template || ''
+      channelForm.query_param = config.query_param || 'q'
+      channelForm.auth_type = config.auth_type || 'none'
+      channelForm.auth_token = config.auth_token || ''
+      channelForm.auth_user = config.auth_user || ''
+      channelForm.auth_pass = config.auth_pass || ''
+      channelForm.auth_header_key = config.auth_header_key || ''
+      channelForm.auth_query_key = config.auth_query_key || ''
+      channelForm.headers = webhookHeaderRecordToRows(config.headers)
+      break
+  }
+}
+
+const loadChannels = async (options?: { suppressTransition?: boolean }) => {
   if (!channelsRequestGate.isActive()) return
   const requestId = channelsRequestGate.next()
+  const suppressTransition = Boolean(options?.suppressTransition) || !hasLoadedChannels.value
+  if (suppressTransition) {
+    cardListTransitionEnabled.value = false
+  }
   loading.value = true
   try {
     const data = await fetchNotificationChannels(http)
     if (!channelsRequestGate.isCurrent(requestId)) return
     channels.value = data
+    hasLoadedChannels.value = true
+    if (suppressTransition) {
+      await nextTick()
+      if (channelsRequestGate.isCurrent(requestId)) {
+        cardListTransitionEnabled.value = true
+      }
+    }
   } catch (error: unknown) {
     if (!channelsRequestGate.isCurrent(requestId)) return
     reportError(error, '加载通知渠道失败')
@@ -553,7 +696,10 @@ const loadChannels = async () => {
   }
 }
 
-// 显示创建对话框
+const refreshChannels = () => {
+  void loadChannels({ suppressTransition: true })
+}
+
 const showCreateDialog = () => {
   invalidateEditRequest()
   invalidateCreateSubmit()
@@ -562,113 +708,39 @@ const showCreateDialog = () => {
   createDialogVisible.value = true
 }
 
-// 重置表单
-const resetChannelForm = () => {
-  channelForm.channel_name = ''
-  channelForm.bot_token = ''
-  channelForm.chat_id = ''
-  channelForm.nickname = ''
-  channelForm.endpoint = ''
-  channelForm.device_key = ''
-  channelForm.server_url = ''
-  channelForm.sound = ''
-  channelForm.icon = ''
-  channelForm.sc_key = ''
-  channelForm.method = 'POST'
-  channelForm.format = 'json'
-  channelForm.template = ''
-  channelForm.query_param = 'q'
-  channelForm.auth_type = 'none'
-  channelForm.auth_token = ''
-  channelForm.auth_user = ''
-  channelForm.auth_pass = ''
-  channelForm.auth_header_key = ''
-  channelForm.auth_query_key = ''
-  channelForm.headers = []
-  channelForm.description = ''
-}
-
-// 显示编辑对话框
 const showEditDialog = async (channel: NotificationChannel) => {
   if (!editRequestGate.isActive()) return
-  const requestId = editRequestGate.next()
-  editingChannel.value = channel
-  editLoading.value = true
-
-  try {
-    // 根据渠道类型调用对应的查询接口获取详细配置
-    const { channel: channelData, config } = await fetchNotificationChannel(
-      http,
-      channel.channel_type,
-      channel.id,
-    )
-    if (!editRequestGate.isCurrent(requestId)) return
-
-    invalidateEditSubmit()
-    resetChannelForm()
+  await editingPending.run(channel.id, async () => {
+    const requestId = editRequestGate.next()
     editingChannel.value = channel
 
-    // 填充基本信息
-    channelForm.channel_name = channelData.channel_name || ''
-    channelForm.description = channelData.description || ''
+    try {
+      const { channel: channelData, config } = await fetchNotificationChannel(
+        http,
+        channel.channel_type,
+        channel.id,
+      )
+      if (!editRequestGate.isCurrent(requestId)) return
 
-    if (config) {
-      // Telegram
-      if (channel.channel_type === 'telegram') {
-        channelForm.bot_token = config.bot_token || ''
-        channelForm.chat_id = config.chat_id || ''
-      }
-      // MeoW
-      else if (channel.channel_type === 'meow') {
-        channelForm.nickname = config.nickname || ''
-        channelForm.endpoint = config.endpoint || ''
-      }
-      // Bark
-      else if (channel.channel_type === 'bark') {
-        channelForm.device_key = config.device_key || ''
-        channelForm.server_url = config.server_url || ''
-        channelForm.sound = config.sound || ''
-        channelForm.icon = config.icon || ''
-      }
-      // Server酱
-      else if (channel.channel_type === 'serverchan') {
-        channelForm.sc_key = config.sc_key || ''
-        channelForm.endpoint = config.endpoint || ''
-      }
-      // Webhook
-      else if (channel.channel_type === 'webhook') {
-        channelForm.endpoint = config.endpoint || ''
-        channelForm.method = config.method || 'POST'
-        channelForm.format = config.format || 'json'
-        channelForm.template = config.template || ''
-        channelForm.query_param = config.query_param || 'q'
-        channelForm.auth_type = config.auth_type || 'none'
-        channelForm.auth_token = config.auth_token || ''
-        channelForm.auth_user = config.auth_user || ''
-        channelForm.auth_pass = config.auth_pass || ''
-        channelForm.auth_header_key = config.auth_header_key || ''
-        channelForm.auth_query_key = config.auth_query_key || ''
-        channelForm.headers = webhookHeaderRecordToRows(config.headers)
-      }
-    }
+      invalidateEditSubmit()
+      resetChannelForm()
+      editingChannel.value = channel
 
-    editDialogVisible.value = true
-  } catch (error: unknown) {
-    if (editRequestGate.isCurrent(requestId)) {
-      reportError(error, '获取渠道配置失败')
+      channelForm.channel_name = channelData.channel_name || ''
+      channelForm.description = channelData.description || ''
+      if (config) {
+        applyChannelConfigToForm(channel.channel_type, config)
+      }
+
+      editDialogVisible.value = true
+    } catch (error: unknown) {
+      if (editRequestGate.isCurrent(requestId)) {
+        reportError(error, '获取渠道配置失败')
+      }
     }
-  } finally {
-    if (editRequestGate.isCurrent(requestId)) {
-      editLoading.value = false
-    }
-  }
+  })
 }
 
-const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
-  showOperationResult(result, successMessage, { includeFallbackWithWarnings: false })
-}
-
-// 创建渠道
 const createChannel = async () => {
   if (creating.value) return
   if (!selectedChannelType.value) return
@@ -677,7 +749,6 @@ const createChannel = async () => {
     return
   }
 
-  // 根据类型验证必填字段
   if (selectedChannelType.value === 'telegram') {
     if (!channelForm.bot_token || !channelForm.chat_id) {
       ElMessage.warning('请填写 Bot Token 和 Chat ID')
@@ -713,74 +784,12 @@ const createChannel = async () => {
   const channelType = selectedChannelType.value
   creating.value = true
   try {
-    const requestData: NotificationChannelPayload = {
-      channel_name: channelForm.channel_name,
-    }
-
-    // 根据类型添加配置字段
-    if (channelType === 'telegram') {
-      requestData.bot_token = channelForm.bot_token
-      requestData.chat_id = channelForm.chat_id
-    } else if (channelType === 'meow') {
-      requestData.nickname = channelForm.nickname
-      if (channelForm.endpoint) {
-        requestData.endpoint = channelForm.endpoint
-      }
-    } else if (channelType === 'bark') {
-      requestData.device_key = channelForm.device_key
-      if (channelForm.server_url) {
-        requestData.server_url = channelForm.server_url
-      }
-      if (channelForm.sound) {
-        requestData.sound = channelForm.sound
-      }
-      if (channelForm.icon) {
-        requestData.icon = channelForm.icon
-      }
-    } else if (channelType === 'serverchan') {
-      requestData.sc_key = channelForm.sc_key
-      if (channelForm.endpoint) {
-        requestData.endpoint = channelForm.endpoint
-      }
-    } else if (channelType === 'webhook') {
-      requestData.endpoint = channelForm.endpoint
-      requestData.method = channelForm.method
-      requestData.template = channelForm.template
-      if (channelForm.method === 'POST') {
-        requestData.format = channelForm.format
-      }
-      if (channelForm.method === 'GET' && channelForm.query_param) {
-        requestData.query_param = channelForm.query_param
-      }
-      if (channelForm.auth_type && channelForm.auth_type !== 'none') {
-        requestData.auth_type = channelForm.auth_type
-        if (channelForm.auth_type === 'bearer' || channelForm.auth_type === 'query') {
-          requestData.auth_token = channelForm.auth_token
-          if (channelForm.auth_type === 'query' && channelForm.auth_query_key) {
-            requestData.auth_query_key = channelForm.auth_query_key
-          }
-        } else if (channelForm.auth_type === 'basic') {
-          requestData.auth_user = channelForm.auth_user
-          requestData.auth_pass = channelForm.auth_pass
-        } else if (channelForm.auth_type === 'header') {
-          requestData.auth_header_key = channelForm.auth_header_key
-          requestData.auth_token = channelForm.auth_token
-        }
-      }
-      const headers = webhookHeaderRowsToRecord(channelForm.headers)
-      if (Object.keys(headers).length > 0) {
-        requestData.headers = headers
-      }
-      if (channelForm.description) {
-        requestData.description = channelForm.description
-      }
-    }
-
+    const requestData = buildChannelPayload(channelType, channelForm, 'create')
     const result = await createNotificationChannel(http, channelType, requestData)
     if (!createSubmitGate.isCurrent(requestId)) return
-    showSaveResult(result, '创建成功')
+    showOperationResult(result, '创建成功', SAVE_RESULT_OPTIONS)
     createDialogVisible.value = false
-    loadChannels()
+    void loadChannels()
   } catch (error: unknown) {
     if (!createSubmitGate.isCurrent(requestId)) return
     reportError(error, '创建渠道失败')
@@ -791,30 +800,26 @@ const createChannel = async () => {
   }
 }
 
-// 切换渠道状态
 const toggleChannelStatus = async (channel: NotificationChannel) => {
   const channelId = channel.id
-  if (!channelsRequestGate.isActive() || isChannelSwitching(channelId)) return
+  if (!channelsRequestGate.isActive()) return
   const targetEnabled = channel.is_enabled
-  switchingChannelIds.value.add(channelId)
-  try {
-    const result = await setNotificationChannelEnabled(http, channelId, targetEnabled)
-    if (!channelsRequestGate.isActive()) return
-    showSaveResult(result, targetEnabled ? '已启用' : '已禁用')
-  } catch (error: unknown) {
-    if (!channelsRequestGate.isActive()) return
-    // 恢复原状态
-    const current = channels.value.find((item) => item.id === channelId)
-    if (current) {
-      current.is_enabled = !targetEnabled
+  await switchingPending.run(channelId, async () => {
+    try {
+      const result = await setNotificationChannelEnabled(http, channelId, targetEnabled)
+      if (!channelsRequestGate.isActive()) return
+      showOperationResult(result, targetEnabled ? '已启用' : '已禁用', SAVE_RESULT_OPTIONS)
+    } catch (error: unknown) {
+      if (!channelsRequestGate.isActive()) return
+      const current = channels.value.find((item) => item.id === channelId)
+      if (current) {
+        current.is_enabled = !targetEnabled
+      }
+      reportError(error, '切换渠道状态失败')
     }
-    reportError(error, '切换渠道状态失败')
-  } finally {
-    switchingChannelIds.value.delete(channelId)
-  }
+  })
 }
 
-// 更新渠道
 const updateChannel = async () => {
   if (updating.value) return
   if (!editingChannel.value || !channelForm.channel_name) {
@@ -828,62 +833,17 @@ const updateChannel = async () => {
     editSubmitGate.isCurrent(requestId) && editingChannel.value?.id === targetChannelId
   updating.value = true
   try {
+    const channelType = editingChannel.value.channel_type
     const requestData: NotificationChannelPayload & { channel_id: number } = {
       channel_id: targetChannelId,
-      channel_name: channelForm.channel_name,
-    }
-
-    const channelType = editingChannel.value.channel_type
-
-    // 根据类型添加配置字段
-    if (channelType === 'telegram') {
-      if (channelForm.bot_token) requestData.bot_token = channelForm.bot_token
-      if (channelForm.chat_id) requestData.chat_id = channelForm.chat_id
-    } else if (channelType === 'meow') {
-      if (channelForm.nickname) requestData.nickname = channelForm.nickname
-      if (channelForm.endpoint) requestData.endpoint = channelForm.endpoint
-    } else if (channelType === 'bark') {
-      if (channelForm.device_key) requestData.device_key = channelForm.device_key
-      if (channelForm.server_url) requestData.server_url = channelForm.server_url
-      if (channelForm.sound) requestData.sound = channelForm.sound
-      if (channelForm.icon) requestData.icon = channelForm.icon
-    } else if (channelType === 'serverchan') {
-      if (channelForm.sc_key) requestData.sc_key = channelForm.sc_key
-      if (channelForm.endpoint) requestData.endpoint = channelForm.endpoint
-    } else if (channelType === 'webhook') {
-      if (channelForm.endpoint) requestData.endpoint = channelForm.endpoint
-      if (channelForm.method) requestData.method = channelForm.method
-      if (channelForm.template) requestData.template = channelForm.template
-      if (channelForm.method === 'POST' && channelForm.format) {
-        requestData.format = channelForm.format
-      }
-      if (channelForm.method === 'GET' && channelForm.query_param) {
-        requestData.query_param = channelForm.query_param
-      }
-      if (channelForm.auth_type) {
-        requestData.auth_type = channelForm.auth_type
-        if (channelForm.auth_type === 'bearer' || channelForm.auth_type === 'query') {
-          if (channelForm.auth_token) requestData.auth_token = channelForm.auth_token
-          if (channelForm.auth_type === 'query' && channelForm.auth_query_key) {
-            requestData.auth_query_key = channelForm.auth_query_key
-          }
-        } else if (channelForm.auth_type === 'basic') {
-          if (channelForm.auth_user) requestData.auth_user = channelForm.auth_user
-          if (channelForm.auth_pass) requestData.auth_pass = channelForm.auth_pass
-        } else if (channelForm.auth_type === 'header') {
-          if (channelForm.auth_header_key) requestData.auth_header_key = channelForm.auth_header_key
-          if (channelForm.auth_token) requestData.auth_token = channelForm.auth_token
-        }
-      }
-      requestData.headers = webhookHeaderRowsToRecord(channelForm.headers)
-      if (channelForm.description) requestData.description = channelForm.description
+      ...buildChannelPayload(channelType, channelForm, 'update'),
     }
 
     const result = await updateNotificationChannel(http, channelType, requestData)
     if (!isCurrentEditSubmit()) return
-    showSaveResult(result, '更新成功')
+    showOperationResult(result, '更新成功', SAVE_RESULT_OPTIONS)
     editDialogVisible.value = false
-    loadChannels()
+    void loadChannels()
   } catch (error: unknown) {
     if (!isCurrentEditSubmit()) return
     reportError(error, '更新渠道失败')
@@ -894,43 +854,38 @@ const updateChannel = async () => {
   }
 }
 
-// 测试渠道
 const testChannel = async (channel: NotificationChannel) => {
   const channelId = channel.id
-  if (!channelsRequestGate.isActive() || isChannelTesting(channelId)) return
-  testingChannelIds.value.add(channelId)
-  try {
-    const result = await testNotificationChannel(http, channelId)
-    if (!channelsRequestGate.isActive()) return
-    showSaveResult(result, '测试消息已发送，请检查设备')
-  } catch (error: unknown) {
-    if (!channelsRequestGate.isActive()) return
-    reportError(error, '发送通知测试消息失败，请检查渠道配置或查看服务日志')
-  } finally {
-    testingChannelIds.value.delete(channelId)
-  }
+  if (!channelsRequestGate.isActive()) return
+  await testingPending.run(channelId, async () => {
+    try {
+      const result = await testNotificationChannel(http, channelId)
+      if (!channelsRequestGate.isActive()) return
+      showOperationResult(result, '测试消息已发送，请检查设备', SAVE_RESULT_OPTIONS)
+    } catch (error: unknown) {
+      if (!channelsRequestGate.isActive()) return
+      reportError(error, '发送通知测试消息失败，请检查渠道配置或查看服务日志')
+    }
+  })
 }
 
-// 删除渠道
 const deleteChannel = async (channel: NotificationChannel) => {
   const channelId = channel.id
-  if (!channelsRequestGate.isActive() || isChannelDeleting(channelId)) return
-  invalidateEditRequest()
-  deletingChannelIds.value.add(channelId)
-  try {
-    const result = await deleteNotificationChannel(http, channelId)
-    if (!channelsRequestGate.isActive()) return
-    showSaveResult(result, '删除成功')
-    void loadChannels()
-  } catch (error: unknown) {
-    if (!channelsRequestGate.isActive()) return
-    reportError(error, '删除渠道失败')
-  } finally {
-    deletingChannelIds.value.delete(channelId)
-  }
+  if (!channelsRequestGate.isActive()) return
+  await deletingPending.run(channelId, async () => {
+    invalidateEditRequest()
+    try {
+      const result = await deleteNotificationChannel(http, channelId)
+      if (!channelsRequestGate.isActive()) return
+      showOperationResult(result, '删除成功', SAVE_RESULT_OPTIONS)
+      void loadChannels()
+    } catch (error: unknown) {
+      if (!channelsRequestGate.isActive()) return
+      reportError(error, '删除渠道失败')
+    }
+  })
 }
 
-// 显示规则对话框
 const showRulesDialog = async (channel: NotificationChannel) => {
   if (!channelsRequestGate.isActive()) return
   invalidateEditRequest()
@@ -939,7 +894,7 @@ const showRulesDialog = async (channel: NotificationChannel) => {
   await loadRules(channel.id)
 }
 
-// 加载规则；规则开关按行内 channel_id 提交，只能展示当前渠道的读取结果。
+// 规则开关按行内 channel_id 提交，只能展示当前渠道的读取结果。
 const loadRules = async (channelId: number) => {
   const requestId = rulesRequestGate.next()
   currentRules.value = []
@@ -958,7 +913,6 @@ const loadRules = async (channelId: number) => {
   }
 }
 
-// 更新规则
 const updateRule = async (rule: RuleWithStatus) => {
   if (!channelsRequestGate.isActive() || rule._updating) return
   const isCurrentRuleContext = () =>
@@ -975,10 +929,9 @@ const updateRule = async (rule: RuleWithStatus) => {
     })
     if (!isCurrentRuleContext()) return
     rule.updated_at = Date.now()
-    showSaveResult(result, '更新成功')
+    showOperationResult(result, '更新成功', SAVE_RESULT_OPTIONS)
   } catch (error: unknown) {
     if (!isCurrentRuleContext()) return
-    // 恢复原状态
     rule.is_enabled = !rule.is_enabled
     reportError(error, '更新通知规则失败')
   } finally {
@@ -989,7 +942,7 @@ const updateRule = async (rule: RuleWithStatus) => {
 }
 
 onMounted(() => {
-  loadChannels()
+  void loadChannels()
 })
 </script>
 
@@ -1008,24 +961,6 @@ onMounted(() => {
   text-align: center;
 }
 
-.channels-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 16px;
-}
-
-.channel-card {
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
-  transition: border-color 0.15s ease;
-}
-
-.channel-card:hover {
-  border-color: var(--qms-border-strong);
-}
-
 .channel-card.channel-disabled {
   opacity: 0.72;
 }
@@ -1036,11 +971,10 @@ onMounted(() => {
 }
 
 .channel-card-header {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--qms-hairline);
 }
 
 .channel-type-badge {
@@ -1098,10 +1032,6 @@ onMounted(() => {
   color: var(--qms-text-secondary);
 }
 
-.channel-card-body {
-  padding: 12px 0;
-}
-
 .channel-meta {
   display: flex;
   gap: 16px;
@@ -1130,28 +1060,12 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.channel-card-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--qms-hairline);
-}
-
-.channel-card-actions__primary,
-.channel-card-actions__secondary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .card-tool-trigger {
   display: inline-flex;
 }
 
-.channel-card-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
+.channel-form-toolbar {
+  margin-bottom: 16px;
 }
 
 .channel-type-selector-wrapper {
@@ -1183,8 +1097,8 @@ onMounted(() => {
   font: inherit;
   color: inherit;
   transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
+    border-color var(--qms-duration-fast) var(--qms-ease-out),
+    background-color var(--qms-duration-fast) var(--qms-ease-out);
   background: var(--qms-bg-surface);
 }
 
@@ -1266,16 +1180,8 @@ onMounted(() => {
     margin-left: 0;
   }
 
-  .channels-grid {
-    grid-template-columns: 1fr;
-  }
-
   .channel-card-header {
     flex-wrap: wrap;
-  }
-
-  .channel-card-actions {
-    justify-content: space-between;
   }
 
   .channel-type-card {

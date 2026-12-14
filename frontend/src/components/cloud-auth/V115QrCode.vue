@@ -77,6 +77,11 @@ watch(
   position: relative;
   width: min(220px, 55vw, 38dvh);
   aspect-ratio: 1;
+  padding: 10px;
+  box-sizing: border-box;
+  background: var(--qms-qr-bg);
+  border-radius: var(--qms-radius-inner);
+  overflow: hidden;
 }
 
 .v115-qr-code__canvas {

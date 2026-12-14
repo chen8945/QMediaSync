@@ -128,7 +128,11 @@
     </el-form>
 
     <!-- 用户名加载失败显示 -->
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <div class="security-content">
       <div class="warning-section">
@@ -161,9 +165,7 @@ import { computed, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
-import type { APIFieldError, APIResponse } from '@/api/types'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import {
   changeUserCredentials,
   fetchCurrentUser,
@@ -345,13 +347,6 @@ const formRules: FormRules = {
       trigger: 'blur',
     },
   ],
-}
-
-const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
 }
 
 const localizeFieldMessage = (field: string, message: string): string =>
@@ -537,10 +532,6 @@ const loadCurrentUsername = async () => {
 <style scoped>
 .user-form {
   margin: 0;
-}
-
-.save-status {
-  margin-top: 16px;
 }
 
 .security-content {

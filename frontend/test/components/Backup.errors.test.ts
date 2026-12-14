@@ -967,7 +967,7 @@ describe('备份页面失败反馈', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存备份配置失败',
-        message: '保留天数必须是 1 到 365 的整数',
+        message: '保留天数必须是整数',
         duration: 0,
         position: 'top-right',
         showClose: true,
@@ -989,7 +989,7 @@ describe('备份页面失败反馈', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存备份配置失败',
-        message: '最大备份数必须是 0 到 1000 的整数',
+        message: '最大备份数必须是整数',
         duration: 0,
         position: 'top-right',
         showClose: true,
@@ -1040,14 +1040,14 @@ describe('备份页面失败反馈', () => {
 
     const [retentionInput, maxCountInput] = wrapper.findAllComponents({ name: 'ElInputNumber' })
     const cases: Array<{ index: 0 | 1; value: number | null; expectedMessage: string }> = [
-      { index: 0, value: null, expectedMessage: '保留天数必须是 1 到 365 的整数' },
-      { index: 0, value: 1.5, expectedMessage: '保留天数必须是 1 到 365 的整数' },
-      { index: 0, value: 0, expectedMessage: '保留天数必须是 1 到 365 的整数' },
-      { index: 0, value: 366, expectedMessage: '保留天数必须是 1 到 365 的整数' },
-      { index: 1, value: null, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
-      { index: 1, value: 2.5, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
-      { index: 1, value: -1, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
-      { index: 1, value: 1001, expectedMessage: '最大备份数必须是 0 到 1000 的整数' },
+      { index: 0, value: null, expectedMessage: '保留天数必须是整数' },
+      { index: 0, value: 1.5, expectedMessage: '保留天数必须是整数' },
+      { index: 0, value: 0, expectedMessage: '保留天数必须在 1-365 之间' },
+      { index: 0, value: 366, expectedMessage: '保留天数必须在 1-365 之间' },
+      { index: 1, value: null, expectedMessage: '最大备份数必须是整数' },
+      { index: 1, value: 2.5, expectedMessage: '最大备份数必须是整数' },
+      { index: 1, value: -1, expectedMessage: '最大备份数必须在 0-1000 之间' },
+      { index: 1, value: 1001, expectedMessage: '最大备份数必须在 0-1000 之间' },
     ]
     const inputs = [retentionInput!, maxCountInput!]
 

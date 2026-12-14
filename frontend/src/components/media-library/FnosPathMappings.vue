@@ -34,39 +34,69 @@ interface Picker {
   confirm: () => void
   cancel: () => void
 }
+const dialogVisible = ref(false)
 const picker = ref<Picker | null>(null)
 let nextPicker = 0
+let activePickerId = 0
+
+const closePicker = () => {
+  activePickerId = 0
+  dialogVisible.value = false
+}
+
 const openPicker = (row: FnosPathMapping) => {
   if (props.disabled) return
   const id = ++nextPicker
+  activePickerId = id
   const key = rowKey(row)
   picker.value = {
     id,
     row: key,
     selected: null,
     update: (value) => {
-      if (picker.value?.id === id && !props.disabled) picker.value.selected = value
+      if (activePickerId === id && picker.value?.id === id && !props.disabled) {
+        picker.value.selected = value
+      }
     },
     confirm: () => {
-      if (picker.value?.id !== id || props.disabled || !picker.value.selected) return
+      if (
+        activePickerId !== id ||
+        picker.value?.id !== id ||
+        props.disabled ||
+        !picker.value.selected
+      ) {
+        return
+      }
       const index = mappings.value.findIndex((mapping) => rowKey(mapping) === key)
       if (index >= 0) updateRow(index, { local_root: picker.value.selected.path })
-      picker.value = null
+      closePicker()
     },
     cancel: () => {
-      if (picker.value?.id === id) picker.value = null
+      if (activePickerId === id) closePicker()
     },
   }
+  dialogVisible.value = true
 }
+
+const handleDialogVisibleChange = (visible: boolean) => {
+  if (!visible) closePicker()
+}
+
+const handleDialogClosed = () => {
+  if (!dialogVisible.value && activePickerId === 0) {
+    picker.value = null
+  }
+}
+
 const removeRow = (index: number) => {
   if (props.disabled) return
-  if (picker.value?.row === rowKey(mappings.value[index]!)) picker.value = null
+  if (picker.value?.row === rowKey(mappings.value[index]!)) closePicker()
   mappings.value = mappings.value.filter((_, position) => position !== index)
 }
 watch(
   () => props.disabled,
   (disabled) => {
-    if (disabled) picker.value = null
+    if (disabled) closePicker()
   },
 )
 const rootRules = [
@@ -145,16 +175,17 @@ const rootRules = [
     <el-button :disabled="disabled" @click="addRow">添加路径映射</el-button>
 
     <el-dialog
-      v-if="picker"
-      :key="picker.id"
-      :model-value="picker !== null"
+      :model-value="dialogVisible"
       title="选择 QMediaSync 中的 STRM 文件夹"
-      width="min(640px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
-      @update:model-value="picker.cancel"
+      destroy-on-close
+      @update:model-value="handleDialogVisibleChange"
+      @closed="handleDialogClosed"
     >
-      <div class="dir-selector">
+      <div v-if="picker" class="qms-dir-selector dir-selector">
         <DirectorySelector
+          :key="picker.id"
           :model-value="picker.selected"
           source-type="local"
           :reset-on-select="false"
@@ -200,20 +231,16 @@ const rootRules = [
 }
 .local-path-input {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   width: 100%;
 }
 .local-path-input .el-input {
-  flex: 1 1 160px;
+  flex: 1 1 auto;
   min-width: 0;
 }
-.dir-selector {
-  display: flex;
-  flex-direction: column;
-  height: clamp(280px, 50vh, 420px);
-  min-height: 0;
-  overflow-y: auto;
+.local-path-input .el-button {
+  flex-shrink: 0;
 }
 
 @media (max-width: 768px) {
@@ -227,10 +254,16 @@ const rootRules = [
     gap: 8px;
     margin-bottom: 10px;
   }
+}
 
-  .dir-selector {
-    height: auto;
-    overflow: visible;
+@media (max-width: 480px) {
+  .local-path-input {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .local-path-input .el-button {
+    width: 100%;
   }
 }
 </style>

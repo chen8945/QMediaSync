@@ -15,9 +15,11 @@ const DialogStub = defineComponent({
   props: {
     modelValue: Boolean,
     title: String,
+    width: String,
     closeOnClickModal: Boolean,
     closeOnPressEscape: Boolean,
     showClose: Boolean,
+    beforeClose: Function,
   },
   emits: ['update:modelValue'],
   template:
@@ -385,6 +387,7 @@ describe('清理历史数据与清空重置数据库', () => {
       .find((dialog) => dialog.props('title') === '请重启应用并重新初始化')!
     expect(restartDialog).toBeDefined()
     expect(restartDialog.attributes('data-title')).toBe('请重启应用并重新初始化')
+    expect(restartDialog.props('width')).toBe('var(--qms-dialog-width-md)')
     expect(restartDialog.props('closeOnClickModal')).toBe(false)
     expect(restartDialog.props('closeOnPressEscape')).toBe(false)
     expect(restartDialog.props('showClose')).toBe(false)

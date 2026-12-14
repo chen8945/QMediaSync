@@ -4,18 +4,18 @@ import type {
   EmbyProxyErrorStrategy,
   EmbyProxyOptions,
 } from '@/api/mediaLibrary'
-import { PROXY_PORT_RANGE } from '@/constants/validation'
+import { EMBY_ADVANCED_LIMITS, PROXY_PORT_RANGE } from '@/constants/validation'
 
-export const MAX_CUSTOM_ASSET_COUNT = 64
-export const MAX_CUSTOM_ASSET_NAME_LENGTH = 128
-export const MAX_CUSTOM_ASSET_ITEM_BYTES = 512 * 1024
-export const MAX_CUSTOM_ASSET_TOTAL_BYTES = 2 * 1024 * 1024
-export const MAX_PROXY_CACHE_DAYS = 365
+export const MAX_CUSTOM_ASSET_COUNT = EMBY_ADVANCED_LIMITS.maxCustomAssetCount
+export const MAX_CUSTOM_ASSET_NAME_LENGTH = EMBY_ADVANCED_LIMITS.maxCustomAssetNameLength
+export const MAX_CUSTOM_ASSET_ITEM_BYTES = EMBY_ADVANCED_LIMITS.maxCustomAssetItemBytes
+export const MAX_CUSTOM_ASSET_TOTAL_BYTES = EMBY_ADVANCED_LIMITS.maxCustomAssetTotalBytes
+export const MAX_PROXY_CACHE_DAYS = EMBY_ADVANCED_LIMITS.maxProxyCacheDays
 
 export const DEFAULT_EMBY_PROXY_OPTIONS: Readonly<EmbyProxyOptions> = {
   insecure_skip_verify: false,
   images_original: false,
-  images_quality: 100,
+  images_quality: EMBY_ADVANCED_LIMITS.imagesQuality.default,
   download_strategy: 'direct',
   proxy_error_strategy: 'origin',
   resort_random_items: true,
@@ -108,10 +108,10 @@ export const validateEmbyProxyOptions = (opts: EmbyProxyOptions): string | null 
   if (
     typeof opts.images_quality !== 'number' ||
     !Number.isInteger(opts.images_quality) ||
-    opts.images_quality < 1 ||
-    opts.images_quality > 100
+    opts.images_quality < EMBY_ADVANCED_LIMITS.imagesQuality.min ||
+    opts.images_quality > EMBY_ADVANCED_LIMITS.imagesQuality.max
   ) {
-    return '图片质量必须是 1 到 100 之间的整数'
+    return `图片质量必须是 ${EMBY_ADVANCED_LIMITS.imagesQuality.min} 到 ${EMBY_ADVANCED_LIMITS.imagesQuality.max} 之间的整数`
   }
   if (!['direct', 'origin', '403'].includes(opts.download_strategy)) {
     return '请选择有效的下载请求策略'
@@ -120,7 +120,7 @@ export const validateEmbyProxyOptions = (opts: EmbyProxyOptions): string | null 
     return '请选择有效的代理异常处理策略'
   }
   if (!isValidEmbyCacheDuration(opts.cache_expired)) {
-    return '缓存有效时长格式无效，仅支持正整数加 s / m / h / d 单位（最长 365 天），如 12h、1d、7d'
+    return `缓存有效时长格式无效，仅支持正整数加 s / m / h / d 单位（最长 ${MAX_PROXY_CACHE_DAYS} 天），如 12h、1d、7d`
   }
   return null
 }

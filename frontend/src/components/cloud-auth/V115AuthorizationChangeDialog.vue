@@ -2,6 +2,7 @@
 import { reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import V115AppSelector from './V115AppSelector.vue'
 import {
   buildV115CreatePayload,
@@ -52,20 +53,16 @@ watch(
   },
 )
 
-const handleBeforeClose = (done: () => void) => {
-  if (props.loading) return
-  done()
-}
+const { handleBeforeClose, createCancelHandler } = useDialogSubmitGuard(() => props.loading)
 
 const handleVisibleUpdate = (value: boolean) => {
   if (!value && props.loading) return
   visible.value = value
 }
 
-const handleCancel = () => {
-  if (props.loading) return
+const handleCancel = createCancelHandler(() => {
   visible.value = false
-}
+})
 
 const submit = () => {
   if (!props.account || !riskConfirmed.value || props.loading) return
@@ -91,7 +88,7 @@ const submit = () => {
   <el-dialog
     :model-value="visible"
     title="更换 115 授权"
-    width="min(560px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-lg)"
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
     :show-close="!loading"

@@ -6,7 +6,6 @@ import {
   saveAccessSecuritySettings,
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
-import type { APIFieldError, APIResponse } from '@/api/types'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
@@ -20,8 +19,7 @@ import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedba
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { PROXY_PORT_RANGE } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 const FALLBACK_DEFAULT_TRUSTED_PROXIES = [
@@ -194,13 +192,6 @@ const validateForm = (): { origins: string[]; proxies: string[] } | null => {
   return { origins, proxies }
 }
 
-const extractFieldErrors = (failure: ParsedHttpError): APIFieldError[] => {
-  const response = failure.response
-  if (!response || !isAPIResponse(response)) return []
-  const body = response.data as APIResponse<unknown>
-  return Array.isArray(body.field_errors) ? body.field_errors : []
-}
-
 const applyServerFieldErrors = (failure: ParsedHttpError) => {
   for (const item of extractFieldErrors(failure)) {
     const originMatch = /^trusted_origins\[(\d+)\]$/.exec(item.field)
@@ -338,7 +329,12 @@ onMounted(() => {
   <div class="main-content-container access-security-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form :model="formData" class="access-security-form" @submit.prevent="saveSettings">
+    <el-form
+      :model="formData"
+      scroll-to-error
+      class="access-security-form"
+      @submit.prevent="saveSettings"
+    >
       <SettingSection
         title="受信任访问来源"
         description="通过反向代理或自定义域名访问管理页面时，可在此补充允许的浏览器来源地址，保存后立即生效。"
@@ -396,7 +392,7 @@ onMounted(() => {
               <span class="list-count qms-tabular">
                 当前已配置 {{ parsedProxies.length }} 条代理规则
               </span>
-              <div class="proxy-quick-actions">
+              <div class="proxy-quick-actions qms-btn-stack-reset">
                 <el-button
                   size="small"
                   :icon="RefreshLeft"
@@ -456,7 +452,11 @@ onMounted(() => {
       </SettingSection>
     </el-form>
 
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <SettingsDirtyBar
       :dirty="isDirty"
@@ -496,14 +496,6 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.proxy-quick-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.save-status {
-  margin-top: 16px;
 }
 
 @media (max-width: 768px) {

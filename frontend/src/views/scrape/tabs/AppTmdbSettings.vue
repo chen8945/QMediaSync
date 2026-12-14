@@ -2,7 +2,7 @@
   <div class="main-content-container tmdb-settings-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form :model="formData" class="tmdb-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="tmdb-form" @submit.prevent>
       <SettingSection
         title="接口与凭据"
         description="配置 TMDB 与 fanart.tv 的代理、镜像地址和访问密钥"
@@ -141,7 +141,11 @@
     </el-form>
 
     <!-- 初始读取失败状态显示 -->
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
     <div class="security-content">
       <div class="warning-section">
@@ -384,10 +388,6 @@ async function testConnection() {
 <style scoped>
 .tmdb-form {
   margin: 0;
-}
-
-.save-status {
-  margin-top: 16px;
 }
 
 .security-content {

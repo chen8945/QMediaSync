@@ -123,9 +123,9 @@ describe('AccountCard', () => {
   describe('到期时间格式化与 30 天临期警告', () => {
     const findExpireValue = (wrapper: ReturnType<typeof mountCard>) => {
       const row = wrapper
-        .findAll('.disk-status-list .info-row')
+        .findAll('.disk-status-list .qms-entity-card__info-row')
         .find((item) => item.text().includes('到期时间'))
-      return row ? row.get('.info-value') : null
+      return row ? row.get('.qms-entity-card__info-value') : null
     }
 
     it.each(['', '0001-01-01T00:00:00Z'])(

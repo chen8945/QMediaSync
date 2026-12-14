@@ -12,6 +12,7 @@ import {
   type DatabaseCleanupResult,
 } from '@/api/systemMaintenance'
 import PageHeader from '@/components/common/PageHeader.vue'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useHttpClient } from '@/http/client'
 import { isAPIResponse } from '@/http/envelope'
 import { parseHttpError } from '@/http/errors'
@@ -180,8 +181,9 @@ const runDatabaseCleanup = async () => {
       ElMessage.warning(cleanupInProgressMessage.value)
       return
     }
-    console.error('清理历史数据失败：', parsed.diagnostics)
-    ElMessage.error(parsed.message)
+    notifyHttpError(error, '清理历史数据失败：', {
+      fallbackMessage: '清理历史数据失败，请稍后重试',
+    })
   } finally {
     if (mounted) {
       cleanupLoading.value = false
@@ -195,10 +197,14 @@ const openResetDialog = () => {
   showResetConfirmDialog.value = true
 }
 
-const handleResetDialogBeforeClose = (done: () => void) => {
-  if (resetLoading.value) return
-  done()
-}
+const {
+  handleBeforeClose: handleResetDialogBeforeClose,
+  createCancelHandler: createResetDialogCancelHandler,
+} = useDialogSubmitGuard(resetLoading)
+
+const handleResetDialogCancel = createResetDialogCancelHandler(() => {
+  showResetConfirmDialog.value = false
+})
 
 const confirmDeleteAllTables = async () => {
   if (!mounted || resetLoading.value || !resetConfirmed.value || restartRequired.value) return
@@ -367,7 +373,7 @@ const goToLoginAfterReset = () => {
     <el-dialog
       v-model="showResetConfirmDialog"
       title="危险操作确认：清空全部数据表"
-      width="min(480px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-sm)"
       :close-on-click-modal="false"
       :close-on-press-escape="!resetLoading"
       :show-close="!resetLoading"
@@ -387,9 +393,7 @@ const goToLoginAfterReset = () => {
       </div>
       <template #footer>
         <div class="reset-dialog-footer">
-          <el-button :disabled="resetLoading" @click="showResetConfirmDialog = false">
-            取消
-          </el-button>
+          <el-button :disabled="resetLoading" @click="handleResetDialogCancel">取消</el-button>
           <el-button
             type="danger"
             :loading="resetLoading"
@@ -406,7 +410,7 @@ const goToLoginAfterReset = () => {
     <el-dialog
       v-model="showRestartGuidanceDialog"
       title="请重启应用并重新初始化"
-      width="min(500px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-md)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
       :show-close="false"
@@ -547,7 +551,7 @@ const goToLoginAfterReset = () => {
   padding: 0;
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
   gap: 8px 16px;
 }
 

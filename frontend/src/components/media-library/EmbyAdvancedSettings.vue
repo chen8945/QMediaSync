@@ -7,7 +7,9 @@ import type {
   CustomAssetType,
   EmbyProxyOptions,
 } from '@/api/mediaLibrary'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
+import { EMBY_ADVANCED_LIMITS } from '@/constants/validation'
 import {
   EMBY_CACHE_EXPIRED_PRESETS,
   EMBY_DOWNLOAD_STRATEGY_OPTIONS,
@@ -287,8 +289,8 @@ const canAddAsset = computed(
               <div class="setting-number-control">
                 <el-input-number
                   :model-value="proxyOptions.images_quality"
-                  :min="1"
-                  :max="100"
+                  :min="EMBY_ADVANCED_LIMITS.imagesQuality.min"
+                  :max="EMBY_ADVANCED_LIMITS.imagesQuality.max"
                   :step="5"
                   :precision="0"
                   :disabled="disabled || proxyOptions.images_original"
@@ -345,6 +347,8 @@ const canAddAsset = computed(
                     v-for="preset in EMBY_CACHE_EXPIRED_PRESETS"
                     :key="preset"
                     size="small"
+                    :type="proxyOptions.cache_expired.trim() === preset ? 'primary' : 'default'"
+                    plain
                     :disabled="disabled || !proxyOptions.cache_enable"
                     @click="updateProxyOption('cache_expired', preset)"
                   >
@@ -540,16 +544,27 @@ const canAddAsset = computed(
                   >
                     编辑
                   </el-button>
-                  <el-button
-                    size="small"
-                    type="danger"
-                    plain
-                    :icon="Delete"
+                  <InlineConfirmPopover
+                    :title="`确定删除“${item.name}”吗？`"
+                    description="删除后需点击“保存设置”才会同步到服务器。"
+                    confirm-text="确定删除"
+                    confirm-type="danger"
+                    placement="top-end"
                     :disabled="disabled"
-                    @click="removeAsset(index)"
+                    @confirm="removeAsset(index)"
                   >
-                    删除
-                  </el-button>
+                    <template #reference>
+                      <el-button
+                        size="small"
+                        type="danger"
+                        plain
+                        :icon="Delete"
+                        :disabled="disabled"
+                      >
+                        删除
+                      </el-button>
+                    </template>
+                  </InlineConfirmPopover>
                 </div>
               </div>
             </div>
@@ -688,7 +703,7 @@ const canAddAsset = computed(
 .advanced-inline-error {
   margin: 8px 20px;
   padding: 8px 12px;
-  border-radius: var(--qms-radius-control, 8px);
+  border-radius: var(--qms-radius-control);
   background: var(--qms-danger-soft);
   color: var(--qms-danger);
   font-size: var(--qms-font-size-micro, 12px);
@@ -702,7 +717,7 @@ const canAddAsset = computed(
 .asset-editor {
   padding: 14px 16px;
   margin-bottom: 12px;
-  border-radius: var(--qms-radius-inner, 10px);
+  border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-border-subtle);
   background: var(--qms-bg-grouped);
   display: flex;
@@ -818,7 +833,7 @@ const canAddAsset = computed(
 .assets-empty {
   margin: 0;
   padding: 12px 14px;
-  border-radius: var(--qms-radius-inner, 10px);
+  border-radius: var(--qms-radius-inner);
   border: 1px dashed var(--qms-border-subtle);
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);

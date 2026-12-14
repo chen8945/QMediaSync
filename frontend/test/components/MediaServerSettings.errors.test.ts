@@ -767,4 +767,48 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
   })
+
+  it('保存返回高级设置 field_errors 时自动展开并回填内联错误', async () => {
+    const { wrapper, reply, act } = await mountSettings()
+    reply.mockResolvedValueOnce({
+      status: 400,
+      message: '请求参数校验失败',
+      data: null,
+      error_code: 'VALIDATION_FAILED',
+      instance: '/request-errors/ComponentTestFailure0001',
+      field_errors: [
+        { field: 'proxy_options', message: '缓存时长超出上限' },
+        { field: 'custom_assets', message: '自定义资源超限' },
+      ],
+    } as APIResponse<unknown>)
+
+    expect(wrapper.find('.emby-advanced-collapse .el-collapse-item.is-active').exists()).toBe(false)
+    await act('保存设置')
+    expect(wrapper.find('.emby-advanced-collapse .el-collapse-item.is-active').exists()).toBe(true)
+    expect(wrapper.text()).toContain('缓存时长超出上限')
+    expect(wrapper.text()).toContain('自定义资源超限')
+  })
+
+  it('同步进行中时 MediaSyncStatus 复用全局 qms-spin 指示图标', async () => {
+    const adapter = vi.fn(async (config) => {
+      const data: APIResponse<unknown> = config.url.endsWith('/setting/emby-config')
+        ? { status: 200, message: '', data: { exists: true, config: settings } }
+        : {
+            status: 200,
+            message: '',
+            data: { is_running: true, sync_mode: 'full', sync_enabled: 1, total_items: 12 },
+          }
+      return { config, status: 200, statusText: 'OK', headers: {}, data }
+    })
+    const wrapper = mount(MediaServerSettings, {
+      props: { serverType: 'emby', active: true },
+      attachTo: document.body,
+      global: {
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: { PageHeader: true, RouterLink: true },
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('.sync-progress .qms-spin').exists()).toBe(true)
+  })
 })

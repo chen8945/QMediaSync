@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { Delete, Plus } from '@element-plus/icons-vue'
 
-import { useDeviceType } from '@/composables/useDeviceType'
 import type { WebhookHeaderRow } from '@/utils/notificationUtils'
 
 const headers = defineModel<WebhookHeaderRow[]>({ default: () => [] })
-const { isMobile } = useDeviceType()
 
 const createHeaderRow = (): WebhookHeaderRow => {
   const maxID = headers.value.reduce((current, row) => Math.max(current, row.id), 0)
@@ -40,16 +38,6 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
           placeholder="Header 名称"
           @update:model-value="updateHeader(row.id, 'key', $event)"
         />
-        <el-button
-          v-if="isMobile"
-          class="webhook-header-remove"
-          :icon="Delete"
-          circle
-          text
-          type="danger"
-          :aria-label="`删除 Header ${index + 1}`"
-          @click="removeHeader(row.id)"
-        />
         <el-input
           class="webhook-header-value"
           :model-value="row.value"
@@ -58,7 +46,6 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
           @update:model-value="updateHeader(row.id, 'value', $event)"
         />
         <el-button
-          v-if="!isMobile"
           class="webhook-header-remove"
           :icon="Delete"
           circle
@@ -86,13 +73,24 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
 .webhook-header-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px;
+  grid-template-areas: 'name value remove';
   gap: 8px;
   align-items: center;
 }
 
-.webhook-header-name,
-.webhook-header-value {
+.webhook-header-name {
+  grid-area: name;
   min-width: 0;
+}
+
+.webhook-header-value {
+  grid-area: value;
+  min-width: 0;
+}
+
+.webhook-header-remove {
+  grid-area: remove;
+  justify-self: center;
 }
 
 .add-header-button {
@@ -102,14 +100,13 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
 @media (max-width: 768px) {
   .webhook-header-row {
     grid-template-columns: minmax(0, 1fr) 32px;
+    grid-template-areas:
+      'name remove'
+      'value value';
     padding: 8px;
     border: 1px solid var(--qms-border-subtle);
     border-radius: var(--qms-radius-control);
     background: var(--qms-bg-grouped);
-  }
-
-  .webhook-header-value {
-    grid-column: 1 / -1;
   }
 }
 </style>

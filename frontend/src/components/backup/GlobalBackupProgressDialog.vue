@@ -2,7 +2,7 @@
   <el-dialog
     v-model="backupStore.showProgressDialog"
     :title="backupDialogTitle"
-    width="min(600px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-lg)"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
     :show-close="false"
@@ -18,11 +18,22 @@
       />
 
       <!-- 当前步骤 -->
-      <div v-if="backupStore.progress?.current_step" class="progress-step">
-        <el-icon v-if="backupStore.isRunning" class="is-loading">
+      <div v-if="backupStore.progress?.current_step || backupStore.isRunning" class="progress-step">
+        <span
+          v-if="backupStore.isRunning"
+          class="progress-live-dot qms-live-dot"
+          aria-hidden="true"
+        />
+        <el-icon v-if="backupStore.isRunning" class="is-loading" aria-hidden="true">
           <Loading />
         </el-icon>
-        <span>{{ backupStore.progress.current_step }}</span>
+        <span
+          v-if="backupStore.progress?.current_step"
+          :key="backupStore.progress.current_step"
+          class="progress-step__text"
+        >
+          {{ backupStore.progress.current_step }}
+        </span>
       </div>
 
       <!-- 表处理进度 -->
@@ -222,6 +233,18 @@ onUnmounted(() => {
   color: var(--qms-text-regular, var(--el-text-color-regular));
 }
 
+.progress-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--qms-status-running, var(--qms-brand));
+  flex-shrink: 0;
+}
+
+.progress-step__text {
+  animation: qms-fade-in var(--qms-duration-fast) var(--qms-ease-out) both;
+}
+
 .progress-tables {
   margin-top: 12px;
   font-size: var(--qms-font-size-sub, 13px);
@@ -237,7 +260,7 @@ onUnmounted(() => {
   margin-top: 16px;
   padding: 12px;
   background-color: var(--qms-bg-subtle, var(--el-fill-color-light));
-  border-radius: var(--qms-radius-control, 8px);
+  border-radius: var(--qms-radius-control);
 }
 
 .progress-time .time-item {

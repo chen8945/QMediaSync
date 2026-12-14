@@ -356,4 +356,61 @@ describe('更新页面请求反馈', () => {
     await flushPromises()
     expect(wrapper.find('.update-progress').exists()).toBe(false)
   })
+
+  it('版本和可用更新列表首次加载中不闪烁空态，加载结束后空列表才展示 el-empty', async () => {
+    let resolveVersion!: (value: unknown) => void
+    let resolveUpdates!: (value: unknown) => void
+    const adapter = vi.fn(async (config) => {
+      if (config.url.endsWith('/version')) {
+        const data = await new Promise((resolve) => {
+          resolveVersion = resolve
+        })
+        return { config, status: 200, statusText: 'OK', headers: {}, data }
+      }
+      if (config.url.endsWith('/is-fn-os')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: false },
+        }
+      }
+      if (config.url.endsWith('/update/channel')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultChannelStatus },
+        }
+      }
+      if (config.url.includes('/update/last')) {
+        const data = await new Promise((resolve) => {
+          resolveUpdates = resolve
+        })
+        return { config, status: 200, statusText: 'OK', headers: {}, data }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } },
+      }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
+
+    resolveVersion({ status: 200, data: null })
+    resolveUpdates({ status: 200, data: [] })
+    await flushPromises()
+
+    expect(wrapper.findAll('.el-empty')).toHaveLength(2)
+  })
 })

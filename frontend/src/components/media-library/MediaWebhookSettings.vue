@@ -143,9 +143,9 @@ const webhookUrl = computed(
 
 .warning-text code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--qms-radius-xs, 4px);
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
 }
 </style>

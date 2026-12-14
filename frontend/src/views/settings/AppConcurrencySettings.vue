@@ -2,7 +2,7 @@
   <div class="main-content-container thread-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" class="thread-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="thread-form" @submit.prevent>
       <SettingSection title="通用并发" description="控制下载、上传并发任务数与文件列表分页参数">
         <SettingRow
           label="同时下载任务数量"
@@ -308,9 +308,13 @@
     </el-form>
 
     <!-- 加载失败显示 -->
-    <SettingsFeedbackAlert :status="loadError" class="save-status" @close="loadError = null" />
+    <SettingsFeedbackAlert
+      :status="loadError"
+      class="save-status qms-settings-save-status"
+      @close="loadError = null"
+    />
 
-    <div class="security-content">
+    <div class="security-content" style="margin-top: 20px">
       <div class="warning-section">
         <el-alert title="使用提示" type="warning" :closable="false" show-icon>
           <template #default>
@@ -336,7 +340,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, shallowRef } from 'vue'
 import { Check } from '@element-plus/icons-vue'
-import { THREAD_LIMITS } from '@/constants/validation'
+import { DEFAULT_BAIDUPAN_API_QPS, RAPID_WAIT_LIMITS, THREAD_LIMITS } from '@/constants/validation'
 import {
   createLosslessMiBBaseline,
   formatExactBytesHint,
@@ -344,6 +348,7 @@ import {
   resolveLosslessBytes,
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
+import { validateIntegerRange } from '@/utils/formValidation'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -383,12 +388,6 @@ interface TransferFormState {
   uploadRapidWaitForceSizeMiB: OptionalNumber
   uploadRapidWaitSkipUpload: boolean
 }
-
-const DEFAULT_BAIDUPAN_API_QPS = 3
-const RAPID_WAIT_LIMITS = {
-  intervalSeconds: { min: 1, max: 3600 },
-  timeoutSeconds: { min: 0, max: 86400 },
-} as const
 
 const { isMounted, isActive, close, notify } = useScopedSettingsFeedback(['thread-settings'])
 const transferLoadGate = useActiveRequestGate()
@@ -509,18 +508,6 @@ async function loadTransferSettings() {
   }
 }
 
-function validateIntegerField(
-  label: string,
-  value: OptionalNumber,
-  min: number,
-  max: number,
-): string | null {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    return `${label}必须是 ${min} 到 ${max} 的整数`
-  }
-  return null
-}
-
 function validateNonNegativeSizeMiB(
   label: string,
   baseline: LosslessMiBBaseline,
@@ -535,53 +522,53 @@ function validateNonNegativeSizeMiB(
 function buildValidatedTransferPayload():
   { payload: TransferProviderSettingsPayload } | { error: string } {
   const error =
-    validateIntegerField(
-      '同时下载任务数量',
+    validateIntegerRange(
       formData.downloadThreads,
       THREAD_LIMITS.downloadThreads.min,
       THREAD_LIMITS.downloadThreads.max,
+      '同时下载任务数量',
     ) ??
-    validateIntegerField(
-      '同时上传任务数',
+    validateIntegerRange(
       formData.uploadThreads,
       THREAD_LIMITS.uploadThreads.min,
       THREAD_LIMITS.uploadThreads.max,
+      '同时上传任务数',
     ) ??
-    validateIntegerField(
-      '文件列表每页查询数量',
+    validateIntegerRange(
       formData.fileListPageSize,
       THREAD_LIMITS.fileListPageSize.min,
       THREAD_LIMITS.fileListPageSize.max,
+      '文件列表每页查询数量',
     ) ??
-    validateIntegerField(
-      '115 接口每秒请求数量',
+    validateIntegerRange(
       formData.fileDetailThreads,
       THREAD_LIMITS.fileDetailThreads.min,
       THREAD_LIMITS.fileDetailThreads.max,
+      '115 接口每秒请求数量',
     ) ??
-    validateIntegerField(
-      'OpenList 接口并发数量',
+    validateIntegerRange(
       formData.openlistQPS,
       THREAD_LIMITS.openlistQPS.min,
       THREAD_LIMITS.openlistQPS.max,
+      'OpenList 接口并发数量',
     ) ??
-    validateIntegerField(
-      'OpenList 接口重试次数',
+    validateIntegerRange(
       formData.openlistRetryCount,
       THREAD_LIMITS.openlistRetry.min,
       THREAD_LIMITS.openlistRetry.max,
+      'OpenList 接口重试次数',
     ) ??
-    validateIntegerField(
-      'OpenList 接口重试间隔',
+    validateIntegerRange(
       formData.openlistRetryDelay,
       THREAD_LIMITS.openlistRetryDelay.min,
       THREAD_LIMITS.openlistRetryDelay.max,
+      'OpenList 接口重试间隔',
     ) ??
-    validateIntegerField(
-      '百度网盘接口每秒请求数量',
+    validateIntegerRange(
       formData.baiduPanApiQPS,
       THREAD_LIMITS.baiduPanApiQPS.min,
       THREAD_LIMITS.baiduPanApiQPS.max,
+      '百度网盘接口每秒请求数量',
     ) ??
     validateNonNegativeSizeMiB(
       '最小等待文件大小',
@@ -593,17 +580,17 @@ function buildValidatedTransferPayload():
       forceSizeBaseline,
       formData.uploadRapidWaitForceSizeMiB,
     ) ??
-    validateIntegerField(
-      '等待间隔',
+    validateIntegerRange(
       formData.uploadRapidWaitIntervalSeconds,
       RAPID_WAIT_LIMITS.intervalSeconds.min,
       RAPID_WAIT_LIMITS.intervalSeconds.max,
+      '等待间隔',
     ) ??
-    validateIntegerField(
-      '等待超时',
+    validateIntegerRange(
       formData.uploadRapidWaitTimeoutSeconds,
       RAPID_WAIT_LIMITS.timeoutSeconds.min,
       RAPID_WAIT_LIMITS.timeoutSeconds.max,
+      '等待超时',
     )
 
   if (error) {
@@ -684,17 +671,3 @@ async function saveSettings() {
   }
 }
 </script>
-
-<style scoped>
-.thread-form {
-  margin: 0;
-}
-
-.save-status {
-  margin-top: 16px;
-}
-
-.security-content {
-  margin-top: 20px;
-}
-</style>
