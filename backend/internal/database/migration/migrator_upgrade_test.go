@@ -2015,7 +2015,7 @@ func collectSQLiteSchemaSnapshot(t *testing.T, conn *gorm.DB) (tables []string, 
 
 func assertV75KeyIndexesSQLite(t *testing.T, conn *gorm.DB) {
 	t.Helper()
-	requiredIndexes := []string{models.AccountNameUniqueIndexName, models.AccountUserIDUniqueIndexName, models.ActiveDownloadTaskUniqueIndexName, models.ActiveUploadTaskUniqueIndexName, syncFileSiblingPathIndexName,
+	requiredIndexes := []string{models.AccountNameUniqueIndexName, models.AccountUserIDUniqueIndexName, models.ActiveDownloadTaskUniqueIndexName, models.ActiveUploadTaskUniqueIndexName, uploadTaskPendingSourceCleanupIndexName, directoryUploadProcessedTaskRuleIndexName, strmGenerationQueueIndexName, strmGenerationActivePathNameIndexName, syncFileSiblingPathIndexName,
 		syncFileDirectoryNameIndexName,
 		syncFileDirectoryPickCodeIndexName,
 		syncFileDirectoryRemoteObjectIndexName,

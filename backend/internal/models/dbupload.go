@@ -750,6 +750,10 @@ const UploadTaskTargetSQL = `CASE WHEN source_type = '115' AND remote_parent_id 
 // ActiveUploadTaskPredicateSQL 是活跃上传任务唯一索引与去重查询共用的过滤条件。
 const ActiveUploadTaskPredicateSQL = `remote_full_path IS NOT NULL AND remote_full_path <> '' AND status IN (0, 1, 5, 6)`
 
+// UploadTaskPendingSourceCleanupPredicateSQL 是待清理源文件部分索引与查询共用的固定谓词，
+// 确保 SQLite 与 PostgreSQL 预备语句均可命中部分索引。
+const UploadTaskPendingSourceCleanupPredicateSQL = `source_cleanup_status = 'pending'`
+
 const (
 	uploadTaskTargetSQL          = UploadTaskTargetSQL
 	activeUploadTaskPredicateSQL = ActiveUploadTaskPredicateSQL
@@ -994,6 +998,51 @@ func FindPendingUploadTasksExcluding(ctx context.Context, limit int, excluded []
 	).Where("status IN ?", statuses)
 	if len(excluded) > 0 {
 		query = query.Where("id NOT IN ?", excluded)
+	}
+	if err := query.Order("id ASC").Limit(limit).Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	hydrateUploadTaskQueueFields(tasks)
+	return tasks, nil
+}
+
+// FindPendingUploadTasksByStatusExcluding 按单一状态与游标 ID 升序查询待处理上传任务并补齐展示字段。
+func FindPendingUploadTasksByStatusExcluding(status int, excludedIDs []uint, afterID uint, limit int) ([]*DbUploadTask, error) {
+	return FindPendingUploadTasksByStatusWithScope(
+		context.Background(),
+		UploadStatus(status),
+		excludedIDs,
+		afterID,
+		limit,
+		TransferScopeExclusions{},
+	)
+}
+
+// FindPendingUploadTasksByStatusWithScope 按单一状态、游标 ID 升序查询排除指定暂停作用域后的待处理上传任务并补齐展示字段。
+func FindPendingUploadTasksByStatusWithScope(
+	ctx context.Context,
+	status UploadStatus,
+	excludedIDs []uint,
+	afterID uint,
+	limit int,
+	exclusions TransferScopeExclusions,
+) ([]*DbUploadTask, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var tasks []*DbUploadTask
+	query := applyTransferScopeExclusions(
+		db.Db.WithContext(ctx).Model(&DbUploadTask{}),
+		exclusions,
+	).Where("status = ?", status)
+	if afterID > 0 {
+		query = query.Where("id > ?", afterID)
+	}
+	if len(excludedIDs) > 0 {
+		query = query.Where("id NOT IN ?", excludedIDs)
 	}
 	if err := query.Order("id ASC").Limit(limit).Find(&tasks).Error; err != nil {
 		return nil, err

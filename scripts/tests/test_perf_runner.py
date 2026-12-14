@@ -45,6 +45,11 @@ class PerfRunnerRegistryTest(unittest.TestCase):
             "scrape": ("./internal/scrape", "^TestPerfScrape$"),
             "strm-pipeline": ("./internal/strm/sync", "^TestPerfStrmPipeline$"),
             "database-cleanup": ("./internal/database/cleanup", "^TestPerfDatabaseCleanup$"),
+            "scrape-rollback": ("./internal/scrape", "^TestPerfScrapeRollback$"),
+            "dir-upload-cleanup": ("./internal/models", "^TestPerfDirectoryUploadCleanupScale$"),
+            "strm-resync-local-openlist": ("./internal/strm/sync", "^TestPerfStrmResyncLocalOpenList$"),
+            "webhook-dedup": ("./internal/strm/sync", "^TestPerfWebhookDedupBurst$"),
+            "upload-backoff": ("./internal/transfer", "^TestPerfUploadBackoffScale$"),
         }
         expected_non_db = {
             "memory-cache": ("./internal/db", "^TestPerfMemoryCache$"),
@@ -56,6 +61,7 @@ class PerfRunnerRegistryTest(unittest.TestCase):
             "emby302-cache": ("./internal/proxy/emby302/web", "^TestPerfEmby302Cache$"),
             "tls-reloader": ("./internal/proxy/http", "^TestPerfTLSReloader$"),
             "runtime-gate": ("./internal/web/controllers", "^TestPerfRuntimeGate$"),
+            "dir-upload-stability": ("./internal/strm/upload", "^TestPerfDirectoryUploadScanStability$"),
         }
         expected_microbench_packages = (
             "./internal/config/runtime",
@@ -78,7 +84,7 @@ class PerfRunnerRegistryTest(unittest.TestCase):
             "BenchmarkExclusionMatching",
         )
 
-        self.assertEqual(len(run_perf.SCENARIOS), 22)
+        self.assertEqual(len(run_perf.SCENARIOS), 28)
         db_ids = {k for k, v in run_perf.SCENARIOS.items() if v.kind == "db"}
         non_db_ids = {k for k, v in run_perf.SCENARIOS.items() if v.kind == "non-db"}
         bench_ids = {k for k, v in run_perf.SCENARIOS.items() if v.kind == "bench"}
@@ -97,6 +103,12 @@ class PerfRunnerRegistryTest(unittest.TestCase):
         self.assertEqual(run_perf.SCENARIOS["backup-restore"].optional_envs, ("QMS_BENCH_BACKUP_NATIVE_RESTORE=1",))
         self.assertEqual(run_perf.SCENARIOS["scrape"].optional_envs, ("QMS_BENCH_SCRAPE_THREADS=4|8",))
         self.assertEqual(run_perf.SCENARIOS["strm-pipeline"].optional_envs, ("QMS_BENCH_STRM_WORKERS=1|2|4",))
+        self.assertEqual(run_perf.SCENARIOS["strm-resync-local-openlist"].optional_envs, ("QMS_BENCH_RESYNC_FILES=<N>",))
+        self.assertEqual(
+            run_perf.SCENARIOS["webhook-dedup"].optional_envs,
+            ("QMS_BENCH_WEBHOOK_WORKERS=<N>", "QMS_BENCH_WEBHOOK_OPS=<N>"),
+        )
+        self.assertEqual(run_perf.SCENARIOS["dir-upload-stability"].optional_envs, ("QMS_BENCH_STABILITY_FILES=<N>",))
 
         microbench = run_perf.SCENARIOS["microbench"]
         self.assertEqual(microbench.packages, expected_microbench_packages)
@@ -128,6 +140,7 @@ class PerfRunnerRegistryTest(unittest.TestCase):
                 "emby302-cache",
                 "tls-reloader",
                 "runtime-gate",
+                "dir-upload-stability",
             ),
         )
         self.assertEqual(
@@ -145,10 +158,15 @@ class PerfRunnerRegistryTest(unittest.TestCase):
                 "scrape",
                 "strm-pipeline",
                 "database-cleanup",
+                "scrape-rollback",
+                "dir-upload-cleanup",
+                "strm-resync-local-openlist",
+                "webhook-dedup",
+                "upload-backoff",
             ),
         )
         self.assertEqual(run_perf.SUITES["microbench"], ("microbench",))
-        self.assertEqual(len(run_perf.SUITES["all"]), 22)
+        self.assertEqual(len(run_perf.SUITES["all"]), 28)
         self.assertEqual(set(run_perf.SUITES["all"]), set(run_perf.SCENARIOS))
 
 
@@ -167,16 +185,26 @@ class PerfRunnerCLITest(unittest.TestCase):
             "scrape",
             "strm-pipeline",
             "database-cleanup",
+            "scrape-rollback",
+            "dir-upload-cleanup",
+            "strm-resync-local-openlist",
+            "webhook-dedup",
+            "upload-backoff",
             "memory-cache",
             "emby302-cache",
             "tls-reloader",
             "runtime-gate",
+            "dir-upload-stability",
             "microbench",
             "QMS_BENCH_EMBY_ID_MODE=numeric|guid",
             "QMS_BENCH_EMBY_WEBHOOK_EVENTS=<N>",
             "QMS_BENCH_BACKUP_NATIVE_RESTORE=1",
             "QMS_BENCH_SCRAPE_THREADS=4|8",
             "QMS_BENCH_STRM_WORKERS=1|2|4",
+            "QMS_BENCH_RESYNC_FILES=<N>",
+            "QMS_BENCH_WEBHOOK_WORKERS=<N>",
+            "QMS_BENCH_WEBHOOK_OPS=<N>",
+            "QMS_BENCH_STABILITY_FILES=<N>",
             "quick",
             "core",
             "non-db",
@@ -198,6 +226,35 @@ class PerfRunnerCLITest(unittest.TestCase):
         self.assertIn("^TestPerfV115RateLimit$", dry_proc.stdout)
         self.assertIn("-bench=.", dry_proc.stdout)
         self.assertIn("-benchmem", dry_proc.stdout)
+
+        new_dry_proc = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--scenarios",
+                "scrape-rollback,dir-upload-cleanup,dir-upload-stability,strm-resync-local-openlist,webhook-dedup,upload-backoff",
+                "--engines",
+                "sqlite,pg18",
+                "--dry-run",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        self.assertEqual(new_dry_proc.returncode, 0, new_dry_proc.stderr)
+        for token in (
+            "^TestPerfScrapeRollback$",
+            "^TestPerfDirectoryUploadCleanupScale$",
+            "^TestPerfDirectoryUploadScanStability$",
+            "^TestPerfStrmResyncLocalOpenList$",
+            "^TestPerfWebhookDedupBurst$",
+            "^TestPerfUploadBackoffScale$",
+            "dir-upload-stability (default)",
+            "QMS_BENCH_ENGINE=sqlite",
+            "QMS_BENCH_ENGINE=pg18",
+        ):
+            self.assertIn(token, new_dry_proc.stdout)
 
     def test_command_plan_construction_and_redaction(self):
         steps = run_perf.build_execution_plan(

@@ -1719,3 +1719,289 @@ func TestFinalizeStrmUploadDefersNotifyAndInvokesUnifiedCleanupAfterComplete(t *
 		}
 	})
 }
+
+func TestFinalizeRemoteCompletedUploadResolvesDirectoryRuleOnce(t *testing.T) {
+	for _, strmEnabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("strm_enabled=%t", strmEnabled), func(t *testing.T) {
+			setupUpload115ProcessedTestDB(t)
+			if err := db.Db.AutoMigrate(&models.Account{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
+				t.Fatalf("迁移测试表失败: %v", err)
+			}
+			account := &models.Account{SourceType: models.SourceType115, Name: "rule-resolve-once"}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+			rule := &models.DirectoryUploadRule{
+				Name:                     "single-resolve-rule",
+				AccountId:                account.ID,
+				SourceType:               models.SourceType115,
+				Enabled:                  true,
+				MonitorPath:              filepath.Join(t.TempDir(), "watch"),
+				RemoteRootPath:           "/media",
+				RemoteRootId:             "cid-root",
+				StrmEnabled:              strmEnabled,
+				LocalStrmPath:            filepath.Join(t.TempDir(), "strm"),
+				RefreshMediaServers:      true,
+				DeleteSourceAfterSuccess: false,
+			}
+			if err := models.CreateDirectoryUploadRule(rule); err != nil {
+				t.Fatal(err)
+			}
+			task := &models.DbUploadTask{
+				AccountId:             account.ID,
+				DirectoryUploadRuleId: models.UintPtr(rule.ID),
+				Source:                models.UploadSourceDirectoryMonitor,
+				SourceType:            models.SourceType115,
+				LocalFullPath:         filepath.Join(rule.MonitorPath, "movie.mkv"),
+				RelativePath:          "movie.mkv",
+				SourceFingerprint:     "v1:2048:999",
+				RemoteFullPath:        "/media/movie.mkv",
+				RemotePathId:          "cid-root",
+				RemoteFileId:          "fid-movie",
+				RemotePickCode:        "pc-movie",
+				FileName:              "movie.mkv",
+				FileSize:              2048,
+				Status:                models.UploadStatusRemoteCompletedPendingFinalize,
+				UploadResult:          models.UploadResultMultipartUploaded,
+			}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			processed := &models.DirectoryUploadProcessedFile{
+				RuleId:            rule.ID,
+				SourceKey:         "key-movie",
+				SourceFingerprint: task.SourceFingerprint,
+				Result:            models.DirectoryUploadProcessedResultQueued,
+				UploadTaskId:      task.ID,
+				ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+				LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
+			}
+			if err := db.Db.Create(processed).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			var ruleQueries int
+			var ruleCatalogQueries int
+			countSQL := func(tx *gorm.DB) {
+				if tx.Statement == nil {
+					return
+				}
+				sqlText := strings.ToLower(tx.Statement.SQL.String())
+				if strings.Contains(sqlText, "sqlite_master") || strings.Contains(sqlText, "sqlite_schema") || strings.Contains(sqlText, "information_schema") {
+					for _, v := range tx.Statement.Vars {
+						if s, ok := v.(string); ok && (s == "directory_upload_rules" || s == "directory_upload_processed_files") {
+							ruleCatalogQueries++
+						}
+					}
+				}
+				if strings.Contains(sqlText, "directory_upload_rules") {
+					ruleQueries++
+				}
+			}
+			const queryCB = "test:count_rule_resolve_queries"
+			const rowCB = "test:count_rule_resolve_rows"
+			if err := db.Db.Callback().Query().After("gorm:query").Register(queryCB, countSQL); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Db.Callback().Row().After("gorm:row").Register(rowCB, countSQL); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = db.Db.Callback().Query().Remove(queryCB)
+				_ = db.Db.Callback().Row().Remove(rowCB)
+			})
+
+			if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); err != nil {
+				t.Fatalf("FinalizeRemoteCompletedUploadWithClaim 失败: %v", err)
+			}
+			if ruleQueries != 1 {
+				t.Fatalf("FinalizeRemoteCompletedUpload 查询 directory_upload_rules 次数 = %d，期望 1", ruleQueries)
+			}
+			if ruleCatalogQueries != 0 {
+				t.Fatalf("FinalizeRemoteCompletedUpload 触发规则/账本 HasTable 查询次数 = %d，期望 0", ruleCatalogQueries)
+			}
+
+			var gotTask models.DbUploadTask
+			if err := db.Db.First(&gotTask, task.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if gotTask.Status != models.UploadStatusCompleted {
+				t.Fatalf("任务状态 = %s，期望 completed", gotTask.Status.String())
+			}
+			var gotProcessed models.DirectoryUploadProcessedFile
+			if err := db.Db.Where("upload_task_id = ?", task.ID).First(&gotProcessed).Error; err != nil {
+				t.Fatal(err)
+			}
+			if gotProcessed.Result != models.DirectoryUploadProcessedResultUploaded {
+				t.Fatalf("processed 结果 = %s，期望 uploaded", gotProcessed.Result)
+			}
+			var strmCount int64
+			if err := db.Db.Model(&models.StrmGenerationTask{}).Where("upload_task_id = ?", task.ID).Count(&strmCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantStrm := int64(0)
+			if strmEnabled {
+				wantStrm = 1
+			}
+			if strmCount != wantStrm {
+				t.Fatalf("STRM 任务数 = %d，期望 %d", strmCount, wantStrm)
+			}
+		})
+	}
+}
+
+func TestFinalizeRemoteCompletedUploadFailsClosedOnRuleQueryDBErrors(t *testing.T) {
+	t.Run("simulated_db_error_on_rule_query_fails_closed", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+		if err := db.Db.AutoMigrate(&models.Account{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{SourceType: models.SourceType115, Name: "fail-closed-rule"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:           "pure-upload-fail-closed",
+			AccountId:      account.ID,
+			SourceType:     models.SourceType115,
+			Enabled:        true,
+			MonitorPath:    filepath.Join(t.TempDir(), "watch"),
+			RemoteRootPath: "/media",
+			RemoteRootId:   "cid-root",
+			StrmEnabled:    false,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			AccountId:             account.ID,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			Source:                models.UploadSourceDirectoryMonitor,
+			SourceType:            models.SourceType115,
+			LocalFullPath:         filepath.Join(rule.MonitorPath, "clip.mkv"),
+			RelativePath:          "clip.mkv",
+			SourceFingerprint:     "v1:512:123",
+			RemoteFullPath:        "/media/clip.mkv",
+			RemotePathId:          "cid-root",
+			RemoteFileId:          "fid-clip",
+			RemotePickCode:        "pc-clip",
+			FileName:              "clip.mkv",
+			FileSize:              512,
+			Status:                models.UploadStatusRemoteCompletedPendingFinalize,
+			UploadResult:          models.UploadResultMultipartUploaded,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		processed := &models.DirectoryUploadProcessedFile{
+			RuleId:            rule.ID,
+			SourceKey:         "key-clip-fail-closed",
+			SourceFingerprint: task.SourceFingerprint,
+			Result:            models.DirectoryUploadProcessedResultQueued,
+			UploadTaskId:      task.ID,
+			ProcessedAt:       time.Unix(100, 0).UTC().UnixMilli(),
+			LastSeenAt:        time.Unix(100, 0).UTC().UnixMilli(),
+		}
+		if err := db.Db.Create(processed).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		injectedErr := errors.New("simulated database is locked on directory_upload_rules")
+		const cbName = "test:inject_rule_query_db_error"
+		if err := db.Db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "directory_upload_rules" {
+				tx.AddError(injectedErr)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cbName) })
+
+		if _, err := resolveDirectoryUploadRule(t.Context(), task); !errors.Is(err, injectedErr) {
+			t.Fatalf("resolveDirectoryUploadRule 遇到真实 DB 错误应 fail-closed 返回错误，实际 err=%v", err)
+		}
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); !errors.Is(err, injectedErr) {
+			t.Fatalf("FinalizeRemoteCompletedUploadWithClaim 遇到规则查询 DB 错误应失败回退，实际 err=%v", err)
+		}
+
+		// 验证任务已回退到 status=5 等待重试，且账本未被误判为 pending_strm。
+		var gotTask models.DbUploadTask
+		if err := db.Db.First(&gotTask, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if gotTask.Status != models.UploadStatusRemoteCompletedPendingFinalize {
+			t.Fatalf("任务状态 = %s，期望回退为 remote_completed_pending_finalize", gotTask.Status.String())
+		}
+		var gotProcessed models.DirectoryUploadProcessedFile
+		if err := db.Db.Where("upload_task_id = ?", task.ID).First(&gotProcessed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if gotProcessed.Result != models.DirectoryUploadProcessedResultQueued {
+			t.Fatalf("processed 状态 = %s，期望保持 queued（不得误写为 pending_strm）", gotProcessed.Result)
+		}
+	})
+
+	t.Run("simulated_db_error_on_processed_fallback_fails_closed", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+		if err := db.Db.AutoMigrate(&models.DirectoryUploadRule{}); err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			Source:            models.UploadSourceDirectoryMonitor,
+			SourceType:        models.SourceType115,
+			SourceFingerprint: "v1:100:1",
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		injectedErr := errors.New("simulated connection reset on directory_upload_processed_files")
+		const cbName = "test:inject_processed_fallback_db_error"
+		if err := db.Db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "directory_upload_processed_files" {
+				tx.AddError(injectedErr)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cbName) })
+
+		if _, err := resolveDirectoryUploadRule(t.Context(), task); !errors.Is(err, injectedErr) {
+			t.Fatalf("processed 回退查询遇到真实 DB 错误应 fail-closed，实际 err=%v", err)
+		}
+	})
+
+	t.Run("closed_db_fails_closed_instead_of_swallowing_via_has_table", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+		if err := db.Db.AutoMigrate(&models.DirectoryUploadRule{}); err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			Source:                models.UploadSourceDirectoryMonitor,
+			DirectoryUploadRuleId: models.UintPtr(1),
+		}
+		sqlDB, err := db.Db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sqlDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := resolveDirectoryUploadRule(t.Context(), task); err == nil {
+			t.Fatal("数据库已关闭时 resolveDirectoryUploadRule 必须返回错误，不得被 HasTable 吞掉为 (nil, nil)")
+		}
+	})
+
+	t.Run("missing_rule_table_partial_db_returns_nil_cleanly", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+		// setupUpload115ProcessedTestDB 仅迁移 DbUploadTask/UploadSession/DirectoryUploadProcessedFile，不包含 DirectoryUploadRule。
+		task := &models.DbUploadTask{
+			Source:                models.UploadSourceDirectoryMonitor,
+			DirectoryUploadRuleId: models.UintPtr(99),
+		}
+		rule, err := resolveDirectoryUploadRule(t.Context(), task)
+		if err != nil || rule != nil {
+			t.Fatalf("部分测试库缺失 directory_upload_rules 表时应返回 (nil, nil)，实际 rule=%v err=%v", rule, err)
+		}
+	})
+}

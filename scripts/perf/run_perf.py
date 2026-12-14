@@ -54,7 +54,7 @@ class ScenarioSpec:
 
 
 SCENARIOS: dict[str, ScenarioSpec] = {
-    # A. 12 dual-engine DB scenarios (QMS_BENCH_ENGINE=sqlite|pg18)
+    # A. 17 dual-engine DB scenarios (QMS_BENCH_ENGINE=sqlite|pg18)
     "db-pool": ScenarioSpec(
         id="db-pool",
         kind="db",
@@ -144,7 +144,44 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         test_pattern="^TestPerfDatabaseCleanup$",
         description="Historical retention & batch cleanup",
     ),
-    # B. 9 non-DB / subsystem scenarios (run once)
+    "scrape-rollback": ScenarioSpec(
+        id="scrape-rollback",
+        kind="db",
+        package="./internal/scrape",
+        test_pattern="^TestPerfScrapeRollback$",
+        description="Bulk scrape rollback DB reference check & cloud InspectDir pagination",
+    ),
+    "dir-upload-cleanup": ScenarioSpec(
+        id="dir-upload-cleanup",
+        kind="db",
+        package="./internal/models",
+        test_pattern="^TestPerfDirectoryUploadCleanupScale$",
+        description="Directory upload rule cleanup cancel & pending cleanup scan over 50k historical upload_tasks",
+    ),
+    "strm-resync-local-openlist": ScenarioSpec(
+        id="strm-resync-local-openlist",
+        kind="db",
+        package="./internal/strm/sync",
+        test_pattern="^TestPerfStrmResyncLocalOpenList$",
+        optional_envs=("QMS_BENCH_RESYNC_FILES=<N>",),
+        description="Local & OpenList CompareExisting incremental no-op re-sync at 20k STRM files",
+    ),
+    "webhook-dedup": ScenarioSpec(
+        id="webhook-dedup",
+        kind="db",
+        package="./internal/strm/sync",
+        test_pattern="^TestPerfWebhookDedupBurst$",
+        optional_envs=("QMS_BENCH_WEBHOOK_WORKERS=<N>", "QMS_BENCH_WEBHOOK_OPS=<N>"),
+        description="High-concurrency single+batch webhook dedup over active & historical tasks",
+    ),
+    "upload-backoff": ScenarioSpec(
+        id="upload-backoff",
+        kind="db",
+        package="./internal/transfer",
+        test_pattern="^TestPerfUploadBackoffScale$",
+        description="Upload queue status-5 backoff accumulation alongside healthy status-0 uploads",
+    ),
+    # B. 10 non-DB / subsystem scenarios (run once)
     "memory-cache": ScenarioSpec(
         id="memory-cache",
         kind="non-db",
@@ -208,6 +245,14 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         test_pattern="^TestPerfRuntimeGate$",
         description="Runtime request gating, restore maintenance middleware & graceful drain",
     ),
+    "dir-upload-stability": ScenarioSpec(
+        id="dir-upload-stability",
+        kind="non-db",
+        package="./internal/strm/upload",
+        test_pattern="^TestPerfDirectoryUploadScanStability$",
+        optional_envs=("QMS_BENCH_STABILITY_FILES=<N>",),
+        description="Directory upload full scan, stability ticks & recentlyQueued burst at 5k files",
+    ),
     # C. Existing microbenchmarks (no -tags=perf)
     "microbench": ScenarioSpec(
         id="microbench",
@@ -257,6 +302,7 @@ SUITES: dict[str, tuple[str, ...]] = {
         "emby302-cache",
         "tls-reloader",
         "runtime-gate",
+        "dir-upload-stability",
     ),
     "db": (
         "db-pool",
@@ -271,6 +317,11 @@ SUITES: dict[str, tuple[str, ...]] = {
         "scrape",
         "strm-pipeline",
         "database-cleanup",
+        "scrape-rollback",
+        "dir-upload-cleanup",
+        "strm-resync-local-openlist",
+        "webhook-dedup",
+        "upload-backoff",
     ),
     "microbench": ("microbench",),
     "all": tuple(SCENARIOS.keys()),
@@ -785,8 +836,8 @@ def write_text_lf(path: Path, content: str) -> None:
 
 def print_list() -> None:
     print("Registered Performance Scenarios:")
-    print(f"{'SCENARIO':<21} {'KIND':<8} {'PACKAGE / TARGET':<40} {'TEST / BENCHMARKS'}")
-    print("-" * 110)
+    print(f"{'SCENARIO':<28} {'KIND':<8} {'PACKAGE / TARGET':<40} {'TEST / BENCHMARKS'}")
+    print("-" * 117)
     for spec in SCENARIOS.values():
         if spec.kind == "bench":
             target = f"{len(spec.packages)} packages ({', '.join(spec.packages)})"
@@ -796,7 +847,7 @@ def print_list() -> None:
             detail = f"-run {spec.test_pattern!r}"
             if spec.optional_envs:
                 detail += f"  [env: {', '.join(spec.optional_envs)}]"
-        print(f"{spec.id:<21} {spec.kind:<8} {target:<40} {detail}")
+        print(f"{spec.id:<28} {spec.kind:<8} {target:<40} {detail}")
 
     print("\nBuilt-in Suites:")
     for name, members in SUITES.items():

@@ -1024,10 +1024,11 @@ func GetStrmGenerationTaskByRequestID(ctx context.Context, requestID string) (*S
 	return &task, nil
 }
 
-// StrmGenerationQueueOrder 和 StrmGenerationQueueActive 是 STRM 队列排序索引与查询共用的 SQL 片段。
+// StrmGenerationQueueOrder、StrmGenerationQueueActive 和 StrmGenerationActivePathPredicateSQL 是 STRM 队列与去重部分索引共用的 SQL 片段。
 const (
 	StrmGenerationQueueOrder               = "CASE WHEN status = 'finalizing' AND last_retried_at > 0 THEN last_retried_at ELSE created_at END"
 	StrmGenerationQueueActive              = "status IN ('pending', 'finalizing')"
+	StrmGenerationActivePathPredicateSQL   = "status IN ('pending', 'running', 'finalizing')"
 	strmGenerationQueueOrder               = StrmGenerationQueueOrder
 	strmGenerationQueueActive              = StrmGenerationQueueActive
 	strmGenerationFinalizingRetryBackoffMs = int64(5000)

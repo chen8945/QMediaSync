@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	defaultUploadFinalizeBackoffBase = 2 * time.Second
-	defaultUploadFinalizeBackoffMax  = 60 * time.Second
+	defaultUploadFinalizeBackoffBase        = 2 * time.Second
+	defaultUploadFinalizeBackoffMax         = 60 * time.Second
+	uploadQueueStatus5BackoffSplitThreshold = 500
 )
 
 type uploadFinalizeBackoffState struct {
@@ -134,15 +135,92 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		return nil, nil
 	}
 	uq.ResetIdleRetry()
-	cooledDown := uq.cooledDownFinalizeIDs(queryTime)
-	queryExcluded := mergeExcludedIDs(excluded, cooledDown)
-	tasks, err := models.FindPendingUploadTasksExcluding(ctx, limit, queryExcluded, exclusions)
+	cooledDownSet := uq.cooledDownFinalizeSet(queryTime)
+	var tasks []*models.DbUploadTask
+	if len(cooledDownSet) <= uploadQueueStatus5BackoffSplitThreshold {
+		cooledDown := cooledDownFinalizeIDsFromSet(cooledDownSet)
+		queryExcluded := mergeExcludedIDs(excluded, cooledDown)
+		if len(queryExcluded) <= uploadQueueStatus5BackoffSplitThreshold {
+			tasks, err = models.FindPendingUploadTasksExcluding(ctx, limit, queryExcluded, exclusions)
+		} else {
+			tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledDownSet, exclusions)
+		}
+	} else {
+		tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledDownSet, exclusions)
+	}
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待上传任务失败：%v", err)
 		return nil, err
 	}
 	if len(tasks) < limit && exclusions.IsEmpty() {
 		uq.pruneMissingDueFinalizeBackoff(queryTime, excluded, tasks)
+	}
+	return tasks, nil
+}
+
+func (uq *UploadQueue) pendingTasksSplitByStatus(
+	ctx context.Context,
+	limit int,
+	activeExcluded []uint,
+	cooledDownSet map[uint]struct{},
+	exclusions models.TransferScopeExclusions,
+) ([]*models.DbUploadTask, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	// 1. 优先读取健康 status=0 待上传任务，activeExcluded 仅包含在途 worker ID（<= UploadThreads），无 NOT IN 膨胀。
+	tasks, err := models.FindPendingUploadTasksByStatusWithScope(
+		ctx,
+		models.UploadStatusPending,
+		activeExcluded,
+		0,
+		limit,
+		exclusions,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(tasks) >= limit {
+		return tasks, nil
+	}
+
+	// 2. 仍有空余名额时，按主键游标分批扫描 status=5 待收尾任务，并在内存中过滤冷却中的任务 ID。
+	batchSize := max(limit*4, 64)
+	var afterID uint
+	for len(tasks) < limit {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		batch, err := models.FindPendingUploadTasksByStatusWithScope(
+			ctx,
+			models.UploadStatusRemoteCompletedPendingFinalize,
+			activeExcluded,
+			afterID,
+			batchSize,
+			exclusions,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, task := range batch {
+			if task == nil {
+				continue
+			}
+			if _, cooled := cooledDownSet[task.ID]; cooled {
+				continue
+			}
+			tasks = append(tasks, task)
+			if len(tasks) == limit {
+				break
+			}
+		}
+		if len(batch) < batchSize {
+			break
+		}
+		afterID = batch[len(batch)-1].ID
 	}
 	return tasks, nil
 }
@@ -224,7 +302,7 @@ func (uq *UploadQueue) ClearFinalizeBackoff() {
 	}
 }
 
-func (uq *UploadQueue) cooledDownFinalizeIDs(now time.Time) []uint {
+func (uq *UploadQueue) cooledDownFinalizeSet(now time.Time) map[uint]struct{} {
 	if uq == nil {
 		return nil
 	}
@@ -233,11 +311,25 @@ func (uq *UploadQueue) cooledDownFinalizeIDs(now time.Time) []uint {
 	if len(uq.finalizeBackoff) == 0 {
 		return nil
 	}
-	var ids []uint
+	var set map[uint]struct{}
 	for id, state := range uq.finalizeBackoff {
 		if now.Before(state.nextFinalizeAt) {
-			ids = append(ids, id)
+			if set == nil {
+				set = make(map[uint]struct{}, len(uq.finalizeBackoff))
+			}
+			set[id] = struct{}{}
 		}
+	}
+	return set
+}
+
+func cooledDownFinalizeIDsFromSet(set map[uint]struct{}) []uint {
+	if len(set) == 0 {
+		return nil
+	}
+	ids := make([]uint, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 	return ids

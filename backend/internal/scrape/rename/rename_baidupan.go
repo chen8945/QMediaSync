@@ -371,10 +371,10 @@ func isBaiduProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp 
 func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	return r.inspectDirEntriesWithMatcher(dirPath, func(fileName string) bool {
 		return sp != nil && sp.IsVideoFile(fileName)
-	})
+	}, false)
 }
 
-func (r *RenameBaiduPan) inspectDirEntriesWithMatcher(dirPath string, isVideo func(string) bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+func (r *RenameBaiduPan) inspectDirEntriesWithMatcher(dirPath string, isVideo func(string) bool, stopOnAny bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	const pageSize int32 = 1000
 	var start int32
 	for {
@@ -389,10 +389,16 @@ func (r *RenameBaiduPan) inspectDirEntriesWithMatcher(dirPath string, isVideo fu
 			}
 			if file.IsDir == 1 {
 				hasOtherDir = true
+				if stopOnAny {
+					return totalCount, hasVideo, true, nil
+				}
 				continue
 			}
 			if isVideo != nil && isVideo(file.ServerFilename) {
 				hasVideo = true
+				if stopOnAny {
+					return totalCount, true, hasOtherDir, nil
+				}
 			}
 		}
 		if hasVideo && hasOtherDir {
@@ -419,7 +425,7 @@ func (r *RenameBaiduPan) InspectDir(dirPath, dirID string) (bool, bool, error) {
 	}
 	_, hasVideo, hasOtherDir, err := r.inspectDirEntriesWithMatcher(target, func(fileName string) bool {
 		return isRollbackVideoFile(r.scrapePath, fileName)
-	})
+	}, true)
 	if err != nil {
 		if apiErr, ok := errors.AsType[*baidupan.APIError](err); ok && apiErr.Errno == -9 {
 			return false, false, os.ErrNotExist

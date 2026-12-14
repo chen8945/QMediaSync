@@ -45,6 +45,11 @@ func EnsureRestoreIndexes(tx *gorm.DB, tables []any) error {
 			err = createActiveDownloadTaskUniqueIndex(tx)
 		case "upload_tasks":
 			err = createActiveUploadTaskUniqueIndex(tx)
+			if err == nil {
+				err = EnsureUploadTaskPendingSourceCleanupIndex(tx)
+			}
+		case "directory_upload_processed_files":
+			err = EnsureDirectoryUploadProcessedTaskRuleIndex(tx)
 		case "sync_files":
 			err = EnsureSyncFileLookupIndexes(tx)
 			if err == nil {
@@ -54,6 +59,9 @@ func EnsureRestoreIndexes(tx *gorm.DB, tables []any) error {
 			err = EnsureEmbyMediaLookupIndexes(tx)
 		case "strm_generation_tasks":
 			err = EnsureStrmGenerationQueueIndex(tx)
+			if err == nil {
+				err = EnsureStrmGenerationActivePathIndex(tx)
+			}
 		}
 		if err != nil {
 			return err

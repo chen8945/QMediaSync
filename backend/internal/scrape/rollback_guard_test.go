@@ -2,16 +2,20 @@ package scrape
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
@@ -3446,5 +3450,293 @@ func TestRollbackMultiLanguageSubtitlesPreservesTagsWithoutCollision(t *testing.
 				})
 			}
 		})
+	})
+}
+
+type rollbackSQLTraceLogger struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (l *rollbackSQLTraceLogger) LogMode(gormlogger.LogLevel) gormlogger.Interface { return l }
+func (l *rollbackSQLTraceLogger) Info(context.Context, string, ...any)             {}
+func (l *rollbackSQLTraceLogger) Warn(context.Context, string, ...any)             {}
+func (l *rollbackSQLTraceLogger) Error(context.Context, string, ...any)            {}
+func (l *rollbackSQLTraceLogger) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	if fc == nil {
+		return
+	}
+	sqlStr, _ := fc()
+	l.mu.Lock()
+	l.queries = append(l.queries, sqlStr)
+	l.mu.Unlock()
+}
+
+func (l *rollbackSQLTraceLogger) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, len(l.queries))
+	copy(out, l.queries)
+	return out
+}
+
+func (l *rollbackSQLTraceLogger) reset() {
+	l.mu.Lock()
+	l.queries = nil
+	l.mu.Unlock()
+}
+
+func TestHasOtherRollbackDestDirRefSQLPushdownAndEdgeCases(t *testing.T) {
+	t.Run("zero_catalog_queries_and_early_exit_on_first_matching_query", func(t *testing.T) {
+		setupRollbackTestDB(t)
+
+		m := &models.Media{
+			Name:      "Shared Show",
+			MediaType: models.MediaTypeTvShow,
+			Path:      "/dest/Shared Show",
+			PathId:    "/dest/Shared Show",
+		}
+		if err := db.Db.Create(m).Error; err != nil {
+			t.Fatal(err)
+		}
+		mf := &models.ScrapeMediaFile{
+			SourceType: models.SourceTypeOpenList,
+			MediaType:  models.MediaTypeTvShow,
+			MediaId:    m.ID,
+			NewPathId:  "/dest/Shared Show",
+		}
+		if err := db.Db.Create(mf).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		tracer := &rollbackSQLTraceLogger{}
+		prevLogger := db.Db.Logger
+		db.Db.Logger = tracer
+		t.Cleanup(func() { db.Db.Logger = prevLogger })
+
+		// Query 1 matches -> must return true in 1 SQL query with 0 catalog checks.
+		hasRef, err := hasOtherRollbackDestDirRef(&models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 9999}, SourceType: models.SourceTypeOpenList}, "/dest/Shared Show", "/dest/Shared Show")
+		if err != nil || !hasRef {
+			t.Fatalf("expected (true, nil), got (%v, %v)", hasRef, err)
+		}
+		queries := tracer.snapshot()
+		if len(queries) != 1 {
+			t.Fatalf("expected early exit after 1 SQL query on media hit, got %d: %v", len(queries), queries)
+		}
+		for _, q := range queries {
+			lower := strings.ToLower(q)
+			if strings.Contains(lower, "sqlite_master") || strings.Contains(lower, "information_schema") {
+				t.Fatalf("hot path must not execute catalog HasTable queries: %s", q)
+			}
+		}
+
+		// No match -> executes 3 targeted queries and 0 catalog queries.
+		tracer.reset()
+		hasRef, err = hasOtherRollbackDestDirRef(&models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 9999}, SourceType: models.SourceTypeOpenList}, "/dest/Isolated Show", "/dest/Isolated Show")
+		if err != nil || hasRef {
+			t.Fatalf("expected (false, nil), got (%v, %v)", hasRef, err)
+		}
+		queries = tracer.snapshot()
+		if len(queries) != 3 {
+			t.Fatalf("expected 3 targeted SQL queries on miss, got %d: %v", len(queries), queries)
+		}
+		for _, q := range queries {
+			lower := strings.ToLower(q)
+			if strings.Contains(lower, "sqlite_master") || strings.Contains(lower, "information_schema") {
+				t.Fatalf("miss path must not execute catalog HasTable queries: %s", q)
+			}
+		}
+	})
+
+	t.Run("matches_descendants_slash_variants_like_metachars_and_115_cids", func(t *testing.T) {
+		setupRollbackTestDB(t)
+
+		// 1. Cloud descendant in media_seasons with Windows backslashes + SQL LIKE metachars (% _ !).
+		mSpecial := &models.Media{Name: "100%_!Show", MediaType: models.MediaTypeTvShow, Path: "/other/unrelated", PathId: "/other/unrelated"}
+		_ = db.Db.Create(mSpecial).Error
+		sSpecial := &models.MediaSeason{MediaId: mSpecial.ID, SeasonNumber: 1, Path: `\dest\100%_!Show\Season 1`, PathId: `\dest\100%_!Show\Season 1`}
+		_ = db.Db.Create(sSpecial).Error
+		mfSpecial := &models.ScrapeMediaFile{SourceType: models.SourceTypeOpenList, MediaId: mSpecial.ID, MediaSeasonId: sSpecial.ID}
+		_ = db.Db.Create(mfSpecial).Error
+
+		// 2. Unrooted cloud path in media.
+		mUnrooted := &models.Media{Name: "Unrooted", MediaType: models.MediaTypeMovie, Path: "dest/Unrooted Movie/", PathId: "dest/Unrooted Movie/"}
+		_ = db.Db.Create(mUnrooted).Error
+		mfUnrooted := &models.ScrapeMediaFile{SourceType: models.SourceTypeBaiduPan, MediaId: mUnrooted.ID}
+		_ = db.Db.Create(mfUnrooted).Error
+
+		// 3. 115 CID match only in scrape_media_files.new_season_path_id.
+		mf115 := &models.ScrapeMediaFile{SourceType: models.SourceType115, NewPathId: "cid-show-1", NewSeasonPathId: "cid-season-99"}
+		_ = db.Db.Create(mf115).Error
+
+		// 4. Sibling dir with matching prefix that must NOT match "/dest/Show".
+		mSibling := &models.Media{Name: "Show 2", MediaType: models.MediaTypeMovie, Path: "/dest/Show 2", PathId: "/dest/Show 2"}
+		_ = db.Db.Create(mSibling).Error
+		mfSibling := &models.ScrapeMediaFile{SourceType: models.SourceTypeOpenList, MediaId: mSibling.ID}
+		_ = db.Db.Create(mfSibling).Error
+
+		// 5. Local path with non-ASCII uppercase letter (É) to verify SQLite qms_windows_path_key_v2 Unicode folding.
+		localRoot := t.TempDir()
+		unicodeDir := filepath.Join(localRoot, "Été (2024)")
+		unicodeSeason := filepath.Join(unicodeDir, "Season 1")
+		mUnicode := &models.Media{Name: "Été", MediaType: models.MediaTypeTvShow, Path: unicodeSeason, PathId: unicodeSeason}
+		_ = db.Db.Create(mUnicode).Error
+		mfUnicode := &models.ScrapeMediaFile{SourceType: models.SourceTypeLocal, MediaId: mUnicode.ID}
+		_ = db.Db.Create(mfUnicode).Error
+
+		// 6. Single-segment backslash descendant (cloud: "Show\Season 1" vs "/Show"; local: "LocalShow\Season 1" vs "LocalShow").
+		mSingleCloud := &models.Media{Name: "SingleCloud", MediaType: models.MediaTypeTvShow, Path: `SingleShow\Season 1`, PathId: `SingleShow\Season 1`}
+		_ = db.Db.Create(mSingleCloud).Error
+		_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeOpenList, MediaId: mSingleCloud.ID}).Error
+
+		// 7. Mixed slash/backslash separators in cloud DB paths.
+		mMixedCloud1 := &models.Media{Name: "MixedCloud1", MediaType: models.MediaTypeTvShow, Path: `/dest/MixedShow\Season 1`, PathId: `/dest/MixedShow\Season 1`}
+		_ = db.Db.Create(mMixedCloud1).Error
+		_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeOpenList, MediaId: mMixedCloud1.ID}).Error
+
+		mMixedCloud2 := &models.Media{Name: "MixedCloud2", MediaType: models.MediaTypeTvShow, Path: `\dest/MixedShow2/Season 1`, PathId: `\dest/MixedShow2/Season 1`}
+		_ = db.Db.Create(mMixedCloud2).Error
+		_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeBaiduPan, MediaId: mMixedCloud2.ID}).Error
+
+		// 8. Windows-specific local edge cases: single-segment backslash, mixed separators, and lowercase Unicode target.
+		mixedLocalDir := filepath.Join(localRoot, "MixedLocal")
+		mixedLocalSeason := mixedLocalDir + "/Season 1"
+		mMixedLocal := &models.Media{Name: "MixedLocal", MediaType: models.MediaTypeTvShow, Path: mixedLocalSeason, PathId: mixedLocalSeason}
+		_ = db.Db.Create(mMixedLocal).Error
+		_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeLocal, MediaId: mMixedLocal.ID}).Error
+
+		if runtime.GOOS == "windows" {
+			mSingleLocal := &models.Media{Name: "SingleLocal", MediaType: models.MediaTypeTvShow, Path: `Show\Season 1`, PathId: `Show\Season 1`}
+			_ = db.Db.Create(mSingleLocal).Error
+			_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeLocal, MediaId: mSingleLocal.ID}).Error
+
+			mWinMixed := &models.Media{Name: "WinMixed", MediaType: models.MediaTypeTvShow, Path: `C:\dest\Show/Season 1`, PathId: `C:\dest\Show/Season 1`}
+			_ = db.Db.Create(mWinMixed).Error
+			_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeLocal, MediaId: mWinMixed.ID}).Error
+
+			mWinUnicode := &models.Media{Name: "WinUnicode", MediaType: models.MediaTypeTvShow, Path: `C:\dest\Été (2024)\Season 1`, PathId: `C:\dest\Été (2024)\Season 1`}
+			_ = db.Db.Create(mWinUnicode).Error
+			_ = db.Db.Create(&models.ScrapeMediaFile{SourceType: models.SourceTypeLocal, MediaId: mWinUnicode.ID}).Error
+		}
+
+		selfOther := func(st models.SourceType) *models.ScrapeMediaFile {
+			return &models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 99999}, SourceType: st}
+		}
+
+		// Descendant + LIKE metacharacters + backslash normalization.
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeOpenList), "/dest/100%_!Show", "/dest/100%_!Show"); err != nil || !hasRef {
+			t.Fatalf("expected descendant with LIKE metachars and backslashes to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Ensure LIKE metacharacters were properly escaped (100XX!Show must NOT match 100%_!Show).
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeOpenList), "/dest/100XX!Show", "/dest/100XX!Show"); err != nil || hasRef {
+			t.Fatalf("escaped LIKE metachars must not over-match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Unrooted + trailing slash.
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeBaiduPan), "/dest/Unrooted Movie", "/dest/Unrooted Movie"); err != nil || !hasRef {
+			t.Fatalf("expected unrooted cloud path with trailing slash to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Single-segment cloud backslash descendant ("SingleShow\Season 1" vs "/SingleShow").
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeOpenList), "/SingleShow", "/SingleShow"); err != nil || !hasRef {
+			t.Fatalf("expected single-segment cloud backslash descendant to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Mixed-separator cloud paths ("/dest/MixedShow\Season 1" and "\dest/MixedShow2/Season 1").
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeOpenList), "/dest/MixedShow", "/dest/MixedShow"); err != nil || !hasRef {
+			t.Fatalf("expected mixed-separator cloud path /dest/MixedShow\\Season 1 to match: hasRef=%v err=%v", hasRef, err)
+		}
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeBaiduPan), "/dest/MixedShow2", "/dest/MixedShow2"); err != nil || !hasRef {
+			t.Fatalf("expected mixed-separator cloud path \\dest/MixedShow2/Season 1 to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// 115 CID fallback in Query 3 (scrape_media_files.new_season_path_id).
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceType115), "/dest/Other", "cid-season-99"); err != nil || !hasRef {
+			t.Fatalf("expected 115 CID in new_season_path_id to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Sibling prefix must NOT match.
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeOpenList), "/dest/Show", "/dest/Show"); err != nil || hasRef {
+			t.Fatalf("sibling prefix /dest/Show 2 must not match /dest/Show: hasRef=%v err=%v", hasRef, err)
+		}
+		// Local mixed-separator & non-ASCII Unicode descendant.
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), mixedLocalDir, mixedLocalDir); err != nil || !hasRef {
+			t.Fatalf("expected local mixed-separator descendant to match: hasRef=%v err=%v", hasRef, err)
+		}
+		if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), unicodeDir, unicodeDir); err != nil || !hasRef {
+			t.Fatalf("expected local non-ASCII Unicode descendant to match: hasRef=%v err=%v", hasRef, err)
+		}
+		// Windows local case-insensitive (including Unicode lowercase é vs DB É), mixed-separator, and single-segment backslash checks.
+		if runtime.GOOS == "windows" {
+			lowerUnicodeDir := strings.ToLower(unicodeDir)
+			if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), lowerUnicodeDir, lowerUnicodeDir); err != nil || !hasRef {
+				t.Fatalf("expected Windows full-Unicode lowercase target %q to match DB %q: hasRef=%v err=%v", lowerUnicodeDir, unicodeSeason, hasRef, err)
+			}
+			lowerWinUnicode := strings.ToLower(`C:\dest\Été (2024)`)
+			if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), lowerWinUnicode, lowerWinUnicode); err != nil || !hasRef {
+				t.Fatalf("expected Windows lowercase Unicode target %q to match C:\\dest\\Été (2024)\\Season 1: hasRef=%v err=%v", lowerWinUnicode, hasRef, err)
+			}
+			if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), "Show", "Show"); err != nil || !hasRef {
+				t.Fatalf("expected Windows single-segment local target Show to match Show\\Season 1: hasRef=%v err=%v", hasRef, err)
+			}
+			if hasRef, err := hasOtherRollbackDestDirRef(selfOther(models.SourceTypeLocal), `C:\dest\Show`, `C:\dest\Show`); err != nil || !hasRef {
+				t.Fatalf("expected Windows local target C:\\dest\\Show to match C:\\dest\\Show/Season 1: hasRef=%v err=%v", hasRef, err)
+			}
+		}
+
+		// Verify SQL dialect shapes: SQLite uses qms_windows_path_key_v2, PostgreSQL uses LOWER(REPLACE(..., ?, '/')).
+		var localFilter rollbackSQLPathFilter
+		localFilter.addTarget(models.SourceTypeLocal, unicodeDir)
+		sqliteSQL, _ := localFilter.buildColumnSQL("m.path", true)
+		if !strings.Contains(sqliteSQL, "qms_windows_path_key_v2(m.path)") {
+			t.Fatalf("SQLite local filter must use qms_windows_path_key_v2: %s", sqliteSQL)
+		}
+		pgSQL, pgArgs := localFilter.buildColumnSQL("m.path", false)
+		if !strings.Contains(pgSQL, "LOWER(REPLACE(m.path, ?, '/'))") || len(pgArgs) < 4 || pgArgs[0] != `\` {
+			t.Fatalf("PostgreSQL local filter must use LOWER(REPLACE(m.path, ?, '/')) with backslash arg: sql=%s args=%v", pgSQL, pgArgs)
+		}
+	})
+
+	t.Run("partial_db_missing_media_or_seasons_still_checks_remaining_tables_and_db_error_fails_closed", func(t *testing.T) {
+		// Partial DB: only scrape_media_files migrated (media and media_seasons missing).
+		setupTemporarySyncRecordTestDB(t)
+		if err := db.Db.AutoMigrate(&models.ScrapeMediaFile{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(&models.ScrapeMediaFile{
+			SourceType: models.SourceTypeOpenList,
+			NewPathId:  "/dest/OnlyInSMF",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		hasRef, err := hasOtherRollbackDestDirRef(&models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 999}, SourceType: models.SourceTypeOpenList}, "/dest/OnlyInSMF", "/dest/OnlyInSMF")
+		if err != nil || !hasRef {
+			t.Fatalf("partial DB with only scrape_media_files should still detect NewPathId ref: hasRef=%v err=%v", hasRef, err)
+		}
+
+		// Non-missing-table DB error (including closed DB) must fail closed without falling back to HasTable.
+		setupRollbackTestDB(t)
+		errDBBoom := errors.New("simulated-db-io-error")
+		cbName := "test:fail_rollback_ref_row"
+		if err := db.Db.Callback().Row().Before("gorm:row").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.TableExpr != nil && strings.HasPrefix(tx.Statement.TableExpr.SQL, "media") {
+				_ = tx.AddError(errDBBoom)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Row().Remove(cbName) })
+
+		hasRef, err = hasOtherRollbackDestDirRef(&models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 999}, SourceType: models.SourceTypeOpenList}, "/dest/Show", "/dest/Show")
+		if !errors.Is(err, errDBBoom) || hasRef {
+			t.Fatalf("non-missing-table DB error must fail closed with (%v), got (%v, %v)", errDBBoom, hasRef, err)
+		}
+
+		// Closed DB connection must also fail closed rather than silently succeeding via HasTable() == false.
+		setupRollbackTestDB(t)
+		sqlDB, sqlErr := db.Db.DB()
+		if sqlErr != nil {
+			t.Fatal(sqlErr)
+		}
+		_ = sqlDB.Close()
+		hasRef, err = hasOtherRollbackDestDirRef(&models.ScrapeMediaFile{BaseModel: models.BaseModel{ID: 999}, SourceType: models.SourceTypeOpenList}, "/dest/Show", "/dest/Show")
+		if err == nil || hasRef {
+			t.Fatalf("closed DB connection must fail closed with non-nil error, got (%v, %v)", hasRef, err)
+		}
 	})
 }

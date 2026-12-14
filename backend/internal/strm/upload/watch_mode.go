@@ -241,8 +241,12 @@ func (detector *osWatchModeDetector) WatchDirectoryCount(ctx context.Context, ru
 	}
 
 	ignorePatterns := parseIgnorePatterns(rule.IgnorePatternsStr)
+	walkRoot, err := resolveSymlinkWalkRoot(monitorPath)
+	if err != nil {
+		return 0, err
+	}
 	count := 0
-	err = filepath.WalkDir(monitorPath, func(path string, entry os.DirEntry, err error) error {
+	err = filepath.WalkDir(walkRoot, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -255,7 +259,11 @@ func (detector *osWatchModeDetector) WatchDirectoryCount(ctx context.Context, ru
 		if !entry.IsDir() {
 			return nil
 		}
-		rel, err := relativePathInMonitor(monitorPath, path)
+		logicalPath, err := mapWalkedPathToLogical(monitorPath, walkRoot, path)
+		if err != nil {
+			return err
+		}
+		rel, err := relativePathInMonitor(monitorPath, logicalPath)
 		if err != nil {
 			return err
 		}

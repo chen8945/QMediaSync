@@ -39,10 +39,11 @@ func FinalizeRemoteCompletedUploadWithClaim(ctx context.Context, task *models.Db
 
 // FinalizeRemoteCompletedUpload 执行远端上传完成后的账本推进、STRM 生成入队、刮削临时清理与任务完结。
 func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTask) error {
-	if err := MarkDirectoryUploadProcessedAfterUploadComplete(task); err != nil {
+	var ruleCache resolvedDirectoryUploadRule
+	if err := markDirectoryUploadProcessedAfterUploadComplete(ctx, task, &ruleCache); err != nil {
 		return fmt.Errorf("标记目录监控源文件上传完成失败：%w", err)
 	}
-	notifyStrm, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, false)
+	notifyStrm, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, false, &ruleCache)
 	if err != nil {
 		return fmt.Errorf("创建 STRM 生成任务失败：%w", err)
 	}
@@ -66,24 +67,57 @@ func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTas
 	return nil
 }
 
+type resolvedDirectoryUploadRule struct {
+	resolved bool
+	rule     *models.DirectoryUploadRule
+}
+
+func (cache *resolvedDirectoryUploadRule) get(ctx context.Context, task *models.DbUploadTask) (*models.DirectoryUploadRule, error) {
+	if cache != nil && cache.resolved {
+		return cache.rule, nil
+	}
+	rule, err := resolveDirectoryUploadRule(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil {
+		cache.rule = rule
+		cache.resolved = true
+	}
+	return rule, nil
+}
+
+func isMissingTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "42p01") ||
+		(strings.Contains(msg, "relation") && strings.Contains(msg, "does not exist"))
+}
+
 func resolveDirectoryUploadRule(ctx context.Context, task *models.DbUploadTask) (*models.DirectoryUploadRule, error) {
 	if task == nil || task.Source != models.UploadSourceDirectoryMonitor || db.Db == nil {
 		return nil, nil
 	}
-	conn := db.Db.WithContext(ctx)
-	if !conn.Migrator().HasTable(&models.DirectoryUploadRule{}) {
-		return nil, nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	conn := db.Db.WithContext(ctx)
 	if task.DirectoryUploadRuleId != nil && *task.DirectoryUploadRuleId > 0 {
 		var rule models.DirectoryUploadRule
 		if err := conn.First(&rule, *task.DirectoryUploadRuleId).Error; err == nil {
 			rule.LoadIgnorePatterns()
 			return &rule, nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			if ctx.Err() == nil && isMissingTableErr(err) && !conn.Migrator().HasTable(&models.DirectoryUploadRule{}) {
+				return nil, nil
+			}
 			return nil, err
 		}
 	}
-	if task.ID > 0 && conn.Migrator().HasTable(&models.DirectoryUploadProcessedFile{}) {
+	if task.ID > 0 {
 		var record models.DirectoryUploadProcessedFile
 		if err := conn.Select("rule_id").Where("upload_task_id = ?", task.ID).First(&record).Error; err == nil && record.RuleId > 0 {
 			var rule models.DirectoryUploadRule
@@ -91,9 +125,15 @@ func resolveDirectoryUploadRule(ctx context.Context, task *models.DbUploadTask) 
 				rule.LoadIgnorePatterns()
 				return &rule, nil
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				if ctx.Err() == nil && isMissingTableErr(err) && !conn.Migrator().HasTable(&models.DirectoryUploadRule{}) {
+					return nil, nil
+				}
 				return nil, err
 			}
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			if ctx.Err() == nil && isMissingTableErr(err) && !conn.Migrator().HasTable(&models.DirectoryUploadProcessedFile{}) {
+				return nil, nil
+			}
 			return nil, err
 		}
 	}
@@ -102,13 +142,17 @@ func resolveDirectoryUploadRule(ctx context.Context, task *models.DbUploadTask) 
 
 // MarkDirectoryUploadProcessedAfterUploadComplete 在远端上传完成后推进目录监控处理账本状态。
 func MarkDirectoryUploadProcessedAfterUploadComplete(task *models.DbUploadTask) error {
+	return markDirectoryUploadProcessedAfterUploadComplete(context.Background(), task, nil)
+}
+
+func markDirectoryUploadProcessedAfterUploadComplete(ctx context.Context, task *models.DbUploadTask, ruleCache *resolvedDirectoryUploadRule) error {
 	if task == nil || task.Source != models.UploadSourceDirectoryMonitor {
 		return nil
 	}
 	if strings.TrimSpace(task.SourceFingerprint) == "" {
 		return nil
 	}
-	rule, err := resolveDirectoryUploadRule(context.Background(), task)
+	rule, err := ruleCache.get(ctx, task)
 	if err != nil {
 		return err
 	}
@@ -188,7 +232,7 @@ func markDirectoryUploadProcessedStrmEnqueueFailed(task *models.DbUploadTask) er
 
 // EnqueueStrmGenerationAfterUpload 根据上传完成结果创建 STRM 生成任务。
 func EnqueueStrmGenerationAfterUpload(ctx context.Context, task *models.DbUploadTask) error {
-	strmTask, release, err := prepareStrmGenerationAfterUploadWithScope(ctx, task)
+	strmTask, release, err := prepareStrmGenerationAfterUploadWithScope(ctx, task, nil)
 	if release != nil {
 		defer release()
 	}
@@ -202,13 +246,14 @@ func EnqueueStrmGenerationAfterUpload(ctx context.Context, task *models.DbUpload
 // EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed 创建 STRM 任务并更新目录监控处理账本，
 // 同时完整支持纯上传模式（跳过 STRM 入队并在上传任务已落库完成时触发源文件清理）及未绑定规则的独立 STRM 入队。
 func EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask) error {
-	_, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, true)
+	var ruleCache resolvedDirectoryUploadRule
+	_, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, true, &ruleCache)
 	return err
 }
 
-func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask, triggerImmediatePostActions bool) (bool, error) {
+func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask, triggerImmediatePostActions bool, ruleCache *resolvedDirectoryUploadRule) (bool, error) {
 	if task != nil && task.Source == models.UploadSourceDirectoryMonitor && task.UploadResult != models.UploadResultSkippedAfterRapidWait {
-		rule, ruleErr := resolveDirectoryUploadRule(ctx, task)
+		rule, ruleErr := ruleCache.get(ctx, task)
 		if ruleErr != nil {
 			if markErr := markDirectoryUploadProcessedStrmEnqueueFailed(task); markErr != nil {
 				return false, errors.Join(ruleErr, markErr)
@@ -226,7 +271,7 @@ func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Conte
 		}
 	}
 
-	strmTask, release, err := prepareStrmGenerationAfterUploadWithScope(ctx, task)
+	strmTask, release, err := prepareStrmGenerationAfterUploadWithScope(ctx, task, ruleCache)
 	if release != nil {
 		defer release()
 	}
@@ -263,13 +308,13 @@ func triggerDirectoryUploadCleanupAfterComplete(uploadTaskID uint) {
 }
 
 // prepareStrmGenerationAfterUploadWithScope 保护旧文件信息，直到后续任务入队完成。
-func prepareStrmGenerationAfterUploadWithScope(ctx context.Context, task *models.DbUploadTask) (*models.StrmGenerationTask, func(), error) {
+func prepareStrmGenerationAfterUploadWithScope(ctx context.Context, task *models.DbUploadTask, ruleCache *resolvedDirectoryUploadRule) (*models.StrmGenerationTask, func(), error) {
 	if db.Db == nil {
 		return nil, nil, errors.New("数据库连接为空")
 	}
 	if task == nil || (task.Source != models.UploadSourceDirectoryMonitor && task.Source != models.UploadSourceStrm) ||
 		task.UploadResult == models.UploadResultSkippedAfterRapidWait || !hasStrmGenerationCompletionLocator(task) {
-		result, err := prepareStrmGenerationAfterUpload(ctx, task)
+		result, err := prepareStrmGenerationAfterUploadWithRule(ctx, task, ruleCache)
 		return result, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -292,7 +337,7 @@ func prepareStrmGenerationAfterUploadWithScope(ctx context.Context, task *models
 			release()
 			continue
 		}
-		result, err := prepareStrmGenerationAfterUpload(ctx, task)
+		result, err := prepareStrmGenerationAfterUploadWithRule(ctx, task, ruleCache)
 		return result, release, err
 	}
 }
@@ -325,6 +370,10 @@ func uploadStrmScopes(ctx context.Context, task *models.DbUploadTask) ([]syncsco
 
 // prepareStrmGenerationAfterUpload 在事务外读取恢复信息和远端详情，避免占用 SQLite 唯一连接。
 func prepareStrmGenerationAfterUpload(ctx context.Context, task *models.DbUploadTask) (*models.StrmGenerationTask, error) {
+	return prepareStrmGenerationAfterUploadWithRule(ctx, task, nil)
+}
+
+func prepareStrmGenerationAfterUploadWithRule(ctx context.Context, task *models.DbUploadTask, ruleCache *resolvedDirectoryUploadRule) (*models.StrmGenerationTask, error) {
 	if db.Db == nil {
 		return nil, errors.New("数据库连接为空")
 	}
@@ -349,7 +398,7 @@ func prepareStrmGenerationAfterUpload(ctx context.Context, task *models.DbUpload
 	var rule *models.DirectoryUploadRule
 	if task.Source == models.UploadSourceDirectoryMonitor {
 		var ruleErr error
-		rule, ruleErr = resolveDirectoryUploadRule(ctx, task)
+		rule, ruleErr = ruleCache.get(ctx, task)
 		if ruleErr != nil {
 			return nil, ruleErr
 		}

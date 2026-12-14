@@ -99,7 +99,7 @@ func TestRepairDatabaseRestoresMissingSchemaWithVersion(t *testing.T) {
 func TestRestoreSchemaUsesCallerTransaction(t *testing.T) {
 	setupFreshInitializationSQLite(t)
 	if err := db.Db.Transaction(func(tx *gorm.DB) error {
-		tables := []any{models.ApiKey{}, models.User{}, models.DbDownloadTask{}, models.DbUploadTask{}, models.SyncFile{}, models.EmbyMediaItem{}, models.StrmGenerationTask{}}
+		tables := []any{models.ApiKey{}, models.User{}, models.DbDownloadTask{}, models.DbUploadTask{}, models.DirectoryUploadProcessedFile{}, models.SyncFile{}, models.EmbyMediaItem{}, models.StrmGenerationTask{}}
 		if err := CreateRestoreSchema(tx, tables); err != nil {
 			return err
 		}
@@ -115,6 +115,8 @@ func TestRestoreSchemaUsesCallerTransaction(t *testing.T) {
 		}{
 			{models.DbDownloadTask{}, models.ActiveDownloadTaskUniqueIndexName},
 			{models.DbUploadTask{}, models.ActiveUploadTaskUniqueIndexName},
+			{models.DbUploadTask{}, uploadTaskPendingSourceCleanupIndexName},
+			{models.DirectoryUploadProcessedFile{}, directoryUploadProcessedTaskRuleIndexName},
 			{models.SyncFile{}, syncFileSiblingPathIndexName},
 			{models.SyncFile{}, syncFileNameIndexName},
 			{models.SyncFile{}, syncFileSidecarLookupIndexName},
@@ -123,6 +125,7 @@ func TestRestoreSchemaUsesCallerTransaction(t *testing.T) {
 			{models.EmbyMediaItem{}, embyMediaPartLookupIndexName},
 			{models.EmbyMediaItem{}, embyMediaVersionLookupIndexName},
 			{models.StrmGenerationTask{}, strmGenerationQueueIndexName},
+			{models.StrmGenerationTask{}, strmGenerationActivePathNameIndexName},
 		} {
 			if !tx.Migrator().HasIndex(test.model, test.index) {
 				t.Fatalf("restore omitted index %s", test.index)

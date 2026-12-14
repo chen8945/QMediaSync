@@ -125,9 +125,28 @@ const (
 )
 
 const (
-	defaultRemoteDirCacheTTL        = 2 * time.Minute
-	defaultRemoteDirCacheMaxEntries = 4096
+	defaultRemoteDirCacheTTL           = 2 * time.Minute
+	defaultRemoteDirCacheMaxEntries    = 4096
+	recentlyQueuedSweepInterval        = 30 * time.Second
+	recentlyQueuedSweepInitialCapacity = 4096
 )
+
+type validatedScanRoot struct {
+	syncPath        *models.SyncPath
+	monitorPath     string
+	monitorRealRoot string
+	root            string
+	rootReal        string
+}
+
+type namedFileInfo struct {
+	os.FileInfo
+	name string
+}
+
+func (info namedFileInfo) Name() string {
+	return info.name
+}
 
 type remoteDirCacheEntry struct {
 	dirID     string
@@ -302,20 +321,22 @@ type Service struct {
 	pollingSlotSeq atomic.Uint64
 	dirCache       *remoteDirCache
 
-	mutex          sync.Mutex
-	stopped        bool
-	stopCancel     context.CancelFunc
-	processed      map[string]processedFile
-	recentlyQueued map[string]processedFile
-	ruleMatchers   map[uint]*ruleExtensionMatcher
-	runtimes       []*RuleRuntime
-	loadedRules    []directoryUploadRuleConfig
-	runContext     context.Context
-	scanExecutor   *scanExecutor
-	scheduler      *StabilityScheduler
-	mux            *watchMultiplexer
-	cleanupCancel  context.CancelFunc
-	cleanupDone    chan struct{}
+	mutex                     sync.Mutex
+	stopped                   bool
+	stopCancel                context.CancelFunc
+	processed                 map[string]processedFile
+	recentlyQueued            map[string]processedFile
+	lastRecentlyQueuedCleanup time.Time
+	recentlyQueuedSweepAtLen  int
+	ruleMatchers              map[uint]*ruleExtensionMatcher
+	runtimes                  []*RuleRuntime
+	loadedRules               []directoryUploadRuleConfig
+	runContext                context.Context
+	scanExecutor              *scanExecutor
+	scheduler                 *StabilityScheduler
+	mux                       *watchMultiplexer
+	cleanupCancel             context.CancelFunc
+	cleanupDone               chan struct{}
 }
 
 // NewService 创建目录监控上传服务。
@@ -771,6 +792,12 @@ func directoryUploadFingerprintSize(fingerprint string) int64 {
 // walkDirectory 是目录遍历入口，测试可替换它以注入确定的遍历错误；生产固定为 filepath.WalkDir。
 var walkDirectory = filepath.WalkDir
 
+// evalSymlinks 是符号链接解析入口，测试可替换它以校验调用次数与边界错误；生产固定为 filepath.EvalSymlinks。
+var evalSymlinks = filepath.EvalSymlinks
+
+// lstatFile 是符号链接根检测入口，测试可替换它以跨平台覆盖符号链接监控根遍历；生产固定为 os.Lstat。
+var lstatFile = os.Lstat
+
 func (service *Service) scanRootWithSnapshotAndTrack(
 	ctx context.Context,
 	rule *models.DirectoryUploadRule,
@@ -780,14 +807,19 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 	if service == nil {
 		service = NewService(ServiceOptions{})
 	}
-	syncPath, monitorPath, root, err := service.validateScanRoot(ctx, rule, root)
+	validated, err := service.validateScanRoot(ctx, rule, root)
 	if err != nil {
 		return scanResult{Snapshot: map[string]string{}}, err
 	}
+	syncPath := validated.syncPath
+	monitorPath := validated.monitorPath
+	monitorRealRoot := validated.monitorRealRoot
+	root = validated.root
+	walkRoot := resolveSymlinkWalkRootWithResolved(root, validated.rootReal)
 
 	result := scanResult{Snapshot: map[string]string{}}
 	ignorePatterns := parseIgnorePatterns(rule.IgnorePatternsStr)
-	walkErr := walkDirectory(root, func(path string, entry os.DirEntry, err error) error {
+	walkErr := walkDirectory(walkRoot, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -797,13 +829,21 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rel, err := relativePathInMonitor(monitorPath, path)
+		logicalPath, err := mapWalkedPathToLogical(root, walkRoot, path)
 		if err != nil {
 			return err
 		}
+		rel, err := relativePathInMonitor(monitorPath, logicalPath)
+		if err != nil {
+			return err
+		}
+		entryName := entry.Name()
+		if walkRoot != root && logicalPath == root {
+			entryName = filepath.Base(logicalPath)
+		}
 		if entry.IsDir() {
 			if rel != "." {
-				if shouldIgnorePath(rel, entry.Name(), true, ignorePatterns) {
+				if shouldIgnorePath(rel, entryName, true, ignorePatterns) {
 					return filepath.SkipDir
 				}
 				if !rule.Recursive {
@@ -815,11 +855,11 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 		if !rule.Recursive && isNestedRelativePath(rel) {
 			return nil
 		}
-		if shouldIgnorePath(rel, entry.Name(), false, ignorePatterns) || !service.shouldUploadFile(rule, syncPath, entry.Name()) {
+		if shouldIgnorePath(rel, entryName, false, ignorePatterns) || !service.shouldUploadFile(rule, syncPath, entryName) {
 			return nil
 		}
 		// 使用 os.Stat 跟随 symlink，保持 snapshot fingerprint 与稳定性处理语义一致。
-		info, err := statFileWithinMonitor(monitorPath, path)
+		info, err := statFileWithinResolvedMonitor(monitorPath, monitorRealRoot, logicalPath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -839,7 +879,7 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 		result.Snapshot[rel] = fingerprint
 		result.Accepted++
 		if track != nil {
-			track(rel, path, fingerprint, info.Size())
+			track(rel, logicalPath, fingerprint, info.Size())
 		}
 		return nil
 	})
@@ -849,42 +889,56 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 	return result, nil
 }
 
-func (service *Service) validateScanRoot(ctx context.Context, rule *models.DirectoryUploadRule, root string) (*models.SyncPath, string, string, error) {
+func (service *Service) validateScanRoot(ctx context.Context, rule *models.DirectoryUploadRule, root string) (validatedScanRoot, error) {
 	if ctx == nil {
-		return nil, "", "", errors.New("扫描上下文为空")
+		return validatedScanRoot{}, errors.New("扫描上下文为空")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", "", err
+		return validatedScanRoot{}, err
 	}
 	if rule == nil {
-		return nil, "", "", errors.New("目录监控规则为空")
+		return validatedScanRoot{}, errors.New("目录监控规则为空")
 	}
 	syncPath, _, err := resolveRuleSyncPath(rule)
 	if err != nil {
-		return nil, "", "", err
+		return validatedScanRoot{}, err
 	}
 	if strings.TrimSpace(rule.MonitorPath) == "" {
-		return nil, "", "", errors.New("监控目录不能为空")
+		return validatedScanRoot{}, errors.New("监控目录不能为空")
 	}
 	if strings.TrimSpace(root) == "" {
-		return nil, "", "", errors.New("扫描目录不能为空")
+		return validatedScanRoot{}, errors.New("扫描目录不能为空")
 	}
 	monitorPath := filepath.Clean(rule.MonitorPath)
 	root = filepath.Clean(root)
 	if err := ensurePathInMonitor(monitorPath, root); err != nil {
-		return nil, "", "", err
+		return validatedScanRoot{}, err
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("读取监控目录失败：%w", err)
+		return validatedScanRoot{}, fmt.Errorf("读取监控目录失败：%w", err)
 	}
 	if !info.IsDir() {
-		return nil, "", "", fmt.Errorf("监控路径不是目录：%s", root)
+		return validatedScanRoot{}, fmt.Errorf("监控路径不是目录：%s", root)
 	}
-	if _, err := ensurePathResolvesWithinMonitor(monitorPath, root); err != nil {
-		return nil, "", "", err
+	monitorRealRoot, err := resolveMonitorRoot(monitorPath)
+	if err != nil {
+		return validatedScanRoot{}, err
 	}
-	return syncPath, monitorPath, root, nil
+	rootReal := monitorRealRoot
+	if root != monitorPath {
+		rootReal, err = ensurePathResolvesWithinResolvedMonitor(monitorRealRoot, root)
+		if err != nil {
+			return validatedScanRoot{}, err
+		}
+	}
+	return validatedScanRoot{
+		syncPath:        syncPath,
+		monitorPath:     monitorPath,
+		monitorRealRoot: monitorRealRoot,
+		root:            root,
+		rootReal:        rootReal,
+	}, nil
 }
 
 // HandleStableFile 为已稳定的本地文件创建上传任务。
@@ -1623,7 +1677,17 @@ func (service *Service) trackRecentlyQueued(rule *models.DirectoryUploadRule, re
 	if service.recentlyQueued == nil {
 		service.recentlyQueued = make(map[string]processedFile)
 	}
-	cleanupExpiredProcessedFileMap(service.recentlyQueued, now)
+	if len(service.recentlyQueued) > 0 {
+		sweepThreshold := max(service.recentlyQueuedSweepAtLen, recentlyQueuedSweepInitialCapacity)
+		shouldSweep := service.lastRecentlyQueuedCleanup.IsZero() ||
+			now.Sub(service.lastRecentlyQueuedCleanup) >= recentlyQueuedSweepInterval ||
+			len(service.recentlyQueued) >= sweepThreshold
+		if shouldSweep {
+			cleanupExpiredProcessedFileMap(service.recentlyQueued, now)
+			service.lastRecentlyQueuedCleanup = now
+			service.recentlyQueuedSweepAtLen = max(recentlyQueuedSweepInitialCapacity, len(service.recentlyQueued)*2)
+		}
+	}
 	if item, ok := service.recentlyQueued[key]; ok {
 		if item.expiresAt.IsZero() || now.Before(item.expiresAt) || now.Equal(item.expiresAt) {
 			return true
@@ -1641,6 +1705,8 @@ func (service *Service) cleanupExpiredMemoryCaches(now time.Time) {
 	service.mutex.Lock()
 	cleanupExpiredProcessedFileMap(service.processed, now)
 	cleanupExpiredProcessedFileMap(service.recentlyQueued, now)
+	service.lastRecentlyQueuedCleanup = now
+	service.recentlyQueuedSweepAtLen = max(recentlyQueuedSweepInitialCapacity, len(service.recentlyQueued)*2)
 	dirCache := service.dirCache
 	service.mutex.Unlock()
 	if dirCache != nil {
@@ -1698,15 +1764,37 @@ func safeRelativePath(basePath string, path string) (string, error) {
 }
 
 func statFileWithinMonitor(monitorPath string, path string) (os.FileInfo, error) {
-	if _, err := ensurePathResolvesWithinMonitor(monitorPath, path); err != nil {
+	if strings.TrimSpace(monitorPath) == "" {
+		return nil, errors.New("监控目录不能为空")
+	}
+	monitorPath = filepath.Clean(monitorPath)
+	path = filepath.Clean(path)
+	if _, err := relativePathInMonitor(monitorPath, path); err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(path)
+	monitorRealRoot, err := resolveMonitorRoot(monitorPath)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ensurePathResolvesWithinMonitor(monitorPath, path); err != nil {
+	return statFileWithinResolvedMonitor(monitorPath, monitorRealRoot, path)
+}
+
+func statFileWithinResolvedMonitor(monitorPath string, monitorRealRoot string, path string) (os.FileInfo, error) {
+	monitorPath = filepath.Clean(monitorPath)
+	path = filepath.Clean(path)
+	if _, err := relativePathInMonitor(monitorPath, path); err != nil {
 		return nil, err
+	}
+	realPath, err := ensurePathResolvesWithinResolvedMonitor(monitorRealRoot, path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(realPath)
+	if err != nil {
+		return nil, err
+	}
+	if base := filepath.Base(path); base != "" && base != info.Name() {
+		return namedFileInfo{FileInfo: info, name: base}, nil
 	}
 	return info, nil
 }
@@ -1721,33 +1809,111 @@ func ensureStableFileStillWithinMonitor(monitorPath string, path string) error {
 	return nil
 }
 
-func ensurePathResolvesWithinMonitor(monitorPath string, path string) (string, error) {
-	monitorPath = filepath.Clean(monitorPath)
-	path = filepath.Clean(path)
+func resolveMonitorRoot(monitorPath string) (string, error) {
 	if strings.TrimSpace(monitorPath) == "" {
 		return "", errors.New("监控目录不能为空")
 	}
-	if _, err := relativePathInMonitor(monitorPath, path); err != nil {
-		return "", err
-	}
-	realMonitorPath, err := filepath.EvalSymlinks(monitorPath)
+	monitorPath = filepath.Clean(monitorPath)
+	realMonitorPath, err := evalSymlinks(monitorPath)
 	if err != nil {
 		return "", fmt.Errorf("解析监控目录真实路径失败：%w", err)
 	}
-	realPath, err := filepath.EvalSymlinks(path)
+	return filepath.Clean(realMonitorPath), nil
+}
+
+// resolveSymlinkWalkRootWithResolved 在遍历根本身为符号链接时返回已解析的真实目录路径，
+// 使 filepath.WalkDir 能正常向下遍历；当遍历根不是符号链接或 Lstat 失败时保持原路径不变。
+func resolveSymlinkWalkRootWithResolved(root string, resolvedRoot string) string {
+	root = filepath.Clean(root)
+	if strings.TrimSpace(resolvedRoot) == "" {
+		return root
+	}
+	resolvedRoot = filepath.Clean(resolvedRoot)
+	if resolvedRoot == root {
+		return root
+	}
+	if linfo, err := lstatFile(root); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return resolvedRoot
+	}
+	return root
+}
+
+// resolveSymlinkWalkRoot 在遍历根本身为指向目录的符号链接时解析真实目标目录，
+// 避免 filepath.WalkDir 对符号链接根执行 Lstat 后停止向下遍历。
+func resolveSymlinkWalkRoot(root string) (string, error) {
+	root = filepath.Clean(root)
+	linfo, err := lstatFile(root)
+	if err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+		return root, nil
+	}
+	resolved, err := evalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("解析符号链接目录失败：%w", err)
+	}
+	resolved = filepath.Clean(resolved)
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return root, nil
+	}
+	return resolved, nil
+}
+
+// mapWalkedPathToLogical 将在解析后真实根目录 walkRoot 下遍历得到的路径还原回逻辑根 root 下的路径。
+func mapWalkedPathToLogical(root string, walkRoot string, walkedPath string) (string, error) {
+	if walkRoot == root {
+		return walkedPath, nil
+	}
+	relFromWalkRoot, err := filepath.Rel(walkRoot, walkedPath)
+	if err != nil {
+		return "", fmt.Errorf("映射遍历路径失败：%w", err)
+	}
+	if relFromWalkRoot == "." {
+		return root, nil
+	}
+	if relFromWalkRoot == ".." || strings.HasPrefix(relFromWalkRoot, ".."+string(filepath.Separator)) || filepath.IsAbs(relFromWalkRoot) {
+		return "", fmt.Errorf("遍历路径越界：%s", walkedPath)
+	}
+	return filepath.Join(root, relFromWalkRoot), nil
+}
+
+func ensurePathResolvesWithinResolvedMonitor(monitorRealRoot string, candidatePath string) (string, error) {
+	if strings.TrimSpace(monitorRealRoot) == "" {
+		return "", errors.New("监控目录不能为空")
+	}
+	monitorRealRoot = filepath.Clean(monitorRealRoot)
+	candidatePath = filepath.Clean(candidatePath)
+	realPath, err := evalSymlinks(candidatePath)
 	if err != nil {
 		return "", fmt.Errorf("解析源文件真实路径失败：%w", err)
 	}
-	realMonitorPath = filepath.Clean(realMonitorPath)
 	realPath = filepath.Clean(realPath)
-	rel, err := filepath.Rel(realMonitorPath, realPath)
+	rel, err := filepath.Rel(monitorRealRoot, realPath)
 	if err != nil {
 		return "", fmt.Errorf("计算真实路径边界失败：%w", err)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("%w：%s -> %s", errPathResolvedOutsideMonitor, path, realPath)
+		return "", fmt.Errorf("%w：%s -> %s", errPathResolvedOutsideMonitor, candidatePath, realPath)
 	}
 	return realPath, nil
+}
+
+func ensurePathResolvesWithinMonitor(monitorPath string, path string) (string, error) {
+	if strings.TrimSpace(monitorPath) == "" {
+		return "", errors.New("监控目录不能为空")
+	}
+	monitorPath = filepath.Clean(monitorPath)
+	path = filepath.Clean(path)
+	if _, err := relativePathInMonitor(monitorPath, path); err != nil {
+		return "", err
+	}
+	realMonitorPath, err := resolveMonitorRoot(monitorPath)
+	if err != nil {
+		return "", err
+	}
+	return ensurePathResolvesWithinResolvedMonitor(realMonitorPath, path)
 }
 
 func shouldSkipMonitorBoundaryError(err error) bool {

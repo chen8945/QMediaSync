@@ -402,11 +402,10 @@ func CleanupCompletedStrmDependencies(batchSize int) (int, error) {
 func findCompletedStrmDependencyUploadTasks(lastID uint, batchSize int) ([]models.DbUploadTask, error) {
 	var tasks []models.DbUploadTask
 	query := db.Db.Where(
-		"id > ? AND source = ? AND status = ? AND source_cleanup_status = ?",
+		"id > ? AND source = ? AND status = ? AND "+models.UploadTaskPendingSourceCleanupPredicateSQL,
 		lastID,
 		models.UploadSourceDirectoryMonitor,
 		models.UploadStatusCompleted,
-		models.UploadSourceCleanupStatusPending,
 	)
 	if db.Db.Migrator().HasTable(&models.DirectoryUploadRule{}) {
 		query = query.Where(

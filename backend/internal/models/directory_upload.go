@@ -966,7 +966,7 @@ func cancelPendingDirectoryUploadCleanupWithDB(tx *gorm.DB, ruleIDs []uint) erro
 	for start := 0; start < len(ruleIDs); start += directoryUploadCleanupRuleBatchSize {
 		end := min(start+directoryUploadCleanupRuleBatchSize, len(ruleIDs))
 		batch := ruleIDs[start:end]
-		query := tx.Model(&DbUploadTask{}).Where("source_cleanup_status = ?", UploadSourceCleanupStatusPending)
+		query := tx.Model(&DbUploadTask{}).Where(UploadTaskPendingSourceCleanupPredicateSQL)
 		if hasProcessedTable {
 			query = query.Where(
 				"directory_upload_rule_id IN ? OR EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = upload_tasks.id AND p.rule_id IN ?)",

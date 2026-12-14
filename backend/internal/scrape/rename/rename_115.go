@@ -449,10 +449,10 @@ const rename115ListPageLimit = 1150
 func (r *Rename115) inspectDirEntries(dirID string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	return r.inspectDirEntriesWithMatcher(dirID, func(fileName string) bool {
 		return sp != nil && sp.IsVideoFile(fileName)
-	})
+	}, false)
 }
 
-func (r *Rename115) inspectDirEntriesWithMatcher(dirID string, isVideo func(string) bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+func (r *Rename115) inspectDirEntriesWithMatcher(dirID string, isVideo func(string) bool, stopOnAny bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	if r == nil || r.client == nil {
 		return 0, false, false, errors.New("115 客户端未初始化")
 	}
@@ -471,10 +471,16 @@ func (r *Rename115) inspectDirEntriesWithMatcher(dirID string, isVideo func(stri
 		for _, item := range fsList.Data {
 			if item.FileCategory == v115open.TypeDir {
 				hasOtherDir = true
+				if stopOnAny {
+					return totalCount, hasVideo, true, nil
+				}
 				continue
 			}
 			if isVideo != nil && isVideo(item.FileName) {
 				hasVideo = true
+				if stopOnAny {
+					return totalCount, true, hasOtherDir, nil
+				}
 			}
 		}
 		if hasVideo && hasOtherDir {
@@ -514,7 +520,7 @@ func (r *Rename115) InspectDir(dirPath, dirID string) (bool, bool, error) {
 	}
 	_, hasVideo, hasOtherDir, err := r.inspectDirEntriesWithMatcher(targetID, func(fileName string) bool {
 		return isRollbackVideoFile(r.scrapePath, fileName)
-	})
+	}, true)
 	if err != nil {
 		if v115open.IsAlreadyDeleted(err) {
 			return false, false, os.ErrNotExist

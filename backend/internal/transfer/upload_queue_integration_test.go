@@ -631,3 +631,240 @@ func TestUploadQueueFinalizeBackoffScheduleAndLifecycleCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestUploadQueueStatus5BackoffScaleAvoidsNotInExplosionAndStarvation(t *testing.T) {
+	setupTransferTestDB(t)
+	account := &models.Account{SourceType: models.SourceType115, Name: "status5-backoff-scale"}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	suspendedAccount := &models.Account{SourceType: models.SourceType115, Name: "status5-backoff-suspended"}
+	if err := db.Db.Create(suspendedAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	localPath := filepath.Join(t.TempDir(), "healthy.nfo")
+	if err := os.WriteFile(localPath, []byte("healthy-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const cooledCount = 650
+	cooledTasks := make([]*models.DbUploadTask, cooledCount)
+	for i := range cooledCount {
+		cooledTasks[i] = &models.DbUploadTask{
+			AccountId:      account.ID,
+			SyncPathId:     1,
+			Source:         models.UploadSourceStrm,
+			SourceType:     models.SourceType115,
+			Status:         models.UploadStatusRemoteCompletedPendingFinalize,
+			LocalFullPath:  fmt.Sprintf("/missing/cooled-%04d.mkv", i),
+			RemoteFullPath: fmt.Sprintf("/remote/cooled-%04d.mkv", i),
+			RemotePathId:   "parent-cooled",
+			RemoteFileId:   fmt.Sprintf("fid-cooled-%04d", i),
+			RemotePickCode: fmt.Sprintf("pc-cooled-%04d", i),
+			FileName:       fmt.Sprintf("cooled-%04d.mkv", i),
+			FileSize:       1024,
+			UploadResult:   models.UploadResultMultipartUploaded,
+		}
+	}
+	if err := db.Db.CreateInBatches(cooledTasks, 200).Error; err != nil {
+		t.Fatalf("seed cooled status-5 tasks failed: %v", err)
+	}
+
+	suspendedPending := &models.DbUploadTask{
+		AccountId:      suspendedAccount.ID,
+		SyncPathId:     2,
+		Source:         models.UploadSourceStrm,
+		SourceType:     models.SourceType115,
+		Status:         models.UploadStatusPending,
+		LocalFullPath:  localPath,
+		RemoteFullPath: "/remote/suspended-0.nfo",
+		RemotePathId:   "parent-suspended",
+		FileName:       "suspended-0.nfo",
+		FileSize:       15,
+	}
+	if err := db.Db.Create(suspendedPending).Error; err != nil {
+		t.Fatalf("seed suspended pending task failed: %v", err)
+	}
+
+	pendingTasks := make([]*models.DbUploadTask, 3)
+	for i := range pendingTasks {
+		pendingTasks[i] = &models.DbUploadTask{
+			AccountId:      account.ID,
+			SyncPathId:     1,
+			Source:         models.UploadSourceStrm,
+			SourceType:     models.SourceType115,
+			Status:         models.UploadStatusPending,
+			LocalFullPath:  localPath,
+			RemoteFullPath: fmt.Sprintf("/remote/healthy-%d.nfo", i),
+			RemotePathId:   "parent-healthy",
+			FileName:       fmt.Sprintf("healthy-%d.nfo", i),
+			FileSize:       15,
+		}
+	}
+	if err := db.Db.Create(pendingTasks).Error; err != nil {
+		t.Fatalf("seed healthy status-0 tasks failed: %v", err)
+	}
+
+	dueStatus5 := &models.DbUploadTask{
+		AccountId:      account.ID,
+		SyncPathId:     1,
+		Source:         models.UploadSourceStrm,
+		SourceType:     models.SourceType115,
+		Status:         models.UploadStatusRemoteCompletedPendingFinalize,
+		LocalFullPath:  "/missing/due-status5.mkv",
+		RemoteFullPath: "/remote/due-status5.mkv",
+		RemotePathId:   "parent-due",
+		RemoteFileId:   "fid-due-status5",
+		RemotePickCode: "pc-due-status5",
+		FileName:       "due-status5.mkv",
+		FileSize:       2048,
+		UploadResult:   models.UploadResultMultipartUploaded,
+	}
+	if err := db.Db.Create(dueStatus5).Error; err != nil {
+		t.Fatalf("seed due status-5 task failed: %v", err)
+	}
+
+	var maxUploadTaskBindVars atomic.Int64
+	var maxAnyBindVars atomic.Int64
+	const bindGuardCB = "test:status5_backoff_max_bind_vars"
+	if err := db.Db.Callback().Query().After("gorm:query").Register(bindGuardCB, func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		n := int64(len(tx.Statement.Vars))
+		for cur := maxAnyBindVars.Load(); n > cur && !maxAnyBindVars.CompareAndSwap(cur, n); cur = maxAnyBindVars.Load() {
+		}
+		if tx.Statement.Table == "upload_tasks" {
+			for cur := maxUploadTaskBindVars.Load(); n > cur && !maxUploadTaskBindVars.CompareAndSwap(cur, n); cur = maxUploadTaskBindVars.Load() {
+			}
+		}
+	}); err != nil {
+		t.Fatalf("register bind guard callback failed: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(bindGuardCB) })
+
+	now := time.Unix(2000, 0)
+	queue := NewUploadQueue(4)
+	queue.nowFn = func() time.Time { return now }
+	queue.finalizeMu.Lock()
+	for _, task := range cooledTasks {
+		queue.finalizeBackoff[task.ID] = uploadFinalizeBackoffState{
+			attempts:       3,
+			nextFinalizeAt: now.Add(time.Minute),
+		}
+	}
+	// Mark dueStatus5 as previously backed off and now expired/due.
+	queue.finalizeBackoff[dueStatus5.ID] = uploadFinalizeBackoffState{
+		attempts:       1,
+		nextFinalizeAt: now.Add(-time.Second),
+	}
+	queue.finalizeMu.Unlock()
+
+	// Scope suspension must still be enforced in SQL on the split >500 path.
+	releaseScope := queue.SuspendScope(models.TransferSuspendScope{AccountID: suspendedAccount.ID})
+	got, err := queue.pendingTasks(t.Context(), 2, nil)
+	if err != nil {
+		t.Fatalf("pendingTasks(limit=2) 失败: %v", err)
+	}
+	gotIDs := []uint{got[0].ID, got[1].ID}
+	wantIDs := []uint{pendingTasks[0].ID, pendingTasks[1].ID}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("挂起作用域下优先派发的健康 status=0 任务 = %v，期望 %v", gotIDs, wantIDs)
+	}
+
+	// Asking for 4 tasks with pendingTasks[0] active must return remaining 2 status-0 + the 1 due status-5 task after scanning past 650 cooled rows.
+	got, err = queue.pendingTasks(t.Context(), 4, []uint{pendingTasks[0].ID})
+	if err != nil {
+		t.Fatalf("pendingTasks(limit=4) 失败: %v", err)
+	}
+	gotIDs = make([]uint, 0, len(got))
+	for _, task := range got {
+		gotIDs = append(gotIDs, task.ID)
+	}
+	wantIDs = []uint{pendingTasks[1].ID, pendingTasks[2].ID, dueStatus5.ID}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("拆分路径返回任务 = %v，期望 %v（跳过 650 条冷却 status=5 并拾取到期 status=5）", gotIDs, wantIDs)
+	}
+	if binds := maxUploadTaskBindVars.Load(); binds > 16 {
+		t.Fatalf("upload_tasks 查询绑定参数峰值 = %d，期望 <= 16（零 NOT IN 参数膨胀）", binds)
+	}
+	if binds := maxAnyBindVars.Load(); binds > 64 {
+		t.Fatalf("任意 SQL 绑定参数峰值 = %d，期望 <= 64（受批大小约束）", binds)
+	}
+
+	// End-to-end dispatch: release scope suspension? Keep suspendedAccount suspended, start real UploadQueue and verify all 3 healthy status-0 + 1 due status-5 complete immediately!
+	runner := &controlledUpload115Runner{
+		started: make(chan uint, 10),
+		release: map[uint]chan struct{}{
+			pendingTasks[0].ID: make(chan struct{}),
+			pendingTasks[1].ID: make(chan struct{}),
+			pendingTasks[2].ID: make(chan struct{}),
+		},
+		stopped: make(chan struct{}),
+	}
+	for _, ch := range runner.release {
+		close(ch)
+	}
+	SetUpload115RunnerForTesting(t, runner)
+	t.Cleanup(func() {
+		releaseScope()
+		runner.unblockAll()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := queue.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	queue.Start()
+	queue.Signal()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var completed int64
+		if err := db.Db.Model(&models.DbUploadTask{}).
+			Where("id IN ? AND status = ?", []uint{pendingTasks[0].ID, pendingTasks[1].ID, pendingTasks[2].ID, dueStatus5.ID}, models.UploadStatusCompleted).
+			Count(&completed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if completed == 4 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	var completed int64
+	if err := db.Db.Model(&models.DbUploadTask{}).
+		Where("id IN ? AND status = ?", []uint{pendingTasks[0].ID, pendingTasks[1].ID, pendingTasks[2].ID, dueStatus5.ID}, models.UploadStatusCompleted).
+		Count(&completed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if completed != 4 {
+		t.Fatalf("健康 status=0 (3) + 到期 status=5 (1) 完成数 = %d，期望 4", completed)
+	}
+
+	var stillCooled int64
+	if err := db.Db.Model(&models.DbUploadTask{}).
+		Where("status = ?", models.UploadStatusRemoteCompletedPendingFinalize).
+		Count(&stillCooled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stillCooled != cooledCount {
+		t.Fatalf("仍在冷却中的 status=5 数量 = %d，期望保持 %d", stillCooled, cooledCount)
+	}
+
+	var stillSuspended models.DbUploadTask
+	if err := db.Db.First(&stillSuspended, suspendedPending.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stillSuspended.Status != models.UploadStatusPending {
+		t.Fatalf("被作用域挂起的任务状态 = %s，期望保持 pending", stillSuspended.Status.String())
+	}
+	if binds := maxUploadTaskBindVars.Load(); binds > 16 {
+		t.Fatalf("端到端派发 upload_tasks 绑定参数峰值 = %d，期望 <= 16", binds)
+	}
+	if binds := maxAnyBindVars.Load(); binds > 64 {
+		t.Fatalf("端到端派发任意 SQL 绑定参数峰值 = %d，期望 <= 64", binds)
+	}
+}

@@ -63,7 +63,7 @@ go test -tags=perf -run='^$' ./...
 - **跨包依赖与 `.gitignore` 核查**：调整跨包依赖或新增 `backend/internal/**/config/`、`logs/` 子包后，须核验 `backend/internal/` 维持**单向无环（0 包环 / 0 目录环）与核心分层红线**，并执行 `git check-ignore -v <新文件路径>` 防止根 `.gitignore` 静默吞没源码。
 - **可选低内存提示**：在 ~2 GiB 内存等受限机器编译多个重包时，可临时加 `GOMAXPROCS=2 GOMEMLIMIT=512MiB`（必要时再限定 `-p 1`），常规开发机无需开启。
 - **跨平台编译**：验收 Windows 无控制台发行构建可运行 `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags=nomsgpack -ldflags='-H=windowsgui' -o /tmp/QMediaSync.exe .`，但不替代原生 Windows 行为验证。
-- **`//go:build perf` 按需压测与微基准**：仓内 `//go:build perf` 场景（21 个重型压测用例）与既有 `microbench` 微基准由 [`scripts/perf/run_perf.py`](../../scripts/perf/run_perf.py) 统一按需调度（支持 `--list`、`--check-compile`、`--suite quick|core|non-db|db|microbench|all`、`--engines sqlite,pg18` 与 `--dry-run`，详见 [性能测试调度说明](../../scripts/perf/README.md)），不纳入日常 `go test ./...` 或 CI 执行；`QMS_EMBY_PERFORMANCE=1`（`internal/medialibrary/emby`）与 `QMS_STRM_PERFORMANCE=1`（`internal/strm/sync`）等长耗时集成基准亦需显式启用。
+- **`//go:build perf` 按需压测与微基准**：仓内 `//go:build perf` 场景（27 个重型压测用例）与既有 `microbench` 微基准由 [`scripts/perf/run_perf.py`](../../scripts/perf/run_perf.py) 统一按需调度（支持 `--list`、`--check-compile`、`--suite quick|core|non-db|db|microbench|all`、`--engines sqlite,pg18` 与 `--dry-run`，详见 [性能测试调度说明](../../scripts/perf/README.md)），不纳入日常 `go test ./...` 或 CI 执行；`QMS_EMBY_PERFORMANCE=1`（`internal/medialibrary/emby`）与 `QMS_STRM_PERFORMANCE=1`（`internal/strm/sync`）等长耗时集成基准亦需显式启用。
 
 ## 前端命令
 

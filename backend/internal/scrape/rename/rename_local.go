@@ -3,6 +3,7 @@ package rename
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -530,21 +531,30 @@ func (r *RenameLocal) InspectDir(dirPath, dirID string) (bool, bool, error) {
 	if target == "" {
 		return false, false, os.ErrInvalid
 	}
-	entries, err := os.ReadDir(target)
+	f, err := os.Open(target)
 	if err != nil {
 		return false, false, err
 	}
-	var hasVideo, hasSubdir bool
-	for _, entry := range entries {
-		if entry.IsDir() {
-			hasSubdir = true
-			continue
+	defer f.Close()
+
+	const readDirBatchSize = 64
+	for {
+		entries, readErr := f.ReadDir(readDirBatchSize)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				return false, true, nil
+			}
+			if isRollbackVideoFile(r.scrapePath, entry.Name()) {
+				return true, false, nil
+			}
 		}
-		if isRollbackVideoFile(r.scrapePath, entry.Name()) {
-			hasVideo = true
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return false, false, nil
+			}
+			return false, false, readErr
 		}
 	}
-	return hasVideo, hasSubdir, nil
 }
 
 func (r *RenameLocal) DeleteDir(path, pathId string) error {

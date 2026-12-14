@@ -5,6 +5,7 @@ import (
 	"os"
 	posixpath "path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"qmediasync/internal/db"
@@ -248,12 +249,203 @@ func appendCategoryProtectedDir(protected []rollbackProtectedDir, mediaFile *mod
 	return append(protected, rollbackProtectedDir{path: catPath, id: catID})
 }
 
+var rollbackSQLLikeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func escapeRollbackSQLLike(raw string) string {
+	return rollbackSQLLikeEscaper.Replace(raw)
+}
+
+func appendUniqueString(dst []string, val string) []string {
+	if val == "" || slices.Contains(dst, val) {
+		return dst
+	}
+	return append(dst, val)
+}
+
+type rollbackSQLPathFilter struct {
+	caseInsensitive  bool
+	matchAnyNonEmpty bool
+	exactValues      []string
+	likePatterns     []string
+}
+
+func (f *rollbackSQLPathFilter) addTarget(sourceType models.SourceType, rawTarget string) {
+	if strings.TrimSpace(rawTarget) == "" {
+		return
+	}
+	if isCloudSourceType(sourceType) {
+		norm := normalizeScrapePath(sourceType, rawTarget)
+		if norm == "" {
+			return
+		}
+		if norm == "/" {
+			f.matchAnyNonEmpty = true
+			return
+		}
+		noLead := strings.TrimPrefix(norm, "/")
+		for _, base := range appendUniqueString(appendUniqueString(nil, norm), noLead) {
+			f.exactValues = appendUniqueString(f.exactValues, base)
+			f.likePatterns = appendUniqueString(f.likePatterns, escapeRollbackSQLLike(base)+"/%")
+		}
+		return
+	}
+
+	f.caseInsensitive = true
+	norm := normalizeRollbackDirPath(rawTarget)
+	if norm == "" {
+		return
+	}
+	if norm == "." {
+		f.matchAnyNonEmpty = true
+		return
+	}
+	// 与 SQLite qms_windows_path_key_v2 及 PostgreSQL LOWER(REPLACE(..., '\', '/')) 共用折叠键：
+	// 统一反斜杠为正斜杠并执行全 Unicode 小写，覆盖单段路径、混合分隔符及非 ASCII 大小写不对称。
+	folded := helpers.WindowsPathKey(norm)
+	if folded == "" {
+		return
+	}
+	if strings.HasSuffix(folded, "/") {
+		f.likePatterns = appendUniqueString(f.likePatterns, escapeRollbackSQLLike(folded)+"%")
+		return
+	}
+	f.exactValues = appendUniqueString(f.exactValues, folded)
+	f.likePatterns = appendUniqueString(f.likePatterns, escapeRollbackSQLLike(folded)+"/%")
+}
+
+func (f *rollbackSQLPathFilter) isEmpty() bool {
+	return !f.matchAnyNonEmpty && len(f.exactValues) == 0 && len(f.likePatterns) == 0
+}
+
+func (f *rollbackSQLPathFilter) equal(other *rollbackSQLPathFilter) bool {
+	return f.caseInsensitive == other.caseInsensitive &&
+		f.matchAnyNonEmpty == other.matchAnyNonEmpty &&
+		slices.Equal(f.exactValues, other.exactValues) &&
+		slices.Equal(f.likePatterns, other.likePatterns)
+}
+
+func (f *rollbackSQLPathFilter) buildColumnSQL(col string, isSQLite bool) (string, []any) {
+	if f.isEmpty() {
+		return "", nil
+	}
+	if f.matchAnyNonEmpty {
+		return col + " <> ''", nil
+	}
+	var expr string
+	var exprHasBackslashArg bool
+	if f.caseInsensitive {
+		if isSQLite {
+			expr = "qms_windows_path_key_v2(" + col + ")"
+		} else {
+			expr = "LOWER(REPLACE(" + col + ", ?, '/'))"
+			exprHasBackslashArg = true
+		}
+	} else {
+		expr = "REPLACE(" + col + ", ?, '/')"
+		exprHasBackslashArg = true
+	}
+
+	parts := make([]string, 0, 1+len(f.likePatterns))
+	args := make([]any, 0, len(f.exactValues)+len(f.likePatterns)*2+1)
+	if len(f.exactValues) == 1 {
+		parts = append(parts, expr+" = ?")
+		if exprHasBackslashArg {
+			args = append(args, `\`)
+		}
+		args = append(args, f.exactValues[0])
+	} else if len(f.exactValues) > 1 {
+		placeholders := strings.Repeat("?, ", len(f.exactValues)-1) + "?"
+		parts = append(parts, expr+" IN ("+placeholders+")")
+		if exprHasBackslashArg {
+			args = append(args, `\`)
+		}
+		for _, v := range f.exactValues {
+			args = append(args, v)
+		}
+	}
+	for _, pat := range f.likePatterns {
+		parts = append(parts, expr+" LIKE ? ESCAPE '!'")
+		if exprHasBackslashArg {
+			args = append(args, `\`)
+		}
+		args = append(args, pat)
+	}
+	return "(" + col + " <> '' AND (" + strings.Join(parts, " OR ") + "))", args
+}
+
+func buildRollbackDirPairSQL(pathCol, idCol, candID string, pathFilter, idPathFilter *rollbackSQLPathFilter, isSQLite bool) (string, []any) {
+	clauses := make([]string, 0, 3)
+	args := make([]any, 0, 12)
+	if !pathFilter.isEmpty() {
+		sqlStr, sqlArgs := pathFilter.buildColumnSQL(pathCol, isSQLite)
+		clauses = append(clauses, sqlStr)
+		args = append(args, sqlArgs...)
+	}
+	candCoveredByIDFilter := candID != "" && !idPathFilter.caseInsensitive && slices.Contains(idPathFilter.exactValues, candID)
+	if candID != "" && !candCoveredByIDFilter {
+		clauses = append(clauses, idCol+" = ?")
+		args = append(args, candID)
+	}
+	if !idPathFilter.isEmpty() {
+		sqlStr, sqlArgs := idPathFilter.buildColumnSQL(idCol, isSQLite)
+		if !pathFilter.isEmpty() && idPathFilter.equal(pathFilter) {
+			clauses = append(clauses, "(("+pathCol+" IS NULL OR "+idCol+" <> "+pathCol+") AND "+sqlStr+")")
+		} else {
+			clauses = append(clauses, sqlStr)
+		}
+		args = append(args, sqlArgs...)
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")", args
+}
+
+func buildRollbackIDColumnSQL(col, candID string, idPathFilter *rollbackSQLPathFilter, isSQLite bool) (string, []any) {
+	clauses := make([]string, 0, 2)
+	args := make([]any, 0, 10)
+	candCoveredByIDFilter := candID != "" && !idPathFilter.caseInsensitive && slices.Contains(idPathFilter.exactValues, candID)
+	if candID != "" && !candCoveredByIDFilter {
+		clauses = append(clauses, col+" = ?")
+		args = append(args, candID)
+	}
+	if !idPathFilter.isEmpty() {
+		sqlStr, sqlArgs := idPathFilter.buildColumnSQL(col, isSQLite)
+		clauses = append(clauses, sqlStr)
+		args = append(args, sqlArgs...)
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	if len(clauses) == 1 && !idPathFilter.isEmpty() && candCoveredByIDFilter {
+		return clauses[0], args
+	}
+	return "(" + col + " <> '' AND (" + strings.Join(clauses, " OR ") + "))", args
+}
+
+func isRollbackMissingTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "42p01") ||
+		(strings.Contains(msg, "relation") && strings.Contains(msg, "does not exist"))
+}
+
 // hasOtherRollbackDestDirRef 检查数据库中是否还有其他刮削记录（跨批次、跨 Media/MediaSeason）
 // 引用同一目标目录或其子目录，防止回滚单条记录时递归误删共享目录。
+// 路径候选先下推到 SQL 过滤，再由 Go 侧精确复核，仅在查询返回缺表错误时才回退检查 HasTable。
 func hasOtherRollbackDestDirRef(mediaFile *models.ScrapeMediaFile, targetPath, targetID string) (bool, error) {
-	if db.Db == nil || !db.Db.Migrator().HasTable(&models.ScrapeMediaFile{}) || (strings.TrimSpace(targetPath) == "" && strings.TrimSpace(targetID) == "") {
+	candID := strings.TrimSpace(targetID)
+	candPath := strings.TrimSpace(targetPath)
+	if db.Db == nil || (candPath == "" && candID == "") {
 		return false, nil
 	}
+	if candPath == "" && isRollbackPathLike(candID) {
+		candPath = candID
+	}
+
 	sourceType := models.SourceTypeLocal
 	var selfID uint
 	if mediaFile != nil {
@@ -261,25 +453,59 @@ func hasOtherRollbackDestDirRef(mediaFile *models.ScrapeMediaFile, targetPath, t
 		selfID = mediaFile.ID
 	}
 
+	var pathFilter, idPathFilter rollbackSQLPathFilter
+	pathFilter.addTarget(sourceType, candPath)
+	idPathFilter.addTarget(sourceType, candPath)
+	if isRollbackPathLike(candID) {
+		idPathFilter.addTarget(sourceType, candID)
+	}
+	if candID == "" && pathFilter.isEmpty() && idPathFilter.isEmpty() {
+		return false, nil
+	}
+
+	buildExistsSQL := func(joinCond string) (string, []any) {
+		sqlStr := "EXISTS (SELECT 1 FROM scrape_media_files AS smf WHERE " + joinCond
+		args := make([]any, 0, 2)
+		if selfID > 0 {
+			sqlStr += " AND smf.id <> ?"
+			args = append(args, selfID)
+		}
+		if sourceType != "" {
+			sqlStr += " AND (smf.source_type = ? OR smf.source_type = '' OR smf.source_type IS NULL)"
+			args = append(args, sourceType)
+		}
+		sqlStr += ")"
+		return sqlStr, args
+	}
+
+	isSQLite := db.Db.Dialector != nil && db.Db.Dialector.Name() == "sqlite"
+
 	type dirRefRow struct {
 		Path   string
 		PathId string
 	}
 
-	if db.Db.Migrator().HasTable(&models.Media{}) {
+	// 1. 检查 media 表（单部电影目录与电视剧根目录）
+	mediaFilterSQL, mediaFilterArgs := buildRollbackDirPairSQL("m.path", "m.path_id", candID, &pathFilter, &idPathFilter, isSQLite)
+	if mediaFilterSQL != "" {
+		existsSQL, existsArgs := buildExistsSQL("smf.media_id = m.id")
 		var mediaRefs []dirRefRow
-		q := db.Db.Table("scrape_media_files AS smf").
+		q := db.Db.Table("media AS m").
 			Select("DISTINCT m.path, m.path_id").
-			Joins("JOIN media AS m ON m.id = smf.media_id").
-			Where("smf.media_id > 0")
-		if selfID > 0 {
-			q = q.Where("smf.id <> ?", selfID)
-		}
-		if sourceType != "" {
-			q = q.Where("(smf.source_type = ? OR smf.source_type = '' OR smf.source_type IS NULL)", sourceType)
-		}
+			Where("m.id > 0").
+			Where(mediaFilterSQL, mediaFilterArgs...).
+			Where(existsSQL, existsArgs...)
 		if err := q.Scan(&mediaRefs).Error; err != nil {
-			return false, err
+			if !isRollbackMissingTableErr(err) {
+				return false, err
+			}
+			if !db.Db.Migrator().HasTable(&models.ScrapeMediaFile{}) {
+				return false, nil
+			}
+			if db.Db.Migrator().HasTable(&models.Media{}) {
+				return false, err
+			}
+			mediaRefs = nil
 		}
 		for _, ref := range mediaRefs {
 			if isRollbackProtectedDirForSource(sourceType, targetPath, targetID, rollbackProtectedDir{path: ref.Path, id: ref.PathId}) {
@@ -288,20 +514,27 @@ func hasOtherRollbackDestDirRef(mediaFile *models.ScrapeMediaFile, targetPath, t
 		}
 	}
 
-	if db.Db.Migrator().HasTable(&models.MediaSeason{}) {
+	// 2. 检查 media_seasons 表（电视剧季目录）
+	seasonFilterSQL, seasonFilterArgs := buildRollbackDirPairSQL("ms.path", "ms.path_id", candID, &pathFilter, &idPathFilter, isSQLite)
+	if seasonFilterSQL != "" {
+		existsSQL, existsArgs := buildExistsSQL("smf.media_season_id = ms.id")
 		var seasonRefs []dirRefRow
-		q := db.Db.Table("scrape_media_files AS smf").
+		q := db.Db.Table("media_seasons AS ms").
 			Select("DISTINCT ms.path, ms.path_id").
-			Joins("JOIN media_seasons AS ms ON ms.id = smf.media_season_id").
-			Where("smf.media_season_id > 0")
-		if selfID > 0 {
-			q = q.Where("smf.id <> ?", selfID)
-		}
-		if sourceType != "" {
-			q = q.Where("(smf.source_type = ? OR smf.source_type = '' OR smf.source_type IS NULL)", sourceType)
-		}
+			Where("ms.id > 0").
+			Where(seasonFilterSQL, seasonFilterArgs...).
+			Where(existsSQL, existsArgs...)
 		if err := q.Scan(&seasonRefs).Error; err != nil {
-			return false, err
+			if !isRollbackMissingTableErr(err) {
+				return false, err
+			}
+			if !db.Db.Migrator().HasTable(&models.ScrapeMediaFile{}) {
+				return false, nil
+			}
+			if db.Db.Migrator().HasTable(&models.MediaSeason{}) {
+				return false, err
+			}
+			seasonRefs = nil
 		}
 		for _, ref := range seasonRefs {
 			if isRollbackProtectedDirForSource(sourceType, targetPath, targetID, rollbackProtectedDir{path: ref.Path, id: ref.PathId}) {
@@ -310,32 +543,48 @@ func hasOtherRollbackDestDirRef(mediaFile *models.ScrapeMediaFile, targetPath, t
 		}
 	}
 
-	type smfPathIDRow struct {
-		NewPathId       string
-		NewSeasonPathId string
-	}
-	var smfRefs []smfPathIDRow
-	q := db.Db.Table("scrape_media_files").
-		Select("DISTINCT new_path_id, new_season_path_id").
-		Where("(new_path_id <> '' OR new_season_path_id <> '')")
-	if selfID > 0 {
-		q = q.Where("id <> ?", selfID)
-	}
-	if sourceType != "" {
-		q = q.Where("(source_type = ? OR source_type = '' OR source_type IS NULL)", sourceType)
-	}
-	if err := q.Scan(&smfRefs).Error; err != nil {
-		return false, err
-	}
-	for _, ref := range smfRefs {
-		if isRollbackProtectedDirForSource(
-			sourceType,
-			targetPath,
-			targetID,
-			rollbackProtectedDir{id: ref.NewPathId},
-			rollbackProtectedDir{id: ref.NewSeasonPathId},
-		) {
-			return true, nil
+	// 3. 检查 scrape_media_files 表自身记录的新目录 ID（兜底无 Media/MediaSeason 行场景）
+	newPathSQL, newPathArgs := buildRollbackIDColumnSQL("new_path_id", candID, &idPathFilter, isSQLite)
+	newSeasonSQL, newSeasonArgs := buildRollbackIDColumnSQL("new_season_path_id", candID, &idPathFilter, isSQLite)
+	if newPathSQL != "" && newSeasonSQL != "" {
+		type smfPathIDRow struct {
+			NewPathId       string
+			NewSeasonPathId string
+		}
+		smfFilterSQL := "(" + newPathSQL + " OR ((new_path_id IS NULL OR new_season_path_id <> new_path_id) AND " + newSeasonSQL + "))"
+		smfFilterArgs := make([]any, 0, len(newPathArgs)+len(newSeasonArgs))
+		smfFilterArgs = append(smfFilterArgs, newPathArgs...)
+		smfFilterArgs = append(smfFilterArgs, newSeasonArgs...)
+
+		var smfRefs []smfPathIDRow
+		q := db.Db.Table("scrape_media_files").
+			Select("DISTINCT new_path_id, new_season_path_id").
+			Where(smfFilterSQL, smfFilterArgs...)
+		if selfID > 0 {
+			q = q.Where("id <> ?", selfID)
+		}
+		if sourceType != "" {
+			q = q.Where("(source_type = ? OR source_type = '' OR source_type IS NULL)", sourceType)
+		}
+		if err := q.Scan(&smfRefs).Error; err != nil {
+			if !isRollbackMissingTableErr(err) {
+				return false, err
+			}
+			if !db.Db.Migrator().HasTable(&models.ScrapeMediaFile{}) {
+				return false, nil
+			}
+			return false, err
+		}
+		for _, ref := range smfRefs {
+			if isRollbackProtectedDirForSource(
+				sourceType,
+				targetPath,
+				targetID,
+				rollbackProtectedDir{id: ref.NewPathId},
+				rollbackProtectedDir{id: ref.NewSeasonPathId},
+			) {
+				return true, nil
+			}
 		}
 	}
 

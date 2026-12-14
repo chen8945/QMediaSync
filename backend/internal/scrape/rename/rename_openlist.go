@@ -478,10 +478,10 @@ func isOpenListProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, 
 func (r *RenameOpenList) inspectDirEntries(ctx context.Context, dirPath string, sp *models.ScrapePath) (totalCount int64, hasVideo bool, hasOtherDir bool, err error) {
 	return r.inspectDirEntriesWithMatcher(ctx, dirPath, func(fileName string) bool {
 		return sp != nil && sp.IsVideoFile(fileName)
-	})
+	}, false)
 }
 
-func (r *RenameOpenList) inspectDirEntriesWithMatcher(ctx context.Context, dirPath string, isVideo func(string) bool) (totalCount int64, hasVideo bool, hasOtherDir bool, err error) {
+func (r *RenameOpenList) inspectDirEntriesWithMatcher(ctx context.Context, dirPath string, isVideo func(string) bool, stopOnAny bool) (totalCount int64, hasVideo bool, hasOtherDir bool, err error) {
 	const perPage = 100
 	var seen int64
 	for page := 1; ; page++ {
@@ -498,10 +498,16 @@ func (r *RenameOpenList) inspectDirEntriesWithMatcher(ctx context.Context, dirPa
 		for _, file := range fsDetail.Content {
 			if file.IsDir {
 				hasOtherDir = true
+				if stopOnAny {
+					return totalCount, hasVideo, true, nil
+				}
 				continue
 			}
 			if isVideo != nil && isVideo(file.Name) {
 				hasVideo = true
+				if stopOnAny {
+					return totalCount, true, hasOtherDir, nil
+				}
 			}
 		}
 		if hasVideo && hasOtherDir {
@@ -548,7 +554,7 @@ func (r *RenameOpenList) InspectDir(dirPath, dirID string) (bool, bool, error) {
 	}
 	_, hasVideo, hasOtherDir, err := r.inspectDirEntriesWithMatcher(r.context(), target, func(fileName string) bool {
 		return isRollbackVideoFile(r.scrapePath, fileName)
-	})
+	}, true)
 	if err != nil {
 		if isOpenListDirNotFoundError(err) {
 			return false, false, os.ErrNotExist

@@ -32,6 +32,9 @@ func freshInitializationFailures() []freshInitializationFailure {
 		{name: "required_index", operation: "raw", sql: "idx_sync_files_sibling_path"},
 		{name: "transfer_index", operation: "raw", sql: models.ActiveUploadTaskUniqueIndexName},
 		{name: "queue_index", operation: "raw", sql: strmGenerationQueueIndexName},
+		{name: "strm_active_path_index", operation: "raw", sql: strmGenerationActivePathNameIndexName},
+		{name: "pending_cleanup_index", operation: "raw", sql: uploadTaskPendingSourceCleanupIndexName},
+		{name: "processed_task_rule_index", operation: "raw", sql: directoryUploadProcessedTaskRuleIndexName},
 		{name: "settings_query", operation: "query", model: &models.Settings{}},
 		{name: "settings_save", operation: "create", model: &models.Settings{}},
 		{name: "scrape_query", operation: "query", model: &models.ScrapeSettings{}},
@@ -309,8 +312,17 @@ func assertFreshInitializationDefaults(t *testing.T, conn *gorm.DB) {
 	if !conn.Migrator().HasIndex(&models.DbUploadTask{}, models.ActiveUploadTaskUniqueIndexName) {
 		t.Fatal("missing required upload uniqueness index")
 	}
+	if !conn.Migrator().HasIndex(&models.DbUploadTask{}, uploadTaskPendingSourceCleanupIndexName) {
+		t.Fatal("missing required pending source cleanup index")
+	}
+	if !conn.Migrator().HasIndex(&models.DirectoryUploadProcessedFile{}, directoryUploadProcessedTaskRuleIndexName) {
+		t.Fatal("missing required directory upload processed task-rule index")
+	}
 	if !conn.Migrator().HasIndex(&models.StrmGenerationTask{}, strmGenerationQueueIndexName) {
 		t.Fatal("missing required queue index")
+	}
+	if !conn.Migrator().HasIndex(&models.StrmGenerationTask{}, strmGenerationActivePathNameIndexName) {
+		t.Fatal("missing required active strm path-name index")
 	}
 }
 

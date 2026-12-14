@@ -1,6 +1,6 @@
 # QMediaSync 性能测试调度器
 
-`scripts/perf/run_perf.py` 用于统一调度 QMediaSync 仓库内的 21 个重型 `//go:build perf` 性能场景与 `microbench` 仓内微基准套件，支持仅编译防腐烂检查、隔离轮次执行、`PERF_RESULT:{...}` 指标提取与中位数汇总（`summary.json` / `summary.md`）。
+`scripts/perf/run_perf.py` 用于统一调度 QMediaSync 仓库内的 27 个重型 `//go:build perf` 性能场景与 `microbench` 仓内微基准套件，支持仅编译防腐烂检查、隔离轮次执行、`PERF_RESULT:{...}` 指标提取与中位数汇总（`summary.json` / `summary.md`）。
 
 工程验证总表与 CI 门禁对照见 [验证说明](../../docs/engineering/verification.md)。
 
@@ -39,7 +39,7 @@ QMS_BENCH_EMBY_ID_MODE=guid python3 scripts/perf/run_perf.py --scenarios emby-sy
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--list` | - | 列出全部 21 个 `perf` 场景、`microbench` 微基准及内置套件并退出 |
+| `--list` | - | 列出全部 27 个 `perf` 场景、`microbench` 微基准及内置套件并退出 |
 | `--check-compile` | - | 在 `backend/` 依次执行 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...` |
 | `--suite <name>` | - | 运行内置套件（`quick`、`core`、`non-db`、`db`、`microbench`、`all`），与 `--scenarios` 互斥 |
 | `--scenarios <list>` | - | 逗号分隔的场景名（大小写不敏感，如 `db-pool,position-cache,config-runtime,microbench`），与 `--suite` 互斥 |
@@ -59,14 +59,14 @@ QMS_BENCH_EMBY_ID_MODE=guid python3 scripts/perf/run_perf.py --scenarios emby-sy
 | --- | --- | --- |
 | `quick` | `config-runtime, v115-rate-limit, microbench` | 无外部数据库依赖的快速健康检查 |
 | `core` | `db-pool, position-cache, emby-webhook, backup-restore, config-runtime, v115-rate-limit, microbench` | 核心数据库与子系统代表性基准 |
-| `non-db` | `memory-cache, cloud-browser, config-runtime, v115-rate-limit, log-stream, directory-upload, emby302-cache, tls-reloader, runtime-gate` | 全部 9 个无 DB / 子系统重型场景 |
-| `db` | `db-pool, strm-sync, position-cache, emby-sync, emby-webhook, transfer-queue, auth-middleware, request-stat-writer, backup-restore, scrape, strm-pipeline, database-cleanup` | 全部 12 个支持 `sqlite`/`pg18` 双库对照的场景 |
+| `non-db` | `memory-cache, cloud-browser, config-runtime, v115-rate-limit, log-stream, directory-upload, emby302-cache, tls-reloader, runtime-gate, dir-upload-stability` | 全部 10 个无 DB / 子系统重型场景 |
+| `db` | `db-pool, strm-sync, position-cache, emby-sync, emby-webhook, transfer-queue, auth-middleware, request-stat-writer, backup-restore, scrape, strm-pipeline, database-cleanup, scrape-rollback, dir-upload-cleanup, strm-resync-local-openlist, webhook-dedup, upload-backoff` | 全部 17 个支持 `sqlite`/`pg18` 双库对照的场景 |
 | `microbench` | `microbench` | 全部 10 个既有 `Benchmark*` 微基准 |
-| `all` | 全部 21 个 `perf` 场景 + `microbench` | 全量性能回归 |
+| `all` | 全部 27 个 `perf` 场景 + `microbench` | 全量性能回归 |
 
 ## 场景注册清单
 
-### A. 12 个双库场景（`db`，支持 `QMS_BENCH_ENGINE=sqlite|pg18`）
+### A. 17 个双库场景（`db`，支持 `QMS_BENCH_ENGINE=sqlite|pg18`）
 
 | 场景名 | 历史报告编号 | Go 包目录 | `-run` 过滤正则 | 可选环境变量 | 说明 |
 | --- | --- | --- | --- | --- | --- |
@@ -82,20 +82,26 @@ QMS_BENCH_EMBY_ID_MODE=guid python3 scripts/perf/run_perf.py --scenarios emby-sy
 | `scrape` | `A10` | `./internal/scrape` | `^TestPerfScrape$` | `QMS_BENCH_SCRAPE_THREADS=4\|8` | 刮削扫描、识别与重命名 |
 | `strm-pipeline` | `C1` | `./internal/strm/sync` | `^TestPerfStrmPipeline$` | `QMS_BENCH_STRM_WORKERS=1\|2\|4` | 并发 STRM 生成工作队列与在线取消 |
 | `database-cleanup` | `C2` | `./internal/database/cleanup` | `^TestPerfDatabaseCleanup$` | - | 历史数据留存与分批清理 |
+| `scrape-rollback` | - | `./internal/scrape` | `^TestPerfScrapeRollback$` | - | 批量刮削回滚 DB 引用检查与云端 `InspectDir` 分页 |
+| `dir-upload-cleanup` | - | `./internal/models` | `^TestPerfDirectoryUploadCleanupScale$` | - | 50k 历史 `upload_tasks` 下的目录监控清理取消与待清理扫描 |
+| `strm-resync-local-openlist` | - | `./internal/strm/sync` | `^TestPerfStrmResyncLocalOpenList$` | `QMS_BENCH_RESYNC_FILES=<N>`（默认 `20000`） | Local 与 OpenList 20k STRM 文件增量无变更重同步 |
+| `webhook-dedup` | - | `./internal/strm/sync` | `^TestPerfWebhookDedupBurst$` | `QMS_BENCH_WEBHOOK_WORKERS=<N>`（默认 `8`）、`QMS_BENCH_WEBHOOK_OPS=<N>`（默认 `400`） | 高并发单条与批量 Webhook 跨活跃/历史任务去重 |
+| `upload-backoff` | - | `./internal/transfer` | `^TestPerfUploadBackoffScale$` | - | 上传队列 status-5 退避积压与健康 status-0 上传并发 |
 
-### B. 9 个无 DB / 子系统场景（`non-db`，仅运行一次）
+### B. 10 个无 DB / 子系统场景（`non-db`，仅运行一次）
 
-| 场景名 | 历史报告编号 | Go 包目录 | `-run` 过滤正则 | 说明 |
-| --- | --- | --- | --- | --- |
-| `memory-cache` | `B1` | `./internal/db` | `^TestPerfMemoryCache$` | 20 MiB 内存缓存 64 并发读写删吞吐 |
-| `cloud-browser` | `B2` | `./internal/cloud/browser` | `^TestPerfCloudBrowser$` | 网盘目录浏览器排序与 LRU 分批缓存 |
-| `config-runtime` | `B3` | `./internal/config/runtime` | `^TestPerfConfigRuntime$` | 运行态配置原子快照读写与发布 |
-| `v115-rate-limit` | `B4` | `./internal/cloud/v115/openapi` | `^TestPerfV115RateLimit$` | 115 OpenAPI 限流器与执行器吞吐 |
-| `log-stream` | `B5` | `./internal/logging/stream` | `^TestPerfLogStream$` | SSE 日志 tailer 与流式回放 |
-| `directory-upload` | `B6` | `./internal/strm/upload` | `^TestPerfDirectoryUpload$` | 目录监控上传事件处理 |
-| `emby302-cache` | `B7` | `./internal/proxy/emby302/web` | `^TestPerfEmby302Cache$` | Emby 302 播放缓存与路由分发 |
-| `tls-reloader` | `C3` | `./internal/proxy/http` | `^TestPerfTLSReloader$` | `CertReloader` 并发 TLS 握手热重载与损坏证书回退 |
-| `runtime-gate` | `C4` | `./internal/web/controllers` | `^TestPerfRuntimeGate$` | 运行态门控、恢复维护中间件与优雅排空 |
+| 场景名 | 历史报告编号 | Go 包目录 | `-run` 过滤正则 | 可选环境变量 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `memory-cache` | `B1` | `./internal/db` | `^TestPerfMemoryCache$` | - | 20 MiB 内存缓存 64 并发读写删吞吐 |
+| `cloud-browser` | `B2` | `./internal/cloud/browser` | `^TestPerfCloudBrowser$` | - | 网盘目录浏览器排序与 LRU 分批缓存 |
+| `config-runtime` | `B3` | `./internal/config/runtime` | `^TestPerfConfigRuntime$` | - | 运行态配置原子快照读写与发布 |
+| `v115-rate-limit` | `B4` | `./internal/cloud/v115/openapi` | `^TestPerfV115RateLimit$` | - | 115 OpenAPI 限流器与执行器吞吐 |
+| `log-stream` | `B5` | `./internal/logging/stream` | `^TestPerfLogStream$` | - | SSE 日志 tailer 与流式回放 |
+| `directory-upload` | `B6` | `./internal/strm/upload` | `^TestPerfDirectoryUpload$` | - | 目录监控上传事件处理 |
+| `emby302-cache` | `B7` | `./internal/proxy/emby302/web` | `^TestPerfEmby302Cache$` | - | Emby 302 播放缓存与路由分发 |
+| `tls-reloader` | `C3` | `./internal/proxy/http` | `^TestPerfTLSReloader$` | - | `CertReloader` 并发 TLS 握手热重载与损坏证书回退 |
+| `runtime-gate` | `C4` | `./internal/web/controllers` | `^TestPerfRuntimeGate$` | - | 运行态门控、恢复维护中间件与优雅排空 |
+| `dir-upload-stability` | - | `./internal/strm/upload` | `^TestPerfDirectoryUploadScanStability$` | `QMS_BENCH_STABILITY_FILES=<N>`（默认 `5000`） | 5k 文件目录监控全量扫描、稳定性 tick 与 `recentlyQueued` 突发 |
 
 ### C. `microbench` 仓内既有微基准（无需 `-tags=perf`）
 

@@ -377,7 +377,10 @@ func assertCrossEngineSchemaAndCounts(t *testing.T, source, target *gorm.DB, man
 	}{
 		{&models.DbDownloadTask{}, "idx_download_tasks_active_target"},
 		{&models.DbUploadTask{}, "idx_upload_tasks_active_target"},
+		{&models.DbUploadTask{}, models.UploadTaskPendingSourceCleanupIndexName},
+		{&models.DirectoryUploadProcessedFile{}, models.DirectoryUploadProcessedTaskRuleIndexName},
 		{&models.StrmGenerationTask{}, "idx_strm_generation_tasks_queue"},
+		{&models.StrmGenerationTask{}, models.StrmGenerationActivePathNameIndexName},
 		{&models.StrmWebhookRequest{}, "idx_strm_webhook_requests_idem_hash"},
 	} {
 		if !target.Migrator().HasIndex(index.model, index.name) {

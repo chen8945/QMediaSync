@@ -3857,3 +3857,164 @@ func TestWebhookSingleFileBoundRuleDoesNotReuseRulelessBatchChild(t *testing.T) 
 		})
 	}
 }
+
+func TestWebhookCrossModeDedupQueriesUseIndexesWithoutOR(t *testing.T) {
+	paths, svc := setupWebhookServiceTestDB(t)
+	sp := paths[models.SourceType115]
+
+	if err := db.Db.Exec(
+		"CREATE INDEX IF NOT EXISTS " + models.StrmGenerationActivePathNameIndexName +
+			" ON strm_generation_tasks (sync_path_id, path, file_name) WHERE " + models.StrmGenerationActivePathPredicateSQL,
+	).Error; err != nil {
+		t.Fatalf("create partial index failed: %v", err)
+	}
+
+	// Seed historical completed noise rows plus active standalone and batch child tasks.
+	hist := make([]models.StrmGenerationTask, 200)
+	for i := range hist {
+		hist[i] = models.StrmGenerationTask{
+			Source:      models.StrmGenerationSourceWebhook,
+			TaskType:    models.StrmGenerationTaskTypeFile,
+			SyncPathId:  sp.ID,
+			AccountId:   sp.AccountId,
+			FileId:      fmt.Sprintf("fid_hist_plan_%03d", i),
+			PickCode:    fmt.Sprintf("pc_hist_plan_%03d", i),
+			Path:        fmt.Sprintf("/remote/hist-%02d", i%10),
+			FileName:    fmt.Sprintf("hist_%03d.mkv", i),
+			Status:      models.StrmGenerationStatusCompleted,
+			RequestHash: fmt.Sprintf("archived:plan:%d", i),
+		}
+	}
+	if err := db.Db.CreateInBatches(&hist, 100).Error; err != nil {
+		t.Fatalf("seed historical tasks failed: %v", err)
+	}
+
+	ctx := context.Background()
+	batchRes, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+		SyncPathID: sp.ID,
+		Items: []WebhookFileItem{
+			{FileID: "fid_plan_bc_1", PickCode: "pc_plan_bc_1", Path: "/remote/plan", FileName: "bc1.mkv"},
+			{FileID: "fid_plan_bc_2", PickCode: "pc_plan_bc_2", Path: "/remote/plan", FileName: "bc2.mkv"},
+		},
+	})
+	if err != nil || len(batchRes.Results) != 2 {
+		t.Fatalf("seed active batch failed: res=%+v err=%v", batchRes, err)
+	}
+
+	s1, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		WebhookFileItem: WebhookFileItem{FileID: "fid_plan_sa_1", PickCode: "pc_plan_sa_1", Path: "/remote/plan", FileName: "sa1.mkv"},
+	})
+	if err != nil {
+		t.Fatalf("seed standalone 1 failed: %v", err)
+	}
+	s2, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+		SyncPathID:      sp.ID,
+		WebhookFileItem: WebhookFileItem{FileID: "fid_plan_sa_2", PickCode: "pc_plan_sa_2", Path: "/remote/plan", FileName: "sa2.mkv"},
+	})
+	if err != nil {
+		t.Fatalf("seed standalone 2 failed: %v", err)
+	}
+
+	type capturedSQL struct {
+		sql  string
+		vars []any
+	}
+	var captured []capturedSQL
+	const cbName = "test:webhook_dedup_capture_sql"
+	if err := db.Db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && strings.Contains(tx.Statement.SQL.String(), "strm_generation_tasks") {
+			varsCopy := make([]any, len(tx.Statement.Vars))
+			copy(varsCopy, tx.Statement.Vars)
+			captured = append(captured, capturedSQL{sql: tx.Statement.SQL.String(), vars: varsCopy})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cbName) })
+
+	explainPlan := func(q capturedSQL) string {
+		rows, err := db.Db.Raw("EXPLAIN QUERY PLAN "+q.sql, q.vars...).Rows()
+		if err != nil {
+			t.Fatalf("EXPLAIN QUERY PLAN failed for %q: %v", q.sql, err)
+		}
+		defer rows.Close()
+		var out strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			out.WriteString(detail)
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+
+	// 1. findActiveWebhookBatchChildByItem: file_id hit skips path query and uses file_id index.
+	captured = nil
+	matchedChild, ok, err := findActiveWebhookBatchChildByItem(db.Db, sp.ID, 0, models.SourceType115, models.StrmGenerationTaskTypeFile, false, false, WebhookFileItem{
+		FileID:   "fid_plan_bc_1",
+		PickCode: "pc_plan_bc_1",
+		Path:     "/remote/plan",
+		FileName: "bc1.mkv",
+	})
+	if err != nil || !ok || matchedChild.ID != batchRes.Results[0].TaskID {
+		t.Fatalf("batch child file_id lookup failed: task=%+v ok=%v err=%v", matchedChild, ok, err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("expected 1 SQL on file_id hit, got %d", len(captured))
+	}
+	if strings.Contains(captured[0].sql, "OR (path") {
+		t.Fatalf("unexpected OR predicate in SQL: %s", captured[0].sql)
+	}
+	if plan := explainPlan(captured[0]); !strings.Contains(plan, "idx_strm_generation_tasks_file_id") {
+		t.Fatalf("expected file_id index in plan, got:\n%s", plan)
+	}
+
+	// 2. findActiveWebhookBatchChildByItem: path+file_name fallback hits partial index idx_strm_gen_active_path_name.
+	captured = nil
+	matchedChild, ok, err = findActiveWebhookBatchChildByItem(db.Db, sp.ID, 0, models.SourceType115, models.StrmGenerationTaskTypeFile, false, false, WebhookFileItem{
+		PickCode: "pc_plan_bc_2",
+		Path:     "/remote/plan",
+		FileName: "bc2.mkv",
+	})
+	if err != nil || !ok || matchedChild.ID != batchRes.Results[1].TaskID {
+		t.Fatalf("batch child path lookup failed: task=%+v ok=%v err=%v", matchedChild, ok, err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("expected 1 SQL on path-only lookup, got %d", len(captured))
+	}
+	if plan := explainPlan(captured[0]); !strings.Contains(plan, models.StrmGenerationActivePathNameIndexName) {
+		t.Fatalf("expected %s in plan, got:\n%s", models.StrmGenerationActivePathNameIndexName, plan)
+	}
+
+	// 3. findActiveStandaloneTasksForBatchItems: mixed file_id + path-only + miss executes 2 split queries using both indexes.
+	captured = nil
+	matchedMap, err := findActiveStandaloneTasksForBatchItems(db.Db, sp.ID, 0, models.SourceType115, false, false, []preparedBatchItem{
+		{index: 0, taskType: models.StrmGenerationTaskTypeFile, item: WebhookFileItem{FileID: "fid_plan_sa_1", PickCode: "pc_plan_sa_1", Path: "/remote/plan", FileName: "sa1.mkv"}},
+		{index: 1, taskType: models.StrmGenerationTaskTypeFile, item: WebhookFileItem{PickCode: "pc_plan_sa_2", Path: "/remote/plan", FileName: "sa2.mkv"}},
+		{index: 2, taskType: models.StrmGenerationTaskTypeFile, item: WebhookFileItem{Path: "/remote/plan", FileName: "missing.mkv"}},
+	})
+	if err != nil {
+		t.Fatalf("findActiveStandaloneTasksForBatchItems failed: %v", err)
+	}
+	if len(matchedMap) != 2 || matchedMap[0].ID != s1.TaskIDs[0] || matchedMap[1].ID != s2.TaskIDs[0] {
+		t.Fatalf("unexpected standalone matches: %+v want 0->%d 1->%d", matchedMap, s1.TaskIDs[0], s2.TaskIDs[0])
+	}
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 split SQL queries for mixed batch, got %d", len(captured))
+	}
+	for _, q := range captured {
+		if strings.Contains(q.sql, "OR (path") {
+			t.Fatalf("unexpected OR predicate in batch dedup SQL: %s", q.sql)
+		}
+	}
+	if plan := explainPlan(captured[0]); !strings.Contains(plan, "idx_strm_generation_tasks_file_id") {
+		t.Fatalf("expected file_id index in batch query 1 plan, got:\n%s", plan)
+	}
+	if plan := explainPlan(captured[1]); !strings.Contains(plan, models.StrmGenerationActivePathNameIndexName) {
+		t.Fatalf("expected %s in batch query 2 plan, got:\n%s", models.StrmGenerationActivePathNameIndexName, plan)
+	}
+}

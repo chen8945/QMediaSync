@@ -72,6 +72,15 @@ func ensureV75RuntimeIndexes(conn *gorm.DB) error {
 	if err := EnsureStrmGenerationQueueIndex(conn); err != nil {
 		return fmt.Errorf("补齐 STRM 队列排序索引失败：%w", err)
 	}
+	if err := EnsureStrmGenerationActivePathIndex(conn); err != nil {
+		return fmt.Errorf("补齐 STRM 活跃路径查询索引失败：%w", err)
+	}
+	if err := EnsureUploadTaskPendingSourceCleanupIndex(conn); err != nil {
+		return fmt.Errorf("补齐待清理源文件上传任务索引失败：%w", err)
+	}
+	if err := EnsureDirectoryUploadProcessedTaskRuleIndex(conn); err != nil {
+		return fmt.Errorf("补齐目录监控已处理账本查询索引失败：%w", err)
+	}
 	if err := ensureAccountIdentityUniqueIndexes(conn); err != nil {
 		return fmt.Errorf("补齐账号备注和用户 ID 唯一索引失败：%w", err)
 	}
@@ -411,6 +420,15 @@ func batchCreateTable(conn *gorm.DB, stopOnError bool) error {
 		return err
 	}
 	if err := EnsureStrmGenerationQueueIndex(conn); err != nil {
+		return err
+	}
+	if err := EnsureStrmGenerationActivePathIndex(conn); err != nil {
+		return err
+	}
+	if err := EnsureUploadTaskPendingSourceCleanupIndex(conn); err != nil {
+		return err
+	}
+	if err := EnsureDirectoryUploadProcessedTaskRuleIndex(conn); err != nil {
 		return err
 	}
 	return conn.Transaction(func(tx *gorm.DB) error {

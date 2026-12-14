@@ -1,6 +1,7 @@
 package syncstrm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2089,6 +2090,26 @@ func newWebhookChildTask(syncPath *models.SyncPath, parentID uint, requestID str
 	}
 }
 
+type webhookPathNamePair struct {
+	path     string
+	fileName string
+}
+
+func isSQLiteDB(tx *gorm.DB) bool {
+	return tx != nil && tx.Dialector != nil && tx.Dialector.Name() == "sqlite"
+}
+
+func appendUniqueStrmTasksByID(dst []models.StrmGenerationTask, seen map[uint]struct{}, rows []models.StrmGenerationTask) []models.StrmGenerationTask {
+	for _, row := range rows {
+		if _, ok := seen[row.ID]; ok {
+			continue
+		}
+		seen[row.ID] = struct{}{}
+		dst = append(dst, row)
+	}
+	return dst
+}
+
 func findActiveStandaloneTasksForBatchItems(
 	tx *gorm.DB,
 	syncPathID uint,
@@ -2106,65 +2127,144 @@ func findActiveStandaloneTasksForBatchItems(
 	taskTypes := make([]models.StrmGenerationTaskType, 0, 2)
 	fileIDSet := make(map[string]struct{}, len(items))
 	fileIDs := make([]string, 0, len(items))
-	pathSet := make(map[string]struct{}, len(items))
-	paths := make([]string, 0, len(items))
-	nameSet := make(map[string]struct{}, len(items))
-	names := make([]string, 0, len(items))
+	pairSet := make(map[webhookPathNamePair]struct{}, len(items))
+	pairs := make([]webhookPathNamePair, 0, len(items))
 	for _, p := range items {
 		if _, ok := taskTypeSet[p.taskType]; !ok {
 			taskTypeSet[p.taskType] = struct{}{}
 			taskTypes = append(taskTypes, p.taskType)
 		}
-		if p.item.FileID != "" {
-			if _, ok := fileIDSet[p.item.FileID]; !ok {
-				fileIDSet[p.item.FileID] = struct{}{}
-				fileIDs = append(fileIDs, p.item.FileID)
+		if fid := strings.TrimSpace(p.item.FileID); fid != "" {
+			if _, ok := fileIDSet[fid]; !ok {
+				fileIDSet[fid] = struct{}{}
+				fileIDs = append(fileIDs, fid)
 			}
 		}
 		if p.item.Path != "" && p.item.FileName != "" {
-			if _, ok := pathSet[p.item.Path]; !ok {
-				pathSet[p.item.Path] = struct{}{}
-				paths = append(paths, p.item.Path)
-			}
-			if _, ok := nameSet[p.item.FileName]; !ok {
-				nameSet[p.item.FileName] = struct{}{}
-				names = append(names, p.item.FileName)
+			normPath := NormalizeRemotePathForSource(sourceType, p.item.Path)
+			pair := webhookPathNamePair{path: normPath, fileName: p.item.FileName}
+			if _, ok := pairSet[pair]; !ok {
+				pairSet[pair] = struct{}{}
+				pairs = append(pairs, pair)
 			}
 		}
 	}
-	if len(fileIDs) == 0 && len(names) == 0 {
+	if len(fileIDs) == 0 && len(pairs) == 0 {
 		return matched, nil
 	}
 
-	q := tx.Model(&models.StrmGenerationTask{}).
-		Where("sync_path_id = ? AND COALESCE(parent_task_id, 0) = 0 AND download_meta = ? AND refresh_media_servers = ?",
-			syncPathID, downloadMeta, refreshMedia).
-		Where("task_type IN ? AND status IN ?", taskTypes, []models.StrmGenerationStatus{
-			models.StrmGenerationStatusPending,
-			models.StrmGenerationStatusRunning,
-			models.StrmGenerationStatusFinalizing,
-		})
-	if ruleID > 0 {
-		q = q.Where("directory_upload_rule_id = ?", ruleID)
-	} else {
-		q = q.Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0")
-	}
-	switch {
-	case len(fileIDs) > 0 && len(names) > 0:
-		q = q.Where("(file_id <> '' AND file_id IN ?) OR (path IN ? AND file_name IN ?)", fileIDs, paths, names)
-	case len(fileIDs) > 0:
-		q = q.Where("file_id <> '' AND file_id IN ?", fileIDs)
-	default:
-		q = q.Where("path IN ? AND file_name IN ?", paths, names)
+	buildBaseQuery := func(preferFileIDIndex bool) *gorm.DB {
+		q := tx.Model(&models.StrmGenerationTask{})
+		if preferFileIDIndex && isSQLiteDB(tx) {
+			// 未执行 ANALYZE 时避免 SQLite 在等权单列索引间退化到 sync_path_id 全量扫描。
+			q = q.Where("+sync_path_id = ? AND COALESCE(parent_task_id, 0) = 0 AND download_meta = ? AND refresh_media_servers = ?",
+				syncPathID, downloadMeta, refreshMedia).
+				Where("+task_type IN ?", taskTypes)
+		} else {
+			q = q.Where("sync_path_id = ? AND COALESCE(parent_task_id, 0) = 0 AND download_meta = ? AND refresh_media_servers = ?",
+				syncPathID, downloadMeta, refreshMedia).
+				Where("task_type IN ?", taskTypes)
+		}
+		// 使用与部分索引 idx_strm_gen_active_path_name 一致的字面量状态谓词，保证 SQLite 与 PostgreSQL 均可命中部分索引。
+		q = q.Where(models.StrmGenerationActivePathPredicateSQL)
+		if ruleID > 0 {
+			q = q.Where("directory_upload_rule_id = ?", ruleID)
+		} else {
+			q = q.Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0")
+		}
+		return q
 	}
 
-	var rows []models.StrmGenerationTask
-	if err := q.Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, err
+	seenIDs := make(map[uint]struct{}, len(items))
+	rows := make([]models.StrmGenerationTask, 0, len(items))
+
+	// 1. 拆分 OR：优先按 file_id 批量查活跃独立任务（走 idx_strm_generation_tasks_file_id）。
+	if len(fileIDs) > 0 {
+		var fileIDRows []models.StrmGenerationTask
+		if err := buildBaseQuery(true).
+			Where("file_id <> '' AND file_id IN ?", fileIDs).
+			Find(&fileIDRows).Error; err != nil {
+			return nil, err
+		}
+		rows = appendUniqueStrmTasksByID(rows, seenIDs, fileIDRows)
 	}
+
+	// 2. 仅对尚未由 file_id 找到无冲突匹配的条目按 (sync_path_id, path, file_name) 查部分索引。
+	var remainingPairs []webhookPathNamePair
+	if len(pairs) > 0 {
+		if len(rows) == 0 {
+			remainingPairs = pairs
+		} else {
+			slices.SortFunc(rows, func(a, b models.StrmGenerationTask) int {
+				return cmp.Compare(a.ID, b.ID)
+			})
+			byFileIDFast := make(map[string][]models.StrmGenerationTask, len(rows))
+			for _, row := range rows {
+				if rowFileID := strings.TrimSpace(row.FileId); rowFileID != "" {
+					key := string(row.TaskType) + "\x00" + rowFileID
+					byFileIDFast[key] = append(byFileIDFast[key], row)
+				}
+			}
+			remSet := make(map[webhookPathNamePair]struct{}, len(pairs))
+			for _, p := range items {
+				if p.item.Path == "" || p.item.FileName == "" {
+					continue
+				}
+				matchedByFID := false
+				if fid := strings.TrimSpace(p.item.FileID); fid != "" {
+					for _, row := range byFileIDFast[string(p.taskType)+"\x00"+fid] {
+						if !webhookTaskConflictsWithItem(sourceType, row, p.item) {
+							matchedByFID = true
+							break
+						}
+					}
+				}
+				if !matchedByFID {
+					normPath := NormalizeRemotePathForSource(sourceType, p.item.Path)
+					pair := webhookPathNamePair{path: normPath, fileName: p.item.FileName}
+					if _, ok := remSet[pair]; !ok {
+						remSet[pair] = struct{}{}
+						remainingPairs = append(remainingPairs, pair)
+					}
+				}
+			}
+		}
+	}
+
+	if len(remainingPairs) > 0 {
+		for start := 0; start < len(remainingPairs); start += MaxWebhookBatchSize {
+			chunk := remainingPairs[start:min(start+MaxWebhookBatchSize, len(remainingPairs))]
+			q := buildBaseQuery(false)
+			if len(chunk) == 1 {
+				q = q.Where("path = ? AND file_name = ?", chunk[0].path, chunk[0].fileName)
+			} else {
+				var expr strings.Builder
+				expr.WriteString("(path, file_name) IN (VALUES ")
+				args := make([]any, 0, len(chunk)*2)
+				for i, pair := range chunk {
+					if i > 0 {
+						expr.WriteString(", ")
+					}
+					expr.WriteString("(CAST(? AS TEXT), CAST(? AS TEXT))")
+					args = append(args, pair.path, pair.fileName)
+				}
+				expr.WriteByte(')')
+				q = q.Where(expr.String(), args...)
+			}
+			var pathRows []models.StrmGenerationTask
+			if err := q.Find(&pathRows).Error; err != nil {
+				return nil, err
+			}
+			rows = appendUniqueStrmTasksByID(rows, seenIDs, pathRows)
+		}
+	}
+
 	if len(rows) == 0 {
 		return matched, nil
 	}
+	slices.SortFunc(rows, func(a, b models.StrmGenerationTask) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 
 	byFileID := make(map[string][]models.StrmGenerationTask, len(rows))
 	byPathName := make(map[string][]models.StrmGenerationTask, len(rows))
@@ -2181,8 +2281,8 @@ func findActiveStandaloneTasksForBatchItems(
 	}
 	for _, p := range items {
 		found := false
-		if p.item.FileID != "" {
-			for _, row := range byFileID[string(p.taskType)+"\x00"+p.item.FileID] {
+		if fid := strings.TrimSpace(p.item.FileID); fid != "" {
+			for _, row := range byFileID[string(p.taskType)+"\x00"+fid] {
 				if webhookTaskConflictsWithItem(sourceType, row, p.item) {
 					continue
 				}
@@ -2277,47 +2377,64 @@ func webhookTaskConflictsWithItem(sourceType models.SourceType, row models.StrmG
 }
 
 func findActiveWebhookBatchChildByItem(tx *gorm.DB, syncPathID uint, ruleID uint, sourceType models.SourceType, taskType models.StrmGenerationTaskType, downloadMeta, refreshMedia bool, item WebhookFileItem) (*models.StrmGenerationTask, bool, error) {
-	if syncPathID == 0 || ruleID > 0 {
+	if tx == nil || syncPathID == 0 || ruleID > 0 {
 		return nil, false, nil
 	}
-	q := tx.Model(&models.StrmGenerationTask{}).
-		Where("sync_path_id = ? AND task_type = ? AND parent_task_id > 0 AND download_meta = ? AND refresh_media_servers = ?",
-			syncPathID, taskType, downloadMeta, refreshMedia).
-		Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0").
-		Where("status IN ?", []models.StrmGenerationStatus{
-			models.StrmGenerationStatusPending,
-			models.StrmGenerationStatusRunning,
-			models.StrmGenerationStatusFinalizing,
-		})
-	switch {
-	case item.FileID != "" && item.Path != "" && item.FileName != "":
-		q = q.Where("(file_id = ?) OR (path = ? AND file_name = ?)", item.FileID, item.Path, item.FileName)
-	case item.FileID != "":
-		q = q.Where("file_id = ?", item.FileID)
-	case item.Path != "" && item.FileName != "":
-		q = q.Where("path = ? AND file_name = ?", item.Path, item.FileName)
-	default:
+	fileID := strings.TrimSpace(item.FileID)
+	normPath := ""
+	if item.Path != "" {
+		normPath = NormalizeRemotePathForSource(sourceType, item.Path)
+	}
+	if fileID == "" && (normPath == "" || item.FileName == "") {
 		return nil, false, nil
 	}
-	var rows []models.StrmGenerationTask
-	if err := q.Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, false, err
-	}
-	if item.FileID != "" {
+
+	// 1. 拆分 OR：优先按 file_id 索引查找活跃批量子任务，避免 OR 导致索引失效。
+	if fileID != "" {
+		q := tx.Model(&models.StrmGenerationTask{})
+		if isSQLiteDB(tx) {
+			q = q.Where("+sync_path_id = ? AND +task_type = ? AND parent_task_id > 0 AND download_meta = ? AND refresh_media_servers = ?",
+				syncPathID, taskType, downloadMeta, refreshMedia)
+		} else {
+			q = q.Where("sync_path_id = ? AND task_type = ? AND parent_task_id > 0 AND download_meta = ? AND refresh_media_servers = ?",
+				syncPathID, taskType, downloadMeta, refreshMedia)
+		}
+		var rows []models.StrmGenerationTask
+		if err := q.Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0").
+			Where(models.StrmGenerationActivePathPredicateSQL).
+			Where("file_id = ?", fileID).
+			Order("id ASC").
+			Find(&rows).Error; err != nil {
+			return nil, false, err
+		}
 		for i := range rows {
-			if strings.TrimSpace(rows[i].FileId) == item.FileID && !webhookTaskConflictsWithItem(sourceType, rows[i], item) {
+			if !webhookTaskConflictsWithItem(sourceType, rows[i], item) {
 				matched := rows[i]
 				return &matched, true, nil
 			}
 		}
 	}
-	for i := range rows {
-		if webhookTaskConflictsWithItem(sourceType, rows[i], item) {
-			continue
+
+	// 2. 未命中无冲突 file_id 时，按 (sync_path_id, path, file_name) 直接走部分索引 idx_strm_gen_active_path_name。
+	if normPath != "" && item.FileName != "" {
+		var rows []models.StrmGenerationTask
+		if err := tx.Model(&models.StrmGenerationTask{}).
+			Where("sync_path_id = ? AND path = ? AND file_name = ? AND task_type = ? AND parent_task_id > 0 AND download_meta = ? AND refresh_media_servers = ?",
+				syncPathID, normPath, item.FileName, taskType, downloadMeta, refreshMedia).
+			Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0").
+			Where(models.StrmGenerationActivePathPredicateSQL).
+			Order("id ASC").
+			Find(&rows).Error; err != nil {
+			return nil, false, err
 		}
-		matched := rows[i]
-		return &matched, true, nil
+		for i := range rows {
+			if !webhookTaskConflictsWithItem(sourceType, rows[i], item) {
+				matched := rows[i]
+				return &matched, true, nil
+			}
+		}
 	}
+
 	return nil, false, nil
 }
 

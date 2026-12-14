@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2258,6 +2260,621 @@ func TestOpen115RemoteClientEnsureDirChecksCategoryAndRecoversConcurrentMkdir(t 
 		}
 		if dir.ID != "cid-concurrent-dir" || dir.Path != "/Media/Season 01" || getInfoCalls != 2 || mkdirCalls != 1 {
 			t.Fatalf("EnsureDir 结果异常：dir=%+v getInfoCalls=%d mkdirCalls=%d", dir, getInfoCalls, mkdirCalls)
+		}
+	})
+}
+
+func TestEvalSymlinksHoistingAndBoundaryProtection(t *testing.T) {
+	t.Run("scan_and_stability_hoist_monitor_root_eval_symlinks", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(500, 0)}
+		monitorPath := t.TempDir()
+		cleanMonitor := filepath.Clean(monitorPath)
+
+		const fileCount = 20
+		paths := make([]string, 0, fileCount)
+		for i := range fileCount {
+			subDir := filepath.Join(monitorPath, fmt.Sprintf("dir-%02d", i%4))
+			if err := os.MkdirAll(subDir, 0o755); err != nil {
+				t.Fatalf("创建子目录失败: %v", err)
+			}
+			filePath := filepath.Join(subDir, fmt.Sprintf("video-%02d.mkv", i))
+			writeFileWithMtime(t, filePath, []byte("video-data"), clock.Now())
+			paths = append(paths, filePath)
+		}
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+
+		var totalCalls atomic.Int64
+		var monitorCalls atomic.Int64
+		prevEval := evalSymlinks
+		evalSymlinks = func(path string) (string, error) {
+			totalCalls.Add(1)
+			if filepath.Clean(path) == cleanMonitor {
+				monitorCalls.Add(1)
+			}
+			return prevEval(path)
+		}
+		t.Cleanup(func() { evalSymlinks = prevEval })
+
+		service := NewService(ServiceOptions{Now: clock.Now})
+		res, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, monitorPath, nil)
+		if err != nil {
+			t.Fatalf("扫描监控目录失败: %v", err)
+		}
+		if res.Accepted != fileCount {
+			t.Fatalf("Accepted = %d，期望 %d", res.Accepted, fileCount)
+		}
+		if got := monitorCalls.Load(); got != 1 {
+			t.Fatalf("scanRoot EvalSymlinks(monitorPath) 次数 = %d，期望 1", got)
+		}
+		if got := totalCalls.Load(); got != int64(1+fileCount) {
+			t.Fatalf("scanRoot EvalSymlinks 总次数 = %d，期望 %d（1 次根目录 + 每文件 1 次）", got, 1+fileCount)
+		}
+
+		totalCalls.Store(0)
+		monitorCalls.Store(0)
+		info, err := statFileWithinMonitor(monitorPath, paths[0])
+		if err != nil {
+			t.Fatalf("statFileWithinMonitor 失败: %v", err)
+		}
+		if info.Name() != filepath.Base(paths[0]) {
+			t.Fatalf("statFileWithinMonitor Name = %q，期望 %q", info.Name(), filepath.Base(paths[0]))
+		}
+		if got := monitorCalls.Load(); got != 1 {
+			t.Fatalf("statFileWithinMonitor EvalSymlinks(monitorPath) 次数 = %d，期望 1", got)
+		}
+		if got := totalCalls.Load(); got != 2 {
+			t.Fatalf("statFileWithinMonitor EvalSymlinks 总次数 = %d，期望 2（1 次根目录 + 1 次候选文件）", got)
+		}
+
+		queue := NewStabilityQueue(StabilityQueueOptions{Now: clock.Now})
+		for _, p := range paths {
+			queue.Track(rule.ID, p)
+		}
+		totalCalls.Store(0)
+		monitorCalls.Store(0)
+		ready, err := queue.Check(rule)
+		if err != nil {
+			t.Fatalf("StabilityQueue.Check 失败: %v", err)
+		}
+		if len(ready) != 0 {
+			t.Fatalf("首次 Check 不应直接 ready，got=%d", len(ready))
+		}
+		if got := monitorCalls.Load(); got != 1 {
+			t.Fatalf("StabilityQueue.Check EvalSymlinks(monitorPath) 次数 = %d，期望 1", got)
+		}
+		if got := totalCalls.Load(); got != int64(1+fileCount) {
+			t.Fatalf("StabilityQueue.Check EvalSymlinks 总次数 = %d，期望 %d", got, 1+fileCount)
+		}
+	})
+
+	t.Run("stability_check_resolves_missing_monitor_root_once_and_drops_candidates", func(t *testing.T) {
+		clock := &fakeClock{now: time.Unix(600, 0)}
+		parentDir := t.TempDir()
+		monitorPath := filepath.Join(parentDir, "removed-monitor")
+		if err := os.MkdirAll(monitorPath, 0o755); err != nil {
+			t.Fatalf("创建临时监控目录失败: %v", err)
+		}
+		sampleFile := filepath.Join(parentDir, "stub.mkv")
+		writeFileWithMtime(t, sampleFile, []byte("stub"), clock.Now())
+		stubInfo, err := os.Stat(sampleFile)
+		if err != nil {
+			t.Fatalf("stat stub 失败: %v", err)
+		}
+		if err := os.RemoveAll(monitorPath); err != nil {
+			t.Fatalf("删除监控目录失败: %v", err)
+		}
+
+		var monitorCalls atomic.Int64
+		prevEval := evalSymlinks
+		evalSymlinks = func(path string) (string, error) {
+			if filepath.Clean(path) == filepath.Clean(monitorPath) {
+				monitorCalls.Add(1)
+			}
+			return prevEval(path)
+		}
+		t.Cleanup(func() { evalSymlinks = prevEval })
+
+		queue := NewStabilityQueue(StabilityQueueOptions{
+			Now: clock.Now,
+			Stat: func(string) (os.FileInfo, error) {
+				return stubInfo, nil
+			},
+		})
+		rule := &models.DirectoryUploadRule{
+			BaseModel:   models.BaseModel{ID: 88},
+			MonitorPath: monitorPath,
+		}
+		for i := range 5 {
+			queue.Track(rule.ID, filepath.Join(monitorPath, fmt.Sprintf("f-%d.mkv", i)))
+		}
+		ready, err := queue.Check(rule)
+		if err != nil {
+			t.Fatalf("监控根目录不存在时 Check 应静默移除候选，err=%v", err)
+		}
+		if len(ready) != 0 {
+			t.Fatalf("ready=%v，期望空", ready)
+		}
+		if pending := queue.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("pending=%v，期望全部移除", pending)
+		}
+		if got := monitorCalls.Load(); got != 1 {
+			t.Fatalf("缺失监控根目录时 EvalSymlinks(monitorPath) 次数 = %d，期望 1", got)
+		}
+	})
+
+	t.Run("symlink_boundary_alias_name_and_root_change_preserved", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(700, 0)}
+		rootA := t.TempDir()
+		rootB := t.TempDir()
+		outsideDir := t.TempDir()
+		monitorLink := filepath.Join(t.TempDir(), "monitor-link")
+		testfs.Symlink(t, rootA, monitorLink)
+
+		insideTarget := filepath.Join(rootA, "raw_target.dat")
+		aliasLink := filepath.Join(monitorLink, "alias.mkv")
+		outsideTarget := filepath.Join(outsideDir, "secret.mkv")
+		escapeLink := filepath.Join(monitorLink, "escape.mkv")
+		writeFileWithMtime(t, insideTarget, []byte("inside-video"), clock.Now())
+		writeFileWithMtime(t, outsideTarget, []byte("outside-video"), clock.Now())
+		testfs.Symlink(t, insideTarget, aliasLink)
+		testfs.Symlink(t, outsideTarget, escapeLink)
+
+		info, err := statFileWithinMonitor(monitorLink, aliasLink)
+		if err != nil {
+			t.Fatalf("监控根内合法 symlink 应通过校验: %v", err)
+		}
+		if info.Name() != "alias.mkv" {
+			t.Fatalf("内部 symlink FileInfo.Name() = %q，期望保留符号链接名 alias.mkv", info.Name())
+		}
+
+		if _, err := statFileWithinMonitor(monitorLink, escapeLink); !errors.Is(err, errPathResolvedOutsideMonitor) {
+			t.Fatalf("越界 symlink 应返回 errPathResolvedOutsideMonitor，实际 err=%v", err)
+		}
+
+		_, rule := createDirectoryUploadRuleForTest(t, monitorLink)
+		service := NewService(ServiceOptions{Now: clock.Now})
+		res, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, monitorLink, nil)
+		if err != nil {
+			t.Fatalf("扫描包含 symlink 的目录失败: %v", err)
+		}
+		if res.Accepted != 1 {
+			t.Fatalf("Accepted = %d，期望仅接收合法 alias.mkv", res.Accepted)
+		}
+		if _, ok := res.Snapshot["alias.mkv"]; !ok {
+			t.Fatalf("Snapshot 缺少合法 alias.mkv: %v", res.Snapshot)
+		}
+		if _, ok := res.Snapshot["escape.mkv"]; ok {
+			t.Fatalf("Snapshot 不应包含越界 escape.mkv: %v", res.Snapshot)
+		}
+
+		// 验证当符号链接监控根目录在两轮 Check 之间改指到新目录时，下一轮立即重解析并拦截旧目标。
+		queue := NewStabilityQueue(StabilityQueueOptions{Now: clock.Now})
+		queue.Track(rule.ID, aliasLink)
+		if ready, err := queue.Check(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("首次 Check 异常: ready=%v err=%v", ready, err)
+		}
+		if err := os.Remove(monitorLink); err != nil {
+			t.Fatalf("移除旧监控根符号链接失败: %v", err)
+		}
+		testfs.Symlink(t, rootB, monitorLink)
+		// 在新根 rootB 下也放置同名链接指向原 rootA 内文件（如今已在 rootB 外）。
+		testfs.Symlink(t, insideTarget, filepath.Join(rootB, "alias.mkv"))
+		clock.Add(15 * time.Second)
+		if ready, err := queue.Check(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("监控根切换后越界候选应静默移除: ready=%v err=%v", ready, err)
+		}
+		if pending := queue.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("监控根切换后旧越界候选应被移出稳定性队列: %v", pending)
+		}
+	})
+
+	t.Run("simulated_symlink_escape_alias_and_root_switch_cross_platform", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(750, 0)}
+		rootA := t.TempDir()
+		rootB := t.TempDir()
+		outsideDir := t.TempDir()
+
+		realRootA, err := filepath.EvalSymlinks(rootA)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(rootA) 失败: %v", err)
+		}
+		realRootB, err := filepath.EvalSymlinks(rootB)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(rootB) 失败: %v", err)
+		}
+		realOutside, err := filepath.EvalSymlinks(outsideDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(outsideDir) 失败: %v", err)
+		}
+
+		insideTarget := filepath.Join(rootA, "raw_target.dat")
+		aliasPath := filepath.Join(rootA, "alias.mkv")
+		escapePath := filepath.Join(rootA, "escape.mkv")
+		outsideTarget := filepath.Join(outsideDir, "secret.mkv")
+		writeFileWithMtime(t, insideTarget, []byte("inside-payload"), clock.Now())
+		writeFileWithMtime(t, aliasPath, []byte("stub"), clock.Now())
+		writeFileWithMtime(t, escapePath, []byte("stub"), clock.Now())
+		writeFileWithMtime(t, outsideTarget, []byte("outside-payload"), clock.Now())
+
+		var currentRoot atomic.Value
+		currentRoot.Store(realRootA)
+		prevEval := evalSymlinks
+		evalSymlinks = func(path string) (string, error) {
+			clean := filepath.Clean(path)
+			switch clean {
+			case filepath.Clean(rootA):
+				return currentRoot.Load().(string), nil
+			case filepath.Clean(aliasPath):
+				return filepath.Join(realRootA, "raw_target.dat"), nil
+			case filepath.Clean(escapePath):
+				return filepath.Join(realOutside, "secret.mkv"), nil
+			default:
+				return prevEval(path)
+			}
+		}
+		t.Cleanup(func() { evalSymlinks = prevEval })
+
+		info, err := statFileWithinMonitor(rootA, aliasPath)
+		if err != nil {
+			t.Fatalf("内部解析目标应通过边界校验: %v", err)
+		}
+		if info.Name() != "alias.mkv" || info.Size() != int64(len("inside-payload")) {
+			t.Fatalf("内部 symlink FileInfo 异常: name=%q size=%d", info.Name(), info.Size())
+		}
+		if _, err := statFileWithinMonitor(rootA, escapePath); !errors.Is(err, errPathResolvedOutsideMonitor) {
+			t.Fatalf("越界解析目标应返回 errPathResolvedOutsideMonitor，实际 err=%v", err)
+		}
+
+		_, rule := createDirectoryUploadRuleForTest(t, rootA)
+		service := NewService(ServiceOptions{Now: clock.Now})
+		res, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, rootA, nil)
+		if err != nil {
+			t.Fatalf("扫描应跳过越界项而不是中断: %v", err)
+		}
+		if res.Accepted != 1 {
+			t.Fatalf("Accepted = %d，期望仅接收 alias.mkv", res.Accepted)
+		}
+		if _, ok := res.Snapshot["alias.mkv"]; !ok {
+			t.Fatalf("Snapshot 缺少 alias.mkv: %v", res.Snapshot)
+		}
+		if _, ok := res.Snapshot["escape.mkv"]; ok {
+			t.Fatalf("Snapshot 不应包含越界 escape.mkv: %v", res.Snapshot)
+		}
+
+		queue := NewStabilityQueue(StabilityQueueOptions{Now: clock.Now})
+		queue.Track(rule.ID, aliasPath)
+		queue.Track(rule.ID, escapePath)
+		if ready, err := queue.Check(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("首次 Check 异常: ready=%v err=%v", ready, err)
+		}
+		if pending := queue.PendingPaths(rule.ID); len(pending) != 1 || pending[0] != aliasPath {
+			t.Fatalf("越界候选应被静默驱逐，pending=%v", pending)
+		}
+
+		// 模拟监控根在两次 Check 之间切换为 realRootB：aliasPath 指向 realRootA/raw_target.dat 变为越界。
+		currentRoot.Store(realRootB)
+		clock.Add(15 * time.Second)
+		if ready, err := queue.Check(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("监控根切换后 Check 异常: ready=%v err=%v", ready, err)
+		}
+		if pending := queue.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("监控根切换后旧目标应被驱逐，pending=%v", pending)
+		}
+	})
+}
+
+func TestTrackRecentlyQueuedSweepThrottlingAndExactTTLExpiration(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	service := NewService(ServiceOptions{Now: clock.Now})
+	rule := &models.DirectoryUploadRule{
+		BaseModel:                models.BaseModel{ID: 42},
+		ProcessedCacheTTLSeconds: 10,
+	}
+
+	if queued := service.trackRecentlyQueued(rule, "ep00.mkv", "v1:100:1"); queued {
+		t.Fatal("首次入队 ep00.mkv 不应命中去重")
+	}
+	if !service.lastRecentlyQueuedCleanup.IsZero() {
+		t.Fatal("空 map 首次插入不应执行无意义清扫")
+	}
+
+	clock.Add(time.Second) // t=1001
+	if queued := service.trackRecentlyQueued(rule, "ep01.mkv", "v1:100:1"); queued {
+		t.Fatal("首次入队 ep01.mkv 不应命中去重")
+	}
+	firstSweepAt := service.lastRecentlyQueuedCleanup
+	if !firstSweepAt.Equal(clock.Now()) {
+		t.Fatalf("首次非空插入应记录清扫时间 %v，实际 %v", clock.Now(), firstSweepAt)
+	}
+
+	for i := 2; i < 100; i++ {
+		if queued := service.trackRecentlyQueued(rule, fmt.Sprintf("ep%02d.mkv", i), "v1:100:1"); queued {
+			t.Fatalf("ep%02d.mkv 不应命中去重", i)
+		}
+	}
+	if !service.lastRecentlyQueuedCleanup.Equal(firstSweepAt) {
+		t.Fatalf("30s 窗口且低于阈值内不应重复全表清扫：got=%v want=%v", service.lastRecentlyQueuedCleanup, firstSweepAt)
+	}
+
+	// 推进 10s：ep00.mkv 已过 TTL（expiresAt=1010 < now=1011），但未满 30s 清扫窗口。
+	clock.Add(10 * time.Second) // t=1011
+	if queued := service.trackRecentlyQueued(rule, "ep00.mkv", "v1:100:1"); queued {
+		t.Fatal("过期的单键读取必须立即失效，不能等待后台或节流清扫")
+	}
+	if queued := service.trackRecentlyQueued(rule, "ep00.mkv", "v1:100:1"); !queued {
+		t.Fatal("刷新 TTL 后的同键在窗口内应再次命中去重")
+	}
+	if !service.lastRecentlyQueuedCleanup.Equal(firstSweepAt) {
+		t.Fatal("未达到 30s 清扫周期时不应触发全表清扫")
+	}
+
+	// 推进至距离上次清扫 >= 30s：触发一次节流清扫，清理已过期的 ep01..ep99，同时保留未过期的 ep00。
+	clock.Add(21 * time.Second) // t=1032 (31s since t=1001; ep00 expiresAt=1021 also expired)
+	// 先插入一条存活 key，再验证旧过期 key 全部清出。
+	if queued := service.trackRecentlyQueued(rule, "fresh.mkv", "v1:200:2"); queued {
+		t.Fatal("fresh.mkv 不应命中去重")
+	}
+	if !service.lastRecentlyQueuedCleanup.Equal(clock.Now()) {
+		t.Fatalf("达到 30s 周期后应执行清扫：got=%v want=%v", service.lastRecentlyQueuedCleanup, clock.Now())
+	}
+	if len(service.recentlyQueued) != 1 {
+		t.Fatalf("清扫后应仅保留 fresh.mkv，实际 len=%d", len(service.recentlyQueued))
+	}
+
+	// 高突发容量测试：连续插入 5,000 条未过期 key，触发 4096 阈值后自动翻倍阈值，防止 4096..5000 退化为 O(N^2)。
+	rule.ProcessedCacheTTLSeconds = 600
+	for i := range 5000 {
+		if queued := service.trackRecentlyQueued(rule, fmt.Sprintf("burst-%05d.mkv", i), "v1:512:1"); queued {
+			t.Fatalf("burst-%05d.mkv 不应命中去重", i)
+		}
+	}
+	if service.recentlyQueuedSweepAtLen < 8192 {
+		t.Fatalf("5,000 条存活项突发后阈值应翻倍避免每事件全扫，实际 sweepAtLen=%d", service.recentlyQueuedSweepAtLen)
+	}
+}
+
+type symlinkModeFileInfo struct {
+	os.FileInfo
+}
+
+func (info symlinkModeFileInfo) Mode() os.FileMode {
+	return (info.FileInfo.Mode() &^ os.ModeDir) | os.ModeSymlink
+}
+
+func (info symlinkModeFileInfo) IsDir() bool {
+	return false
+}
+
+func TestSymlinkMonitorRootWalkScanWatcherAndCount(t *testing.T) {
+	t.Run("real_symlink_monitor_root_scan_watcher_and_watch_count", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(800, 0)}
+
+		realRoot := t.TempDir()
+		outsideDir := t.TempDir()
+		monitorLink := filepath.Join(t.TempDir(), "monitor-link")
+		testfs.Symlink(t, realRoot, monitorLink)
+
+		moviesDir := filepath.Join(realRoot, "movies")
+		hiddenDir := filepath.Join(realRoot, ".hidden")
+		if err := os.MkdirAll(moviesDir, 0o755); err != nil {
+			t.Fatalf("创建 movies 目录失败: %v", err)
+		}
+		if err := os.MkdirAll(hiddenDir, 0o755); err != nil {
+			t.Fatalf("创建 .hidden 目录失败: %v", err)
+		}
+
+		insideTarget := filepath.Join(realRoot, "raw_target.dat")
+		nestedVideo := filepath.Join(moviesDir, "ep01.mkv")
+		hiddenVideo := filepath.Join(hiddenDir, "skip.mkv")
+		outsideTarget := filepath.Join(outsideDir, "secret.mkv")
+		writeFileWithMtime(t, insideTarget, []byte("inside-video"), clock.Now())
+		writeFileWithMtime(t, nestedVideo, []byte("nested-video"), clock.Now())
+		writeFileWithMtime(t, hiddenVideo, []byte("hidden-video"), clock.Now())
+		writeFileWithMtime(t, outsideTarget, []byte("outside-video"), clock.Now())
+
+		aliasLink := filepath.Join(monitorLink, "alias.mkv")
+		escapeLink := filepath.Join(monitorLink, "escape.mkv")
+		subLink := filepath.Join(monitorLink, "movies-link")
+		testfs.Symlink(t, insideTarget, aliasLink)
+		testfs.Symlink(t, outsideTarget, escapeLink)
+		testfs.Symlink(t, moviesDir, subLink)
+
+		_, rule := createDirectoryUploadRuleForTest(t, monitorLink)
+		service := NewService(ServiceOptions{Now: clock.Now})
+		t.Cleanup(service.Stop)
+
+		tracked := make(map[string]string)
+		res, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, monitorLink, func(rel, localPath, _ string, _ int64) {
+			tracked[rel] = localPath
+		})
+		if err != nil {
+			t.Fatalf("扫描符号链接监控根目录失败: %v", err)
+		}
+		if res.Accepted != 2 {
+			t.Fatalf("Accepted = %d，期望 2（alias.mkv + movies/ep01.mkv），snapshot=%v", res.Accepted, res.Snapshot)
+		}
+		wantTracked := map[string]string{
+			"alias.mkv":       aliasLink,
+			"movies/ep01.mkv": filepath.Join(monitorLink, "movies", "ep01.mkv"),
+		}
+		if !reflect.DeepEqual(tracked, wantTracked) {
+			t.Fatalf("track 逻辑路径 = %v，期望 %v", tracked, wantTracked)
+		}
+		if _, ok := res.Snapshot["escape.mkv"]; ok {
+			t.Fatalf("Snapshot 不应包含越界 escape.mkv: %v", res.Snapshot)
+		}
+		if _, ok := res.Snapshot[".hidden/skip.mkv"]; ok {
+			t.Fatalf("Snapshot 不应包含忽略目录文件 .hidden/skip.mkv: %v", res.Snapshot)
+		}
+
+		// 直接扫描监控根内的符号链接子目录也应还原回该子目录的逻辑路径。
+		subTracked := make(map[string]string)
+		subRes, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, subLink, func(rel, localPath, _ string, _ int64) {
+			subTracked[rel] = localPath
+		})
+		if err != nil {
+			t.Fatalf("扫描监控根内符号链接子目录失败: %v", err)
+		}
+		if subRes.Accepted != 1 {
+			t.Fatalf("子目录 Accepted = %d，期望 1", subRes.Accepted)
+		}
+		wantSubTracked := map[string]string{
+			"movies-link/ep01.mkv": filepath.Join(subLink, "ep01.mkv"),
+		}
+		if !reflect.DeepEqual(subTracked, wantSubTracked) {
+			t.Fatalf("子目录 track 逻辑路径 = %v，期望 %v", subTracked, wantSubTracked)
+		}
+
+		// 验证 osWatchModeDetector.WatchDirectoryCount 对符号链接监控根统计正确目录数（monitorLink + movies）。
+		detector := &osWatchModeDetector{}
+		dirCount, err := detector.WatchDirectoryCount(context.Background(), rule)
+		if err != nil {
+			t.Fatalf("WatchDirectoryCount 失败: %v", err)
+		}
+		if dirCount != 2 {
+			t.Fatalf("WatchDirectoryCount = %d，期望 2（monitorLink + movies）", dirCount)
+		}
+
+		// 验证 watchMultiplexer 为符号链接监控根正确递归注册逻辑路径。
+		mux := newWatchMultiplexer(service, nil)
+		t.Cleanup(func() { _ = mux.Close() })
+		sub, err := mux.Register(context.Background(), rule, nil, nil)
+		if err != nil {
+			t.Fatalf("watchMultiplexer.Register 失败: %v", err)
+		}
+		if got := mux.WatchedDirectoryCount(); got != 2 {
+			t.Fatalf("WatchedDirectoryCount = %d，期望 2", got)
+		}
+		mux.mu.Lock()
+		_, hasRoot := sub.dirs[canonicalWatchDirKey(monitorLink)]
+		_, hasMovies := sub.dirs[canonicalWatchDirKey(filepath.Join(monitorLink, "movies"))]
+		mux.mu.Unlock()
+		if !hasRoot || !hasMovies {
+			t.Fatalf("watcher 注册的逻辑目录缺失: hasRoot=%v hasMovies=%v dirs=%v", hasRoot, hasMovies, sub.dirs)
+		}
+	})
+
+	t.Run("simulated_symlink_monitor_root_cross_platform", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(850, 0)}
+
+		logicalMonitor := t.TempDir()
+		realRoot := t.TempDir()
+
+		// logicalMonitor 拥有 movies 与 only_in_logical（无媒体文件）；
+		// realRoot 拥有 movies/ep01.mkv 与 .hidden/skip.mkv（无 only_in_logical）。
+		// 若未解析符号链接根并切到 realRoot 遍历，扫描将得到 0 文件、计数与 watcher 会误扫 only_in_logical。
+		if err := os.MkdirAll(filepath.Join(logicalMonitor, "movies"), 0o755); err != nil {
+			t.Fatalf("创建逻辑 movies 目录失败: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(logicalMonitor, "only_in_logical"), 0o755); err != nil {
+			t.Fatalf("创建 only_in_logical 目录失败: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(realRoot, "movies"), 0o755); err != nil {
+			t.Fatalf("创建真实 movies 目录失败: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(realRoot, ".hidden"), 0o755); err != nil {
+			t.Fatalf("创建真实 .hidden 目录失败: %v", err)
+		}
+		writeFileWithMtime(t, filepath.Join(realRoot, "movies", "ep01.mkv"), []byte("movie-payload"), clock.Now())
+		writeFileWithMtime(t, filepath.Join(realRoot, ".hidden", "skip.mkv"), []byte("hidden-payload"), clock.Now())
+
+		cleanLogical := filepath.Clean(logicalMonitor)
+		resolvedRealRoot, err := filepath.EvalSymlinks(realRoot)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(realRoot) 失败: %v", err)
+		}
+		resolvedRealRoot = filepath.Clean(resolvedRealRoot)
+
+		prevLstat := lstatFile
+		lstatFile = func(path string) (os.FileInfo, error) {
+			info, err := prevLstat(path)
+			if err != nil {
+				return nil, err
+			}
+			if filepath.Clean(path) == cleanLogical {
+				return symlinkModeFileInfo{FileInfo: info}, nil
+			}
+			return info, nil
+		}
+		t.Cleanup(func() { lstatFile = prevLstat })
+
+		prevEval := evalSymlinks
+		evalSymlinks = func(path string) (string, error) {
+			clean := filepath.Clean(path)
+			if clean == cleanLogical {
+				return resolvedRealRoot, nil
+			}
+			if rel, relErr := filepath.Rel(cleanLogical, clean); relErr == nil &&
+				rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				return filepath.Join(resolvedRealRoot, rel), nil
+			}
+			return prevEval(path)
+		}
+		t.Cleanup(func() { evalSymlinks = prevEval })
+
+		_, rule := createDirectoryUploadRuleForTest(t, logicalMonitor)
+		service := NewService(ServiceOptions{Now: clock.Now})
+		t.Cleanup(service.Stop)
+
+		tracked := make(map[string]string)
+		res, err := service.scanRootWithSnapshotAndTrack(context.Background(), rule, logicalMonitor, func(rel, localPath, _ string, _ int64) {
+			tracked[rel] = localPath
+		})
+		if err != nil {
+			t.Fatalf("模拟符号链接监控根扫描失败: %v", err)
+		}
+		if res.Accepted != 1 {
+			t.Fatalf("Accepted = %d，期望 1，snapshot=%v", res.Accepted, res.Snapshot)
+		}
+		wantPath := filepath.Join(logicalMonitor, "movies", "ep01.mkv")
+		if got := tracked["movies/ep01.mkv"]; got != wantPath {
+			t.Fatalf("track 逻辑路径 = %q，期望 %q", got, wantPath)
+		}
+		if _, ok := res.Snapshot["movies/ep01.mkv"]; !ok {
+			t.Fatalf("Snapshot 缺少 movies/ep01.mkv: %v", res.Snapshot)
+		}
+
+		detector := &osWatchModeDetector{}
+		dirCount, err := detector.WatchDirectoryCount(context.Background(), rule)
+		if err != nil {
+			t.Fatalf("WatchDirectoryCount 失败: %v", err)
+		}
+		if dirCount != 2 {
+			t.Fatalf("WatchDirectoryCount = %d，期望 2（仅统计 realRoot 下的根与 movies）", dirCount)
+		}
+
+		mux := newWatchMultiplexer(service, nil)
+		t.Cleanup(func() { _ = mux.Close() })
+		sub, err := mux.Register(context.Background(), rule, nil, nil)
+		if err != nil {
+			t.Fatalf("watchMultiplexer.Register 失败: %v", err)
+		}
+		if got := mux.WatchedDirectoryCount(); got != 2 {
+			t.Fatalf("WatchedDirectoryCount = %d，期望 2", got)
+		}
+		mux.mu.Lock()
+		_, hasRoot := sub.dirs[canonicalWatchDirKey(logicalMonitor)]
+		_, hasMovies := sub.dirs[canonicalWatchDirKey(filepath.Join(logicalMonitor, "movies"))]
+		_, hasOnlyInLogical := sub.dirs[canonicalWatchDirKey(filepath.Join(logicalMonitor, "only_in_logical"))]
+		mux.mu.Unlock()
+		if !hasRoot || !hasMovies || hasOnlyInLogical {
+			t.Fatalf("watcher 注册目录异常: hasRoot=%v hasMovies=%v hasOnlyInLogical=%v dirs=%v", hasRoot, hasMovies, hasOnlyInLogical, sub.dirs)
+		}
+
+		// 校验 mapWalkedPathToLogical 边界映射行为。
+		if got, err := mapWalkedPathToLogical(cleanLogical, cleanLogical, filepath.Join(cleanLogical, "a.mkv")); err != nil || got != filepath.Join(cleanLogical, "a.mkv") {
+			t.Fatalf("walkRoot == root 应原样返回: got=%q err=%v", got, err)
+		}
+		if got, err := mapWalkedPathToLogical(cleanLogical, resolvedRealRoot, resolvedRealRoot); err != nil || got != cleanLogical {
+			t.Fatalf("walkRoot 根路径应映射回逻辑根: got=%q err=%v", got, err)
+		}
+		if _, err := mapWalkedPathToLogical(cleanLogical, resolvedRealRoot, filepath.Dir(resolvedRealRoot)); err == nil {
+			t.Fatal("walkRoot 外部路径应被拒绝")
 		}
 	})
 }

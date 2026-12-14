@@ -15,10 +15,13 @@ var MaxVersionCode = 75
 const MinSupportedOnlineUpgradeVersion = 74
 
 const (
-	ActiveDownloadTaskUniqueIndexName = "idx_download_tasks_active_target"
-	ActiveUploadTaskUniqueIndexName   = "idx_upload_tasks_active_target"
-	AccountNameUniqueIndexName        = "idx_accounts_name"
-	AccountUserIDUniqueIndexName      = "idx_accounts_provider_user_id"
+	ActiveDownloadTaskUniqueIndexName         = "idx_download_tasks_active_target"
+	ActiveUploadTaskUniqueIndexName           = "idx_upload_tasks_active_target"
+	UploadTaskPendingSourceCleanupIndexName   = "idx_upload_tasks_pending_source_cleanup"
+	DirectoryUploadProcessedTaskRuleIndexName = "idx_dup_upload_task_rule"
+	StrmGenerationActivePathNameIndexName     = "idx_strm_gen_active_path_name"
+	AccountNameUniqueIndexName                = "idx_accounts_name"
+	AccountUserIDUniqueIndexName              = "idx_accounts_provider_user_id"
 
 	activeDownloadTaskUniqueIndexName = ActiveDownloadTaskUniqueIndexName
 	activeUploadTaskUniqueIndexName   = ActiveUploadTaskUniqueIndexName

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,6 +142,17 @@ func (q *StabilityQueue) Check(rule *models.DirectoryUploadRule) ([]StableFile, 
 	q.mutex.Unlock()
 
 	// Phase 2: 锁外执行全部文件系统 I/O（Stat 与 EvalSymlinks），按路径记录错误以免单文件异常饿死同规则健康文件。
+	// 每轮 Check 仅解析一次监控根目录真实路径，避免按候选文件数重复 EvalSymlinks(monitorPath)。
+	var (
+		hasMonitorPath   = rule.MonitorPath != ""
+		cleanMonitorPath string
+		monitorRealRoot  string
+		monitorRootErr   error
+	)
+	if hasMonitorPath {
+		cleanMonitorPath = filepath.Clean(rule.MonitorPath)
+		monitorRealRoot, monitorRootErr = resolveMonitorRoot(rule.MonitorPath)
+	}
 	probes := make([]stabilityProbe, 0, len(paths))
 	for _, path := range paths {
 		info, err := statFn(path)
@@ -152,13 +165,23 @@ func (q *StabilityQueue) Check(rule *models.DirectoryUploadRule) ([]StableFile, 
 			continue
 		}
 		var boundaryErr error
-		if rule.MonitorPath != "" {
-			if _, err := ensurePathResolvesWithinMonitor(rule.MonitorPath, path); err != nil {
-				if shouldSkipMonitorBoundaryError(err) {
+		if hasMonitorPath {
+			var checkErr error
+			if strings.TrimSpace(rule.MonitorPath) == "" {
+				checkErr = errors.New("监控目录不能为空")
+			} else if _, err := relativePathInMonitor(cleanMonitorPath, path); err != nil {
+				checkErr = err
+			} else if monitorRootErr != nil {
+				checkErr = monitorRootErr
+			} else if _, err := ensurePathResolvesWithinResolvedMonitor(monitorRealRoot, path); err != nil {
+				checkErr = err
+			}
+			if checkErr != nil {
+				if shouldSkipMonitorBoundaryError(checkErr) {
 					probes = append(probes, stabilityProbe{path: path, drop: true})
 					continue
 				}
-				boundaryErr = err
+				boundaryErr = checkErr
 			}
 		}
 		probes = append(probes, stabilityProbe{

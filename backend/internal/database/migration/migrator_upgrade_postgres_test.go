@@ -112,11 +112,12 @@ func collectPostgresSchemaSnapshot(t *testing.T, conn *gorm.DB, schema string) (
 
 func assertV75KeyIndexesPostgres(t *testing.T, conn *gorm.DB, schema string) {
 	t.Helper()
-	requiredIndexes := []string{models.AccountNameUniqueIndexName, models.AccountUserIDUniqueIndexName, models.ActiveDownloadTaskUniqueIndexName, models.ActiveUploadTaskUniqueIndexName, syncFileSiblingPathIndexName,
+	requiredIndexes := []string{models.AccountNameUniqueIndexName, models.AccountUserIDUniqueIndexName, models.ActiveDownloadTaskUniqueIndexName, models.ActiveUploadTaskUniqueIndexName, uploadTaskPendingSourceCleanupIndexName, directoryUploadProcessedTaskRuleIndexName, syncFileSiblingPathIndexName,
 		syncFileNameIndexName,
 		"idx_sync_files_v115_pick_code",
 		"idx_sync_files_remote_object_id",
 		strmGenerationQueueIndexName,
+		strmGenerationActivePathNameIndexName,
 		"idx_strm_generation_tasks_request_hash",
 		"idx_strm_webhook_requests_idem_hash",
 		"idx_notification_rules_channel_event",

@@ -3061,3 +3061,301 @@ func TestRenameLocalCheckAndDeleteFilesRemovesDanglingSymlink(t *testing.T) {
 		t.Fatalf("destDir should be empty after dangling symlink removal: hasVideo=%v hasSubdir=%v err=%v", hasVideo, hasSubdir, err)
 	}
 }
+
+func TestCloudRenameInspectDirStopsOnFirstPageWhenVideoOrSubdirFound(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("v115_inspect_dir_stops_on_first_page_while_remove_source_paginates", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			mode      string
+			listCalls int
+			delCalls  int
+		)
+		buildPage := func(firstItem map[string]any, size int) string {
+			items := make([]map[string]any, size)
+			items[0] = firstItem
+			for i := 1; i < size; i++ {
+				items[i] = map[string]any{
+					"fid": fmt.Sprintf("meta-%d", i),
+					"fn":  fmt.Sprintf("meta-%04d.nfo", i),
+					"fc":  "1",
+				}
+			}
+			b, _ := json.Marshal(map[string]any{
+				"state": true,
+				"code":  0,
+				"count": size * 3,
+				"data":  items,
+			})
+			return string(b)
+		}
+		videoPage := buildPage(map[string]any{"fid": "vid-1", "fn": "ep01.mkv", "fc": "1"}, rename115ListPageLimit)
+		subdirPage := buildPage(map[string]any{"fid": "dir-1", "fn": "Season 2", "fc": "0"}, rename115ListPageLimit)
+
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				listCalls++
+				offset := req.URL.Query().Get("offset")
+				switch mode {
+				case "video":
+					return videoPage, nil
+				case "subdir":
+					return subdirPage, nil
+				case "remove_source_subdir_then_video":
+					if offset == "" || offset == "0" {
+						return subdirPage, nil
+					}
+					return `{"state":true,"code":0,"count":2300,"data":[{"fid":"vid-p2","fn":"page2.mkv","fc":"1"}]}`, nil
+				default:
+					return `{"state":true,"code":0,"count":0,"data":[]}`, nil
+				}
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				delCalls++
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		t.Cleanup(func() { _ = client.Close() })
+		sp := &models.ScrapePath{
+			SourceType:            models.SourceType115,
+			SourcePathId:          "root-cid",
+			ForceDeleteSourcePath: true,
+			VideoExtList:          []string{".mkv"},
+		}
+		renamer := NewRename115(t.Context(), sp, client)
+
+		mode = "video"
+		listCalls = 0
+		hasVid, hasDir, err := renamer.InspectDir("/dest/Show", "5001")
+		if err != nil || !hasVid || hasDir {
+			t.Fatalf("v115 video early-exit: got (%v, %v, %v), want (true, false, nil)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("v115 InspectDir should stop on page 1 when video found, got %d list RPCs", listCalls)
+		}
+
+		mode = "subdir"
+		listCalls = 0
+		hasVid, hasDir, err = renamer.InspectDir("/dest/Show", "5001")
+		if err != nil || hasVid || !hasDir {
+			t.Fatalf("v115 subdir early-exit: got (%v, %v, %v), want (false, true, nil)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("v115 InspectDir should stop on page 1 when subdir found, got %d list RPCs", listCalls)
+		}
+
+		// RemoveMediaSourcePath must keep stopOnAny=false so a movie dir with a subdir on page 1 still scans page 2 for videos.
+		mode = "remove_source_subdir_then_video"
+		listCalls = 0
+		delCalls = 0
+		mf := &models.ScrapeMediaFile{
+			MediaType:    models.MediaTypeMovie,
+			SourcePathId: "root-cid",
+			Path:         "/src/MovieDir",
+			PathId:       "movie-dir-cid",
+		}
+		if err := renamer.RemoveMediaSourcePath(mf, sp); err != nil {
+			t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+		}
+		if listCalls < 2 {
+			t.Fatalf("RemoveMediaSourcePath should paginate past page 1 when only subdir found, got %d list RPCs", listCalls)
+		}
+		if delCalls != 0 {
+			t.Fatalf("RemoveMediaSourcePath must not delete when page 2 has video, got %d delete calls", delCalls)
+		}
+	})
+
+	t.Run("baidupan_inspect_dir_stops_on_first_page", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			mode      string
+			listCalls int
+		)
+		buildPage := func(firstItem map[string]any) string {
+			items := make([]map[string]any, 1000)
+			items[0] = firstItem
+			for i := 1; i < len(items); i++ {
+				items[i] = map[string]any{
+					"fs_id":           i + 10,
+					"server_filename": fmt.Sprintf("meta-%04d.jpg", i),
+					"isdir":           0,
+				}
+			}
+			b, _ := json.Marshal(map[string]any{"errno": 0, "list": items})
+			return string(b)
+		}
+		videoPage := buildPage(map[string]any{"fs_id": 1, "server_filename": "ep01.mkv", "isdir": 0})
+		subdirPage := buildPage(map[string]any{"fs_id": 2, "server_filename": "Season 2", "isdir": 1})
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			listCalls++
+			curMode := mode
+			mu.Unlock()
+			if curMode == "subdir" {
+				_, _ = io.WriteString(w, subdirPage)
+				return
+			}
+			_, _ = io.WriteString(w, videoPage)
+		}))
+		defer server.Close()
+
+		client := baidupan.NewBaiDuPanClientWithToken("tok")
+		client.SetBaseURLs(server.URL, server.URL)
+		client.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = client.Close() })
+		renamer := NewRenameBaiduPan(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeBaiduPan}, client)
+
+		mode = "video"
+		listCalls = 0
+		hasVid, hasDir, err := renamer.InspectDir("/dest/Show", "/dest/Show")
+		if err != nil || !hasVid || hasDir {
+			t.Fatalf("baidupan video early-exit: got (%v, %v, %v)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("baidupan InspectDir should stop on page 1 when video found, got %d list RPCs", listCalls)
+		}
+
+		mode = "subdir"
+		listCalls = 0
+		hasVid, hasDir, err = renamer.InspectDir("/dest/Show", "/dest/Show")
+		if err != nil || hasVid || !hasDir {
+			t.Fatalf("baidupan subdir early-exit: got (%v, %v, %v)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("baidupan InspectDir should stop on page 1 when subdir found, got %d list RPCs", listCalls)
+		}
+	})
+
+	t.Run("openlist_inspect_dir_stops_on_first_page", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			mode      string
+			listCalls int
+		)
+		buildPage := func(firstItem map[string]any) string {
+			items := make([]map[string]any, 100)
+			items[0] = firstItem
+			for i := 1; i < len(items); i++ {
+				items[i] = map[string]any{
+					"name":   fmt.Sprintf("meta-%03d.nfo", i),
+					"is_dir": false,
+				}
+			}
+			b, _ := json.Marshal(map[string]any{
+				"code":    200,
+				"message": "success",
+				"data": map[string]any{
+					"total":   500,
+					"content": items,
+				},
+			})
+			return string(b)
+		}
+		videoPage := buildPage(map[string]any{"name": "ep01.mp4", "is_dir": false})
+		subdirPage := buildPage(map[string]any{"name": "Season 2", "is_dir": true})
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			listCalls++
+			curMode := mode
+			mu.Unlock()
+			if curMode == "subdir" {
+				_, _ = io.WriteString(w, subdirPage)
+				return
+			}
+			_, _ = io.WriteString(w, videoPage)
+		}))
+		defer server.Close()
+
+		client := openlist.NewTemporaryClient(server.URL, "", "", "tok")
+		client.SetRateLimitConfig(0, 0, 0)
+		t.Cleanup(func() { _ = client.Close() })
+		renamer := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, client)
+
+		mode = "video"
+		listCalls = 0
+		hasVid, hasDir, err := renamer.InspectDir("/dest/Show", "/dest/Show")
+		if err != nil || !hasVid || hasDir {
+			t.Fatalf("openlist video early-exit: got (%v, %v, %v)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("openlist InspectDir should stop on page 1 when video found, got %d list RPCs", listCalls)
+		}
+
+		mode = "subdir"
+		listCalls = 0
+		hasVid, hasDir, err = renamer.InspectDir("/dest/Show", "/dest/Show")
+		if err != nil || hasVid || !hasDir {
+			t.Fatalf("openlist subdir early-exit: got (%v, %v, %v)", hasVid, hasDir, err)
+		}
+		if listCalls != 1 {
+			t.Fatalf("openlist InspectDir should stop on page 1 when subdir found, got %d list RPCs", listCalls)
+		}
+	})
+}
+
+func TestRenameLocalInspectDirEarlyExitAndHandleRelease(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dest_movie")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Seed more than one ReadDir batch (64) of metadata-only files.
+	for i := range 90 {
+		p := filepath.Join(target, fmt.Sprintf("meta_%03d.nfo", i))
+		if err := os.WriteFile(p, []byte("<nfo/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	renamer := NewRenameLocal(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeLocal})
+	if hasVid, hasDir, err := renamer.InspectDir(target, target); err != nil || hasVid || hasDir {
+		t.Fatalf("meta-only dir should return (false, false, nil), got (%v, %v, %v)", hasVid, hasDir, err)
+	}
+
+	videoPath := filepath.Join(target, "a_video.mkv")
+	if err := os.WriteFile(videoPath, []byte("vid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hasVid, hasDir, err := renamer.InspectDir(target, target); err != nil || !hasVid || hasDir {
+		t.Fatalf("video dir should return (true, false, nil), got (%v, %v, %v)", hasVid, hasDir, err)
+	}
+	if err := os.Remove(videoPath); err != nil {
+		t.Fatal(err)
+	}
+
+	subDir := filepath.Join(target, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if hasVid, hasDir, err := renamer.InspectDir(target, target); err != nil || hasVid || !hasDir {
+		t.Fatalf("subdir dir should return (false, true, nil), got (%v, %v, %v)", hasVid, hasDir, err)
+	}
+	if err := os.Remove(subDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if hasVid, hasDir, err := renamer.InspectDir(target, target); err != nil || hasVid || hasDir {
+		t.Fatalf("cleaned meta-only dir should return (false, false, nil), got (%v, %v, %v)", hasVid, hasDir, err)
+	}
+	// Verify directory handle was released before DeleteDir (especially critical on Windows).
+	if err := renamer.DeleteDir(target, target); err != nil {
+		t.Fatalf("DeleteDir after InspectDir failed: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("target dir should be removed, stat err=%v", err)
+	}
+}

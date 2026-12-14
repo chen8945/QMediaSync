@@ -82,4 +82,4 @@
 - [Emby Webhook 捕获夹具](../backend/internal/web/controllers/testdata/emby-webhook/README.md)：脱敏抓包 Webhook 夹具的来源、保留语义与校验说明。
 - [工具函数目录](../frontend/src/utils/README.md)：`frontend/src/utils` 下跨组件复用工具的功能、SSE/队列/正则辅助与兼容规则说明。
 - [fnOS 原生包](../packaging/fnos/README.md)：飞牛 FPK 双架构模板、生命周期脚本控制锁、共享 `config/` 边界与本地隔离测试入口。
-- [性能测试调度器](../scripts/perf/README.md)：`scripts/perf/run_perf.py` 统一调度 21 个 `//go:build perf` 压测场景与 `microbench` 微基准的参数、套件、输出汇总与安全隔离说明。
+- [性能测试调度器](../scripts/perf/README.md)：`scripts/perf/run_perf.py` 统一调度 27 个 `//go:build perf` 压测场景与 `microbench` 微基准的参数、套件、输出汇总与安全隔离说明。

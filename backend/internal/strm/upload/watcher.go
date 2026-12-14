@@ -308,7 +308,16 @@ func (mux *watchMultiplexer) addRecursiveForSub(ctx context.Context, sub *multip
 	ignorePatterns := append([]string(nil), sub.ignorePatterns...)
 	mux.mu.Unlock()
 
-	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	walkRoot := root
+	if canonicalWatchDirKey(root) == canonicalWatchDirKey(ruleCopy.MonitorPath) {
+		var err error
+		walkRoot, err = resolveSymlinkWalkRoot(root)
+		if err != nil {
+			return err
+		}
+	}
+
+	return filepath.WalkDir(walkRoot, func(path string, entry os.DirEntry, err error) error {
 		if err := terminalContextError(ctx, nil); err != nil {
 			return err
 		}
@@ -318,7 +327,11 @@ func (mux *watchMultiplexer) addRecursiveForSub(ctx context.Context, sub *multip
 		if !entry.IsDir() {
 			return nil
 		}
-		shouldWatch, err := shouldWatchDirectoryForRule(&ruleCopy, path, ignorePatterns)
+		logicalPath, err := mapWalkedPathToLogical(root, walkRoot, path)
+		if err != nil {
+			return err
+		}
+		shouldWatch, err := shouldWatchDirectoryForRule(&ruleCopy, logicalPath, ignorePatterns)
 		if err != nil {
 			return err
 		}
@@ -328,7 +341,7 @@ func (mux *watchMultiplexer) addRecursiveForSub(ctx context.Context, sub *multip
 		if err := terminalContextError(ctx, nil); err != nil {
 			return err
 		}
-		return mux.addDirForSub(sub, run, path)
+		return mux.addDirForSub(sub, run, logicalPath)
 	})
 }
 

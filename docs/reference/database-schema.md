@@ -73,7 +73,10 @@
 |`api_keys(key_hash)` / `user_sessions(session_id, token_id)`|各自唯一|哈希与会话/`jti` 不可重复|
 |`upload_sessions(upload_task_id)`|唯一|单上传任务至多一个续传会话|
 |`download_tasks` / `upload_tasks` 活跃目标|部分唯一 `idx_download_tasks_active_target` (`0,1`) / `idx_upload_tasks_active_target` (`0,1,5,6`)|下载按范围与定位摘要去重；115 上传按 `id:<parent>/<name>`、余者按 `path:<full>` 去重|
+|`upload_tasks` 待清理源文件|部分索引 `idx_upload_tasks_pending_source_cleanup` (`(source_cleanup_status, status, id) WHERE source_cleanup_status = 'pending'`)|加速待清理源文件扫描、STRM 完成依赖清理与目录监控规则取消待清理定位|
+|`directory_upload_processed_files(upload_task_id, rule_id)`|联合索引 `idx_dup_upload_task_rule`|加速按上传任务与目录监控规则关联过滤与清理联动|
 |`sync_path_idempotency_records(key_hash)` / `strm_generation_tasks(request_hash)`|唯一 / 部分唯一 `idx_strm_generation_tasks_request_hash` (`WHERE <> ''`)|幂等键与活跃 STRM 内容摘要去重；队列用 `idx_strm_generation_tasks_queue`|
+|`strm_generation_tasks` 活跃路径查找|部分索引 `idx_strm_gen_active_path_name` (`(sync_path_id, path, file_name) WHERE status IN ('pending', 'running', 'finalizing')`)|加速活跃 STRM 任务按 `(sync_path_id, path, file_name)` 的 Webhook 去重定位|
 |`strm_webhook_requests(idempotency_hash)`|部分唯一 `idx_strm_webhook_requests_idem_hash` (`WHERE idempotency_hash <> ''`)|活跃期 STRM Webhook `Idempotency-Key` 唯一绑定（关联任务全终态后置空释放）|
 |`media_server_library_sync_paths`|联合唯一 `idx_lib_sync_path (media_server_type, library_id, sync_path_id)`|媒体库与同步目录关联唯一|
 |`media_server_webhook_targets` / `records`|`idx_emby_webhook_target`；`idx_emby_webhook_queue`；`idx_emby_webhook_success`|每收件每目标一份结果，跨事件复用核对类型|
@@ -416,6 +419,8 @@ API Key 认证表。
 |`upload_task_id`|u,idx|上传任务 ID|
 |`processed_at`|i64,idx|处理时间|
 |`last_seen_at`|i64,idx|最近见到时间|
+
+索引：双库共建联合索引 `idx_dup_upload_task_rule (upload_task_id, rule_id)`，加速按上传任务与规则关联过滤。
 
 ### `scrape_settings`
 
@@ -1018,6 +1023,8 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`source_deleted_at`|i64,def:0|源文件删除时间|
 |`is_season_or_tvshow_file`|bool|剧/季文件标记|
 
+索引：除活跃目标唯一索引 `idx_upload_tasks_active_target` 外，双库共建部分索引 `idx_upload_tasks_pending_source_cleanup (source_cleanup_status, status, id) WHERE source_cleanup_status = 'pending'`，加速待清理源文件扫描、STRM 完成依赖清理与规则取消清理。
+
 ### `upload_sessions`
 
 115 上传初始化、秒传等待与 OSS Multipart 断点续传会话表(STS 凭据不入库)。
@@ -1116,6 +1123,8 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`retry_count`|int,def:0|重试次数|
 |`last_retried_at`|i64|最近重试(←`last_retry_time`)|
 |`last_error`|text|脱敏最后错误|
+
+索引：除队列索引 `idx_strm_generation_tasks_queue` 与活跃摘要唯一索引 `idx_strm_generation_tasks_request_hash` 外，双库共建部分索引 `idx_strm_gen_active_path_name (sync_path_id, path, file_name) WHERE status IN ('pending', 'running', 'finalizing')`，加速 Webhook 活跃路径去重定位。
 
 ### `strm_webhook_requests`
 
@@ -1302,6 +1311,6 @@ Server 酱渠道配置表。
 |71|72|`syncs` 新增可空 `net_file_duration_ms`、`local_file_duration_ms`、`generation_duration_ms`、`total_duration_ms`。|
 |72|73|`strm_generation_tasks.remote_paths_str`/`sync_paths.root_paths_str` 默认空串；重建活跃上传真实目标索引与 Windows 大小写索引。|
 |73|74|新增 `directory_operations` 表持久化目录操作待办与检查点。|
-|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；新增 `strm_webhook_requests`（含部分唯一索引 `idx_strm_webhook_requests_idem_hash`）；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；既有 53 表 166 个旧时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大（新建 `strm_webhook_requests` 原生使用毫秒时间，全库共 54 表 168 个绝对时间戳列）；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 54 表/v75 索引(含 `idx_sync_files_directory_name`、SQLite 外键检查与 PG 序列重置)。|
+|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；新增 `strm_webhook_requests`（含部分唯一索引 `idx_strm_webhook_requests_idem_hash`）；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；既有 53 表 166 个旧时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大（新建 `strm_webhook_requests` 原生使用毫秒时间，全库共 54 表 168 个绝对时间戳列）；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 54 表/v75 索引(含 `idx_sync_files_directory_name`、`idx_upload_tasks_pending_source_cleanup`、`idx_dup_upload_task_rule`、`idx_strm_gen_active_path_name`、SQLite 外键检查与 PG 序列重置)。|
 
 > **版本 61、62 升级与回退说明**：升级前须先备份；v61 删旧完成列且 v62 建部分唯一索引后，禁止回退混用不识别新约束的旧二进制。

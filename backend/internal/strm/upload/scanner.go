@@ -711,7 +711,7 @@ func (service *Service) StartRule(ctx context.Context, rule *models.DirectoryUpl
 	}
 
 	if ruleCopy.StartupScanEnabled {
-		if _, _, _, err := service.validateScanRoot(ruleCtx, &ruleCopy, ruleCopy.MonitorPath); err != nil {
+		if _, err := service.validateScanRoot(ruleCtx, &ruleCopy, ruleCopy.MonitorPath); err != nil {
 			cancel()
 			service.deleteRuleMatcher(ruleCopy.ID)
 			return nil, fmt.Errorf("启动补偿扫描失败：%w", err)
