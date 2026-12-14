@@ -24,6 +24,8 @@ const props = withDefaults(
   },
 )
 
+const TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' } as const
+
 const isRealtimeSessionActive = computed(() => props.sessionActive ?? props.connected)
 
 const emit = defineEmits<{
@@ -38,7 +40,12 @@ const emit = defineEmits<{
 <template>
   <div class="log-action-toolbar" :class="{ 'is-compact': compact }">
     <template v-if="showRealtimeControls">
-      <el-tooltip content="连接实时日志" placement="top">
+      <el-tooltip
+        content="连接实时日志"
+        placement="top"
+        popper-class="qms-contained-tooltip"
+        :popper-options="TOOLTIP_POPPER_OPTIONS"
+      >
         <el-button
           type="primary"
           :icon="Connection"
@@ -50,7 +57,12 @@ const emit = defineEmits<{
           <span class="button-text">连接</span>
         </el-button>
       </el-tooltip>
-      <el-tooltip content="断开实时日志" placement="top">
+      <el-tooltip
+        content="断开实时日志"
+        placement="top"
+        popper-class="qms-contained-tooltip"
+        :popper-options="TOOLTIP_POPPER_OPTIONS"
+      >
         <el-button
           type="danger"
           :icon="Close"
@@ -63,7 +75,12 @@ const emit = defineEmits<{
         </el-button>
       </el-tooltip>
     </template>
-    <el-tooltip content="清空当前显示日志" placement="top">
+    <el-tooltip
+      content="清空当前显示日志"
+      placement="top"
+      popper-class="qms-contained-tooltip"
+      :popper-options="TOOLTIP_POPPER_OPTIONS"
+    >
       <el-button
         :icon="Delete"
         aria-label="清空当前显示日志"

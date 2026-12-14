@@ -32,6 +32,11 @@
         </span>
         <span class="queue-stat-sep" aria-hidden="true">·</span>
         <span class="queue-stat-item">
+          <span
+            v-if="processingTasks > 0"
+            class="queue-processing-dot qms-live-dot"
+            aria-hidden="true"
+          />
           {{ processingLabel }}
           <strong class="queue-stat-value is-processing">{{ processingTasks }}</strong>
         </span>
@@ -211,7 +216,18 @@ const handleStatusFilterChange = (value: string | number) => {
 }
 
 .queue-stat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
+}
+
+.queue-processing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--qms-radius-pill);
+  background: var(--qms-brand);
+  flex-shrink: 0;
 }
 
 .queue-stat-sep {

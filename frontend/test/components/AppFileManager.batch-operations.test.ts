@@ -1042,7 +1042,7 @@ describe('AppFileManager 批量操作', () => {
     const createDialog = wrapper
       .findAllComponents(ElDialog)
       .find((d) => d.props('title') === '新建文件夹')!
-    expect(createDialog.props('width')).toBe('min(440px, calc(100vw - 32px))')
+    expect(createDialog.props('width')).toBe('var(--qms-dialog-width-sm)')
     expect(createDialog.findComponent(ElForm).props('labelPosition')).toBe('top')
 
     // 切回桌面检查弹窗标签宽与 FileOperationMenu 的 fixed popper 策略
@@ -1623,5 +1623,128 @@ describe('AppFileManager 批量操作', () => {
       '确认删除',
       expect.any(Object),
     )
+  })
+
+  it('打开行内操作菜单时高亮目标行并旋转触发箭头，关闭后复位', async () => {
+    const flushDropdownTimer = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+    }
+    const { wrapper } = await mountPage('115', '', true)
+    const triggers = wrapper.findAll('.file-operation-trigger')
+    const rows = wrapper.findAll('.el-table__row')
+
+    await triggers[0]!.trigger('pointerdown')
+    await triggers[0]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.classes()).toContain('is-menu-open')
+    expect(triggers[1]!.classes()).not.toContain('is-menu-open')
+    expect(rows[0]!.classes()).toContain('file-row-menu-active')
+    expect(rows[1]!.classes()).not.toContain('file-row-menu-active')
+
+    await triggers[1]!.trigger('pointerdown')
+    await triggers[1]!.trigger('click')
+    await flushDropdownTimer()
+    expect(triggers[0]!.classes()).not.toContain('is-menu-open')
+    expect(triggers[1]!.classes()).toContain('is-menu-open')
+    expect(rows[0]!.classes()).not.toContain('file-row-menu-active')
+    expect(rows[1]!.classes()).toContain('file-row-menu-active')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushDropdownTimer()
+    expect(triggers[1]!.classes()).not.toContain('is-menu-open')
+    expect(rows[1]!.classes()).not.toContain('file-row-menu-active')
+  })
+
+  it('无弹窗和菜单打开时按 Escape 退出批量模式，菜单或弹窗打开时优先保留批量模式', async () => {
+    const flushDropdownTimer = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+    }
+    const { wrapper } = await mountPage('115', '', true)
+    await toggleBatchMode(wrapper)
+    await selectRow(wrapper, 0)
+    expect(wrapper.find('.file-manager-batch-bar').exists()).toBe(true)
+
+    // 打开行菜单后按 Escape：只关菜单，不退出批量模式
+    const trigger = wrapper.findAll('.file-operation-trigger')[0]!
+    await trigger.trigger('pointerdown')
+    await trigger.trigger('click')
+    await flushDropdownTimer()
+    expect(trigger.classes()).toContain('is-menu-open')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushDropdownTimer()
+    expect(trigger.classes()).not.toContain('is-menu-open')
+    expect(wrapper.find('.file-manager-batch-bar').exists()).toBe(true)
+
+    // 打开新建目录弹窗后按 Escape：只关闭弹窗，不连带退出批量模式
+    await click(wrapper, '新建文件夹')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.file-manager-batch-bar').exists()).toBe(true)
+
+    // 弹窗已关闭后再次按 Escape：退出批量模式并清空选择
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.file-manager-batch-bar').exists()).toBe(false)
+    expect(wrapper.get('.el-table').classes()).toContain('batch-selection-hidden')
+  })
+
+  it('目录切换慢请求期间延迟展示顶部进度条并降暗旧行，且立即阻断旧行交互', async () => {
+    const folder = { ...file, id: 'dir-1', name: 'Movies', is_directory: true }
+    const { wrapper, readReply } = await mountPage('115', '', false, {
+      ...filesPage,
+      list: [folder, secondFile],
+      total: 2,
+    })
+
+    const pendingDir = createDeferred<unknown>()
+    readReply.mockReturnValueOnce(pendingDir.promise)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      await wrapper.get('button.file-directory-link').trigger('click')
+      await flushPromises()
+
+      // 旧行仍在场但 200ms 延迟前不显示进度条，且点击旧行目录被立即拦截
+      expect(wrapper.find('.qms-refresh-bar').exists()).toBe(false)
+      expect(wrapper.get('.el-table').classes()).not.toContain('qms-refresh-dimmed')
+      const readsBeforeStaleClick = readReply.mock.calls.length
+      await wrapper.get('button.file-directory-link').trigger('click')
+      await flushPromises()
+      expect(readReply).toHaveBeenCalledTimes(readsBeforeStaleClick)
+
+      // 超过 200ms 后显示顶部进度条并降暗旧行
+      await vi.advanceTimersByTimeAsync(220)
+      await flushPromises()
+      expect(wrapper.find('.qms-refresh-bar').exists()).toBe(true)
+      expect(wrapper.get('.el-table').classes()).toContain('qms-refresh-dimmed')
+
+      pendingDir.resolve(envelope({ ...filesPage, list: [secondFile], total: 1 }))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(320)
+      await flushPromises()
+      expect(wrapper.find('.qms-refresh-bar').exists()).toBe(false)
+      expect(wrapper.get('.el-table').classes()).not.toContain('qms-refresh-dimmed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('移动端切换账号时将当前选中账号项滚动至可视区域内', async () => {
+    await resize(390)
+    const scrollIntoView = vi.fn()
+    const { wrapper } = await mountPage()
+    const accountBtn = wrapper.get('.account-item').element as HTMLElement
+    accountBtn.scrollIntoView = scrollIntoView
+
+    await wrapper.get('.account-item').trigger('click')
+    await flushPromises()
+    // 切换设备宽度触发重新对齐验证
+    await resize(1200)
+    await resize(390)
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' })
   })
 })

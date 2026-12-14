@@ -47,9 +47,9 @@ const DialogStub = defineComponent({
     '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></section>',
 })
 const recordTableStub = defineComponent({
-  props: ['rows', 'showSelection', 'columns'],
+  props: ['rows', 'showSelection', 'columns', 'loading', 'refreshing'],
   emits: ['action', 'selectionChange'],
-  template: `<div>
+  template: `<div data-testid="sync-record-table" :data-loading="String(Boolean(loading))" :data-refreshing="String(Boolean(refreshing))">
     <div v-for="row in rows" :key="row.id" class="record-row">
       <span>{{ row.remote_path }}</span>
       <slot name="cell-status" :row="row" />
@@ -607,6 +607,35 @@ describe('sync records HTTP feedback', () => {
     await nextTick()
     expect(wrapper.text()).toContain('新页面')
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('翻页期间保留旧行进入降暗态、立即清空勾选并阻止旧行删除，返回后原子替换', async () => {
+    const { wrapper, readReply, writeReply } = await mountPage('records')
+    await click(wrapper, '批量删除')
+    await click(wrapper, '选择全部记录')
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 1 条')
+
+    const pageTwo = createDeferred<unknown>()
+    readReply.mockReturnValueOnce(pageTwo.promise)
+    await click(wrapper, '第二页')
+
+    expect(wrapper.get('[data-testid="sync-record-table"]').attributes('data-refreshing')).toBe(
+      'true',
+    )
+    expect(wrapper.text()).toContain('原记录')
+    expect(wrapper.get('.sync-batch-count').text()).toBe('已选 0 条')
+    expect(button(wrapper, '删除选中').attributes('disabled')).toBeDefined()
+    expect(writeReply).not.toHaveBeenCalled()
+
+    pageTwo.resolve(
+      envelope({ records: [{ ...record, id: 2, remote_path: '第二页记录' }], total: 30 }),
+    )
+    await flushPromises()
+    expect(wrapper.get('[data-testid="sync-record-table"]').attributes('data-refreshing')).toBe(
+      'false',
+    )
+    expect(wrapper.text()).toContain('第二页记录')
+    expect(wrapper.text()).not.toContain('原记录')
   })
 
   it('真实表格批量删除后刷新失败仍通过 clearSelection 清理内部勾选态，后续不复活已删行', async () => {

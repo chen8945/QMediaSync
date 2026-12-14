@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     :title="title"
-    width="min(600px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-lg)"
     destroy-on-close
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
@@ -39,6 +39,7 @@
 
 <script setup lang="ts">
 import type { DirInfo } from '@/types/files'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 
 const props = defineProps<{
@@ -62,10 +63,15 @@ const emit = defineEmits<{
   closed: []
 }>()
 
+const { handleBeforeClose: guardBeforeClose, createCancelHandler } = useDialogSubmitGuard(
+  () => props.loading,
+)
+
 function handleBeforeClose(done: () => void) {
-  if (props.loading) return
-  done()
-  emit('cancel')
+  guardBeforeClose(() => {
+    done()
+    emit('cancel')
+  })
 }
 
 function handleVisibleUpdate(value: boolean) {
@@ -73,10 +79,9 @@ function handleVisibleUpdate(value: boolean) {
   emit('update:visible', value)
 }
 
-function handleCancel() {
-  if (props.loading) return
+const handleCancel = createCancelHandler(() => {
   emit('cancel')
-}
+})
 </script>
 
 <style scoped>
@@ -97,8 +102,10 @@ function handleCancel() {
 }
 
 .dir-selector-container {
+  height: min(400px, calc(100vh - 220px));
   height: min(400px, calc(100dvh - 220px));
   overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   padding: 12px;

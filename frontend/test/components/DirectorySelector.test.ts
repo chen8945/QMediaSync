@@ -1283,4 +1283,155 @@ describe('DirectorySelector', () => {
     expect(get.mock.calls.at(-1)?.[0]).toMatch(/\/path\/list$/)
     expect(get.mock.calls.at(-1)?.[1].params.parent_id).toBe('')
   })
+
+  it('支持 WAI-ARIA roving tabindex 与方向键、Home、End、Enter、Space 键盘导航', async () => {
+    const dirA = { id: 'dir-a', name: 'A 电影', path: '/a' }
+    const childA1 = { id: 'dir-a-1', name: 'A1 科幻', path: '/a/1' }
+    const childA2 = { id: 'dir-a-2', name: 'A2 动画', path: '/a/2' }
+    const dirB = { id: 'dir-b', name: 'B 剧集', path: '/b' }
+    const get = vi.fn((_url: string, { params }: { params: Record<string, unknown> }) => {
+      if (params.parent_id === '') {
+        return Promise.resolve({ data: { status: 200, data: [dirA, dirB] }, status: 200 })
+      }
+      if (params.parent_id === 'dir-a') {
+        return Promise.resolve({ data: { status: 200, data: [childA1, childA2] }, status: 200 })
+      }
+      return Promise.resolve({ data: { status: 200, data: [] }, status: 200 })
+    })
+
+    const wrapper = mount(DirectorySelector, {
+      attachTo: document.body,
+      props: { sourceType: 'local', accountId: 0 },
+      global: {
+        plugins: [createPinia()],
+        provide: {
+          [httpKey]: {
+            get: (url: string, config: { params: Record<string, unknown> }) => {
+              if (url.endsWith('/path/is-fn-os')) {
+                return Promise.resolve({ data: { status: 200, data: false }, status: 200 })
+              }
+              if (url.endsWith('/path/sort-options')) {
+                return Promise.resolve({
+                  data: {
+                    status: 200,
+                    data: browseSortOptions(String(config.params.source_type), 'directories'),
+                  },
+                  status: 200,
+                })
+              }
+              return get(url, config)
+            },
+            post: vi.fn(),
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const itemById = (id: string) => wrapper.get(`[role="treeitem"][data-tree-node-id="${id}"]`)
+    const expectSingleTabStop = (expectedId: string) => {
+      const items = wrapper.findAll('[role="treeitem"]')
+      const focusableIds = items
+        .filter((item) => item.attributes('tabindex') === '0')
+        .map((item) => item.attributes('data-tree-node-id'))
+      expect(focusableIds).toEqual([expectedId])
+      expect(
+        items
+          .filter((item) => item.attributes('data-tree-node-id') !== expectedId)
+          .every((item) => item.attributes('tabindex') === '-1'),
+      ).toBe(true)
+    }
+
+    // 初始仅首节点可 Tab 聚焦
+    expectSingleTabStop('dir-a')
+
+    // ArrowDown -> dir-b，ArrowUp -> dir-a
+    await itemById('dir-a').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expectSingleTabStop('dir-b')
+    expect(document.activeElement).toBe(itemById('dir-b').element)
+
+    await itemById('dir-b').trigger('keydown', { key: 'ArrowUp' })
+    await flushPromises()
+    expectSingleTabStop('dir-a')
+    expect(document.activeElement).toBe(itemById('dir-a').element)
+
+    // ArrowRight 首次展开 dir-a，焦点留在 dir-a
+    await itemById('dir-a').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(itemById('dir-a').attributes('aria-expanded')).toBe('true')
+    expectSingleTabStop('dir-a')
+
+    // ArrowRight 再次按键移入首个子节点 dir-a-1
+    await itemById('dir-a').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expectSingleTabStop('dir-a-1')
+    expect(document.activeElement).toBe(itemById('dir-a-1').element)
+
+    // ArrowDown -> dir-a-2，End -> dir-b，Home -> dir-a
+    await itemById('dir-a-1').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expectSingleTabStop('dir-a-2')
+
+    await itemById('dir-a-2').trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expectSingleTabStop('dir-b')
+    expect(document.activeElement).toBe(itemById('dir-b').element)
+
+    await itemById('dir-b').trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expectSingleTabStop('dir-a')
+    expect(document.activeElement).toBe(itemById('dir-a').element)
+
+    // 进入 dir-a-1 后按 ArrowLeft 回到父节点 dir-a，再按 ArrowLeft 收起 dir-a
+    await itemById('dir-a').trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expectSingleTabStop('dir-a-1')
+
+    await itemById('dir-a-1').trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expectSingleTabStop('dir-a')
+    expect(document.activeElement).toBe(itemById('dir-a').element)
+    expect(itemById('dir-a').attributes('aria-expanded')).toBe('true')
+
+    await itemById('dir-a').trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(itemById('dir-a').attributes('aria-expanded')).toBe('false')
+    expectSingleTabStop('dir-a')
+
+    // Space 选中节点（保持原有选中+展开语义）
+    await itemById('dir-a').trigger('keydown', { key: ' ' })
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject(dirA)
+    expect(itemById('dir-a').attributes('aria-selected')).toBe('true')
+  })
+
+  it('根目录加载失败不显示为空目录，且支持重新加载恢复', async () => {
+    vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const get = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('root unavailable'))
+      .mockResolvedValueOnce({ data: { status: 200, data: [emptyDirectory] }, status: 200 })
+
+    const wrapper = mountSelector(get, { rootId: 'source-root', rootPath: '/source' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('加载目录失败')
+    expect(wrapper.text()).not.toContain('暂无目录')
+    const createButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('新建文件夹'))
+    expect(createButton?.attributes('disabled')).toBeDefined()
+
+    const reloadButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '重新加载')
+    expect(reloadButton).toBeDefined()
+    await reloadButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('空目录')
+    expect(createButton?.attributes('disabled')).toBeUndefined()
+  })
 })

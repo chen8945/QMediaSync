@@ -663,4 +663,97 @@ describe('STRM 后处理结果', () => {
       wrapper.unmount()
     }
   })
+
+  it('使用语义弹窗宽度 Token、为表格绑定 row-key="id" 并在取消在途期间阻止关闭', async () => {
+    let resolveCancel!: (value: unknown) => void
+    const cancelPending = new Promise((resolve) => {
+      resolveCancel = resolve
+    })
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          items: [
+            {
+              id: 51,
+              task_type: 'file',
+              file_name: 'pending.mkv',
+              status: 'running',
+            },
+          ],
+          total: 1,
+        },
+      },
+    })
+    post.mockReturnValueOnce(cancelPending)
+
+    const wrapper = mount(StrmResultsDialog, {
+      attachTo: document.body,
+      props: { modelValue: true, syncPathId: 9 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDialog: {
+            name: 'ElDialog',
+            props: [
+              'title',
+              'width',
+              'closeOnClickModal',
+              'closeOnPressEscape',
+              'showClose',
+              'beforeClose',
+            ],
+            template:
+              '<div data-testid="strm-dialog" :data-width="width" :data-show-close="String(showClose)"><slot /></div>',
+          },
+          ResponsivePagination: true,
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ElDialog' })
+      expect(dialog.props('width')).toBe('var(--qms-dialog-width-xl)')
+      expect(wrapper.getComponent({ name: 'ElTable' }).props('rowKey')).toBe('id')
+
+      await wrapper.get('.el-table__body-wrapper .strm-results-dialog__cancel-btn').trigger('click')
+      await flushPromises()
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')!
+      Array.from(popover.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === '确定取消')!
+        .click()
+      await flushPromises()
+
+      expect(dialog.props('showClose')).toBe(false)
+      expect(dialog.props('closeOnPressEscape')).toBe(false)
+      const doneSpy = vi.fn()
+      ;(dialog.props('beforeClose') as (done: () => void) => void)(doneSpy)
+      expect(doneSpy).not.toHaveBeenCalled()
+
+      get.mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: [], total: 0 } },
+      })
+      resolveCancel({
+        status: 200,
+        data: {
+          status: 200,
+          message: 'STRM 任务已取消',
+          data: {
+            task: { id: 51, status: 'cancelled' },
+            cancelled_task_ids: [51],
+            already_cancelled: false,
+          },
+        },
+      })
+      await flushPromises()
+
+      expect(dialog.props('showClose')).toBe(true)
+      ;(dialog.props('beforeClose') as (done: () => void) => void)(doneSpy)
+      expect(doneSpy).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

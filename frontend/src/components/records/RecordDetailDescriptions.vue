@@ -74,7 +74,11 @@ const fieldSpans = computed(() => {
 <template>
   <div class="qms-detail-card record-detail-card">
     <el-descriptions
-      :class="['record-detail', { 'record-detail--single-column': columns === 1 }]"
+      :class="[
+        'qms-descriptions',
+        'record-detail',
+        { 'record-detail--single-column': columns === 1 },
+      ]"
       :column="columns"
       direction="vertical"
       size="small"
@@ -121,29 +125,6 @@ const fieldSpans = computed(() => {
   min-width: 0;
 }
 
-.record-detail :deep(.el-descriptions__body) {
-  background: transparent;
-}
-
-.record-detail :deep(.el-descriptions__table) {
-  table-layout: fixed;
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
-.record-detail
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
-  ) {
-  padding: 6px 12px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-secondary);
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
-}
-
 .record-detail
   :deep(
     .el-descriptions__body
@@ -154,18 +135,6 @@ const fieldSpans = computed(() => {
   ) {
   padding-top: 10px;
   border-top: 1px solid var(--qms-hairline);
-}
-
-.record-detail
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
-  ) {
-  padding: 0 12px 10px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-primary);
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
 }
 
 .record-detail--single-column

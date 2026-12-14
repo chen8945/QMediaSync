@@ -8,11 +8,13 @@
               content="将同一部电视剧的所有集合并为一条记录，方便查看"
               placement="top"
               popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
             >
               <el-button
                 :size="isMobileView ? 'small' : 'default'"
                 :type="isMerged ? 'primary' : undefined"
                 :plain="isMerged"
+                :disabled="isQueryRefreshing"
                 @click="toggleMergeEpisodes"
               >
                 {{ isMerged ? '显示电视剧集' : '合并电视剧集' }}
@@ -39,7 +41,12 @@
                 </span>
               </template>
             </InlineConfirmPopover>
-            <el-tooltip content="删除所有刮削记录，慎用！" placement="top">
+            <el-tooltip
+              content="删除所有刮削记录，慎用！"
+              placement="top"
+              popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
+            >
               <el-button
                 type="danger"
                 plain
@@ -72,10 +79,13 @@
           <el-input
             v-model="nameFilter"
             :size="isMobileView ? 'small' : 'default'"
+            :prefix-icon="Search"
+            clearable
             aria-label="按文件名模糊搜索"
             placeholder="按文件名模糊搜索"
             class="filter-input"
             @keyup.enter="applyFilter"
+            @clear="applyFilter"
           />
           <el-button
             v-if="isMobileView"
@@ -129,84 +139,86 @@
         </div>
       </div>
 
-      <div
-        v-if="selectedRecords.length > 0"
-        class="scrape-batch-bar"
-        role="region"
-        aria-label="刮削记录批量操作栏"
-      >
-        <div class="selected-count qms-tabular">已选择 {{ selectedRecords.length }} 条记录</div>
-        <div class="action-buttons">
-          <el-tooltip
-            content="将所选识别错误记录导出为文件，方便反馈问题"
-            placement="top"
-            popper-class="qms-contained-tooltip"
-            :popper-options="{ strategy: 'fixed' }"
-            :append-to="pageContainerRef ?? undefined"
-          >
-            <el-button size="small" @click="handleExportErrors">导出识别错误</el-button>
-          </el-tooltip>
-          <InlineConfirmPopover
-            :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
-            description="所选记录会被标记为待整理，并在下次整理时重试。"
-            confirm-text="确定"
-            confirm-type="warning"
-            :disabled="hasActiveBatchMutation"
-            :loading="renamingSelected"
-            @confirm="handleRename"
-          >
-            <template #reference="{ open }">
-              <span class="action-trigger-wrap">
-                <el-tooltip
-                  :disabled="open"
-                  content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
-                  placement="top"
-                  popper-class="qms-contained-tooltip"
-                  :popper-options="{ strategy: 'fixed' }"
-                  :append-to="pageContainerRef ?? undefined"
-                >
-                  <el-button
-                    size="small"
-                    :disabled="hasActiveBatchMutation"
-                    :loading="renamingSelected"
-                    >重新整理所选</el-button
+      <Transition name="qms-batch-bar">
+        <div
+          v-if="selectedRecords.length > 0"
+          class="scrape-batch-bar"
+          role="region"
+          aria-label="刮削记录批量操作栏"
+        >
+          <div class="selected-count qms-tabular">已选择 {{ selectedRecords.length }} 条记录</div>
+          <div class="action-buttons">
+            <el-tooltip
+              content="将所选识别错误记录导出为文件，方便反馈问题"
+              placement="top"
+              popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
+              :append-to="pageContainerRef ?? undefined"
+            >
+              <el-button size="small" @click="handleExportErrors">导出识别错误</el-button>
+            </el-tooltip>
+            <InlineConfirmPopover
+              :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
+              description="所选记录会被标记为待整理，并在下次整理时重试。"
+              confirm-text="确定"
+              confirm-type="warning"
+              :disabled="hasActiveBatchMutation"
+              :loading="renamingSelected"
+              @confirm="handleRename"
+            >
+              <template #reference="{ open }">
+                <span class="action-trigger-wrap">
+                  <el-tooltip
+                    :disabled="open"
+                    content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="{ strategy: 'fixed' }"
+                    :append-to="pageContainerRef ?? undefined"
                   >
-                </el-tooltip>
-              </span>
-            </template>
-          </InlineConfirmPopover>
-          <InlineConfirmPopover
-            :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
-            description="删除后对应文件会在下次扫描时重新识别和刮削。"
-            confirm-text="确定删除"
-            confirm-type="danger"
-            :disabled="hasActiveBatchMutation"
-            :loading="deletingSelected"
-            @confirm="handleDeleteSelectedRecords"
-          >
-            <template #reference="{ open }">
-              <span class="action-trigger-wrap">
-                <el-tooltip
-                  :disabled="open"
-                  content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
-                  placement="top"
-                  popper-class="qms-contained-tooltip"
-                  :popper-options="{ strategy: 'fixed' }"
-                  :append-to="pageContainerRef ?? undefined"
-                >
-                  <el-button
-                    class="qms-btn-tinted-danger"
-                    size="small"
-                    :disabled="hasActiveBatchMutation"
-                    :loading="deletingSelected"
-                    >删除所选记录</el-button
+                    <el-button
+                      size="small"
+                      :disabled="hasActiveBatchMutation"
+                      :loading="renamingSelected"
+                      >重新整理所选</el-button
+                    >
+                  </el-tooltip>
+                </span>
+              </template>
+            </InlineConfirmPopover>
+            <InlineConfirmPopover
+              :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
+              description="删除后对应文件会在下次扫描时重新识别和刮削。"
+              confirm-text="确定删除"
+              confirm-type="danger"
+              :disabled="hasActiveBatchMutation"
+              :loading="deletingSelected"
+              @confirm="handleDeleteSelectedRecords"
+            >
+              <template #reference="{ open }">
+                <span class="action-trigger-wrap">
+                  <el-tooltip
+                    :disabled="open"
+                    content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="{ strategy: 'fixed' }"
+                    :append-to="pageContainerRef ?? undefined"
                   >
-                </el-tooltip>
-              </span>
-            </template>
-          </InlineConfirmPopover>
+                    <el-button
+                      class="qms-btn-tinted-danger"
+                      size="small"
+                      :disabled="hasActiveBatchMutation"
+                      :loading="deletingSelected"
+                      >删除所选记录</el-button
+                    >
+                  </el-tooltip>
+                </span>
+              </template>
+            </InlineConfirmPopover>
+          </div>
         </div>
-      </div>
+      </Transition>
     </div>
 
     <div class="table-section">
@@ -218,7 +230,8 @@
           :columns="scrapeRecordColumns"
           :actions="scrapeRecordActions"
           :row-key="getScrapeRecordRowKey"
-          :loading="initialLoading || queryLoading"
+          :loading="showInitialLoading"
+          :refreshing="isQueryRefreshing"
           :is-mobile="isMobileView"
           :expanded-row-keys="pageState.expandedRowKeys"
           show-all-details
@@ -242,17 +255,17 @@
           <template #cell-status="{ row }">
             <div class="scrape-status-cell">
               <el-tag
-                :type="getStatusTagType(row.status)"
+                :type="getScrapeStatusTagType(row.status)"
                 class="scrape-status-tag"
                 @mouseenter="showStatusTooltip($event, row.status)"
                 @mouseleave="hideCellTooltip($event)"
               >
-                {{ getStatusName(row.status) }}
+                {{ getScrapeStatusLabel(row.status) }}
               </el-tag>
             </div>
           </template>
           <template #cell-type="{ row }">
-            <el-tag :type="getTypeTagType(row.type)">
+            <el-tag :type="getScrapeMediaTypeTagType(row.type)">
               {{ getScrapeMediaTypeLabel(row.type) }}
             </el-tag>
           </template>
@@ -271,7 +284,7 @@
                 {{ row.source_full_path || '-' }}
               </div>
               <div class="scrape-path-line scrape-path-line--dest">
-                <el-tag size="small" :type="getRenameTypeTagType(row.rename_type)">
+                <el-tag size="small" :type="getScrapeRenameTypeTagType(row.rename_type)">
                   {{ getScrapeRenameTypeLabel(row.rename_type) }}
                 </el-tag>
                 <span class="scrape-path-arrow" aria-hidden="true">→</span>
@@ -282,22 +295,10 @@
         </ResponsiveRecordTable>
 
         <!-- 页面级单例虚拟触发 Tooltip，避免 500 行表格每行挂载独立 Popper 实例。 -->
-        <el-tooltip
+        <VirtualCellTooltip
           :visible="Boolean(activeCellTooltip)"
           :virtual-ref="activeCellTooltip?.trigger"
-          virtual-triggering
-          :persistent="false"
-          :enterable="false"
           :content="activeCellTooltipContent"
-          placement="top"
-          popper-class="qms-contained-tooltip"
-          :popper-options="{
-            strategy: 'fixed',
-            modifiers: [
-              { name: 'preventOverflow', options: { padding: 12 } },
-              { name: 'flip', options: { padding: 12 } },
-            ],
-          }"
           :append-to="pageContainerRef ?? undefined"
         />
 
@@ -305,7 +306,7 @@
           v-show="total > 0"
           v-model:current-page="currentPage"
           v-model:page-size="pageSize"
-          :page-sizes="[20, 100, 200, 500]"
+          :page-sizes="scrapeRecordsPageSizes"
           :total="total"
           :is-mobile="isMobileView"
           @size-change="handleSizeChange"
@@ -319,7 +320,7 @@
       v-model:visible="showDetailDialog"
       :record="selectedRecord"
       :type-label="selectedRecord ? getScrapeMediaTypeLabel(selectedRecord.type) : ''"
-      :status-label="selectedRecord ? getStatusName(selectedRecord.status) : ''"
+      :status-label="selectedRecord ? getScrapeStatusLabel(selectedRecord.status) : ''"
     />
 
     <!-- 重新识别对话框 -->
@@ -354,6 +355,7 @@ import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
+import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import ScrapeRecordDetailDialog from '@/components/scrape/ScrapeRecordDetailDialog.vue'
 import ScrapeReScrapeDialog, {
@@ -379,7 +381,9 @@ import {
 } from '@/api/scrapeRecords'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useHttpClient } from '@/http/client'
 import {
   useOperationContext,
@@ -393,11 +397,18 @@ import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordAction, RecordActionPayload, RecordColumn } from '@/types/recordTable'
 import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { getScrapeMediaTypeLabel, getScrapeRenameTypeLabel } from '@/utils/scrapeOptionLabels'
+import {
+  getScrapeMediaTypeLabel,
+  getScrapeMediaTypeTagType,
+  getScrapeRenameTypeLabel,
+  getScrapeRenameTypeTagType,
+  getScrapeStatusLabel,
+  getScrapeStatusTagType,
+} from '@/utils/scrapeOptionLabels'
 import { sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import { getTaskSourceTypeName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
-import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
+import { showOperationResult } from '@/utils/operationFeedback'
 import {
   computed,
   onActivated,
@@ -407,14 +418,19 @@ import {
   ref,
   useTemplateRef,
 } from 'vue'
-import { Finished, Loading, Refresh, View } from '@element-plus/icons-vue'
+import { Finished, Loading, Refresh, Search, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const http = useHttpClient()
-const showOperationResult = (
-  result: Parameters<typeof notifyOperationResult>[0],
-  fallbackMessage: string,
-) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
+
+const SCRAPE_RECORDS_PAGE_SIZES = [20, 50, 100, 200, 500] as const
+const DEFAULT_SCRAPE_RECORDS_PAGE_SIZE = SCRAPE_RECORDS_PAGE_SIZES[0]
+const scrapeRecordsPageSizes: number[] = [...SCRAPE_RECORDS_PAGE_SIZES]
+
+const normalizeScrapeRecordsPageSize = (value: number): number =>
+  (SCRAPE_RECORDS_PAGE_SIZES as readonly number[]).includes(value)
+    ? value
+    : DEFAULT_SCRAPE_RECORDS_PAGE_SIZE
 
 type DialogCloseDone = () => void
 
@@ -422,13 +438,20 @@ type DialogCloseDone = () => void
 const pageStateStore = usePageStateStore()
 const pageState = pageStateStore.getPageState('scrape-records', {
   currentPage: 1,
-  pageSize: 20,
+  pageSize: DEFAULT_SCRAPE_RECORDS_PAGE_SIZE,
   filters: {
     status: '',
     type: '',
     name: '',
   },
 })
+if (normalizeScrapeRecordsPageSize(pageState.pageSize) !== pageState.pageSize) {
+  pageStateStore.setPagination(
+    'scrape-records',
+    pageState.currentPage,
+    DEFAULT_SCRAPE_RECORDS_PAGE_SIZE,
+  )
+}
 const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const recordTableRef = useTemplateRef<{ clearSelection?: () => void }>('recordTableRef')
@@ -437,6 +460,10 @@ const originalRecords = ref<ScrapeRecord[]>([])
 const isMerged = ref(false)
 const selectedRecords = ref<ScrapeRecord[]>([])
 const queryLoading = ref(false)
+const showInitialLoading = useDelayedFlag(
+  () => initialLoading.value || (queryLoading.value && records.value.length === 0),
+)
+const isQueryRefreshing = computed(() => queryLoading.value && records.value.length > 0)
 const deletingSelected = ref(false)
 const renamingSelected = ref(false)
 const clearingFailed = ref(false)
@@ -459,10 +486,18 @@ const activeCellTooltipContent = computed(() => {
 })
 
 const showStatusTooltip = (event: MouseEvent, status: string) => {
+  if (isQueryRefreshing.value) {
+    clearCellTooltips()
+    return
+  }
   showVirtualTooltip(event, { kind: 'status', content: getStatusTooltip(status) })
 }
 
 const showPathTooltip = (event: MouseEvent, row: ScrapeRecord) => {
+  if (isQueryRefreshing.value) {
+    clearCellTooltips()
+    return
+  }
   showVirtualTooltip(event, { kind: 'path', row })
 }
 
@@ -548,8 +583,13 @@ const currentPage = computed({
   set: (value) => pageStateStore.setPagination('scrape-records', value, pageState.pageSize),
 })
 const pageSize = computed({
-  get: () => pageState.pageSize,
-  set: (value) => pageStateStore.setPagination('scrape-records', pageState.currentPage, value),
+  get: () => normalizeScrapeRecordsPageSize(pageState.pageSize),
+  set: (value) =>
+    pageStateStore.setPagination(
+      'scrape-records',
+      pageState.currentPage,
+      normalizeScrapeRecordsPageSize(value),
+    ),
 })
 const total = ref(0)
 
@@ -644,7 +684,7 @@ const scrapeRecordColumns: RecordColumn<ScrapeRecord>[] = [
     detailField: {
       key: 'status',
       label: '文件状态',
-      value: (row) => getStatusName(row.status),
+      value: (row) => getScrapeStatusLabel(row.status),
     },
   },
   { key: 'type', label: '类型', priority: 'secondary', width: 88, align: 'center' },
@@ -752,6 +792,9 @@ const scrapeRecordActions: RecordAction<ScrapeRecord>[] = [
 ]
 
 const handleScrapeRecordAction = ({ actionKey, row }: RecordActionPayload<ScrapeRecord>) => {
+  if (isQueryRefreshing.value) {
+    return
+  }
   if (actionKey === 'detail') {
     handleDetail(row)
     return
@@ -797,18 +840,13 @@ function clearSelectedRecords() {
   recordTableRef.value?.clearSelection?.()
 }
 
-function clearRecordsForReload({ resetTotal }: { resetTotal: boolean }) {
+function prepareRecordsForReload() {
   clearCellTooltips()
   queryLoading.value = true
   scrapeRecordsRequestGate.invalidate()
   recordActionContext.invalidate()
   finishOperationContext.invalidate()
   batchMutationContext.invalidate()
-  records.value = []
-  originalRecords.value = []
-  if (resetTotal) {
-    total.value = 0
-  }
   clearSelectedRecords()
   isMerged.value = false
   pageStateStore.setExpandedRowKeys('scrape-records', [])
@@ -821,12 +859,12 @@ function finishRecordsQuerySwitchLoading() {
 }
 
 async function loadRecordsForQuerySwitch() {
-  clearRecordsForReload({ resetTotal: true })
+  prepareRecordsForReload()
   await loadRecords()
 }
 
 async function loadRecordsForPageChange() {
-  clearRecordsForReload({ resetTotal: false })
+  prepareRecordsForReload()
   await loadRecords()
 }
 
@@ -931,6 +969,9 @@ const loadRecords = async (options?: { allowPageClamp?: boolean }) => {
 
 // 合并/显示电视剧集
 const toggleMergeEpisodes = () => {
+  if (isQueryRefreshing.value) {
+    return
+  }
   clearCellTooltips()
   if (!isMerged.value) {
     isMerged.value = true
@@ -974,17 +1015,21 @@ const resetFilter = () => {
 
 // 分页处理
 const handleSizeChange = (size: number) => {
-  pageStateStore.setPagination('scrape-records', 1, size)
+  pageStateStore.setPagination('scrape-records', 1, normalizeScrapeRecordsPageSize(size))
   loadRecordsForPageChange()
 }
 
 const handleCurrentChange = (current: number) => {
-  pageStateStore.setPagination('scrape-records', current, pageState.pageSize)
+  pageStateStore.setPagination('scrape-records', current, pageSize.value)
   loadRecordsForPageChange()
 }
 
 // 处理选择变化
 const handleSelectionChange = (selection: ScrapeRecord[]) => {
+  if (isQueryRefreshing.value && selection.length > 0) {
+    clearSelectedRecords()
+    return
+  }
   selectedRecords.value = selection
 }
 
@@ -1039,7 +1084,7 @@ const handleDeleteSelectedRecords = async () => {
       return
     }
 
-    showOperationResult(result, '删除成功')
+    showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
     // 清空选择并同步清除内部表格勾选态
     clearSelectedRecords()
     // 刷新记录列表
@@ -1082,7 +1127,7 @@ const handleRename = async () => {
       return
     }
 
-    showOperationResult(result, '重新整理成功')
+    showOperationResult(result, '重新整理成功', { includeFallbackWithWarnings: false })
     // 清空选择并同步清除内部表格勾选态
     clearSelectedRecords()
     // 刷新记录列表
@@ -1142,12 +1187,14 @@ const handleSearchModeChange = (mode: ReScrapeSearchMode) => {
   }
 }
 
-const closeReScrapeDialog = () => {
-  if (reidentifying.value) {
-    return
-  }
+const {
+  handleBeforeClose: guardReScrapeDialogBeforeClose,
+  createCancelHandler: createReScrapeCancelHandler,
+} = useDialogSubmitGuard(reidentifying)
+
+const closeReScrapeDialog = createReScrapeCancelHandler(() => {
   recordActionContext.invalidate()
-}
+})
 
 const handleReScrapeDialogVisibleUpdate = (visible: boolean) => {
   if (!visible && reidentifying.value) {
@@ -1161,11 +1208,10 @@ const handleReScrapeDialogVisibleUpdate = (visible: boolean) => {
 }
 
 const handleReScrapeDialogBeforeClose = (done: DialogCloseDone) => {
-  if (reidentifying.value) {
-    return
-  }
-  done()
-  recordActionContext.invalidate()
+  guardReScrapeDialogBeforeClose(() => {
+    done()
+    recordActionContext.invalidate()
+  })
 }
 
 const handleRollbackDialogBeforeClose = (done: DialogCloseDone) => {
@@ -1293,7 +1339,7 @@ const selectSearchResult = async (item: SelectableTmdbSearchResult) => {
       return
     }
 
-    showOperationResult(result, '重新识别请求已发送')
+    showOperationResult(result, '重新识别请求已发送', { includeFallbackWithWarnings: false })
     recordActionContext.invalidate()
     loadRecords()
   } catch (error) {
@@ -1366,7 +1412,7 @@ const handleDeleteFailedRecords = async () => {
       return
     }
 
-    showOperationResult(result, '刮削失败记录已清除')
+    showOperationResult(result, '刮削失败记录已清除', { includeFallbackWithWarnings: false })
     clearSelectedRecords()
     loadRecords()
   } catch (error) {
@@ -1424,7 +1470,7 @@ const handleTruncateAll = async () => {
       return
     }
 
-    showOperationResult(result, '清空记录成功')
+    showOperationResult(result, '清空记录成功', { includeFallbackWithWarnings: false })
     // 清空选择并同步清除内部表格勾选态
     clearSelectedRecords()
     // 刷新记录列表
@@ -1480,7 +1526,7 @@ const markAsFinished = async (record: ScrapeRecord) => {
       return
     }
 
-    showOperationResult(result, '标记为已整理成功')
+    showOperationResult(result, '标记为已整理成功', { includeFallbackWithWarnings: false })
     // 刷新记录列表
     loadRecords()
   } catch (error) {
@@ -1535,82 +1581,6 @@ const getStatusTooltip = (status: string): string => {
 
 const getPathTooltip = (row: ScrapeRecord): string =>
   [row.source_full_path || '-', '到', row.dest_full_path || '-'].join('\n')
-
-// 获取类型标签类型
-const getTypeTagType = (type: string): string => {
-  switch (type) {
-    case 'movie':
-      return 'primary'
-    case 'tvshow':
-      return 'success'
-    default:
-      return 'info'
-  }
-}
-
-// 获取类型标签类型
-const getRenameTypeTagType = (type: string): string => {
-  switch (type) {
-    case 'move':
-      return 'warning'
-    case 'copy':
-      return 'primary'
-    case 'hard_symlink':
-      return 'success'
-    case 'soft_symlink':
-      return 'info'
-    default:
-      return 'info'
-  }
-}
-
-// 获取状态标签类型
-const getStatusTagType = (status: string): string => {
-  switch (status) {
-    case 'scanned':
-      return 'info'
-    case 'scraping':
-      return 'info'
-    case 'scraped':
-      return 'primary'
-    case 'scrape_failed':
-      return 'danger'
-    case 'renaming':
-      return 'primary'
-    case 'renamed':
-      return 'success'
-    case 'rename_failed':
-      return 'danger'
-    case 'rollbacking':
-      return 'danger'
-    default:
-      return 'info'
-  }
-}
-
-// 获取状态名称
-const getStatusName = (status: string): string => {
-  switch (status) {
-    case 'scanned':
-      return '未刮削'
-    case 'scraping':
-      return '刮削中'
-    case 'scraped':
-      return '已刮削'
-    case 'scrape_failed':
-      return '刮削失败'
-    case 'renaming':
-      return '整理中'
-    case 'renamed':
-      return '已整理'
-    case 'rename_failed':
-      return '整理失败'
-    case 'rollbacking':
-      return '回滚中'
-    default:
-      return '未知'
-  }
-}
 
 // 全局实时事件监听：刮削单项完成时刷新记录列表
 useRealtimeEvent(

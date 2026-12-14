@@ -40,22 +40,24 @@
         </template>
       </InlineConfirmPopover>
     </div>
-    <el-input
-      v-if="showInput"
-      ref="inputRef"
-      v-model="draft"
-      aria-label="正则排除名称"
-      :aria-invalid="!!draftCheck.error"
-      placeholder="输入一条正则后按回车添加"
-      class="limited-width-input"
-      size="default"
-      :disabled="disabled"
-      @keydown.enter="handleEnter"
-    >
-      <template #append>
-        <el-button :disabled="disabled || draft === ''" @click="addPattern">添加</el-button>
-      </template>
-    </el-input>
+    <div v-if="showInput" class="regex-editor-row limited-width-input">
+      <el-input
+        ref="inputRef"
+        v-model="draft"
+        aria-label="正则排除名称"
+        :aria-invalid="!!draftCheck.error"
+        placeholder="输入一条正则后按回车添加"
+        size="default"
+        :disabled="disabled"
+        @keydown.enter="handleEnter"
+        @keydown.esc="handleEscape"
+      >
+        <template #append>
+          <el-button :disabled="disabled || draft === ''" @click="addPattern">添加</el-button>
+        </template>
+      </el-input>
+      <el-button :disabled="disabled" @click="cancelInput">取消</el-button>
+    </div>
     <p v-if="draftCheck.error" class="regex-error" role="alert">{{ draftCheck.error }}</p>
     <p v-if="notice" class="form-help" role="status">{{ notice }}</p>
     <div class="form-help">
@@ -139,6 +141,19 @@ function handleEnter(event: KeyboardEvent) {
   addPattern()
 }
 
+function cancelInput() {
+  if (props.disabled) return
+  draft.value = ''
+  showInput.value = false
+}
+
+function handleEscape(event: KeyboardEvent) {
+  if (event.isComposing || props.disabled) return
+  event.preventDefault()
+  event.stopPropagation()
+  cancelInput()
+}
+
 function removePattern(index: number) {
   if (!props.disabled) {
     emit(
@@ -170,9 +185,25 @@ watch(showInput, async (visible) => {
   min-width: 0;
 }
 
+.regex-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.regex-editor-row :deep(.el-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.regex-editor-row > .el-button {
+  flex-shrink: 0;
+}
+
 .regex-error {
   color: var(--el-color-danger);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   margin: 4px 0;
 }
 

@@ -598,4 +598,67 @@ describe('响应式记录表', () => {
     expect(headlessWrapper.find('.record-mobile-row__head').exists()).toBe(false)
     expect(headlessWrapper.get('.record-mobile-row__body').text()).toContain('仅正文内容')
   })
+
+  it('refreshing 降暗态渲染顶部进度条并阻断旧行点击展开、行操作与勾选事件', async () => {
+    const columns: RecordColumn<unknown>[] = [
+      {
+        key: 'name',
+        label: '名称',
+        priority: 'primary',
+        detailField: { key: 'name', label: '名称', value: (row) => (row as { name: string }).name },
+      },
+    ]
+    const wrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [{ id: 1, name: '旧页记录' }],
+        columns,
+        actions: [{ key: 'detail', label: '详情' }],
+        rowKey: (row: unknown) => (row as { id: number }).id,
+        showSelection: true,
+        refreshing: true,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.qms-refresh-bar').exists()).toBe(true)
+    expect(wrapper.get('.el-table').classes()).toContain('qms-refresh-dimmed')
+    expect(wrapper.get('.el-table').attributes('inert')).toBeDefined()
+
+    await wrapper.get('.el-table__body-wrapper .el-table__row').trigger('click')
+    await wrapper.get('.el-table__body-wrapper button').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('action')).toBeUndefined()
+    expect(wrapper.emitted('expandChange')).toBeUndefined()
+
+    await wrapper.setProps({ refreshing: false })
+    await flushPromises()
+    expect(wrapper.find('.qms-refresh-bar').exists()).toBe(false)
+    expect(wrapper.get('.el-table').classes()).not.toContain('qms-refresh-dimmed')
+    expect(wrapper.get('.el-table').attributes('inert')).toBeUndefined()
+  })
+
+  it('移动端头部最多展示 2 个紧凑徽章列，超出列顺延到正文区域避免拥挤', async () => {
+    const columns: RecordColumn<unknown>[] = [
+      { key: 'id', label: 'ID', priority: 'primary', width: 70 },
+      { key: 'status', label: '状态', priority: 'primary', width: 100 },
+      { key: 'source', label: '来源', priority: 'primary', width: 90 },
+      { key: 'path', label: '路径', priority: 'primary', minWidth: 240 },
+    ]
+    const wrapper = mount(ResponsiveRecordTable, {
+      props: {
+        rows: [{ id: 9, status: '已完成', source: '115', path: '/media/test.mkv' }],
+        columns,
+        rowKey: (row: unknown) => (row as { id: number }).id,
+        isMobile: true,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('.record-mobile-row__head-item')).toHaveLength(2)
+    expect(wrapper.get('.record-mobile-row__head').text()).toContain('已完成')
+    expect(wrapper.get('.record-mobile-row__body').text()).toContain('来源')
+    expect(wrapper.get('.record-mobile-row__body').text()).toContain('115')
+  })
 })

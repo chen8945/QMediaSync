@@ -52,276 +52,304 @@
         class="rules-status-filter"
       />
 
-      <div v-if="filteredRules.length > 0" class="rules-grid">
-        <EntityCard
-          v-for="rule in filteredRules"
-          :key="rule.id"
-          class="rule-card"
-          :status-tone="getRuleStatusTone(rule)"
+      <div class="rules-state-block">
+        <ListStateBlock
+          :loading="loading && !rules.length"
+          :filtered-empty="rules.length > 0 && filteredRules.length === 0"
+          :empty="rules.length === 0"
+          empty-description="暂无目录监控规则"
+          filtered-empty-description="当前筛选条件下暂无目录监控规则"
         >
-          <template #header>
-            <div class="card-title-wrapper">
-              <span class="card-id qms-tabular">#{{ rule.id }}</span>
-              <span class="card-name">{{ rule.name?.trim() || rule.monitor_path }}</span>
-            </div>
-            <div class="card-badges">
-              <el-tag
-                :type="isBoundRule(rule) ? 'primary' : 'info'"
-                size="small"
-                effect="light"
-                class="mode-tag"
-              >
-                {{ isBoundRule(rule) ? '已绑定同步目录' : '独立监控' }}
-              </el-tag>
-              <el-tag
-                v-if="rule.source_type"
-                :type="sourceTypeTagMap[rule.source_type] || 'info'"
-                size="small"
-                effect="light"
-                class="source-tag"
-              >
-                {{ sourceTypeMap[rule.source_type] || rule.source_type }}
-              </el-tag>
-            </div>
+          <template #filtered-actions>
+            <el-button @click="statusFilter = 'all'">查看全部</el-button>
+          </template>
+          <template #empty-actions>
+            <el-button type="primary" :icon="Plus" @click="handleAdd">新建目录监控</el-button>
           </template>
 
-          <div class="card-body">
-            <div class="qms-grouped-list info-list">
-              <div class="qms-grouped-row info-row toggle-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><SwitchButton /></el-icon>
-                  <span>启用监控</span>
-                </span>
-                <el-switch
-                  :model-value="rule.enabled"
-                  :active-value="true"
-                  :inactive-value="false"
-                  :loading="isToggling(rule.id)"
-                  :disabled="isToggling(rule.id) || isDeleting(rule.id)"
-                  :aria-label="`启用规则 ${rule.name?.trim() || rule.id}`"
-                  @change="handleToggleEnabled(rule, Boolean($event))"
+          <TransitionGroup tag="div" :name="cardTransitionName" class="qms-card-grid">
+            <EntityCard
+              v-for="rule in filteredRules"
+              :key="rule.id"
+              class="rule-card"
+              :status-tone="getRuleStatusTone(rule)"
+            >
+              <template #header>
+                <div class="qms-entity-card__title-wrapper">
+                  <span class="qms-entity-card__id qms-tabular">#{{ rule.id }}</span>
+                  <span class="card-name">{{ rule.name?.trim() || rule.monitor_path }}</span>
+                </div>
+                <div class="card-badges">
+                  <el-tag
+                    :type="isBoundRule(rule) ? 'primary' : 'info'"
+                    size="small"
+                    effect="light"
+                    class="mode-tag"
+                  >
+                    {{ isBoundRule(rule) ? '已绑定同步目录' : '独立监控' }}
+                  </el-tag>
+                  <el-tag
+                    v-if="rule.source_type"
+                    :type="sourceTypeTagMap[rule.source_type] || 'info'"
+                    size="small"
+                    effect="light"
+                    class="source-tag"
+                  >
+                    {{ sourceTypeMap[rule.source_type] || rule.source_type }}
+                  </el-tag>
+                </div>
+              </template>
+
+              <div class="card-body">
+                <div class="qms-grouped-list qms-entity-card__info-list">
+                  <div class="qms-grouped-row qms-entity-card__info-row toggle-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><SwitchButton /></el-icon>
+                      <span>启用监控</span>
+                    </span>
+                    <el-switch
+                      :model-value="rule.enabled"
+                      :active-value="true"
+                      :inactive-value="false"
+                      :loading="toggling.isPending(rule.id)"
+                      :disabled="toggling.isAnyPending(rule.id, deleting)"
+                      :aria-label="`启用规则 ${rule.name?.trim() || rule.id}`"
+                      @change="handleToggleEnabled(rule, Boolean($event))"
+                    />
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><User /></el-icon>
+                      <span>关联账号</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">{{ getAccountLabel(rule) }}</span>
+                  </div>
+
+                  <div v-if="isBoundRule(rule)" class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Link /></el-icon>
+                      <span>绑定同步目录</span>
+                    </span>
+                    <span
+                      class="qms-entity-card__info-value qms-entity-card__path-value qms-mono"
+                      >{{ getSyncPathLabel(rule) }}</span
+                    >
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Folder /></el-icon>
+                      <span>本地监控目录</span>
+                    </span>
+                    <div class="qms-entity-card__info-value-group">
+                      <span
+                        class="qms-entity-card__info-value qms-entity-card__path-value qms-mono"
+                        >{{ rule.monitor_path }}</span
+                      >
+                      <CopyTextButton
+                        v-if="rule.monitor_path"
+                        :text="rule.monitor_path"
+                        icon-only
+                        aria-label="复制本地监控目录"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Upload /></el-icon>
+                      <span>远端目标目录</span>
+                    </span>
+                    <div class="qms-entity-card__info-value-group">
+                      <span
+                        class="qms-entity-card__info-value qms-entity-card__path-value qms-mono"
+                        >{{ rule.remote_root_path }}</span
+                      >
+                      <CopyTextButton
+                        v-if="rule.remote_root_path"
+                        :text="rule.remote_root_path"
+                        icon-only
+                        aria-label="复制远端目标目录"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><DocumentCopy /></el-icon>
+                      <span>生成 STRM</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">
+                      <el-tag
+                        :type="rule.strm_enabled === false ? 'info' : 'success'"
+                        size="small"
+                        effect="light"
+                      >
+                        {{ rule.strm_enabled === false ? '已关闭' : '已开启' }}
+                      </el-tag>
+                      <span
+                        v-if="rule.strm_enabled !== false && rule.local_strm_path"
+                        class="strm-path-hint qms-mono"
+                      >
+                        {{ rule.local_strm_path }}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Monitor /></el-icon>
+                      <span>运行状态</span>
+                    </span>
+                    <div class="runtime-summary">
+                      <el-tag size="small" effect="plain" type="info">
+                        {{ getWatchModeLabel(rule) }}
+                      </el-tag>
+                      <span
+                        v-if="(rule.runtime_status?.pending_count ?? 0) > 0"
+                        class="pending-badge"
+                      >
+                        待上传 {{ rule.runtime_status?.pending_count }}
+                      </span>
+                      <span class="runtime-scan-time qms-tabular">
+                        {{
+                          rule.runtime_status?.last_scan_at
+                            ? `上次扫描 ${formatDateTime(rule.runtime_status.last_scan_at)}`
+                            : '尚未扫描'
+                        }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <el-alert
+                  v-if="rule.runtime_status?.last_error"
+                  type="error"
+                  :title="rule.runtime_status.last_error"
+                  :closable="false"
+                  show-icon
+                  class="runtime-error-alert"
                 />
               </div>
 
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><User /></el-icon>
-                  <span>关联账号</span>
-                </span>
-                <span class="info-value">{{ getAccountLabel(rule) }}</span>
-              </div>
-
-              <div v-if="isBoundRule(rule)" class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Link /></el-icon>
-                  <span>绑定同步目录</span>
-                </span>
-                <span class="info-value path-value qms-mono">{{ getSyncPathLabel(rule) }}</span>
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Folder /></el-icon>
-                  <span>本地监控目录</span>
-                </span>
-                <div class="info-value-group">
-                  <span class="info-value path-value qms-mono">{{ rule.monitor_path }}</span>
-                  <CopyTextButton
-                    v-if="rule.monitor_path"
-                    :text="rule.monitor_path"
-                    icon-only
-                    aria-label="复制本地监控目录"
-                  />
-                </div>
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Upload /></el-icon>
-                  <span>远端目标目录</span>
-                </span>
-                <div class="info-value-group">
-                  <span class="info-value path-value qms-mono">{{ rule.remote_root_path }}</span>
-                  <CopyTextButton
-                    v-if="rule.remote_root_path"
-                    :text="rule.remote_root_path"
-                    icon-only
-                    aria-label="复制远端目标目录"
-                  />
-                </div>
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><DocumentCopy /></el-icon>
-                  <span>生成 STRM</span>
-                </span>
-                <span class="info-value">
-                  <el-tag
-                    :type="rule.strm_enabled === false ? 'info' : 'success'"
-                    size="small"
-                    effect="light"
-                  >
-                    {{ rule.strm_enabled === false ? '已关闭' : '已开启' }}
-                  </el-tag>
-                  <span
-                    v-if="rule.strm_enabled !== false && rule.local_strm_path"
-                    class="strm-path-hint qms-mono"
-                  >
-                    {{ rule.local_strm_path }}
-                  </span>
-                </span>
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Monitor /></el-icon>
-                  <span>运行状态</span>
-                </span>
-                <div class="runtime-summary">
-                  <el-tag size="small" effect="plain" type="info">
-                    {{ getWatchModeLabel(rule) }}
-                  </el-tag>
-                  <span v-if="(rule.runtime_status?.pending_count ?? 0) > 0" class="pending-badge">
-                    待上传 {{ rule.runtime_status?.pending_count }}
-                  </span>
-                  <span class="runtime-scan-time qms-tabular">
-                    {{
-                      rule.runtime_status?.last_scan_at
-                        ? `上次扫描 ${formatDateTime(rule.runtime_status.last_scan_at)}`
-                        : '尚未扫描'
-                    }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <el-alert
-              v-if="rule.runtime_status?.last_error"
-              type="error"
-              :title="rule.runtime_status.last_error"
-              :closable="false"
-              show-icon
-              class="runtime-error-alert"
-            />
-          </div>
-
-          <template #footer>
-            <div class="card-footer">
-              <div class="card-footer__primary">
-                <el-button
-                  type="primary"
-                  size="small"
-                  plain
-                  :icon="Refresh"
-                  :loading="isScanning(rule.id)"
-                  :disabled="!rule.enabled || isScanning(rule.id) || isDeleting(rule.id)"
-                  aria-label="立即扫描"
-                  @click="handleScan(rule)"
-                >
-                  立即扫描
-                </el-button>
-                <InlineConfirmPopover
-                  v-if="isBoundRule(rule)"
-                  title="确定解绑该同步目录吗？"
-                  description="解绑后将转为独立监控规则，并自动沿用当前同步目录的 STRM 输出设置。"
-                  confirm-text="确定解绑"
-                  confirm-type="warning"
-                  :loading="isUnbinding(rule.id)"
-                  :disabled="isUnbinding(rule.id) || isDeleting(rule.id)"
-                  @confirm="handleUnbind(rule)"
-                >
-                  <template #reference>
+              <template #footer>
+                <div class="qms-entity-card__footer">
+                  <div class="qms-entity-card__footer-primary">
                     <el-button
+                      type="primary"
                       size="small"
                       plain
-                      :icon="Switch"
-                      :loading="isUnbinding(rule.id)"
-                      :disabled="isUnbinding(rule.id) || isDeleting(rule.id)"
-                      aria-label="解绑同步目录"
+                      :icon="Refresh"
+                      :loading="scanning.isPending(rule.id)"
+                      :disabled="!rule.enabled || scanning.isAnyPending(rule.id, deleting)"
+                      aria-label="立即扫描"
+                      @click="handleScan(rule)"
                     >
-                      解绑
+                      立即扫描
                     </el-button>
-                  </template>
-                </InlineConfirmPopover>
-                <el-button
-                  v-else
-                  size="small"
-                  plain
-                  :icon="Link"
-                  :disabled="isDeleting(rule.id)"
-                  aria-label="绑定同步目录"
-                  @click="openBindDialog(rule)"
-                >
-                  绑定同步目录
-                </el-button>
-              </div>
-
-              <div class="card-footer__secondary">
-                <el-tooltip content="查看处理结果" placement="top">
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="List"
-                    aria-label="查看处理结果"
-                    @click="openStrmResultsDialog(rule.id)"
-                  />
-                </el-tooltip>
-                <el-tooltip content="编辑目录监控" placement="top">
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="Edit"
-                    aria-label="编辑目录监控"
-                    @click="handleEdit(rule)"
-                  />
-                </el-tooltip>
-                <InlineConfirmPopover
-                  title="确定要删除该目录监控规则吗？"
-                  :description="`不会删除本地或网盘已存在的文件，仅删除监控规则“${rule.name?.trim() || rule.monitor_path}”。`"
-                  confirm-text="确定删除"
-                  confirm-type="danger"
-                  placement="top-end"
-                  :loading="isDeleting(rule.id)"
-                  :disabled="isDeleting(rule.id)"
-                  @confirm="handleDelete(rule)"
-                >
-                  <template #reference="{ open }">
-                    <span class="card-tool-trigger">
-                      <el-tooltip :disabled="open" content="删除目录监控" placement="top">
+                    <InlineConfirmPopover
+                      v-if="isBoundRule(rule)"
+                      title="确定解绑该同步目录吗？"
+                      description="解绑后将转为独立监控规则，并自动沿用当前同步目录的 STRM 输出设置。"
+                      confirm-text="确定解绑"
+                      confirm-type="warning"
+                      :loading="unbinding.isPending(rule.id)"
+                      :disabled="unbinding.isAnyPending(rule.id, deleting)"
+                      @confirm="handleUnbind(rule)"
+                    >
+                      <template #reference>
                         <el-button
-                          class="qms-card-tool qms-card-tool--danger"
-                          circle
-                          :icon="Delete"
-                          :loading="isDeleting(rule.id)"
-                          :disabled="isDeleting(rule.id)"
-                          aria-label="删除目录监控"
-                        />
-                      </el-tooltip>
-                    </span>
-                  </template>
-                </InlineConfirmPopover>
-              </div>
-            </div>
-          </template>
-        </EntityCard>
-      </div>
+                          size="small"
+                          plain
+                          :icon="Switch"
+                          :loading="unbinding.isPending(rule.id)"
+                          :disabled="unbinding.isAnyPending(rule.id, deleting)"
+                          aria-label="解绑同步目录"
+                        >
+                          解绑
+                        </el-button>
+                      </template>
+                    </InlineConfirmPopover>
+                    <el-button
+                      v-else
+                      size="small"
+                      plain
+                      :icon="Link"
+                      :disabled="deleting.isPending(rule.id)"
+                      aria-label="绑定同步目录"
+                      @click="openBindDialog(rule)"
+                    >
+                      绑定同步目录
+                    </el-button>
+                  </div>
 
-      <div v-else-if="rules.length > 0 && !loading" class="qms-card empty-state">
-        <el-empty description="当前筛选条件下暂无目录监控规则" :image-size="80">
-          <el-button @click="statusFilter = 'all'">查看全部</el-button>
-        </el-empty>
-      </div>
-
-      <div v-else-if="!loading" class="qms-card empty-state">
-        <el-empty description="暂无目录监控规则" :image-size="80">
-          <el-button type="primary" :icon="Plus" @click="handleAdd">新建目录监控</el-button>
-        </el-empty>
-      </div>
-
-      <div v-if="loading" class="qms-card loading-state">
-        <el-icon class="loading-icon rotating"><Loading /></el-icon>
-        <span>加载中…</span>
+                  <div class="qms-entity-card__footer-secondary">
+                    <el-tooltip
+                      content="查看处理结果"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="List"
+                        aria-label="查看处理结果"
+                        @click="openStrmResultsDialog(rule.id)"
+                      />
+                    </el-tooltip>
+                    <el-tooltip
+                      content="编辑目录监控"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="Edit"
+                        aria-label="编辑目录监控"
+                        @click="handleEdit(rule)"
+                      />
+                    </el-tooltip>
+                    <InlineConfirmPopover
+                      title="确定要删除该目录监控规则吗？"
+                      :description="`不会删除本地或网盘已存在的文件，仅删除监控规则“${rule.name?.trim() || rule.monitor_path}”。`"
+                      confirm-text="确定删除"
+                      confirm-type="danger"
+                      placement="top-end"
+                      :loading="deleting.isPending(rule.id)"
+                      :disabled="deleting.isPending(rule.id)"
+                      @confirm="handleDelete(rule)"
+                    >
+                      <template #reference="{ open }">
+                        <span class="card-tool-trigger">
+                          <el-tooltip
+                            :disabled="open"
+                            content="删除目录监控"
+                            placement="top"
+                            popper-class="qms-contained-tooltip"
+                            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                          >
+                            <el-button
+                              class="qms-card-tool qms-card-tool--danger"
+                              circle
+                              :icon="Delete"
+                              :loading="deleting.isPending(rule.id)"
+                              :disabled="deleting.isPending(rule.id)"
+                              aria-label="删除目录监控"
+                            />
+                          </el-tooltip>
+                        </span>
+                      </template>
+                    </InlineConfirmPopover>
+                  </div>
+                </div>
+              </template>
+            </EntityCard>
+          </TransitionGroup>
+        </ListStateBlock>
       </div>
     </div>
 
@@ -329,10 +357,11 @@
     <el-dialog
       v-model="showBindDialog"
       title="绑定到同步目录"
-      width="min(520px, calc(100vw - 32px))"
-      :close-on-click-modal="!bindSaving"
+      width="var(--qms-dialog-width-md)"
+      :close-on-click-modal="false"
       :close-on-press-escape="!bindSaving"
       :show-close="!bindSaving"
+      :before-close="handleBindDialogBeforeClose"
       destroy-on-close
     >
       <div class="bind-dialog-body">
@@ -368,7 +397,7 @@
 
       <template #footer>
         <div class="dialog-footer">
-          <el-button :disabled="bindSaving" @click="showBindDialog = false">取消</el-button>
+          <el-button :disabled="bindSaving" @click="handleCancelBind">取消</el-button>
           <el-button
             type="primary"
             :loading="bindSaving"
@@ -390,7 +419,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -402,7 +431,6 @@ import {
   Folder,
   Link,
   List,
-  Loading,
   Monitor,
   Plus,
   Refresh,
@@ -426,21 +454,27 @@ import { fetchSyncPaths, type SyncPath } from '@/api/syncPaths'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard, { type EntityCardStatusTone } from '@/components/common/EntityCard.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+import ListStateBlock from '@/components/common/ListStateBlock.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
+import { usePendingKeys } from '@/composables/usePendingKeys'
+import { useStatusFilter } from '@/composables/useStatusFilter'
+import { FETCH_ALL_PAGE_SIZE } from '@/constants/http'
 import { useHttpClient } from '@/http/client'
 import type { CloudAccount } from '@/types/account'
 import type { DirectoryUploadRule } from '@/types/directoryUpload'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { sourceTypeMap, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 
 type RuleFilterValue = 'all' | 'enabled' | 'disabled' | 'bound' | 'unbound'
+
+const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const StrmResultsDialog = defineAsyncComponent(
   () => import('@/components/sync/StrmResultsDialog.vue'),
@@ -452,21 +486,42 @@ const { isMobile } = useDeviceType()
 const { mobileHeaderTarget } = useMobileHeaderAction()
 const requestGate = useActiveRequestGate()
 
+const reportError = createErrorReporter(directoryUploadPublicMessages, {
+  isActive: () => requestGate.isActive(),
+})
+
 const rules = ref<DirectoryUploadRule[]>([])
 const accounts = ref<CloudAccount[]>([])
 const syncPaths = ref<SyncPath[]>([])
 const loading = ref(false)
-const statusFilter = ref<RuleFilterValue>('all')
+const suppressCardTransition = ref(false)
+let cardTransitionToken = 0
+const cardTransitionName = computed(() => (suppressCardTransition.value ? '' : 'qms-card-list'))
+const runWithoutCardTransition = () => {
+  suppressCardTransition.value = true
+  const token = ++cardTransitionToken
+  void nextTick(() => {
+    if (token === cardTransitionToken) {
+      suppressCardTransition.value = false
+    }
+  })
+}
 
-const togglingIds = ref<Set<number>>(new Set())
-const scanningIds = ref<Set<number>>(new Set())
-const unbindingIds = ref<Set<number>>(new Set())
-const deletingIds = ref<Set<number>>(new Set())
+const toggling = usePendingKeys<number>()
+const scanning = usePendingKeys<number>()
+const unbinding = usePendingKeys<number>()
+const deleting = usePendingKeys<number>()
 
 const showBindDialog = ref(false)
 const bindTargetRule = ref<DirectoryUploadRule | null>(null)
 const selectedBindSyncPathId = ref<number | undefined>(undefined)
 const bindSaving = ref(false)
+
+const { handleBeforeClose: handleBindDialogBeforeClose, createCancelHandler: createBindCancel } =
+  useDialogSubmitGuard(bindSaving)
+const handleCancelBind = createBindCancel(() => {
+  showBindDialog.value = false
+})
 
 const showStrmResultsDialog = ref(false)
 const strmResultsMounted = ref(false)
@@ -474,11 +529,6 @@ const activeStrmResultRuleId = ref<number | undefined>(undefined)
 
 const isBoundRule = (rule: DirectoryUploadRule): boolean =>
   typeof rule.sync_path_id === 'number' && rule.sync_path_id > 0
-
-const isToggling = (id: number) => togglingIds.value.has(id)
-const isScanning = (id: number) => scanningIds.value.has(id)
-const isUnbinding = (id: number) => unbindingIds.value.has(id)
-const isDeleting = (id: number) => deletingIds.value.has(id)
 
 const accountMap = computed(() => {
   const map = new Map<number, CloudAccount>()
@@ -496,40 +546,31 @@ const syncPathMap = computed(() => {
   return map
 })
 
-const enabledCount = computed(() => rules.value.filter((rule) => rule.enabled).length)
-const disabledCount = computed(() => rules.value.filter((rule) => !rule.enabled).length)
-const boundCount = computed(() => rules.value.filter(isBoundRule).length)
-const unboundCount = computed(() => rules.value.filter((rule) => !isBoundRule(rule)).length)
+const {
+  activeStatus: statusFilter,
+  counts: statusCounts,
+  options: statusFilterOptions,
+  filtered: filteredRules,
+} = useStatusFilter<DirectoryUploadRule, RuleFilterValue>(
+  rules,
+  [
+    { value: 'all', label: '全部' },
+    { value: 'enabled', label: '已启用', match: (rule) => rule.enabled },
+    { value: 'disabled', label: '已停用', match: (rule) => !rule.enabled },
+    { value: 'bound', label: '已绑定', match: isBoundRule },
+    { value: 'unbound', label: '独立监控', match: (rule) => !isBoundRule(rule) },
+  ],
+  'all',
+)
+
+watch(statusFilter, runWithoutCardTransition, { flush: 'sync' })
 
 const stats = computed(() => [
   { icon: Files, value: rules.value.length, label: '总规则数', tone: 'total' },
-  { icon: CircleCheck, value: enabledCount.value, label: '已启用', tone: 'running' },
-  { icon: Link, value: boundCount.value, label: '已绑定同步目录', tone: 'cron' },
-  { icon: Monitor, value: unboundCount.value, label: '独立监控', tone: 'waiting' },
+  { icon: CircleCheck, value: statusCounts.value.enabled, label: '已启用', tone: 'running' },
+  { icon: Link, value: statusCounts.value.bound, label: '已绑定同步目录', tone: 'cron' },
+  { icon: Monitor, value: statusCounts.value.unbound, label: '独立监控', tone: 'waiting' },
 ])
-
-const statusFilterOptions = computed<{ label: string; value: RuleFilterValue }[]>(() => [
-  { label: `全部 (${rules.value.length})`, value: 'all' },
-  { label: `已启用 (${enabledCount.value})`, value: 'enabled' },
-  { label: `已停用 (${disabledCount.value})`, value: 'disabled' },
-  { label: `已绑定 (${boundCount.value})`, value: 'bound' },
-  { label: `独立监控 (${unboundCount.value})`, value: 'unbound' },
-])
-
-const filteredRules = computed(() => {
-  switch (statusFilter.value) {
-    case 'enabled':
-      return rules.value.filter((rule) => rule.enabled)
-    case 'disabled':
-      return rules.value.filter((rule) => !rule.enabled)
-    case 'bound':
-      return rules.value.filter(isBoundRule)
-    case 'unbound':
-      return rules.value.filter((rule) => !isBoundRule(rule))
-    default:
-      return rules.value
-  }
-})
 
 const compatibleSyncPaths = computed(() => {
   const target = bindTargetRule.value
@@ -610,12 +651,6 @@ const buildTogglePayload = (
   refresh_media_servers: rule.refresh_media_servers !== false,
 })
 
-const reportError = (error: unknown, fallbackMessage: string) =>
-  notifyHttpError(error, fallbackMessage, {
-    fallbackMessage,
-    publicMessages: directoryUploadPublicMessages,
-  })
-
 const loadAll = async () => {
   if (!requestGate.isActive()) return
   const requestId = requestGate.next()
@@ -624,12 +659,13 @@ const loadAll = async () => {
     const [rulesResult, accountsResult, syncPathsResult] = await Promise.allSettled([
       listDirectoryUploads(http),
       listAccounts(http),
-      fetchSyncPaths(http, { page: 1, page_size: 9999 }),
+      fetchSyncPaths(http, { page: 1, page_size: FETCH_ALL_PAGE_SIZE }),
     ])
     if (!requestGate.isCurrent(requestId)) return
     if (rulesResult.status === 'rejected') {
       throw rulesResult.reason
     }
+    runWithoutCardTransition()
     rules.value = rulesResult.value.items
     if (accountsResult.status === 'fulfilled') {
       accounts.value = accountsResult.value
@@ -664,51 +700,47 @@ const openStrmResultsDialog = (ruleId?: number) => {
 
 const handleToggleEnabled = async (rule: DirectoryUploadRule, nextEnabled: boolean) => {
   const id = rule.id
-  if (!requestGate.isActive() || togglingIds.value.has(id)) return
-  togglingIds.value.add(id)
-  try {
-    const result = await updateDirectoryUpload(http, id, buildTogglePayload(rule, nextEnabled))
-    if (!requestGate.isActive()) return
-    const index = rules.value.findIndex((item) => item.id === id)
-    if (index !== -1) {
-      rules.value[index] = result.data
+  if (!requestGate.isActive() || toggling.isAnyPending(id, deleting)) return
+  await toggling.run(id, async () => {
+    try {
+      const result = await updateDirectoryUpload(http, id, buildTogglePayload(rule, nextEnabled))
+      if (!requestGate.isActive()) return
+      const index = rules.value.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        rules.value[index] = result.data
+      }
+      showOperationResult(result, nextEnabled ? '已启用目录监控规则' : '已停用目录监控规则', {
+        includeFallbackWithWarnings: false,
+      })
+    } catch (error) {
+      reportError(error, '更新目录监控状态失败')
     }
-    showOperationResult(result, nextEnabled ? '已启用目录监控规则' : '已停用目录监控规则', {
-      includeFallbackWithWarnings: false,
-    })
-  } catch (error) {
-    if (!requestGate.isActive()) return
-    reportError(error, '更新目录监控状态失败')
-  } finally {
-    togglingIds.value.delete(id)
-  }
+  })
 }
 
 const handleScan = async (rule: DirectoryUploadRule) => {
   const id = rule.id
-  if (!requestGate.isActive() || scanningIds.value.has(id)) return
+  if (!requestGate.isActive() || scanning.isAnyPending(id, deleting)) return
   if (!rule.enabled) {
     ElMessage.warning('该目录监控规则未启用')
     return
   }
-  scanningIds.value.add(id)
-  try {
-    const result = await scanDirectoryUpload(http, id)
-    if (!requestGate.isActive()) return
-    const accepted = result.data.accepted
-    const summary = `扫描完成，已加入 ${accepted} 个候选文件`
-    showOperationResult(
-      { ...result, message: [result.message?.trim(), summary].filter(Boolean).join('；') },
-      summary,
-      { includeFallbackWithWarnings: false },
-    )
-    void loadAll()
-  } catch (error) {
-    if (!requestGate.isActive()) return
-    reportError(error, '触发目录监控扫描失败')
-  } finally {
-    scanningIds.value.delete(id)
-  }
+  await scanning.run(id, async () => {
+    try {
+      const result = await scanDirectoryUpload(http, id)
+      if (!requestGate.isActive()) return
+      const accepted = result.data.accepted
+      const summary = `扫描完成，已加入 ${accepted} 个候选文件`
+      showOperationResult(
+        { ...result, message: [result.message?.trim(), summary].filter(Boolean).join('；') },
+        summary,
+        { includeFallbackWithWarnings: false },
+      )
+      void loadAll()
+    } catch (error) {
+      reportError(error, '触发目录监控扫描失败')
+    }
+  })
 }
 
 const openBindDialog = (rule: DirectoryUploadRule) => {
@@ -732,7 +764,6 @@ const confirmBind = async () => {
     showBindDialog.value = false
     showOperationResult(result, '已绑定到同步目录', { includeFallbackWithWarnings: false })
   } catch (error) {
-    if (!requestGate.isActive()) return
     reportError(error, '绑定同步目录失败')
   } finally {
     bindSaving.value = false
@@ -741,39 +772,35 @@ const confirmBind = async () => {
 
 const handleUnbind = async (rule: DirectoryUploadRule) => {
   const id = rule.id
-  if (!requestGate.isActive() || unbindingIds.value.has(id)) return
-  unbindingIds.value.add(id)
-  try {
-    const result = await unbindDirectoryUpload(http, id)
-    if (!requestGate.isActive()) return
-    const index = rules.value.findIndex((item) => item.id === id)
-    if (index !== -1) {
-      rules.value[index] = result.data
+  if (!requestGate.isActive() || unbinding.isAnyPending(id, deleting)) return
+  await unbinding.run(id, async () => {
+    try {
+      const result = await unbindDirectoryUpload(http, id)
+      if (!requestGate.isActive()) return
+      const index = rules.value.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        rules.value[index] = result.data
+      }
+      showOperationResult(result, '已解绑为独立监控规则', { includeFallbackWithWarnings: false })
+    } catch (error) {
+      reportError(error, '解绑同步目录失败')
     }
-    showOperationResult(result, '已解绑为独立监控规则', { includeFallbackWithWarnings: false })
-  } catch (error) {
-    if (!requestGate.isActive()) return
-    reportError(error, '解绑同步目录失败')
-  } finally {
-    unbindingIds.value.delete(id)
-  }
+  })
 }
 
 const handleDelete = async (rule: DirectoryUploadRule) => {
   const id = rule.id
-  if (!requestGate.isActive() || deletingIds.value.has(id)) return
-  deletingIds.value.add(id)
-  try {
-    const result = await deleteDirectoryUpload(http, id)
-    if (!requestGate.isActive()) return
-    rules.value = rules.value.filter((item) => item.id !== id)
-    showOperationResult(result, '目录监控规则已删除', { includeFallbackWithWarnings: false })
-  } catch (error) {
-    if (!requestGate.isActive()) return
-    reportError(error, '删除目录监控规则失败')
-  } finally {
-    deletingIds.value.delete(id)
-  }
+  if (!requestGate.isActive()) return
+  await deleting.run(id, async () => {
+    try {
+      const result = await deleteDirectoryUpload(http, id)
+      if (!requestGate.isActive()) return
+      rules.value = rules.value.filter((item) => item.id !== id)
+      showOperationResult(result, '目录监控规则已删除', { includeFallbackWithWarnings: false })
+    } catch (error) {
+      reportError(error, '删除目录监控规则失败')
+    }
+  })
 }
 
 onMounted(() => {
@@ -802,31 +829,8 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.rules-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 16px;
+.rules-state-block :deep(.qms-list-state) {
   margin-bottom: 20px;
-}
-
-.card-title-wrapper {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.card-id {
-  display: inline-block;
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 500;
-  color: var(--qms-text-secondary);
-  background: var(--qms-bg-grouped);
-  padding: 2px 8px;
-  border-radius: var(--qms-radius-pill);
-  flex-shrink: 0;
 }
 
 .card-name {
@@ -843,49 +847,6 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.info-list {
-  width: 100%;
-}
-
-.info-row {
-  min-height: 40px;
-}
-
-.info-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
-}
-
-.info-icon {
-  font-size: 14px;
-  color: var(--qms-text-muted);
-}
-
-.info-value-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-width: 0;
-  max-width: 74%;
-}
-
-.info-value {
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-primary);
-  text-align: right;
-  word-break: break-word;
-}
-
-.path-value {
-  font-size: var(--qms-font-size-caption, 12.5px);
-  word-break: break-all;
 }
 
 .strm-path-hint {
@@ -923,35 +884,6 @@ onMounted(() => {
   padding: 12px 16px;
 }
 
-.card-footer {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.card-footer__primary,
-.card-footer__secondary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.card-footer__primary {
-  flex-wrap: wrap;
-}
-
-.card-footer__secondary {
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-}
-
-.card-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
 .card-tool-trigger {
   display: inline-flex;
 }
@@ -983,88 +915,17 @@ onMounted(() => {
   margin-left: 0;
 }
 
-.empty-state {
-  padding: 40px 20px;
-  margin-bottom: 20px;
-  text-align: center;
-}
-
-.loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 20px;
-  margin-bottom: 20px;
-  color: var(--qms-text-secondary);
-  gap: 12px;
-}
-
-.loading-icon {
-  font-size: 28px;
-  color: var(--qms-brand);
-}
-
-.rotating {
-  animation: rotate 1s linear infinite;
-}
-
-@keyframes rotate {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (max-width: 768px) {
   .rules-status-filter {
     margin-bottom: 12px;
   }
-
-  .rules-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .card-footer {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-
-  .card-footer__secondary {
-    justify-content: flex-end;
-    width: 100%;
-  }
 }
 
 @media (max-width: 480px) {
-  .info-row {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-  }
-
-  .info-value-group {
-    max-width: 100%;
-    justify-content: flex-start;
-  }
-
-  .info-value {
-    text-align: left;
-  }
-
   .toggle-row {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rotating {
-    animation: none;
   }
 }
 </style>

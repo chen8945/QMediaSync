@@ -15,7 +15,7 @@
       </el-button>
     </el-alert>
 
-    <section class="qms-card form-card">
+    <section class="qms-card qms-form-card">
       <el-form
         ref="formRef"
         :model="form"
@@ -23,9 +23,10 @@
         :disabled="formDisabled"
         label-width="140px"
         :label-position="checkIsMobile ? 'top' : 'left'"
+        scroll-to-error
         @submit.prevent
       >
-        <div class="form-section-title form-section-title--first">基础与路径</div>
+        <div class="qms-form-section-title qms-form-section-title--first">基础与路径</div>
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
           <el-radio-group
             v-model="form.source_type"
@@ -133,7 +134,7 @@
             isEditMode
           "
         >
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input v-model="form.source_path" placeholder="点击选择按钮选择目录" readonly />
             <el-button type="primary" @click="openDirSelector(true)"> 选择目录 </el-button>
           </div>
@@ -153,7 +154,7 @@
             form.scrape_type !== 'only_scrape'
           "
         >
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input v-model="form.dest_path" placeholder="点击选择按钮选择目标目录" readonly />
             <el-button type="primary" @click="openDirSelector(false)"> 选择目录 </el-button>
           </div>
@@ -163,7 +164,9 @@
           </div>
           <div class="form-tip">选择刮削后文件的存放位置</div>
         </el-form-item>
-        <div v-if="form.scrape_type !== 'only_scrape'" class="form-section-title">分类与重命名</div>
+        <div v-if="form.scrape_type !== 'only_scrape'" class="qms-form-section-title">
+          分类与重命名
+        </div>
         <el-form-item
           label="开启二级分类"
           prop="enable_category"
@@ -204,7 +207,7 @@
             >
           </div>
         </el-form-item>
-        <div class="form-section-title">扫描过滤与性能</div>
+        <div class="qms-form-section-title">扫描过滤与性能</div>
         <el-form-item label="要删除的关键词" prop="delete_keyword">
           <MetadataExtInput
             v-model="form.delete_keyword"
@@ -286,7 +289,7 @@
             中配置自己的 TMDB API Key 后才能修改本地目录并发数。
           </div>
         </el-form-item>
-        <div class="form-section-title">AI 识别与定时任务</div>
+        <div class="qms-form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
           <el-radio-group v-model="form.enable_ai" placeholder="请选择 AI 识别模式">
             <el-radio-button value="">跟随全局</el-radio-button>
@@ -376,7 +379,11 @@
         </el-form-item>
       </el-form>
 
-      <div class="form-footer">
+      <div class="qms-form-footer">
+        <span v-if="isDirty" class="qms-form-footer__dirty-hint" aria-live="polite">
+          <span class="dirty-dot" aria-hidden="true">●</span>
+          <span>有未保存的修改</span>
+        </span>
         <el-button @click="goBack">取消</el-button>
         <el-button
           type="primary"
@@ -392,11 +399,11 @@
     <el-dialog
       v-model="showDirDialog"
       :title="isSelectSource ? '选择来源目录' : '选择目标目录'"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
       destroy-on-close
     >
-      <div class="dir-selector">
+      <div class="qms-dir-selector">
         <DirectorySelector
           v-model="tempSelectedDir"
           :source-type="selectedSourceType"
@@ -428,14 +435,24 @@ import {
   scrapePathErrorOptions,
   type ScrapePath,
 } from '@/api/scrapePaths'
-import { computed, onMounted, ref, reactive, shallowRef, watch, useTemplateRef } from 'vue'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  ref,
+  reactive,
+  shallowRef,
+  watch,
+  useTemplateRef,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { navigateBackOrReplace } from '@/utils/navigation'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
 import {
   createLosslessMiBBaseline,
@@ -521,6 +538,52 @@ const form = reactive<
 const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(0))
 const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
 
+const formDirty = useSettingsDirty(form, {
+  normalize: (value) => ({
+    source_type: value.source_type,
+    account_id: Number(value.account_id) || 0,
+    media_type: value.media_type,
+    source_path: value.source_path,
+    source_path_id: value.source_path_id,
+    dest_path: value.dest_path,
+    dest_path_id: value.dest_path_id,
+    scrape_type: value.scrape_type,
+    rename_type: value.rename_type,
+    enable_category: value.enable_category,
+    folder_name_template: value.folder_name_template,
+    file_name_template: value.file_name_template,
+    delete_keyword: [...value.delete_keyword],
+    min_video_size_mib: value.min_video_size_mib,
+    video_ext_list: [...value.video_ext_list],
+    exclude_no_image_actor: value.exclude_no_image_actor,
+    enable_ai: value.enable_ai,
+    ai_prompt: value.ai_prompt,
+    force_delete_source_path: value.force_delete_source_path,
+    enable_cron: Boolean(value.enable_cron),
+    cron_expression: value.cron_expression.trim(),
+    enable_fanart_tv: value.enable_fanart_tv,
+    max_threads: Math.trunc(Number(value.max_threads)),
+  }),
+})
+const isDirty = computed(
+  () =>
+    formDirty.isDirty.value ||
+    (formDirty.hasSnapshot.value &&
+      minVideoSizeBaseline.edited &&
+      resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) !==
+        minVideoSizeBaseline.rawBytes),
+)
+
+const focusFirstInvalidField = async () => {
+  await nextTick()
+  const root = formRef.value?.$el as HTMLElement | undefined
+  if (!root) return
+  const target = root.querySelector<HTMLElement>(
+    '.el-form-item.is-error input:not([disabled]):not([type="hidden"]), .el-form-item.is-error textarea:not([disabled]), .el-form-item.is-error [tabindex]:not([tabindex="-1"]), .el-form-item.is-error button:not([disabled])',
+  )
+  target?.focus?.()
+}
+
 const formRules: FormRules = {
   source_type: [{ required: true, message: '请选择来源类型', trigger: 'change' }],
   account_id: [{ required: true, message: '请选择网盘账号', trigger: 'change' }],
@@ -575,10 +638,9 @@ const isSelectSource = ref(true)
 const selectedSourceType = ref('')
 const selectedAccountId = ref(0)
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  if (!directoryRequestGate.isActive()) return
-  notifyHttpError(error, fallbackMessage, { ...scrapePathErrorOptions, fallbackMessage })
-}
+const reportError = createErrorReporter(scrapePathErrorOptions.publicMessages, {
+  isActive: () => directoryRequestGate.isActive(),
+})
 
 const goBack = () => {
   void navigateBackOrReplace(router, { name: 'scrape-paths' })
@@ -646,6 +708,7 @@ const loadAccounts = async () => {
 const loadDirectoryData = async (id: number) => {
   if (!directoryRequestGate.isActive() || loading.value) return
   const requestId = directoryRequestGate.next()
+  formDirty.reset()
   try {
     loading.value = true
     directoryLoaded.value = false
@@ -688,8 +751,10 @@ const loadDirectoryData = async (id: number) => {
     form.enable_fanart_tv = directory.enable_fanart_tv || false
     form.max_threads = parseInt(directory.max_threads + '') || SCRAPE_THREAD_LIMITS.remoteMax
     directoryLoaded.value = true
+    formDirty.markSaved()
   } catch (error) {
     if (!directoryRequestGate.isCurrent(requestId)) return
+    formDirty.reset()
     const failure = parseHttpError(error, {
       ...scrapePathErrorOptions,
       fallbackMessage: '加载刮削目录失败',
@@ -791,7 +856,10 @@ const handleSubmit = async () => {
     return
   if (!formRef.value) return
   // 表单校验失败由字段自身展示，避免把校验对象作为请求错误处理。
-  if (!(await formRef.value.validate().catch(() => false))) return
+  if (!(await formRef.value.validate().catch(() => false))) {
+    void focusFirstInvalidField()
+    return
+  }
   if (!directoryRequestGate.isActive()) return
   if (form.scrape_type !== 'only_scrape' && form.dest_path_id === '') {
     ElMessage.error('请先选择目标路径，并确认重命名模板已填写')
@@ -840,6 +908,7 @@ const handleSubmit = async () => {
     )
     rotateSaveIdempotencyKey()
     if (!directoryRequestGate.isActive()) return
+    formDirty.markSaved()
 
     if (result.submitted) ElMessage.success('已保存')
     else
@@ -917,6 +986,9 @@ onMounted(async () => {
     await loadDirectoryData(Number(id))
   } else {
     await loadAccounts()
+    if (directoryRequestGate.isActive()) {
+      formDirty.markSaved()
+    }
   }
 })
 </script>
@@ -926,55 +998,10 @@ onMounted(async () => {
   width: 100%;
 }
 
-.form-card {
-  width: 100%;
-  padding: 20px;
-  margin-top: 16px;
-}
-
-.form-section-title {
-  margin: 22px 0 14px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-  font-size: var(--qms-font-size-section-title, 13px);
-  font-weight: 600;
-  color: var(--qms-text-secondary);
-  letter-spacing: 0.01em;
-}
-
-.form-section-title--first {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.form-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-}
-
-.form-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.pan-dir-input {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-}
-
-.pan-dir-input .el-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.pan-dir-input .el-button {
-  flex-shrink: 0;
+.dirty-dot {
+  color: var(--qms-status-waiting);
+  font-size: 10px;
+  line-height: 1;
 }
 
 .selected-path-inline {
@@ -1000,38 +1027,6 @@ onMounted(async () => {
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
   word-break: break-word;
-}
-
-.dir-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  height: min(460px, calc(100dvh - 220px));
-  overflow-y: auto;
-}
-
-.scrape-path-form-page.is-mobile .form-card {
-  padding: 14px;
-  margin-top: 0;
-}
-
-.scrape-path-form-page.is-mobile .form-footer {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.scrape-path-form-page.is-mobile .form-footer :deep(.el-button) {
-  width: 100%;
-  min-width: 0;
-  height: var(--qms-control-height-cta, 34px);
-}
-
-@media (max-width: 768px) {
-  .dir-selector {
-    gap: 10px;
-    height: auto;
-    overflow: visible;
-  }
 }
 
 .meta-ext-input {

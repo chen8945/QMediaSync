@@ -1047,4 +1047,48 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
       expect(JSON.parse(putCall[0].data).min_video_size_bytes).toBe(expectedSubmitted)
     },
   )
+
+  it('新建模式含 ?sync_path_id 预填回填后不误报脏态，修改字段后展示未保存提示', async () => {
+    const prefilled = await mountForm('/directory-upload/add?sync_path_id=12')
+    expect(prefilled.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    await field(prefilled.wrapper, '规则名称').get('input').setValue('新电影监控')
+    await nextTick()
+    const hint = prefilled.wrapper.find('.qms-form-footer__dirty-hint')
+    expect(hint.exists()).toBe(true)
+    expect(hint.attributes('aria-live')).toBe('polite')
+    expect(hint.text()).toContain('有未保存的修改')
+  })
+
+  it('编辑模式回填后不误报脏态，修改后显示未保存提示并在保存成功后清除', async () => {
+    const edited = await mountForm('/directory-upload/edit/102')
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    await field(edited.wrapper, '规则名称').get('input').setValue('已修改规则')
+    await nextTick()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(true)
+    await edited.wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '保存修改')!
+      .trigger('click')
+    await flushPromises()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+  })
+
+  it('编辑模式加载失败或路由 ID 非法时不误报脏态', async () => {
+    const notFound = await mountForm('/directory-upload/edit/999', {
+      ruleResponse: async () => ({
+        status: 404,
+        body: {
+          status: 404,
+          error_code: 'DIRECTORY_UPLOAD_RULE_NOT_FOUND',
+          message: '目录监控规则不存在',
+          data: null,
+          instance: '/request-errors/ComponentTestFailure0002',
+        },
+      }),
+    })
+    expect(notFound.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+
+    const invalid = await mountForm('/directory-upload/edit/abc')
+    expect(invalid.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+  })
 })

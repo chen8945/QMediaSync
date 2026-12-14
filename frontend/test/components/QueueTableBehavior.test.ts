@@ -353,6 +353,27 @@ describe.each([
     expect(singletonTooltip.props('visible')).toBe(false)
   })
 
+  it('活跃处理中任务展示 .qms-live-dot，移动端卡片直接展示任务失败原因', async () => {
+    const { wrapper, setRows } = await mountQueue()
+
+    expect(wrapper.find('.queue-processing-dot.qms-live-dot').exists()).toBe(true)
+
+    const failedRows = makeRows(queue).map((item, idx) =>
+      idx === 0 ? { ...item, status: 3, error: '远端存储空间不足' } : item,
+    )
+    setRows(failedRows as ReturnType<typeof makeRows>)
+    const refreshBtn = wrapper.findAll('button').find((button) => button.text() === '刷新')!
+    await refreshBtn.trigger('click')
+    await flushPromises()
+
+    setViewportWidth(375)
+    await vi.advanceTimersByTimeAsync(200)
+    await nextTick()
+
+    expect(wrapper.find('.mobile-task-error').exists()).toBe(true)
+    expect(wrapper.get('.mobile-task-error').text()).toContain('远端存储空间不足')
+  })
+
   it('工具栏中性按钮不挂载冲突语义 type 类，桌面表不套旧版整行彩底类', async () => {
     const { wrapper } = await mountQueue()
 

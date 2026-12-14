@@ -15,10 +15,10 @@
     </PageHeader>
 
     <!-- 任务基本信息 -->
-    <section class="qms-card task-section-card" v-loading="loading && !taskInfo">
+    <section class="qms-card task-section-card" v-loading="showTaskLoading">
       <h3>任务信息</h3>
       <el-descriptions
-        class="task-info-descriptions"
+        class="qms-descriptions task-info-descriptions"
         :column="detailColumns"
         direction="vertical"
         size="small"
@@ -180,13 +180,13 @@
       <h3>执行时间线</h3>
       <div class="horizontal-timeline">
         <div
-          v-for="(item, index) in getTimelineItems()"
+          v-for="(item, index) in timelineItems"
           :key="index"
           class="timeline-step"
           :class="{ completed: item.completed, current: item.current }"
         >
           <div class="step-icon">
-            <el-icon :class="{ loading: item.current && !item.completed }">
+            <el-icon :class="{ 'qms-spin': item.current && !item.completed }">
               <component :is="item.icon" />
             </el-icon>
           </div>
@@ -199,7 +199,7 @@
             <div class="step-duration" v-if="item.duration">耗时：{{ item.duration }}</div>
           </div>
           <div
-            v-if="index < getTimelineItems().length - 1"
+            v-if="index < timelineItems.length - 1"
             class="step-connector"
             :class="{ active: item.completed }"
           ></div>
@@ -229,6 +229,7 @@ import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppLogViewer from '@/components/log/AppLogViewer.vue'
 import SyncTaskFailures from '@/components/sync/SyncTaskFailures.vue'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useSyncTaskStream } from '@/composables/useSyncTaskStream'
 import { navigateBackOrReplace } from '@/utils/navigation'
@@ -305,6 +306,8 @@ const taskInfo = computed<TaskInfo | null>(() => {
   }
 })
 
+const showTaskLoading = useDelayedFlag(() => loading.value && !taskInfo.value)
+
 const embyRefreshDecision = computed(() =>
   getEmbyRefreshDecision({
     createdStrm: taskInfo.value?.created_strm || 0,
@@ -318,8 +321,7 @@ const goBack = () => {
   void navigateBackOrReplace(router, { name: 'sync-records' })
 }
 
-// 获取时间线项目
-const getTimelineItems = () => {
+const timelineItems = computed(() => {
   if (!taskInfo.value) return []
 
   const items = []
@@ -412,7 +414,7 @@ const getTimelineItems = () => {
   })
 
   return items
-}
+})
 </script>
 
 <style scoped>
@@ -454,27 +456,11 @@ const getTimelineItems = () => {
   color: var(--qms-text-primary);
 }
 
-.task-info-descriptions :deep(.el-descriptions__body) {
-  background: transparent;
-}
-
-.task-info-descriptions :deep(.el-descriptions__table) {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
 .task-info-descriptions
   :deep(
     .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
   ) {
-  padding: 6px 14px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-secondary);
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
+  padding-right: 14px;
 }
 
 .task-info-descriptions
@@ -493,14 +479,7 @@ const getTimelineItems = () => {
   :deep(
     .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
   ) {
-  padding: 0 14px 10px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-primary);
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  padding-right: 14px;
 }
 
 .task-info-descriptions
@@ -583,9 +562,9 @@ const getTimelineItems = () => {
   justify-content: center;
   margin-bottom: 12px;
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease,
-    color 0.2s ease;
+    border-color var(--qms-duration-base) var(--qms-ease-out),
+    background-color var(--qms-duration-base) var(--qms-ease-out),
+    color var(--qms-duration-base) var(--qms-ease-out);
   z-index: 2;
   position: relative;
 }
@@ -594,17 +573,13 @@ const getTimelineItems = () => {
   font-size: 20px;
 }
 
-.step-icon .el-icon.loading {
-  animation: rotate 2s linear infinite;
-}
-
 .step-content {
   text-align: center;
   max-width: 120px;
 }
 
 .step-title {
-  font-size: 14px;
+  font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary);
   margin-bottom: 4px;
@@ -617,14 +592,14 @@ const getTimelineItems = () => {
 }
 
 .step-time {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
   margin-bottom: 2px;
   font-variant-numeric: tabular-nums;
 }
 
 .step-duration {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-success);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -637,6 +612,7 @@ const getTimelineItems = () => {
   right: -50%;
   height: 2px;
   background-color: var(--qms-border-default);
+  transition: background-color var(--qms-duration-base) var(--qms-ease-out);
   z-index: 1;
 }
 
@@ -646,16 +622,6 @@ const getTimelineItems = () => {
 
 .timeline-step:last-child .step-connector {
   display: none;
-}
-
-@keyframes rotate {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* 移动端适配 */
@@ -746,12 +712,6 @@ const getTimelineItems = () => {
 @media (max-width: 480px) {
   .task-section-card.task-logs-card {
     padding: 10px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .step-icon .el-icon.loading {
-    animation: none;
   }
 }
 </style>

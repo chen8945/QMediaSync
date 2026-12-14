@@ -519,7 +519,7 @@ describe('STRM 设置双卡片与 115 播放设置', () => {
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存播放设置失败',
-        message: '链接检查超时必须是 1 到 9 的整数',
+        message: '链接检查超时必须是整数',
         duration: 0,
       }),
     )

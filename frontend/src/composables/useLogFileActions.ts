@@ -1,5 +1,5 @@
 import { logDownloadURL, logViewURL } from '@/api/logs'
-import { parseHttpError } from '@/http/errors'
+import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { ElMessage } from 'element-plus'
 
 interface DownloadLogFileOptions {
@@ -33,10 +33,8 @@ export function useLogFileActions() {
       }, 100)
       if (download) ElMessage.success(options.successMessage || '开始下载日志文件')
     } catch (error) {
-      const failure = parseHttpError(error, {
-        fallbackMessage: options.errorPrefix || (download ? '下载日志失败' : '查看日志失败'),
-      })
-      if (failure.shouldNotify) ElMessage.error(failure.message)
+      const fallbackMessage = options.errorPrefix || (download ? '下载日志失败' : '查看日志失败')
+      notifyHttpError(error, `${fallbackMessage}：`, { fallbackMessage })
     }
   }
 

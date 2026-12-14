@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import { fetchSyncTaskFailures } from '@/api/syncTasks'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { parseHttpError } from '@/http/errors'
 import type { SyncScanFailure } from '@/types/syncTaskStream'
@@ -14,6 +15,8 @@ const total = shallowRef(0)
 const recorded = shallowRef(false)
 const page = shallowRef(1)
 const loading = shallowRef(false)
+const showInitialLoading = useDelayedFlag(() => loading.value && entries.value.length === 0)
+const isPageRefreshing = computed(() => loading.value && entries.value.length > 0)
 const errorMessage = shallowRef('')
 let controller: AbortController | null = null
 let requestedPage = 1
@@ -62,11 +65,19 @@ onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div
+    v-loading="showInitialLoading"
+    :aria-busy="showInitialLoading || isPageRefreshing || undefined"
+  >
+    <div v-if="isPageRefreshing" class="qms-refresh-bar" aria-hidden="true" />
     <span v-if="errorMessage"
       >{{ errorMessage }} <el-button link @click="load(requestedPage)">重试</el-button></span
     >
-    <div v-if="entries.length" class="scan-failures-container">
+    <div
+      v-if="entries.length"
+      :class="['scan-failures-container', { 'qms-refresh-dimmed': isPageRefreshing }]"
+      :inert="isPageRefreshing || undefined"
+    >
       <div class="scan-failures-toolbar">
         <CopyTextButton
           :text="allFailuresCopyText"

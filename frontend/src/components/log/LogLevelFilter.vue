@@ -83,20 +83,20 @@ function toggleLevel(level: LogLevel) {
   min-width: 68px;
   min-height: 28px;
   border: 1px solid var(--qms-border-default);
-  border-radius: 999px;
+  border-radius: var(--qms-radius-pill);
   padding: 0 10px;
   background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--el-text-color-regular);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 600;
   line-height: 1;
   /* 性能红线：不过渡 box-shadow；transform 承接全局原生按钮微按压。 */
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease,
-    transform 80ms ease;
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    border-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 
 .log-level-chip:hover {

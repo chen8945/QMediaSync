@@ -826,4 +826,24 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
     expect(new Set([keys[0], keys[2], keys[3], keys[5]]).size).toBe(4)
     expect(router.currentRoute.value.path).toBe('/scrape-paths')
   })
+
+  it('新建与编辑模式回填后不误报脏态，修改后展示未保存提示，保存成功后清除且加载失败保持干净', async () => {
+    // 1. 新建模式：异步账号加载完成后不误报脏态
+    const created = await mountForm()
+    expect(created.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    await choose(created.wrapper, 'local')
+    const hint = created.wrapper.find('.qms-form-footer__dirty-hint')
+    expect(hint.exists()).toBe(true)
+    expect(hint.attributes('aria-live')).toBe('polite')
+    expect(hint.text()).toContain('有未保存的修改')
+
+    // 2. 编辑模式：详情回填完成后不误报，修改模板后出现，保存成功后清除
+    const edited = await mountForm({ folder_name_template: '{title} ({year})' })
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    await field(edited.wrapper, '文件夹重命名模板').get('input').setValue('{title} [{year}]')
+    await nextTick()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(true)
+    await edited.submit()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+  })
 })

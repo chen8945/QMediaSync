@@ -27,43 +27,47 @@
         </div>
       </div>
 
-      <div v-if="batchMode" class="sync-batch-strip" role="region" aria-label="批量删除操作栏">
-        <div class="sync-batch-strip__left">
-          <span class="sync-batch-count qms-tabular">已选 {{ selectedIds.length }} 条</span>
-          <el-button
-            v-if="hasDeletableRecords"
-            link
-            type="primary"
-            size="small"
-            :disabled="hasActiveDeleteMutation"
-            @click="toggleSelectAllRecords"
-          >
-            全选
-          </el-button>
+      <Transition name="qms-batch-bar">
+        <div v-if="batchMode" class="sync-batch-strip" role="region" aria-label="批量删除操作栏">
+          <div class="sync-batch-strip__left">
+            <span class="sync-batch-count qms-tabular">已选 {{ selectedIds.length }} 条</span>
+            <el-button
+              v-if="hasDeletableRecords"
+              link
+              type="primary"
+              size="small"
+              :disabled="hasActiveDeleteMutation || isQueryRefreshing"
+              @click="toggleSelectAllRecords"
+            >
+              全选
+            </el-button>
+          </div>
+          <div class="sync-batch-strip__actions">
+            <InlineConfirmPopover
+              :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
+              description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
+              confirm-text="确定删除"
+              confirm-type="danger"
+              :disabled="selectedIds.length === 0 || hasActiveDeleteMutation || isQueryRefreshing"
+              :loading="batchDeleteLoading"
+              @confirm="batchDeleteRecords"
+            >
+              <template #reference>
+                <el-button
+                  class="qms-btn-tinted-danger"
+                  size="small"
+                  :disabled="
+                    selectedIds.length === 0 || hasActiveDeleteMutation || isQueryRefreshing
+                  "
+                  :loading="batchDeleteLoading"
+                >
+                  删除选中
+                </el-button>
+              </template>
+            </InlineConfirmPopover>
+          </div>
         </div>
-        <div class="sync-batch-strip__actions">
-          <InlineConfirmPopover
-            :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
-            description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
-            confirm-text="确定删除"
-            confirm-type="danger"
-            :disabled="selectedIds.length === 0 || hasActiveDeleteMutation"
-            :loading="batchDeleteLoading"
-            @confirm="batchDeleteRecords"
-          >
-            <template #reference>
-              <el-button
-                class="qms-btn-tinted-danger"
-                size="small"
-                :disabled="selectedIds.length === 0 || hasActiveDeleteMutation"
-                :loading="batchDeleteLoading"
-              >
-                删除选中
-              </el-button>
-            </template>
-          </InlineConfirmPopover>
-        </div>
-      </div>
+      </Transition>
 
       <ResponsiveRecordTable
         ref="recordTableRef"
@@ -71,7 +75,8 @@
         :rows="filteredSyncRecords"
         :columns="syncRecordColumns"
         :row-key="getSyncRecordRowKey"
-        :loading="initialLoading || queryLoading"
+        :loading="showInitialLoading"
+        :refreshing="isQueryRefreshing"
         :is-mobile="isMobileView"
         :empty-text="statusFilter === 'all' ? '暂无记录' : '当前页无符合条件的同步记录'"
         :expanded-row-keys="pageState.expandedRowKeys"
@@ -202,7 +207,13 @@
         </template>
         <template #actions="{ row }">
           <div class="sync-row-actions">
-            <el-button type="primary" size="small" link @click="viewTaskDetail(row.id)">
+            <el-button
+              type="primary"
+              size="small"
+              link
+              :disabled="isQueryRefreshing"
+              @click="viewTaskDetail(row.id)"
+            >
               <span>详情</span>
             </el-button>
             <InlineConfirmPopover
@@ -212,7 +223,7 @@
               confirm-text="确定删除"
               confirm-type="danger"
               placement="left"
-              :disabled="hasActiveDeleteMutation"
+              :disabled="hasActiveDeleteMutation || isQueryRefreshing"
               :loading="deletingRecordId === row.id"
               @confirm="deleteRecord(row.id)"
             >
@@ -221,7 +232,7 @@
                   type="danger"
                   size="small"
                   link
-                  :disabled="hasActiveDeleteMutation"
+                  :disabled="hasActiveDeleteMutation || isQueryRefreshing"
                   :loading="deletingRecordId === row.id"
                 >
                   <span>删除</span>
@@ -272,7 +283,6 @@
         v-model:current-page="currentPage"
         v-model:page-size="pageSize"
         :total="total"
-        :page-sizes="[10, 20, 50, 100]"
         :is-mobile="isMobileView"
         @size-change="handleSizeChange"
         @current-change="handleCurrentChange"
@@ -298,6 +308,7 @@ import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
 import { useOperationContext } from '@/composables/useOperationContext'
@@ -329,7 +340,7 @@ import {
   isSyncTaskTerminal,
 } from '@/utils/syncTaskStatusUtils'
 import { formatDateTime } from '@/utils/timeUtils'
-import { showOperationResult as notifyOperationResult } from '@/utils/operationFeedback'
+import { showOperationResult } from '@/utils/operationFeedback'
 import { ElMessage } from 'element-plus'
 import {
   computed,
@@ -344,11 +355,6 @@ import {
 import { useRouter } from 'vue-router'
 
 const http = useHttpClient()
-const showOperationResult = (
-  result: Parameters<typeof notifyOperationResult>[0],
-  fallbackMessage: string,
-) => notifyOperationResult(result, fallbackMessage, { includeFallbackWithWarnings: false })
-
 const router = useRouter()
 
 type SyncRecordStatusFilter = 'all' | 'running' | 'completed' | 'warning' | 'failed' | 'cancelled'
@@ -384,6 +390,10 @@ usePageScrollRestore({
 })
 const syncRecords = ref<SyncRecord[]>([])
 const queryLoading = ref(false)
+const showInitialLoading = useDelayedFlag(
+  () => initialLoading.value || (queryLoading.value && syncRecords.value.length === 0),
+)
+const isQueryRefreshing = computed(() => queryLoading.value && syncRecords.value.length > 0)
 const { isMobile: isMobileView } = useDeviceType()
 const statusFilter = computed<SyncRecordStatusFilter>({
   get: () => {
@@ -561,12 +571,10 @@ function clearSelectedRecords() {
   recordTableRef.value?.clearSelection?.()
 }
 
-function clearSyncRecordsForQuerySwitch() {
+function prepareSyncRecordsForQuerySwitch() {
   queryLoading.value = true
   syncRecordsRequestGate.invalidate()
   deleteOperationContext.invalidate()
-  syncRecords.value = []
-  total.value = 0
   clearSelectedRecords()
   pageStateStore.setExpandedRowKeys('sync-records', [])
 }
@@ -694,6 +702,7 @@ const loadSyncRecords = async (options?: { allowPageClamp?: boolean }) => {
 
 // 查看任务详情
 const viewTaskDetail = (taskId: number) => {
+  if (isQueryRefreshing.value) return
   router.push({
     name: 'sync-task-detail',
     params: { id: taskId.toString() },
@@ -705,14 +714,14 @@ const getSyncRecordRowKey = (row: SyncRecord) => row.id
 // 分页大小改变
 const handleSizeChange = (newSize: number) => {
   pageStateStore.setPagination('sync-records', 1, newSize)
-  clearSyncRecordsForQuerySwitch()
+  prepareSyncRecordsForQuerySwitch()
   loadSyncRecords()
 }
 
 // 当前页改变
 const handleCurrentChange = (newPage: number) => {
   pageStateStore.setPagination('sync-records', newPage, pageState.pageSize)
-  clearSyncRecordsForQuerySwitch()
+  prepareSyncRecordsForQuerySwitch()
   loadSyncRecords()
 }
 
@@ -771,7 +780,7 @@ const reportDeleteFailure = async (error: unknown, fallbackMessage: string) => {
 }
 
 const deleteRecord = async (id: number) => {
-  if (hasActiveDeleteMutation.value) return
+  if (hasActiveDeleteMutation.value || isQueryRefreshing.value) return
   const operationContext = deleteOperationContext.start({ mode: 'single' })
 
   try {
@@ -782,7 +791,7 @@ const deleteRecord = async (id: number) => {
       return
     }
 
-    showOperationResult(result, '删除成功')
+    showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
     await loadSyncRecords()
   } catch (error) {
     if (!deleteOperationContext.isCurrent(operationContext, (c) => c.mode === 'single')) {
@@ -800,7 +809,8 @@ const deleteRecord = async (id: number) => {
 
 // 批量删除
 const batchDeleteRecords = async () => {
-  if (hasActiveDeleteMutation.value || selectedIds.value.length === 0) return
+  if (hasActiveDeleteMutation.value || isQueryRefreshing.value || selectedIds.value.length === 0)
+    return
 
   const ids = [...selectedIds.value]
   const operationContext = deleteOperationContext.start({ mode: 'batch' })
@@ -812,7 +822,7 @@ const batchDeleteRecords = async () => {
       return
     }
 
-    showOperationResult(result, '批量删除成功')
+    showOperationResult(result, '批量删除成功', { includeFallbackWithWarnings: false })
     clearSelectedRecords()
     await loadSyncRecords()
   } catch (error) {
@@ -830,6 +840,10 @@ const batchDeleteRecords = async () => {
 
 // 处理多选变化
 const handleSelectionChange = (selection: SyncRecord[]) => {
+  if (isQueryRefreshing.value && selection.length > 0) {
+    clearSelectedRecords()
+    return
+  }
   selectedIds.value = selection.map((r) => r.id)
 }
 

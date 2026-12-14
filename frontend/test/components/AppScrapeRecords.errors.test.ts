@@ -172,6 +172,7 @@ async function createWrapper(
         PageHeader: { template: '<header><slot name="actions" /></header>' },
         StatusFilterBar: false,
         InlineConfirmPopover: false,
+        VirtualCellTooltip: false,
         ElPopover: popoverStub,
         ElSegmented: segmentedStub,
         ScrapeRecordDetailDialog: false,
@@ -211,9 +212,9 @@ async function createWrapper(
           template: '<form :data-label-position="labelPosition"><slot /></form>',
         },
         ElTooltip: {
-          props: ['content', 'visible', 'popperOptions', 'disabled'],
+          props: ['content', 'visible', 'popperOptions', 'popperClass', 'disabled'],
           template:
-            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-strategy="popperOptions?.strategy ?? \'\'" :data-popper-modifiers="JSON.stringify(popperOptions?.modifiers ?? [])"><slot /></span>',
+            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-popper-class="popperClass ?? \'\'" :data-strategy="popperOptions?.strategy ?? \'\'" :data-popper-modifiers="JSON.stringify(popperOptions?.modifiers ?? [])"><slot /></span>',
         },
         ElDescriptions: {
           name: 'ElDescriptions',
@@ -232,10 +233,10 @@ async function createWrapper(
           template: '<button data-testid="copy-btn" :data-text="text" :aria-label="ariaLabel" />',
         },
         ResponsiveRecordTable: {
-          props: ['rows', 'actions', 'loading'],
+          props: ['rows', 'actions', 'loading', 'refreshing'],
           emits: ['selection-change', 'action'],
           template: `
-            <div data-testid="record-table" :data-loading="String(Boolean(loading))">
+            <div data-testid="record-table" :data-loading="String(Boolean(loading))" :data-refreshing="String(Boolean(refreshing))">
               <button @click="$emit('selection-change', rows)">选择记录</button>
               <div v-for="row in rows" :key="row.id">
                 <slot name="cell-path" :row="row" />
@@ -1048,17 +1049,17 @@ describe('AppScrapeRecords 请求失败', () => {
 
       await click(wrapper, '详情 301')
       const detailDialog = wrapper.get('[role="dialog"][aria-label="刮削详情"]')
-      expect(detailDialog.attributes('data-width')).toBe('min(600px, calc(100vw - 32px))')
+      expect(detailDialog.attributes('data-width')).toBe('var(--qms-dialog-width-lg)')
       expect(wrapper.get('[data-testid="el-descriptions"]').attributes('data-column')).toBe('1')
 
       await click(wrapper, '重新识别 301')
       const rollbackDialog = wrapper.get('[role="dialog"][aria-label="注意"]')
-      expect(rollbackDialog.attributes('data-width')).toBe('min(320px, calc(100vw - 32px))')
+      expect(rollbackDialog.attributes('data-width')).toBe('var(--qms-dialog-width-xs)')
       expect(rollbackDialog.attributes('data-close-on-click-modal')).toBe('false')
 
       await click(wrapper, '确认')
       const reScrapeDialog = wrapper.get('[role="dialog"][aria-label="重新识别"]')
-      expect(reScrapeDialog.attributes('data-width')).toBe('min(700px, calc(100vw - 32px))')
+      expect(reScrapeDialog.attributes('data-width')).toBe('var(--qms-dialog-width-lg)')
       expect(reScrapeDialog.get('form').attributes('data-label-position')).toBe('top')
     } finally {
       vi.unstubAllGlobals()
@@ -1504,41 +1505,149 @@ describe('AppScrapeRecords 请求失败', () => {
   )
 
   it('在途刷新期间收到高频 scraper_item_complete 事件不丢弃当前快照，合并补读一次且解除首刷 loading', async () => {
-    const firstSnapshot = createDeferred<ReturnType<typeof success>>()
-    const secondSnapshot = createDeferred<ReturnType<typeof success>>()
-    let fetchCount = 0
-    const { wrapper, listCalls } = await createWrapper((config) => {
+    vi.useFakeTimers()
+    try {
+      const firstSnapshot = createDeferred<ReturnType<typeof success>>()
+      const secondSnapshot = createDeferred<ReturnType<typeof success>>()
+      let fetchCount = 0
+      const { wrapper, listCalls } = await createWrapper((config) => {
+        if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+          fetchCount += 1
+          return fetchCount === 1 ? firstSnapshot.promise : secondSnapshot.promise
+        }
+        return undefined
+      })
+
+      expect(listCalls()).toBe(1)
+      expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('false')
+      await vi.advanceTimersByTimeAsync(200)
+      await nextTick()
+      expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('true')
+
+      const itemCompleteCall = vi
+        .mocked(useRealtimeEvent)
+        .mock.calls.find(([eventType]) => eventType === 'scraper_item_complete')
+      expect(itemCompleteCall).toBeDefined()
+
+      // 在途期间连续收到多条 SSE 事件：不得推进请求代次丢弃首次快照
+      for (let i = 0; i < 5; i += 1) {
+        itemCompleteCall?.[1]?.({})
+      }
+      expect(listCalls()).toBe(1)
+
+      firstSnapshot.resolve(success({ list: [makeRecord(101)], total: 1 }))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(300)
+      await nextTick()
+      expect(wrapper.text()).toContain('重新识别 101')
+      expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('false')
+      expect(listCalls()).toBe(2)
+
+      secondSnapshot.resolve(success({ list: [makeRecord(102)], total: 1 }))
+      await flushPromises()
+      expect(wrapper.text()).toContain('重新识别 102')
+      expect(listCalls()).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('筛选切换期间保留旧行降暗态、立即清空勾选并阻止旧行操作，响应后原子替换且所有 Tooltip 遵守 fixed 约束', async () => {
+    const nextFilterReply = createDeferred<ReturnType<typeof success>>()
+    let listCall = 0
+    const { wrapper } = await createWrapper((config) => {
       if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
-        fetchCount += 1
-        return fetchCount === 1 ? firstSnapshot.promise : secondSnapshot.promise
+        listCall += 1
+        return listCall === 1
+          ? success({ list: records, total: records.length })
+          : nextFilterReply.promise
       }
       return undefined
     })
 
-    expect(listCalls()).toBe(1)
-    expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('true')
-
-    const itemCompleteCall = vi
-      .mocked(useRealtimeEvent)
-      .mock.calls.find(([eventType]) => eventType === 'scraper_item_complete')
-    expect(itemCompleteCall).toBeDefined()
-
-    // 在途期间连续收到多条 SSE 事件：不得推进请求代次丢弃首次快照
-    for (let i = 0; i < 5; i += 1) {
-      itemCompleteCall?.[1]?.({})
+    // 静态与虚拟 Tooltip 统一绑定 fixed 定位与 qms-contained-tooltip
+    await click(wrapper, '选择记录')
+    const tooltips = wrapper.findAll('[data-testid="tooltip"]')
+    expect(tooltips.length).toBeGreaterThanOrEqual(5)
+    for (const tip of tooltips) {
+      expect(tip.attributes('data-strategy')).toBe('fixed')
+      expect(tip.attributes('data-popper-class')).toContain('qms-contained-tooltip')
     }
-    expect(listCalls()).toBe(1)
 
-    firstSnapshot.resolve(success({ list: [makeRecord(101)], total: 1 }))
-    await flushPromises()
-    expect(wrapper.text()).toContain('重新识别 101')
+    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await click(wrapper, '筛选')
+
+    // 保留旧行但进入降暗态，已选清空，旧行操作被拦截
+    expect(wrapper.get('[data-testid="record-table"]').attributes('data-refreshing')).toBe('true')
     expect(wrapper.get('[data-testid="record-table"]').attributes('data-loading')).toBe('false')
-    expect(listCalls()).toBe(2)
+    expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
+    expect(wrapper.text()).toContain('重新识别 2')
 
-    secondSnapshot.resolve(success({ list: [makeRecord(102)], total: 1 }))
+    await click(wrapper, '详情 2')
+    expect(wrapper.find('[role="dialog"][aria-label="刮削详情"]').exists()).toBe(false)
+
+    nextFilterReply.resolve(success({ list: [makeRecord(88)], total: 1 }))
     await flushPromises()
-    expect(wrapper.text()).toContain('重新识别 102')
-    expect(listCalls()).toBe(2)
+    expect(wrapper.get('[data-testid="record-table"]').attributes('data-refreshing')).toBe('false')
+    expect(wrapper.text()).toContain('重新识别 88')
+    expect(wrapper.text()).not.toContain('重新识别 2')
+  })
+
+  it('搜索框支持清空后立即查询，非法恢复的每页条数自动回退到 20 且分页选项包含 50 与 500', async () => {
+    sessionStorage.setItem(
+      'qmediasync-page-state',
+      JSON.stringify({
+        'scrape-records': {
+          currentPage: 1,
+          pageSize: 15,
+          filters: { status: '', type: '', name: '阿凡达' },
+          expandedRowKeys: [],
+          scrollTop: 0,
+        },
+      }),
+    )
+    const capturedParams: Array<Record<string, unknown>> = []
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      if (config.url?.endsWith('/scrape/records') && config.method === 'get') {
+        capturedParams.push({ ...(config.params as Record<string, unknown>) })
+      }
+      return {
+        config,
+        data: success({ list: [makeRecord(1)], total: 50 }),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+      }
+    })
+    const wrapper = mount(AppScrapeRecords, {
+      attachTo: document.body,
+      global: {
+        plugins: [createPinia(), ElementPlus],
+        provide: { [httpKey]: axios.create({ adapter }) },
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
+          ElPopover: popoverStub,
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(capturedParams[0]).toMatchObject({ page: 1, page_size: 20, name: '阿凡达' })
+    const pagination = wrapper.getComponent({ name: 'ResponsivePagination' })
+    expect(pagination.props('pageSizes')).toEqual([20, 50, 100, 200, 500])
+
+    const searchElInput = wrapper.getComponent({ name: 'ElInput' })
+    expect(searchElInput.props('clearable')).toBe(true)
+    expect(searchElInput.props('prefixIcon')).toBeDefined()
+
+    searchElInput.vm.$emit('update:modelValue', '')
+    searchElInput.vm.$emit('clear')
+    await flushPromises()
+
+    expect(capturedParams).toHaveLength(2)
+    expect(capturedParams[1]).toEqual({ page: 1, page_size: 20 })
+    expect(capturedParams[1]).not.toHaveProperty('name')
   })
 
   it('重新识别保留第 0 季/集（S00 特别篇），清空季/集输入时提交 -1 而非 NaN/null', async () => {
@@ -1981,6 +2090,49 @@ describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
     expect(wrapper.emitted('cancel')).toBeUndefined()
     expect(wrapper.emitted('search')).toBeUndefined()
     expect(wrapper.emitted('select-result')).toBeUndefined()
+  })
+
+  it('ScrapeReScrapeDialog 在名称、年份和 TMDB ID 输入框按 Enter 时直接触发搜索', async () => {
+    const wrapper = mount(ScrapeReScrapeDialog, {
+      props: {
+        visible: true,
+        form: {
+          type: 'movie',
+          id: 1,
+          name: '盗梦空间',
+          year: '2010',
+          tmdb_id: '27205',
+          originalFileName: 'Inception.2010.mkv',
+          season: -1,
+          episode: -1,
+          status: 'scrape_failed',
+        },
+        searchMode: 'name',
+        searchResults: [],
+        searchLoading: false,
+        reidentifying: false,
+        hasSearched: false,
+      },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDialog: { template: '<div role="dialog"><slot /><slot name="footer" /></div>' },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    await wrapper.get('input[placeholder="请输入影视剧名称"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('search')).toHaveLength(1)
+
+    await wrapper.get('input[placeholder="年份"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('search')).toHaveLength(2)
+
+    await wrapper.setProps({ searchMode: 'tmdb' })
+    await nextTick()
+    await wrapper.get('input[placeholder="请输入 TMDB ID"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('search')).toHaveLength(3)
   })
 })
 

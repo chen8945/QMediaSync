@@ -43,8 +43,9 @@ const emit = defineEmits<{
   color: var(--qms-text-muted);
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    color 140ms ease;
+    transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease),
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .queue-task-expand-button:hover {
@@ -68,7 +69,7 @@ const emit = defineEmits<{
 
 .queue-task-expand-icon {
   font-size: 13px;
-  transition: transform 150ms ease;
+  transition: transform var(--qms-duration-base, 180ms) var(--qms-ease-out, ease);
 }
 
 .queue-task-expand-button.is-expanded .queue-task-expand-icon {

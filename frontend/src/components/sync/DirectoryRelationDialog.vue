@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
+
 export interface DirectoryRelationOption {
   id: number
   label: string
@@ -26,20 +28,16 @@ const emit = defineEmits<{
   save: []
 }>()
 
-const handleBeforeClose = (done: () => void) => {
-  if (props.saving) return
-  done()
-}
+const { handleBeforeClose, createCancelHandler } = useDialogSubmitGuard(() => props.saving)
 
 const handleVisibleUpdate = (visible: boolean) => {
   if (!visible && props.saving) return
   emit('update:modelValue', visible)
 }
 
-const handleCancel = () => {
-  if (props.saving) return
+const handleCancel = createCancelHandler(() => {
   emit('update:modelValue', false)
-}
+})
 
 const handleSave = () => {
   if (!props.ready || props.saving) return
@@ -51,7 +49,7 @@ const handleSave = () => {
   <el-dialog
     :model-value="modelValue"
     :title="title"
-    width="min(500px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-md)"
     :close-on-click-modal="false"
     :close-on-press-escape="!saving"
     :show-close="!saving"
@@ -70,6 +68,8 @@ const handleSave = () => {
       <el-select
         :model-value="selectedIds"
         multiple
+        collapse-tags
+        collapse-tags-tooltip
         filterable
         :placeholder="placeholder"
         class="relation-select"
@@ -89,7 +89,7 @@ const handleSave = () => {
       />
     </div>
     <template #footer>
-      <span class="dialog-footer">
+      <div class="dialog-footer">
         <el-button :disabled="saving" @click="handleCancel">取消</el-button>
         <el-button v-if="loadFailed" :disabled="saving" @click="emit('reload')">重新加载</el-button>
         <el-button
@@ -100,7 +100,7 @@ const handleSave = () => {
         >
           确定
         </el-button>
-      </span>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -126,5 +126,16 @@ const handleSave = () => {
 
 .relation-error-alert {
   margin-top: 16px;
+}
+
+.dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dialog-footer :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

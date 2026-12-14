@@ -2,13 +2,13 @@
   <el-dialog
     :model-value="visible"
     title="刮削详情"
-    width="min(600px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-lg)"
     @update:model-value="emit('update:visible', $event)"
   >
     <div v-if="record" class="detail-content">
       <div class="qms-detail-card scrape-detail-card">
         <el-descriptions
-          class="scrape-detail"
+          class="qms-descriptions scrape-detail"
           :column="isMobile ? 1 : 2"
           direction="vertical"
           size="small"
@@ -191,49 +191,15 @@ const emit = defineEmits<{
 
 <style scoped>
 .detail-content {
-  max-height: 460px;
+  max-height: min(65vh, 460px);
+  max-height: min(65dvh, 460px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .scrape-detail-card {
   min-width: 0;
-}
-
-.scrape-detail :deep(.el-descriptions__body) {
-  background: transparent;
-}
-
-.scrape-detail :deep(.el-descriptions__table) {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
-.scrape-detail
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
-  ) {
-  padding: 6px 12px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-secondary);
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
-}
-
-.scrape-detail
-  :deep(
-    .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
-  ) {
-  padding: 0 12px 10px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-primary);
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 .scrape-detail__label {
@@ -276,19 +242,9 @@ const emit = defineEmits<{
 
 @media (max-width: 768px) {
   .detail-content {
-    max-height: none;
-    overflow-y: visible;
-  }
-
-  .scrape-detail
-    :deep(
-      .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
-    ),
-  .scrape-detail
-    :deep(
-      .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
-    ) {
-    padding-right: 0;
+    max-height: min(62vh, calc(100vh - 180px));
+    max-height: min(62dvh, calc(100dvh - 180px));
+    overflow-y: auto;
   }
 }
 </style>

@@ -50,22 +50,36 @@
       data-testid="directory-loading-container"
       class="tree-loading-container"
     >
-      <div class="tree-container" role="tree" aria-label="目录列表">
-        <div v-if="treeData.length === 0" class="empty-state">
+      <div ref="treeContainerRef" class="tree-container" role="tree" aria-label="目录列表">
+        <div v-if="rootLoadFailed && treeData.length === 0" class="empty-state">
+          <el-empty description="加载目录失败，请点击刷新重试" :image-size="60">
+            <el-button
+              size="small"
+              :disabled="loading || createLoading || submitting"
+              @click="refreshDirectories"
+            >
+              重新加载
+            </el-button>
+          </el-empty>
+        </div>
+        <div v-else-if="!loading && treeData.length === 0" class="empty-state">
           <el-empty description="暂无目录" :image-size="60" />
         </div>
-        <div v-else>
+        <div v-else-if="treeData.length > 0">
           <TreeNode
             v-for="node in treeData"
             :key="node.id"
             :node="node"
             :selected-id="selectedDir?.id"
+            :focused-id="activeFocusedNodeId"
             :source-type="sourceType"
             :account-id="accountId"
             :disabled="loading || createLoading || submitting"
             @select="handleNodeSelect"
             @toggle="handleToggle"
             @retry="retryNode"
+            @focus-node="handleNodeFocus"
+            @navigate="handleTreeNavigate"
           />
         </div>
       </div>
@@ -93,7 +107,7 @@
     <el-dialog
       v-model="showCreateDialog"
       title="新建文件夹"
-      width="min(400px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-sm)"
       destroy-on-close
       :close-on-click-modal="false"
       :close-on-press-escape="!createLoading"
@@ -115,7 +129,7 @@
       </el-form>
       <template #footer>
         <span class="dialog-footer">
-          <el-button :disabled="createLoading" @click="showCreateDialog = false">取消</el-button>
+          <el-button :disabled="createLoading" @click="handleCreateDialogCancel">取消</el-button>
           <el-button
             type="primary"
             :loading="createLoading"
@@ -144,6 +158,7 @@ import {
   type BrowseSortValue,
 } from '@/api/files'
 import { browseSortQuery, sortLocalDirectories, useBrowseSort } from '@/composables/useBrowseSort'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import BrowseSortControl from './BrowseSortControl.vue'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
@@ -160,6 +175,7 @@ interface Props {
 }
 
 type DirectoryLoadState = 'unloaded' | 'loading' | 'loaded' | 'error'
+type TreeNavigationKey = 'ArrowDown' | 'ArrowUp' | 'ArrowRight' | 'ArrowLeft' | 'Home' | 'End'
 
 interface TreeNodeData extends DirInfo {
   expanded: boolean
@@ -167,6 +183,11 @@ interface TreeNodeData extends DirInfo {
   latestChildLoadId: number
   children: TreeNodeData[]
   isLeaf: boolean
+}
+
+interface VisibleTreeEntry {
+  node: TreeNodeData
+  parent: TreeNodeData | null
 }
 
 interface LoadNodeOptions {
@@ -257,10 +278,56 @@ const createRules = ref<FormRules>({
   ],
 })
 
+const treeContainerRef = useTemplateRef<HTMLElement>('treeContainerRef')
 const treeData = ref<TreeNodeData[]>([])
 const selectedDir = ref<DirInfo | null>(null)
+const focusedNodeId = ref<string | null>(null)
 const loading = ref(false)
+const rootLoadFailed = ref(false)
 let latestRootLoadId = 0
+
+const collectVisibleNodes = (
+  nodes: TreeNodeData[],
+  parent: TreeNodeData | null = null,
+  result: VisibleTreeEntry[] = [],
+): VisibleTreeEntry[] => {
+  for (const node of nodes) {
+    result.push({ node, parent })
+    if (node.expanded && node.children.length > 0) {
+      collectVisibleNodes(node.children, node, result)
+    }
+  }
+  return result
+}
+
+const visibleTreeEntries = computed(() => collectVisibleNodes(treeData.value))
+
+// 保持目录树单一可聚焦入口（roving tabindex）：优先聚焦节点，其次已选节点，最后首个可见节点。
+const activeFocusedNodeId = computed<string | undefined>(() => {
+  const entries = visibleTreeEntries.value
+  if (entries.length === 0) return undefined
+  if (focusedNodeId.value && entries.some((entry) => entry.node.id === focusedNodeId.value)) {
+    return focusedNodeId.value
+  }
+  if (selectedDir.value && entries.some((entry) => entry.node.id === selectedDir.value?.id)) {
+    return selectedDir.value.id
+  }
+  return entries[0]!.node.id
+})
+
+const focusTreeNode = (id: string) => {
+  focusedNodeId.value = id
+  void nextTick(() => {
+    const items = treeContainerRef.value?.querySelectorAll<HTMLElement>('[role="treeitem"]')
+    if (!items) return
+    for (const item of items) {
+      if (item.dataset.treeNodeId === id) {
+        item.focus()
+        break
+      }
+    }
+  })
+}
 
 const rootPathLabel = computed(() => props.rootPath || '根目录')
 const breadcrumbNodes = computed(() => {
@@ -269,7 +336,7 @@ const breadcrumbNodes = computed(() => {
 })
 const createParent = computed<DirInfo | null>(() => {
   if (selectedDir.value) return selectedDir.value
-  if (!props.rootId) return null
+  if (rootLoadFailed.value || !props.rootId) return null
 
   return {
     id: props.rootId,
@@ -417,6 +484,7 @@ const restoreSelection = async (
 const selectDirectory = (node: TreeNodeData) => {
   const directory = toDirInfo(node)
   selectedDir.value = directory
+  focusedNodeId.value = node.id
   emit('update:modelValue', directory)
 }
 
@@ -428,6 +496,7 @@ const reloadDirectories = async (preserveSelection = false, refresh = false): Pr
   invalidateRequests()
   const rootLoadId = latestRootLoadId
   loading.value = true
+  rootLoadFailed.value = false
   try {
     if (!(await prepareSort()) || disposed || rootLoadId !== latestRootLoadId) return false
     const requestedSort = { ...sortSelection.value }
@@ -439,6 +508,7 @@ const reloadDirectories = async (preserveSelection = false, refresh = false): Pr
       : null
     if (disposed || rootLoadId !== latestRootLoadId) return false
     treeData.value = refreshedTree
+    rootLoadFailed.value = false
     commitSort(requestedSort)
     if (ancestors?.length) {
       if (restoredNode) {
@@ -452,6 +522,9 @@ const reloadDirectories = async (preserveSelection = false, refresh = false): Pr
     return true
   } catch (error) {
     if (!disposed && rootLoadId === latestRootLoadId) {
+      if (treeData.value.length === 0) {
+        rootLoadFailed.value = true
+      }
       rollbackSort()
       reportDirectoryError(error, '加载目录失败')
     }
@@ -477,6 +550,12 @@ const handleToggle = async (node: TreeNodeData) => {
 
   if (node.expanded) {
     node.expanded = false
+    if (
+      focusedNodeId.value &&
+      !visibleTreeEntries.value.some((entry) => entry.node.id === focusedNodeId.value)
+    ) {
+      focusedNodeId.value = node.id
+    }
     return
   }
 
@@ -484,6 +563,67 @@ const handleToggle = async (node: TreeNodeData) => {
   const loaded = await loadNodeChildren(node)
   if (loaded && node.isLeaf) {
     node.expanded = false
+  }
+}
+
+const handleNodeFocus = (node: TreeNodeData) => {
+  if (loading.value || createLoading.value || props.submitting) return
+  focusedNodeId.value = node.id
+}
+
+const handleTreeNavigate = ({ node, key }: { node: TreeNodeData; key: TreeNavigationKey }) => {
+  if (loading.value || createLoading.value || props.submitting) return
+
+  const entries = visibleTreeEntries.value
+  const index = entries.findIndex((entry) => entry.node.id === node.id)
+  if (index === -1) return
+
+  if (key === 'ArrowDown') {
+    if (index + 1 < entries.length) {
+      focusTreeNode(entries[index + 1]!.node.id)
+    }
+    return
+  }
+
+  if (key === 'ArrowUp') {
+    if (index - 1 >= 0) {
+      focusTreeNode(entries[index - 1]!.node.id)
+    }
+    return
+  }
+
+  if (key === 'Home') {
+    focusTreeNode(entries[0]!.node.id)
+    return
+  }
+
+  if (key === 'End') {
+    focusTreeNode(entries[entries.length - 1]!.node.id)
+    return
+  }
+
+  if (key === 'ArrowRight') {
+    if (node.isLeaf) return
+    if (!node.expanded) {
+      void handleToggle(node)
+      return
+    }
+    if (node.children.length > 0) {
+      focusTreeNode(node.children[0]!.id)
+    }
+    return
+  }
+
+  if (key === 'ArrowLeft') {
+    if (!node.isLeaf && node.expanded) {
+      node.expanded = false
+      focusedNodeId.value = node.id
+      return
+    }
+    const parent = entries[index]!.parent
+    if (parent) {
+      focusTreeNode(parent.id)
+    }
   }
 }
 
@@ -532,6 +672,8 @@ watch(
   () => [sortContextKey.value, props.rootPath, props.rootId],
   (_value, previous) => {
     treeData.value = []
+    focusedNodeId.value = null
+    rootLoadFailed.value = false
     if (previous) {
       selectedDir.value = null
       emit('update:modelValue', null)
@@ -557,10 +699,14 @@ onBeforeUnmount(() => {
   invalidateRequests()
 })
 
-const handleCreateDialogBeforeClose = (done: () => void) => {
-  if (createLoading.value) return
-  done()
-}
+const {
+  handleBeforeClose: handleCreateDialogBeforeClose,
+  createCancelHandler: createCreateDialogCancelHandler,
+} = useDialogSubmitGuard(createLoading)
+
+const handleCreateDialogCancel = createCreateDialogCancelHandler(() => {
+  showCreateDialog.value = false
+})
 
 const handleCreateDialogClosed = () => {
   createFormRef.value?.clearValidate()
@@ -647,6 +793,7 @@ defineExpose({
 .directory-selector {
   display: flex;
   flex-direction: column;
+  height: min(100%, calc(100vh - 32px));
   height: min(100%, calc(100dvh - 32px));
   gap: 12px;
 }
@@ -719,6 +866,7 @@ defineExpose({
   cursor: pointer;
   background: transparent;
   border: 0;
+  transition: color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
 .breadcrumb-button:hover:not(:disabled) {
@@ -746,7 +894,9 @@ defineExpose({
 
 .tree-container {
   height: 100%;
-  overflow-y: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: var(--qms-bg-grouped);
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner, 12px);
@@ -802,8 +952,10 @@ defineExpose({
   }
 
   .tree-loading-container {
-    flex: 0 0 auto;
-    height: clamp(160px, 38dvh, 280px);
+    flex: 0 1 auto;
+    min-height: 120px;
+    height: clamp(120px, 36vh, 260px);
+    height: clamp(120px, 36dvh, 260px);
   }
 
   .footer-buttons {

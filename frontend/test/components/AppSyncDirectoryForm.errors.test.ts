@@ -990,4 +990,32 @@ describe('同步目录表单错误行为', () => {
     expect(new Set([keys[0], keys[2], keys[3], keys[5]]).size).toBe(4)
     expect(replace).toHaveBeenCalledWith({ name: 'sync-directories' })
   })
+
+  it('新建与编辑模式仅在用户修改表单后展示未保存提示，加载失败保持干净，保存成功后清除提示', async () => {
+    // 1. 新建模式：初始无脏态提示，修改后出现，保存前不拦截，保存成功清除
+    const created = await mountForm(false)
+    expect(created.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    await fillNewForm(created.wrapper)
+    const createdHint = created.wrapper.find('.qms-form-footer__dirty-hint')
+    expect(createdHint.exists()).toBe(true)
+    expect(createdHint.attributes('aria-live')).toBe('polite')
+    expect(createdHint.text()).toContain('有未保存的修改')
+    await created.submit()
+    expect(created.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+
+    // 2. 编辑模式：详情回填完成后不误报脏态，修改字段后显示，改回原值后消失
+    const edited = await mountForm(true)
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+    const cronInput = field(edited.wrapper, '定时同步表达式').get('input')
+    await cronInput.setValue('0 3 * * *')
+    await nextTick()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(true)
+    await cronInput.setValue('')
+    await nextTick()
+    expect(edited.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+
+    // 3. 编辑模式加载失败时保持干净（不误报脏态）
+    const failed = await mountForm(true, failure('REQUEST_ORIGIN_INVALID'))
+    expect(failed.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+  })
 })

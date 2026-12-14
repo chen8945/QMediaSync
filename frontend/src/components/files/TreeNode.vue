@@ -2,11 +2,13 @@
   <div
     class="tree-node"
     role="treeitem"
-    :tabindex="disabled ? -1 : 0"
+    :tabindex="itemTabIndex"
+    :data-tree-node-id="nodeId"
     :aria-selected="nodeId === selectedId"
     :aria-expanded="isLeaf ? undefined : node.expanded"
     :aria-busy="loadState === 'loading'"
     :aria-disabled="disabled ? 'true' : undefined"
+    @focus.stop="handleFocus"
     @click="handleActivate"
     @keydown="handleKeydown"
   >
@@ -19,15 +21,15 @@
         v-else
         class="expand-button"
         type="button"
+        tabindex="-1"
         :aria-label="node.expanded ? '收起目录' : '展开目录'"
         :aria-expanded="node.expanded"
         :disabled="disabled || loadState === 'loading'"
         @click.stop="handleToggle"
         @keydown.stop
       >
-        <el-icon>
-          <ArrowRight v-if="!node.expanded" />
-          <ArrowDown v-else />
+        <el-icon class="expand-icon" :class="{ 'is-expanded': node.expanded }">
+          <ArrowRight />
         </el-icon>
       </button>
       <span class="folder-badge" aria-hidden="true">
@@ -65,12 +67,15 @@
         :key="child.id"
         :node="child"
         :selected-id="selectedId"
+        :focused-id="focusedId"
         :source-type="sourceType"
         :account-id="accountId"
         :disabled="disabled"
         @select="$emit('select', $event)"
         @toggle="$emit('toggle', $event)"
         @retry="$emit('retry', $event)"
+        @focus-node="$emit('focus-node', $event)"
+        @navigate="$emit('navigate', $event)"
       />
     </div>
   </div>
@@ -78,7 +83,9 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowDown, ArrowRight, Check, Folder, Loading } from '@element-plus/icons-vue'
+import { ArrowRight, Check, Folder, Loading } from '@element-plus/icons-vue'
+
+type TreeNavigationKey = 'ArrowDown' | 'ArrowUp' | 'ArrowRight' | 'ArrowLeft' | 'Home' | 'End'
 
 interface TreeNodeData {
   id: string
@@ -94,6 +101,7 @@ interface TreeNodeData {
 interface Props {
   node: TreeNodeData
   selectedId?: string
+  focusedId?: string
   sourceType: string
   accountId?: number
   disabled?: boolean
@@ -107,11 +115,32 @@ const emit = defineEmits<{
   select: [node: TreeNodeData]
   toggle: [node: TreeNodeData]
   retry: [node: TreeNodeData]
+  'focus-node': [node: TreeNodeData]
+  navigate: [payload: { node: TreeNodeData; key: TreeNavigationKey }]
 }>()
+
+const navigationKeys = new Set<TreeNavigationKey>([
+  'ArrowDown',
+  'ArrowUp',
+  'ArrowRight',
+  'ArrowLeft',
+  'Home',
+  'End',
+])
 
 const nodeId = computed(() => props.node.id)
 const loadState = computed(() => props.node.loadState)
 const isLeaf = computed(() => props.node.isLeaf === true)
+const itemTabIndex = computed(() => {
+  if (props.disabled) return -1
+  if (props.focusedId === undefined) return 0
+  return props.focusedId === props.node.id ? 0 : -1
+})
+
+const handleFocus = () => {
+  if (props.disabled) return
+  emit('focus-node', props.node)
+}
 
 const handleActivate = () => {
   if (props.disabled) return
@@ -131,10 +160,17 @@ const handleRetry = () => {
 
 const handleKeydown = (event: KeyboardEvent) => {
   if (props.disabled) return
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  event.stopPropagation()
-  handleActivate()
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    event.stopPropagation()
+    handleActivate()
+    return
+  }
+  if (navigationKeys.has(event.key as TreeNavigationKey)) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('navigate', { node: props.node, key: event.key as TreeNavigationKey })
+  }
 }
 </script>
 
@@ -153,8 +189,8 @@ const handleKeydown = (event: KeyboardEvent) => {
   cursor: pointer;
   border-radius: calc(var(--qms-radius-control, 10px) - 2px);
   transition:
-    background-color 100ms ease,
-    color 100ms ease;
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
 .node-content:hover:not(.is-disabled) {
@@ -198,8 +234,17 @@ const handleKeydown = (event: KeyboardEvent) => {
   border: 0;
   border-radius: 6px;
   transition:
-    color 100ms ease,
-    background-color 100ms ease;
+    color var(--qms-duration-fast) var(--qms-ease-out),
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
+}
+
+.expand-icon {
+  transition: transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.expand-icon.is-expanded {
+  transform: rotate(90deg);
 }
 
 .expand-button:hover:not(:disabled) {
@@ -267,7 +312,7 @@ const handleKeydown = (event: KeyboardEvent) => {
 .retry-button {
   flex-shrink: 0;
   padding: 2px 6px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-danger);
   cursor: pointer;
   background: transparent;
@@ -288,13 +333,30 @@ const handleKeydown = (event: KeyboardEvent) => {
   padding-left: 20px;
 }
 
+@media (max-width: 768px), (pointer: coarse) {
+  .node-content {
+    min-height: 40px;
+  }
+
+  .expand-button,
+  .expand-placeholder {
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+  }
+}
+
 @media (max-width: 768px) {
+  .node-content {
+    min-width: 200px;
+  }
+
   .node-label {
     font-size: var(--qms-font-size-sub, 12.5px);
   }
 
   .node-children {
-    padding-left: 12px;
+    padding-left: 10px;
   }
 }
 </style>

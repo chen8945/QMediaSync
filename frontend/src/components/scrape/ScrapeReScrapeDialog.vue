@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     title="重新识别"
-    width="min(700px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-lg)"
     :close-on-click-modal="false"
     :close-on-press-escape="!reidentifying"
     :show-close="!reidentifying"
@@ -15,7 +15,7 @@
           :label-position="isMobile ? 'top' : 'right'"
           :label-width="isMobile ? 'auto' : '80px'"
           :disabled="Boolean(reidentifying)"
-          @submit.prevent
+          @submit.prevent="handleSearch"
         >
           <el-form-item label="文件名">
             <el-text class="original-file-name">{{ form.originalFileName }}</el-text>
@@ -36,6 +36,7 @@
                 :model-value="form.name"
                 placeholder="请输入影视剧名称"
                 @update:model-value="updateFormField('name', $event)"
+                @keydown.enter.prevent="handleSearch"
               />
             </el-form-item>
             <el-form-item label="年份" class="year-input">
@@ -46,6 +47,7 @@
                 :min="1900"
                 :max="maxYear"
                 @update:model-value="updateFormField('year', $event)"
+                @keydown.enter.prevent="handleSearch"
               />
             </el-form-item>
           </div>
@@ -57,6 +59,7 @@
                 type="number"
                 :min="1"
                 @update:model-value="updateFormField('tmdb_id', $event)"
+                @keydown.enter.prevent="handleSearch"
               />
             </el-form-item>
           </div>
@@ -71,6 +74,7 @@
                 class="season-episode-input"
                 aria-label="季数"
                 @update:model-value="updateFormField('season', $event)"
+                @keydown.enter.prevent="handleSearch"
               />
               <span class="episode-label">集</span>
               <el-input
@@ -82,6 +86,7 @@
                 class="season-episode-input"
                 aria-label="集数"
                 @update:model-value="updateFormField('episode', $event)"
+                @keydown.enter.prevent="handleSearch"
               />
             </div>
           </el-form-item>
@@ -164,6 +169,7 @@
 <script setup lang="ts">
 import type { ScrapeRecord, TmdbSearchResult } from '@/api/scrapeRecords'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { Film, Picture, Search } from '@element-plus/icons-vue'
 
 export interface SelectableTmdbSearchResult extends TmdbSearchResult {
@@ -227,13 +233,18 @@ const handleSearchModeUpdate = (value: string | number | boolean | undefined) =>
   }
 }
 
+const { handleBeforeClose: guardBeforeClose, createCancelHandler } = useDialogSubmitGuard(() =>
+  Boolean(props.reidentifying),
+)
+
 const handleBeforeClose = (done: () => void) => {
-  if (props.reidentifying) return
-  if (props.beforeClose) {
-    props.beforeClose(done)
-    return
-  }
-  done()
+  guardBeforeClose(() => {
+    if (props.beforeClose) {
+      props.beforeClose(done)
+      return
+    }
+    done()
+  })
 }
 
 const handleVisibleUpdate = (value: boolean) => {
@@ -241,10 +252,9 @@ const handleVisibleUpdate = (value: boolean) => {
   emit('update:visible', value)
 }
 
-const handleCancel = () => {
-  if (props.reidentifying) return
+const handleCancel = createCancelHandler(() => {
   emit('cancel')
-}
+})
 
 const handleSearch = () => {
   if (props.reidentifying || props.searchLoading) return
@@ -259,8 +269,10 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 <style scoped>
 .re-scrape-dialog-content {
-  max-height: 60vh;
+  max-height: min(62vh, 560px);
+  max-height: min(62dvh, 560px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .original-file-name {
@@ -333,6 +345,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   gap: 12px;
   max-height: 300px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .result-item {
@@ -429,13 +442,17 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 @media (max-width: 768px) {
   .re-scrape-dialog-content {
-    max-height: none;
-    overflow-y: visible;
+    max-height: min(64vh, calc(100vh - 200px));
+    max-height: min(64dvh, calc(100dvh - 200px));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .results-list {
-    max-height: none;
-    overflow-y: visible;
+    max-height: min(38vh, 280px);
+    max-height: min(38dvh, 280px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .search-row {

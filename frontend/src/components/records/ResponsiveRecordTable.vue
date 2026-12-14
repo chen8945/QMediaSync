@@ -19,6 +19,7 @@ const props = withDefaults(
     actions?: RecordAction<TRow>[]
     rowKey: (row: TRow) => RecordRowKey
     loading?: boolean
+    refreshing?: boolean
     isMobile?: boolean
     density?: RecordTableDensity
     emptyText?: string
@@ -33,6 +34,7 @@ const props = withDefaults(
   {
     actions: () => [],
     loading: false,
+    refreshing: false,
     isMobile: false,
     density: 'compact',
     emptyText: '暂无记录',
@@ -66,6 +68,8 @@ const hasDetails = computed(() => detailFields.value.length > 0 || Boolean(slots
 const hasRowActions = computed(() => props.actions.length > 0 || Boolean(slots.actions))
 const isMobileTitleHead = computed(() => visibleColumns.value[0]?.width == null)
 
+const MAX_MOBILE_HEAD_BADGES = 2
+
 const isMobileHeadColumn = (column: RecordColumn<TRow>, index: number) => {
   if (isMobileTitleHead.value) {
     return index === 0
@@ -73,19 +77,43 @@ const isMobileHeadColumn = (column: RecordColumn<TRow>, index: number) => {
   return column.width != null && column.width <= 140
 }
 
-const mobileHeadColumns = computed(() =>
-  visibleColumns.value.filter((column, index) => isMobileHeadColumn(column, index)),
+const mobileHeadColumns = computed(() => {
+  const candidates = visibleColumns.value.filter((column, index) =>
+    isMobileHeadColumn(column, index),
+  )
+  return isMobileTitleHead.value
+    ? candidates.slice(0, 1)
+    : candidates.slice(0, MAX_MOBILE_HEAD_BADGES)
+})
+const mobileHeadKeySet = computed(
+  () => new Set(mobileHeadColumns.value.map((column) => column.key)),
 )
 const mobileBodyColumns = computed(() =>
-  visibleColumns.value.filter((column, index) => !isMobileHeadColumn(column, index)),
+  visibleColumns.value.filter((column) => !mobileHeadKeySet.value.has(column.key)),
 )
 const getCellValue = (row: TRow, key: string) => (row as Record<string, unknown>)[key] ?? '-'
 const handleExpandChange = (row: TRow, expandedRows: TRow[]) => {
   emit('expandChange', row, expandedRows)
 }
 
+const handleAction = (payload: RecordActionPayload<TRow>) => {
+  if (props.refreshing) {
+    return
+  }
+  emit('action', payload)
+}
+
+const handleSelectionChange = (selection: TRow[]) => {
+  if (props.refreshing && selection.length > 0) {
+    tableRef.value?.clearSelection?.()
+    emit('selectionChange', [])
+    return
+  }
+  emit('selectionChange', selection)
+}
+
 const handleRowClick = (row: TRow, _column: unknown, event: Event) => {
-  if (!hasDetails.value) {
+  if (props.refreshing || !hasDetails.value) {
     return
   }
   const target = event?.target as HTMLElement | null
@@ -109,10 +137,12 @@ defineExpose({
 </script>
 
 <template>
-  <div class="qms-card record-table-shell">
+  <div class="qms-card record-table-shell" :aria-busy="loading || refreshing || undefined">
+    <div v-if="refreshing" class="qms-refresh-bar" aria-hidden="true" />
     <el-table
       ref="tableRef"
       v-loading="loading"
+      :inert="refreshing || undefined"
       :data="rows"
       :row-key="rowKey"
       :expand-row-keys="expandedRowKeys"
@@ -127,12 +157,13 @@ defineExpose({
           'record-table--expandable': hasDetails,
           'record-table--mobile': isMobile,
           'record-table--mobile-inset': isMobile && (showSelection || hasDetails),
+          'qms-refresh-dimmed': refreshing,
         },
       ]"
       :show-overflow-tooltip="true"
       :tooltip-options="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
       style="width: 100%"
-      @selection-change="emit('selectionChange', $event)"
+      @selection-change="handleSelectionChange"
       @expand-change="handleExpandChange"
       @row-click="handleRowClick"
     >
@@ -142,11 +173,11 @@ defineExpose({
       <el-table-column
         v-if="showSelection"
         type="selection"
-        :width="isMobile ? 38 : 44"
+        :width="isMobile ? 34 : 44"
         align="center"
         :selectable="selectable"
       />
-      <el-table-column v-if="hasDetails" type="expand" :width="isMobile ? 36 : 42">
+      <el-table-column v-if="hasDetails" type="expand" :width="isMobile ? 30 : 42">
         <template #default="{ row, $index }">
           <div v-if="$index >= 0" class="record-table-expand-body">
             <slot name="expand" :row="row">
@@ -194,7 +225,7 @@ defineExpose({
                     v-else
                     :row="row"
                     :actions="actions"
-                    @action="emit('action', $event)"
+                    @action="handleAction"
                   />
                 </div>
               </div>
@@ -251,7 +282,7 @@ defineExpose({
               v-else-if="$index >= 0"
               :row="row"
               :actions="actions"
-              @action="emit('action', $event)"
+              @action="handleAction"
             />
           </template>
         </el-table-column>
@@ -291,21 +322,21 @@ defineExpose({
 }
 
 .record-table--mobile :deep(.el-table-column--selection > .cell) {
-  padding: 0 4px;
-}
-
-.record-table--mobile :deep(.el-table__expand-column > .cell) {
   padding: 0 2px;
 }
 
+.record-table--mobile :deep(.el-table__expand-column > .cell) {
+  padding: 0;
+}
+
 .record-table--mobile :deep(.record-mobile-summary-column > .cell) {
-  padding: 0 12px;
+  padding: 0 10px;
   white-space: normal;
   overflow: visible;
 }
 
 .record-table--mobile-inset :deep(.record-mobile-summary-column > .cell) {
-  padding: 0 10px 0 4px;
+  padding: 0 8px 0 4px;
 }
 
 .record-mobile-row {
@@ -321,7 +352,7 @@ defineExpose({
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 6px 8px;
   min-width: 0;
 }
 
@@ -331,7 +362,7 @@ defineExpose({
   align-items: center;
   gap: 4px 6px;
   min-width: 0;
-  flex: 1 1 110px;
+  flex: 1 1 100px;
 }
 
 .record-mobile-row__head-item {
@@ -406,6 +437,11 @@ defineExpose({
   justify-content: flex-end;
 }
 
+.record-table :deep(.el-table__row.expanded > td.el-table__cell),
+.record-table :deep(.el-table__row:has(+ tr > .el-table__expanded-cell) > td.el-table__cell) {
+  background-color: var(--qms-bg-grouped);
+}
+
 .record-table :deep(.el-table__expanded-cell) {
   padding: 0;
   background: var(--qms-bg-grouped);
@@ -414,11 +450,28 @@ defineExpose({
 .record-table-expand-body {
   padding: 12px 16px;
   background: var(--qms-bg-grouped);
+  animation: qms-fade-in 140ms var(--qms-ease-out) both;
 }
 
 @media (max-width: 768px) {
   .record-table-expand-body {
     padding: 10px 12px;
+  }
+}
+
+@media (max-width: 360px) {
+  .record-table--mobile-inset :deep(.record-mobile-summary-column > .cell) {
+    padding: 0 6px 0 2px;
+  }
+
+  .record-mobile-row__head {
+    gap: 4px 6px;
+  }
+
+  .record-mobile-row__actions {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
   }
 }
 </style>

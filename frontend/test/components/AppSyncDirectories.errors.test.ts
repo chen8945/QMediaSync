@@ -1,6 +1,14 @@
 import axios, { CanceledError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { ElMessage, ElMessageBox, ElOption, ElSegmented, ElSelect, ElSwitch } from 'element-plus'
+import {
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSegmented,
+  ElSelect,
+  ElSwitch,
+  ElTooltip,
+} from 'element-plus'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1433,9 +1441,34 @@ describe('同步目录关联窗口请求归属', () => {
     expect(wrapper.get('button[aria-label="停止同步"]').classes()).toContain('el-button--warning')
     expect(wrapper.getComponent(ElSwitch).props('ariaLabel')).toBe('定时同步')
     expect(wrapper.find('input[role="switch"][aria-label="定时同步"]').exists()).toBe(true)
+    const contentTooltips = wrapper
+      .findAllComponents(ElTooltip)
+      .filter((tooltip) => typeof tooltip.props('content') === 'string' && tooltip.props('content'))
+    expect(contentTooltips.length).toBeGreaterThan(0)
+    for (const tooltip of contentTooltips) {
+      expect(tooltip.props('popperClass')).toBe('qms-contained-tooltip')
+      expect(tooltip.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+    }
     await act('关联刮削目录')
     const dialog = wrapper.getComponent(DialogStub)
-    expect(dialog.attributes('width')).toBe('min(500px, calc(100vw - 32px))')
+    expect(dialog.attributes('width')).toBe('var(--qms-dialog-width-md)')
+    const relationSelect = wrapper.getComponent(ElSelect)
+    expect(relationSelect.props('collapseTags')).toBe(true)
+    expect(relationSelect.props('collapseTagsTooltip')).toBe(true)
+  })
+
+  it('已有目录刷新在途时不追加底部加载卡片', async () => {
+    const { wrapper, getReply } = await mountDirectories()
+    const pendingReload = createDeferred<APIResponse<unknown>>()
+    getReply.mockReturnValueOnce(pendingReload.promise)
+
+    events.get('sync_task_created')!.reconnect!()
+    await flushPromises()
+    expect(wrapper.findAll('.directory-card')).toHaveLength(1)
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
+
+    pendingReload.resolve(relationSuccess({ list: [], total: 0 }))
+    await flushPromises()
   })
 
   it('保存关联期间锁定弹窗关闭方式，结束后恢复可关闭', async () => {

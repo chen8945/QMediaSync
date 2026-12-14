@@ -29,230 +29,263 @@
         class="pathes-status-filter"
       />
 
-      <div class="pathes-grid" v-if="filteredPathes.length > 0">
-        <EntityCard
-          class="path-card"
-          v-for="row in filteredPathes"
-          :key="row.id"
-          :status-tone="getDirectoryRunStatusTone(row)"
+      <div class="pathes-state-block">
+        <ListStateBlock
+          :loading="loading && !pathes.length"
+          :filtered-empty="pathes.length > 0 && filteredPathes.length === 0"
+          :empty="pathes.length === 0"
+          empty-description="暂无刮削目录"
+          filtered-empty-description="当前状态下暂无刮削目录"
         >
-          <template #header>
-            <div class="card-title-wrapper">
-              <el-tooltip :content="'目录 ID：' + row.id" placement="bottom">
-                <span class="card-id qms-tabular">#{{ row.id }}</span>
-              </el-tooltip>
-              <div class="card-path-group">
-                <span class="card-path">{{ row.source_path }}</span>
-                <CopyTextButton
-                  v-if="row.source_path"
-                  :text="row.source_path"
-                  icon-only
-                  aria-label="复制源路径"
-                />
-              </div>
-            </div>
-            <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
-              {{ sourceTypeMap[row.source_type] }}
-            </el-tag>
+          <template #filtered-actions>
+            <el-button @click="statusFilter = 'all'">查看全部</el-button>
+          </template>
+          <template #empty-actions>
+            <el-button type="primary" :icon="Plus" @click="goToAdd">添加刮削目录</el-button>
           </template>
 
-          <div class="card-body">
-            <div class="qms-grouped-list info-list">
-              <div class="qms-grouped-row info-row" v-if="row.source_type !== 'local'">
-                <span class="info-label">
-                  <el-icon class="info-icon"><User /></el-icon>
-                  <span>关联账号</span>
-                </span>
-                <span class="info-value">{{ getAccountName(row.account_id) }}</span>
-              </div>
+          <TransitionGroup tag="div" :name="cardTransitionName" class="qms-card-grid">
+            <EntityCard
+              class="path-card"
+              v-for="row in filteredPathes"
+              :key="row.id"
+              :status-tone="getDirectoryRunStatusTone(row)"
+            >
+              <template #header>
+                <div class="qms-entity-card__title-wrapper">
+                  <el-tooltip
+                    :content="'目录 ID：' + row.id"
+                    placement="bottom"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <span class="qms-entity-card__id qms-tabular">#{{ row.id }}</span>
+                  </el-tooltip>
+                  <div class="card-path-group">
+                    <span class="card-path">{{ row.source_path }}</span>
+                    <CopyTextButton
+                      v-if="row.source_path"
+                      :text="row.source_path"
+                      icon-only
+                      aria-label="复制源路径"
+                    />
+                  </div>
+                </div>
+                <el-tag :type="sourceTypeTagMap[row.source_type]" class="source-tag" effect="light">
+                  {{ sourceTypeMap[row.source_type] }}
+                </el-tag>
+              </template>
 
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><VideoCamera /></el-icon>
-                  <span>媒体类型</span>
-                </span>
-                <span class="info-value">{{ getScrapeMediaTypeLabel(row.media_type) }}</span>
-              </div>
+              <div class="card-body">
+                <div class="qms-grouped-list qms-entity-card__info-list">
+                  <div
+                    class="qms-grouped-row qms-entity-card__info-row"
+                    v-if="row.source_type !== 'local'"
+                  >
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><User /></el-icon>
+                      <span>关联账号</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">{{
+                      getAccountName(row.account_id)
+                    }}</span>
+                  </div>
 
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Folder /></el-icon>
-                  <span>目标路径</span>
-                </span>
-                <div class="info-value-group">
-                  <span class="info-value path-value qms-mono">{{
-                    row.scrape_type === 'only_scrape' ? '-' : row.dest_path
-                  }}</span>
-                  <CopyTextButton
-                    v-if="row.scrape_type !== 'only_scrape' && row.dest_path"
-                    :text="row.dest_path"
-                    icon-only
-                    aria-label="复制目标路径"
-                  />
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><VideoCamera /></el-icon>
+                      <span>媒体类型</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">{{
+                      getScrapeMediaTypeLabel(row.media_type)
+                    }}</span>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Folder /></el-icon>
+                      <span>目标路径</span>
+                    </span>
+                    <div class="qms-entity-card__info-value-group">
+                      <span
+                        class="qms-entity-card__info-value qms-entity-card__path-value qms-mono"
+                        >{{ row.scrape_type === 'only_scrape' ? '-' : row.dest_path }}</span
+                      >
+                      <CopyTextButton
+                        v-if="row.scrape_type !== 'only_scrape' && row.dest_path"
+                        :text="row.dest_path"
+                        icon-only
+                        aria-label="复制目标路径"
+                      />
+                    </div>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Operation /></el-icon>
+                      <span>操作方式</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">{{
+                      getScrapeTypeLabel(row.scrape_type)
+                    }}</span>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Sort /></el-icon>
+                      <span>整理方式</span>
+                    </span>
+                    <span class="qms-entity-card__info-value">{{
+                      getScrapeRenameTypeLabel(row.rename_type)
+                    }}</span>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row toggle-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Timer /></el-icon>
+                      <span>定时任务</span>
+                    </span>
+                    <el-switch
+                      v-model="row.enable_cron"
+                      :active-value="true"
+                      :inactive-value="false"
+                      :loading="cronToggling.isPending(row.id)"
+                      aria-label="定时任务"
+                      @change="toggleCron(row)"
+                    />
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Calendar /></el-icon>
+                      <span>创建时间</span>
+                    </span>
+                    <span class="qms-entity-card__info-value qms-tabular">{{
+                      formatDateTime(row.created_at || 0)
+                    }}</span>
+                  </div>
+                </div>
+
+                <div class="status-row">
+                  <div
+                    class="qms-status-pill"
+                    :class="`qms-status-pill--${getDirectoryRunStatusTone(row)}`"
+                  >
+                    <el-icon v-if="isDirectoryRunning(row)" class="qms-spin"><Loading /></el-icon>
+                    <el-icon v-else-if="isDirectoryWaiting(row)"><Clock /></el-icon>
+                    <el-icon v-else><CircleCheck /></el-icon>
+                    <span>{{ getDirectoryRunStatusText(row) }}</span>
+                  </div>
                 </div>
               </div>
 
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Operation /></el-icon>
-                  <span>操作方式</span>
-                </span>
-                <span class="info-value">{{ getScrapeTypeText(row.scrape_type) }}</span>
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Sort /></el-icon>
-                  <span>整理方式</span>
-                </span>
-                <span class="info-value">{{ getScrapeRenameTypeLabel(row.rename_type) }}</span>
-              </div>
-
-              <div class="qms-grouped-row info-row toggle-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Timer /></el-icon>
-                  <span>定时任务</span>
-                </span>
-                <el-switch
-                  v-model="row.enable_cron"
-                  :active-value="true"
-                  :inactive-value="false"
-                  :loading="cronTogglingIds.has(row.id)"
-                  aria-label="定时任务"
-                  @change="toggleCron(row)"
-                />
-              </div>
-
-              <div class="qms-grouped-row info-row">
-                <span class="info-label">
-                  <el-icon class="info-icon"><Calendar /></el-icon>
-                  <span>创建时间</span>
-                </span>
-                <span class="info-value qms-tabular">{{
-                  formatDateTime(row.created_at || 0)
-                }}</span>
-              </div>
-            </div>
-
-            <div class="status-row">
-              <div class="status-indicator" :class="getDirectoryRunStatusClass(row)">
-                <el-icon v-if="row.is_running === 2" class="rotating"><Loading /></el-icon>
-                <el-icon v-else-if="row.is_running === 1"><Clock /></el-icon>
-                <el-icon v-else><CircleCheck /></el-icon>
-                <span>{{ getDirectoryRunStatusText(row) }}</span>
-              </div>
-            </div>
-          </div>
-
-          <template #footer>
-            <div class="card-footer">
-              <div class="card-footer__primary">
-                <el-button
-                  v-if="row.is_running === 0"
-                  type="success"
-                  size="small"
-                  plain
-                  :icon="VideoPlay"
-                  :loading="startingIds.has(row.id)"
-                  aria-label="启动刮削"
-                  @click="handleScan(row)"
-                >
-                  启动
-                </el-button>
-                <InlineConfirmPopover
-                  v-else
-                  title="确定停止该刮削任务吗？"
-                  description="将请求中断当前刮削任务，可随时重新启动。"
-                  confirm-text="停止"
-                  confirm-type="warning"
-                  :loading="stoppingIds.has(row.id)"
-                  :disabled="stoppingIds.has(row.id)"
-                  @confirm="handleStop(row)"
-                >
-                  <template #reference>
+              <template #footer>
+                <div class="qms-entity-card__footer">
+                  <div class="qms-entity-card__footer-primary">
                     <el-button
-                      type="warning"
+                      v-if="isDirectoryIdle(row)"
+                      type="success"
                       size="small"
                       plain
-                      :icon="VideoPause"
-                      :loading="stoppingIds.has(row.id)"
-                      aria-label="停止刮削"
+                      :icon="VideoPlay"
+                      :loading="starting.isPending(row.id)"
+                      aria-label="启动刮削"
+                      @click="handleScan(row)"
                     >
-                      停止
+                      启动
                     </el-button>
-                  </template>
-                </InlineConfirmPopover>
-              </div>
-
-              <div class="card-footer__secondary">
-                <el-tooltip content="编辑刮削目录" placement="top">
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="Edit"
-                    aria-label="编辑刮削目录"
-                    @click="goToEdit(row)"
-                  />
-                </el-tooltip>
-                <el-tooltip
-                  v-if="row.source_type !== 'local'"
-                  content="关联同步目录"
-                  placement="top"
-                >
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="Link"
-                    aria-label="关联同步目录"
-                    @click="openSyncPathDialog(row)"
-                  />
-                </el-tooltip>
-                <InlineConfirmPopover
-                  title="确定要删除该刮削目录吗？"
-                  :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件。`"
-                  confirm-text="确定删除"
-                  confirm-type="danger"
-                  placement="top-end"
-                  :loading="deletingIds.has(row.id)"
-                  :disabled="deletingIds.has(row.id)"
-                  @confirm="handleDelete(row)"
-                >
-                  <template #reference="{ open }">
-                    <span class="card-tool-trigger">
-                      <el-tooltip :disabled="open" content="删除刮削目录" placement="top">
+                    <InlineConfirmPopover
+                      v-else
+                      title="确定停止该刮削任务吗？"
+                      description="将请求中断当前刮削任务，可随时重新启动。"
+                      confirm-text="停止"
+                      confirm-type="warning"
+                      :loading="stopping.isPending(row.id)"
+                      :disabled="stopping.isPending(row.id)"
+                      @confirm="handleStop(row)"
+                    >
+                      <template #reference>
                         <el-button
-                          class="qms-card-tool qms-card-tool--danger"
-                          circle
-                          :icon="Delete"
-                          :loading="deletingIds.has(row.id)"
-                          :disabled="deletingIds.has(row.id)"
-                          aria-label="删除刮削目录"
-                        />
-                      </el-tooltip>
-                    </span>
-                  </template>
-                </InlineConfirmPopover>
-              </div>
-            </div>
-          </template>
-        </EntityCard>
-      </div>
+                          type="warning"
+                          size="small"
+                          plain
+                          :icon="VideoPause"
+                          :loading="stopping.isPending(row.id)"
+                          aria-label="停止刮削"
+                        >
+                          停止
+                        </el-button>
+                      </template>
+                    </InlineConfirmPopover>
+                  </div>
 
-      <div class="qms-card empty-state" v-else-if="pathes.length > 0 && !loading">
-        <el-empty description="当前状态下暂无刮削目录" :image-size="80">
-          <el-button @click="statusFilter = 'all'">查看全部</el-button>
-        </el-empty>
-      </div>
-
-      <div class="qms-card empty-state" v-else-if="!loading">
-        <el-empty description="暂无刮削目录" :image-size="80">
-          <el-button type="primary" :icon="Plus" @click="goToAdd">添加刮削目录</el-button>
-        </el-empty>
-      </div>
-
-      <div class="qms-card loading-state" v-if="loading">
-        <el-icon class="loading-icon rotating"><Loading /></el-icon>
-        <span>加载中…</span>
+                  <div class="qms-entity-card__footer-secondary">
+                    <el-tooltip
+                      content="编辑刮削目录"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="Edit"
+                        aria-label="编辑刮削目录"
+                        @click="goToEdit(row)"
+                      />
+                    </el-tooltip>
+                    <el-tooltip
+                      v-if="row.source_type !== 'local'"
+                      content="关联同步目录"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <el-button
+                        class="qms-card-tool"
+                        circle
+                        :icon="Link"
+                        aria-label="关联同步目录"
+                        @click="openSyncPathDialog(row)"
+                      />
+                    </el-tooltip>
+                    <InlineConfirmPopover
+                      title="确定要删除该刮削目录吗？"
+                      :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件。`"
+                      confirm-text="确定删除"
+                      confirm-type="danger"
+                      placement="top-end"
+                      :loading="deleting.isPending(row.id)"
+                      :disabled="deleting.isPending(row.id)"
+                      @confirm="handleDelete(row)"
+                    >
+                      <template #reference="{ open }">
+                        <span class="card-tool-trigger">
+                          <el-tooltip
+                            :disabled="open"
+                            content="删除刮削目录"
+                            placement="top"
+                            popper-class="qms-contained-tooltip"
+                            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                          >
+                            <el-button
+                              class="qms-card-tool qms-card-tool--danger"
+                              circle
+                              :icon="Delete"
+                              :loading="deleting.isPending(row.id)"
+                              :disabled="deleting.isPending(row.id)"
+                              aria-label="删除刮削目录"
+                            />
+                          </el-tooltip>
+                        </span>
+                      </template>
+                    </InlineConfirmPopover>
+                  </div>
+                </div>
+              </template>
+            </EntityCard>
+          </TransitionGroup>
+        </ListStateBlock>
       </div>
 
       <PageFooterTips title="使用说明">
@@ -334,20 +367,24 @@ import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
+import { usePendingKeys } from '@/composables/usePendingKeys'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { useStatusFilter } from '@/composables/useStatusFilter'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard from '@/components/common/EntityCard.vue'
 import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+import ListStateBlock from '@/components/common/ListStateBlock.vue'
 import PageFooterTips from '@/components/common/PageFooterTips.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import PageStats from '@/components/common/PageStats.vue'
 import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
+import { FETCH_ALL_PAGE_SIZE } from '@/constants/http'
 import type { CloudAccount } from '@/types/account'
 import { useHttpClient } from '@/http/client'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { fetchSyncPaths, syncPathPublicMessages } from '@/api/syncPaths'
 import {
   fetchScrapePaths,
@@ -361,9 +398,8 @@ import {
   type ScrapePath,
 } from '@/api/scrapePaths'
 import type { SettingsSaveResult } from '@/api/types'
-import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import {
   Plus,
   Loading,
@@ -387,26 +423,46 @@ import {
 } from '@element-plus/icons-vue'
 import { formatDateTime } from '@/utils/timeUtils'
 import {
-  getDirectoryRunStatusClass,
   getDirectoryRunStatusText,
   getDirectoryRunStatusTone,
+  isDirectoryIdle,
+  isDirectoryRunning,
+  isDirectoryWaiting,
 } from '@/utils/directoryRunStatusUtils'
-import { getScrapeMediaTypeLabel, getScrapeRenameTypeLabel } from '@/utils/scrapeOptionLabels'
+import {
+  getScrapeMediaTypeLabel,
+  getScrapeRenameTypeLabel,
+  getScrapeTypeLabel,
+} from '@/utils/scrapeOptionLabels'
 import { sourceTypeTagMap, sourceTypeMap } from '@/utils/sourceTypeUtils'
 
 type ScrapePathStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
+
+const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const { isMobile } = useDeviceType()
 const http = useHttpClient()
 const router = useRouter()
 
 const pathes = ref<ScrapePath[]>([])
-const statusFilter = ref<ScrapePathStatusFilter>('all')
+const suppressCardTransition = ref(false)
+let cardTransitionToken = 0
+const cardTransitionName = computed(() => (suppressCardTransition.value ? '' : 'qms-card-list'))
+const runWithoutCardTransition = () => {
+  suppressCardTransition.value = true
+  const token = ++cardTransitionToken
+  void nextTick(() => {
+    if (token === cardTransitionToken) {
+      suppressCardTransition.value = false
+    }
+  })
+}
+
 const loading = ref(false)
-const startingIds = ref(new Set<number>())
-const stoppingIds = ref(new Set<number>())
-const cronTogglingIds = ref(new Set<number>())
-const deletingIds = ref(new Set<number>())
+const starting = usePendingKeys<number>()
+const stopping = usePendingKeys<number>()
+const cronToggling = usePendingKeys<number>()
+const deleting = usePendingKeys<number>()
 const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
 type PathRefreshMode = 'snapshot' | 'status'
@@ -421,42 +477,43 @@ onBeforeUnmount(() => {
   loading.value = false
 })
 
-const reportError = (error: unknown, fallbackMessage: string) => {
-  if (!pathRefreshGate.isActive()) return false
-  return notifyHttpError(error, fallbackMessage, { ...scrapePathErrorOptions, fallbackMessage })
-    .shouldNotify
+const reportError = createErrorReporter(scrapePathErrorOptions.publicMessages, {
+  isActive: () => pathRefreshGate.isActive(),
+})
+
+const presentOperationResult = (result: SettingsSaveResult, successMessage: string) => {
+  if (!pathRefreshGate.isActive()) return
+  showOperationResult(
+    result.submitted ? { ...result, data: { status: 'submitted' } } : result,
+    successMessage,
+    { includeFallbackWithWarnings: false },
+  )
 }
 
-const runningCount = computed(() => pathes.value.filter((p) => p.is_running === 2).length)
-const waitingCount = computed(() => pathes.value.filter((p) => p.is_running === 1).length)
-const idleCount = computed(() => pathes.value.filter((p) => p.is_running === 0).length)
-const cronEnabledCount = computed(() => pathes.value.filter((p) => p.enable_cron).length)
-const statusFilterOptions = computed<{ label: string; value: ScrapePathStatusFilter }[]>(() => [
-  { label: `全部 (${pathes.value.length})`, value: 'all' },
-  { label: `运行中 (${runningCount.value})`, value: 'running' },
-  { label: `等待中 (${waitingCount.value})`, value: 'waiting' },
-  { label: `空闲 (${idleCount.value})`, value: 'idle' },
-  { label: `定时任务 (${cronEnabledCount.value})`, value: 'cron' },
-])
-const filteredPathes = computed(() => {
-  switch (statusFilter.value) {
-    case 'running':
-      return pathes.value.filter((p) => p.is_running === 2)
-    case 'waiting':
-      return pathes.value.filter((p) => p.is_running === 1)
-    case 'idle':
-      return pathes.value.filter((p) => p.is_running === 0)
-    case 'cron':
-      return pathes.value.filter((p) => p.enable_cron)
-    default:
-      return pathes.value
-  }
-})
+const {
+  activeStatus: statusFilter,
+  counts: statusCounts,
+  options: statusFilterOptions,
+  filtered: filteredPathes,
+} = useStatusFilter<ScrapePath, ScrapePathStatusFilter>(
+  pathes,
+  [
+    { value: 'all', label: '全部' },
+    { value: 'running', label: '运行中', match: (p) => isDirectoryRunning(p) },
+    { value: 'waiting', label: '等待中', match: (p) => isDirectoryWaiting(p) },
+    { value: 'idle', label: '空闲', match: (p) => isDirectoryIdle(p) },
+    { value: 'cron', label: '定时任务', match: (p) => Boolean(p.enable_cron) },
+  ],
+  'all',
+)
+
+watch(statusFilter, runWithoutCardTransition, { flush: 'sync' })
+
 const stats = computed(() => [
   { icon: FolderOpened, value: pathes.value.length, label: '总目录数', tone: 'total' },
-  { icon: Loading, value: runningCount.value, label: '运行中', tone: 'running' },
-  { icon: Clock, value: waitingCount.value, label: '等待中', tone: 'waiting' },
-  { icon: Timer, value: cronEnabledCount.value, label: '定时任务', tone: 'cron' },
+  { icon: Loading, value: statusCounts.value.running, label: '运行中', tone: 'running' },
+  { icon: Clock, value: statusCounts.value.waiting, label: '等待中', tone: 'waiting' },
+  { icon: Timer, value: statusCounts.value.cron, label: '定时任务', tone: 'cron' },
 ])
 
 const goToAdd = () => {
@@ -473,15 +530,6 @@ const getAccountName = (accountId?: number): string => {
   return account ? account.name : ''
 }
 
-const getScrapeTypeText = (scrapeType: string): string => {
-  const typeMap: Record<string, string> = {
-    only_scrape: '仅刮削',
-    scrape_and_rename: '刮削和整理',
-    only_rename: '仅整理',
-  }
-  return typeMap[scrapeType] || scrapeType
-}
-
 const refreshPathes = async (mode: PathRefreshMode) => {
   if (!pathRefreshGate.isActive()) return
   if (pathRefreshInFlight) {
@@ -496,6 +544,7 @@ const refreshPathes = async (mode: PathRefreshMode) => {
     const paths = await fetchScrapePaths(http)
     if (!pathRefreshGate.isCurrent(requestId)) return
     if (mode === 'snapshot') {
+      runWithoutCardTransition()
       pathes.value = paths || []
     } else {
       for (const p of paths || []) {
@@ -509,10 +558,11 @@ const refreshPathes = async (mode: PathRefreshMode) => {
   } catch (error) {
     if (!pathRefreshGate.isCurrent(requestId)) return
     if (!pathRefreshErrorNotified) {
-      pathRefreshErrorNotified = reportError(
-        error,
-        mode === 'snapshot' ? '加载刮削目录失败' : '更新刮削目录状态失败',
-      )
+      const fallbackMessage = mode === 'snapshot' ? '加载刮削目录失败' : '更新刮削目录状态失败'
+      pathRefreshErrorNotified = notifyHttpError(error, fallbackMessage, {
+        ...scrapePathErrorOptions,
+        fallbackMessage,
+      }).shouldNotify
     }
   } finally {
     pathRefreshInFlight = false
@@ -548,82 +598,67 @@ const loadAccounts = async (sourceType?: string) => {
   }
 }
 
-const showSaveResult = (result: SettingsSaveResult, successMessage: string) => {
-  if (!pathRefreshGate.isActive()) return
-  if (result.submitted) ElMessage.info(result.message || '已提交，等待后台处理')
-  else showOperationResult(result, successMessage, { includeFallbackWithWarnings: false })
-}
-
 const handleDelete = async (row: ScrapePath) => {
   const pathId = row.id
-  if (!pathRefreshGate.isActive() || deletingIds.value.has(pathId)) return
-  deletingIds.value.add(pathId)
-  try {
-    const result = await deleteScrapePath(http, pathId)
-    if (!pathRefreshGate.isActive()) return
-    showSaveResult(result, '删除刮削目录成功')
-    void loadPathes()
-  } catch (error) {
-    if (!pathRefreshGate.isActive()) return
-    reportError(error, '删除刮削目录失败')
-  } finally {
-    deletingIds.value.delete(pathId)
-  }
+  if (!pathRefreshGate.isActive()) return
+  await deleting.run(pathId, async () => {
+    try {
+      const result = await deleteScrapePath(http, pathId)
+      if (!pathRefreshGate.isActive()) return
+      presentOperationResult(result, '删除刮削目录成功')
+      void loadPathes()
+    } catch (error) {
+      reportError(error, '删除刮削目录失败')
+    }
+  })
 }
 
 const handleScan = async (row: ScrapePath) => {
   const pathId = row.id
-  if (!pathRefreshGate.isActive() || startingIds.value.has(pathId) || stoppingIds.value.has(pathId))
-    return
-  startingIds.value.add(pathId)
-  try {
-    const result = await startScrapePath(http, pathId)
-    if (!pathRefreshGate.isActive()) return
-    showSaveResult(result, '刮削请求已受理')
-  } catch (error) {
-    if (!pathRefreshGate.isActive()) return
-    reportError(error, '启动刮削任务失败')
-  } finally {
-    startingIds.value.delete(pathId)
-  }
+  if (!pathRefreshGate.isActive() || starting.isAnyPending(pathId, stopping)) return
+  await starting.run(pathId, async () => {
+    try {
+      const result = await startScrapePath(http, pathId)
+      if (!pathRefreshGate.isActive()) return
+      presentOperationResult(result, '刮削请求已受理')
+    } catch (error) {
+      reportError(error, '启动刮削任务失败')
+    }
+  })
 }
 
 const handleStop = async (row: ScrapePath) => {
   const pathId = row.id
-  if (!pathRefreshGate.isActive() || stoppingIds.value.has(pathId) || startingIds.value.has(pathId))
-    return
-  stoppingIds.value.add(pathId)
-  try {
-    const result = await stopScrapePath(http, pathId)
-    if (!pathRefreshGate.isActive()) return
-    showSaveResult(result, '刮削任务已停止')
-  } catch (error) {
-    if (!pathRefreshGate.isActive()) return
-    reportError(error, '停止刮削任务失败')
-  } finally {
-    stoppingIds.value.delete(pathId)
-  }
+  if (!pathRefreshGate.isActive() || stopping.isAnyPending(pathId, starting)) return
+  await stopping.run(pathId, async () => {
+    try {
+      const result = await stopScrapePath(http, pathId)
+      if (!pathRefreshGate.isActive()) return
+      presentOperationResult(result, '刮削任务已停止')
+    } catch (error) {
+      reportError(error, '停止刮削任务失败')
+    }
+  })
 }
 
 const toggleCron = async (row: ScrapePath) => {
   const pathId = row.id
-  if (!pathRefreshGate.isActive() || cronTogglingIds.value.has(pathId)) return
+  if (!pathRefreshGate.isActive()) return
   const nextEnabled = row.enable_cron
-  cronTogglingIds.value.add(pathId)
-  try {
-    const result = await toggleScrapePathCron(http, pathId || 0, nextEnabled)
-    if (!pathRefreshGate.isActive()) return
-    showSaveResult(result, nextEnabled ? '开启定时任务成功' : '关闭定时任务成功')
-  } catch (error) {
-    if (!pathRefreshGate.isActive()) return
-    const currentRow = pathes.value.find((item) => item.id === pathId)
-    if (currentRow) {
-      currentRow.enable_cron = !nextEnabled
+  await cronToggling.run(pathId, async () => {
+    try {
+      const result = await toggleScrapePathCron(http, pathId || 0, nextEnabled)
+      if (!pathRefreshGate.isActive()) return
+      presentOperationResult(result, nextEnabled ? '开启定时任务成功' : '关闭定时任务成功')
+    } catch (error) {
+      if (!pathRefreshGate.isActive()) return
+      const currentRow = pathes.value.find((item) => item.id === pathId)
+      if (currentRow) {
+        currentRow.enable_cron = !nextEnabled
+      }
+      reportError(error, '切换定时任务状态失败')
     }
-    reportError(error, '切换定时任务状态失败')
-  } finally {
-    cronTogglingIds.value.delete(pathId)
-  }
+  })
 }
 
 const {
@@ -642,7 +677,7 @@ const {
   loadOptions: async (directory) => {
     const result = await fetchSyncPaths(http, {
       page: 1,
-      page_size: 9999,
+      page_size: FETCH_ALL_PAGE_SIZE,
       source_type: directory.source_type,
     })
     return result.list.map((item) => ({
@@ -657,7 +692,7 @@ const {
   saveErrorFallbackMessage: '关联同步目录失败',
   publicMessages: { ...syncPathPublicMessages, ...scrapePathErrorOptions.publicMessages },
   onSaved: (result) => {
-    showSaveResult(result, '关联同步目录成功')
+    presentOperationResult(result, '关联同步目录成功')
   },
   onSaveError: (error) => {
     reportError(error, '关联同步目录失败')
@@ -700,20 +735,8 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
-.pathes-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 16px;
+.pathes-state-block :deep(.qms-list-state) {
   margin-bottom: 20px;
-}
-
-.card-title-wrapper {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .card-path-group {
@@ -722,17 +745,6 @@ onMounted(async () => {
   gap: 4px;
   min-width: 0;
   max-width: 100%;
-}
-
-.card-id {
-  display: inline-block;
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 500;
-  color: var(--qms-text-secondary);
-  background: var(--qms-bg-grouped);
-  padding: 2px 8px;
-  border-radius: var(--qms-radius-pill);
-  flex-shrink: 0;
 }
 
 .card-path {
@@ -747,185 +759,26 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
-.info-list {
-  width: 100%;
-}
-
-.info-row {
-  min-height: 40px;
-}
-
-.info-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
-}
-
-.info-icon {
-  font-size: 14px;
-  color: var(--qms-text-muted);
-}
-
-.info-value-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-width: 0;
-  max-width: 76%;
-}
-
-.info-value {
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-primary);
-  text-align: right;
-  word-break: break-word;
-}
-
-.path-value {
-  font-size: var(--qms-font-size-caption, 12.5px);
-  word-break: break-all;
-}
-
 .status-row {
   display: flex;
   align-items: center;
-}
-
-.status-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--qms-radius-pill);
-  font-size: var(--qms-font-size-caption, 12.5px);
-  font-weight: 500;
-}
-
-.status-indicator.status-running {
-  background: var(--qms-success-soft);
-  color: var(--qms-success);
-}
-
-.status-indicator.status-waiting {
-  background: var(--qms-warning-soft);
-  color: var(--qms-warning);
-}
-
-.status-indicator.status-idle {
-  background: var(--qms-info-soft);
-  color: var(--qms-text-secondary);
-}
-
-.rotating {
-  animation: rotate 1s linear infinite;
-}
-
-@keyframes rotate {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.card-footer {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-}
-
-.card-footer__primary,
-.card-footer__secondary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.card-footer__primary {
-  flex-wrap: wrap;
-}
-
-.card-footer__secondary {
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-  width: max-content;
 }
 
 .card-tool-trigger {
   display: inline-flex;
 }
 
-.card-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.empty-state {
-  padding: 40px 20px;
-  margin-bottom: 20px;
-  text-align: center;
-}
-
-.loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 20px;
-  margin-bottom: 20px;
-  color: var(--qms-text-secondary);
-  gap: 12px;
-}
-
-.loading-icon {
-  font-size: 28px;
-  color: var(--qms-brand);
-}
-
 @media (max-width: 768px) {
   .pathes-status-filter {
     margin-bottom: 12px;
   }
-
-  .pathes-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
 }
 
 @media (max-width: 480px) {
-  .info-row {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-  }
-
-  .info-value-group {
-    max-width: 100%;
-    justify-content: flex-start;
-  }
-
-  .info-value {
-    text-align: left;
-  }
-
   .toggle-row {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rotating {
-    animation: none;
   }
 }
 </style>

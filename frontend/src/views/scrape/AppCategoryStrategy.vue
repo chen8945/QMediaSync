@@ -22,84 +22,115 @@
       </template>
     </PageHeader>
 
-    <div class="cards-container">
-      <el-card
-        shadow="never"
-        class="qms-card category-card"
-        v-for="row in activeCategories"
-        :key="`${activeTab}-${row.id}`"
+    <div class="category-state-block">
+      <ListStateBlock
+        :loading="loading && !activeCategories.length"
+        :empty="activeCategories.length === 0"
+        :empty-description="activeTab === 'movie' ? '暂无电影分类策略' : '暂无电视剧分类策略'"
       >
-        <template #header>
-          <div class="category-card-header">
-            <div class="card-title">
-              <el-tooltip :content="'ID：' + row.id" placement="bottom">
-                <span class="qms-tabular">#{{ row.id }}</span>
-              </el-tooltip>
-              {{ row.name }}
-            </div>
-          </div>
-        </template>
-
-        <div class="category-card-body">
-          <div class="category-info-item">
-            <span class="info-label">{{ activeTab === 'movie' ? '语言：' : '国家或地区：' }}</span>
-            <span class="info-value">{{ getRegionSummary(row) }}</span>
-          </div>
-          <div class="category-info-item">
-            <span class="info-label">类别：</span>
-            <span class="info-value">{{ getGenreSummary(row) }}</span>
-          </div>
-          <div class="category-info-item">
-            <span class="info-label">创建时间：</span>
-            <span class="info-value qms-tabular">{{
-              row.created_at ? formatDateTime(row.created_at) : ''
-            }}</span>
-          </div>
-        </div>
-
-        <template #footer>
-          <div class="card-actions">
-            <span v-if="row.id === 1" class="text-muted">系统预设</span>
-            <template v-else>
-              <el-tooltip content="编辑分类" placement="top">
-                <el-button
-                  class="qms-card-tool"
-                  circle
-                  :icon="Edit"
-                  :disabled="deletingId !== null"
-                  aria-label="编辑分类"
-                  @click="handleEdit(activeTab, row)"
-                />
-              </el-tooltip>
-              <el-tooltip content="删除分类" placement="top">
-                <el-button
-                  class="qms-card-tool qms-card-tool--danger"
-                  circle
-                  :icon="Delete"
-                  :loading="isDeletingCategory(activeTab, row.id)"
-                  :disabled="deletingId !== null"
-                  aria-label="删除分类"
-                  @click="handleDelete(activeTab, row.id)"
-                />
-              </el-tooltip>
+        <TransitionGroup tag="div" :name="cardTransitionName" class="qms-card-grid">
+          <EntityCard
+            v-for="row in activeCategories"
+            :key="`${activeTab}-${row.id}`"
+            class="category-card"
+            status-tone="none"
+          >
+            <template #header>
+              <div class="qms-entity-card__title-wrapper">
+                <el-tooltip
+                  :content="'ID：' + row.id"
+                  placement="bottom"
+                  popper-class="qms-contained-tooltip"
+                  :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                >
+                  <span class="qms-entity-card__id qms-tabular">#{{ row.id }}</span>
+                </el-tooltip>
+                <span class="category-card-title">{{ row.name }}</span>
+              </div>
             </template>
-          </div>
-        </template>
-      </el-card>
 
-      <div v-if="activeCategories.length === 0" class="qms-card category-empty-state">
-        <el-empty
-          :description="activeTab === 'movie' ? '暂无电影分类策略' : '暂无电视剧分类策略'"
-          :image-size="80"
-        />
-      </div>
+            <div class="qms-grouped-list qms-entity-card__info-list">
+              <div class="qms-grouped-row qms-entity-card__info-row">
+                <span class="qms-entity-card__info-label">{{
+                  activeTab === 'movie' ? '语言' : '国家或地区'
+                }}</span>
+                <span class="qms-entity-card__info-value">{{ getRegionSummary(row) }}</span>
+              </div>
+              <div class="qms-grouped-row qms-entity-card__info-row">
+                <span class="qms-entity-card__info-label">类别</span>
+                <span class="qms-entity-card__info-value">{{ getGenreSummary(row) }}</span>
+              </div>
+              <div class="qms-grouped-row qms-entity-card__info-row">
+                <span class="qms-entity-card__info-label">创建时间</span>
+                <span class="qms-entity-card__info-value qms-tabular">{{
+                  row.created_at ? formatDateTime(row.created_at) : ''
+                }}</span>
+              </div>
+            </div>
+
+            <template #footer>
+              <div class="card-actions">
+                <span v-if="row.id === 1" class="text-muted">系统预设</span>
+                <template v-else>
+                  <el-tooltip
+                    content="编辑分类"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Edit"
+                      :disabled="deleting.hasAnyPending.value"
+                      aria-label="编辑分类"
+                      @click="handleEdit(activeTab, row)"
+                    />
+                  </el-tooltip>
+                  <InlineConfirmPopover
+                    title="确定要删除该分类吗？"
+                    :description="`将删除分类策略“${row.name}”，删除后无法恢复。`"
+                    confirm-text="确定删除"
+                    confirm-type="danger"
+                    placement="top-end"
+                    :loading="isDeletingCategory(activeTab, row.id)"
+                    :disabled="deleting.hasAnyPending.value"
+                    @confirm="handleDelete(activeTab, row.id)"
+                  >
+                    <template #reference="{ open }">
+                      <span class="card-tool-trigger">
+                        <el-tooltip
+                          :disabled="open"
+                          content="删除分类"
+                          placement="top"
+                          popper-class="qms-contained-tooltip"
+                          :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                        >
+                          <el-button
+                            class="qms-card-tool qms-card-tool--danger"
+                            circle
+                            :icon="Delete"
+                            :loading="isDeletingCategory(activeTab, row.id)"
+                            :disabled="deleting.hasAnyPending.value"
+                            aria-label="删除分类"
+                          />
+                        </el-tooltip>
+                      </span>
+                    </template>
+                  </InlineConfirmPopover>
+                </template>
+              </div>
+            </template>
+          </EntityCard>
+        </TransitionGroup>
+      </ListStateBlock>
     </div>
 
     <!-- 添加/编辑弹窗 -->
     <el-dialog
       v-model="dialogVisible"
       :title="dialogType === 'add' ? '添加分类' : '编辑分类'"
-      width="min(500px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-md)"
       :close-on-click-modal="false"
       :close-on-press-escape="!submitting"
       :show-close="!submitting"
@@ -124,6 +155,7 @@
             v-model="formData.languages"
             multiple
             collapse-tags
+            collapse-tags-tooltip
             filterable
             :placeholder="
               editingType === 'movie'
@@ -146,6 +178,7 @@
             v-model="formData.genres"
             multiple
             collapse-tags
+            collapse-tags-tooltip
             filterable
             placeholder="请输入类别名称搜索或选择（多选）"
             style="width: 100%"
@@ -161,7 +194,7 @@
       </el-form>
 
       <template #footer>
-        <el-button :disabled="submitting" @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="submitting" @click="handleCancelDialog">取消</el-button>
         <el-button
           type="primary"
           :loading="submitting"
@@ -176,8 +209,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, useTemplateRef } from 'vue'
-import { ElMessageBox, type FormInstance } from 'element-plus'
+import { ref, reactive, computed, nextTick, onMounted, useTemplateRef } from 'vue'
+import type { FormInstance } from 'element-plus'
 import {
   deleteScrapeCategory,
   fetchScrapeCategories,
@@ -190,32 +223,61 @@ import {
   type ScrapeCategoryType,
 } from '@/api/scrapeCategories'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
+import { usePendingKeys } from '@/composables/usePendingKeys'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { isMessageBoxCancelError } from '@/utils/messageBoxUtils'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { formatDateTime } from '@/utils/timeUtils'
 import { useHttpClient } from '@/http/client'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { Plus, Edit, Delete } from '@element-plus/icons-vue'
+import EntityCard from '@/components/common/EntityCard.vue'
+import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+import ListStateBlock from '@/components/common/ListStateBlock.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+
+const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 // 响应式数据
 const { isMobile } = useDeviceType()
 const activeTab = ref<ScrapeCategoryType>('movie')
+const loading = ref(true)
 const dialogVisible = ref(false)
 const dialogType = ref<'add' | 'edit'>('add')
 const editingId = ref<number | null>(null)
 const editingType = ref<'movie' | 'tvshow'>('movie')
 const submitting = ref(false)
-const deletingId = ref<string | null>(null)
-let confirmingDelete = false
+const deleting = usePendingKeys<string>()
 const categoriesRequestGate = useActiveRequestGate()
 const formRef = useTemplateRef<FormInstance>('formRef')
 const http = useHttpClient()
 
+const suppressCardTransition = ref(false)
+let cardTransitionToken = 0
+const cardTransitionName = computed(() => (suppressCardTransition.value ? '' : 'qms-card-list'))
+const runWithoutCardTransition = () => {
+  suppressCardTransition.value = true
+  const token = ++cardTransitionToken
+  void nextTick(() => {
+    if (token === cardTransitionToken) {
+      suppressCardTransition.value = false
+    }
+  })
+}
+
+const reportError = createErrorReporter(scrapeCategoryPublicMessages, {
+  isActive: () => categoriesRequestGate.isActive(),
+})
+
+const { handleBeforeClose: handleDialogBeforeClose, createCancelHandler: createDialogCancel } =
+  useDialogSubmitGuard(submitting)
+const handleCancelDialog = createDialogCancel(() => {
+  dialogVisible.value = false
+})
+
 const getDeletingKey = (type: ScrapeCategoryType, id: number) => `${type}:${id}`
 const isDeletingCategory = (type: ScrapeCategoryType, id: number) =>
-  deletingId.value === getDeletingKey(type, id)
+  deleting.isPending(getDeletingKey(type, id))
 
 const movieCategories = ref<ScrapeCategory[]>([])
 const tvshowCategories = ref<ScrapeCategory[]>([])
@@ -294,17 +356,8 @@ const getGenreSummary = (row: ScrapeCategory): string => {
 }
 
 const handleTabChange = () => {
-  loadCategories()
-}
-
-const reportError = (error: unknown, fallbackMessage: string, refreshAfterSuccess = false) => {
-  if (!categoriesRequestGate.isActive()) return
-  const messagePrefix = refreshAfterSuccess ? '操作已成功，但刷新分类列表失败' : undefined
-  notifyHttpError(error, fallbackMessage, {
-    fallbackMessage: messagePrefix ?? fallbackMessage,
-    publicMessages: scrapeCategoryPublicMessages,
-    messagePrefix,
-  })
+  runWithoutCardTransition()
+  void loadCategories()
 }
 
 const loadLanguages = async () => {
@@ -313,7 +366,6 @@ const loadLanguages = async () => {
     if (!categoriesRequestGate.isActive()) return
     languages.value = data
   } catch (error) {
-    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载语言列表失败')
   }
 }
@@ -324,7 +376,6 @@ const loadCountries = async () => {
     if (!categoriesRequestGate.isActive()) return
     countries.value = data
   } catch (error) {
-    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载国家列表失败')
   }
 }
@@ -335,7 +386,6 @@ const loadMovieGenres = async () => {
     if (!categoriesRequestGate.isActive()) return
     movieGenres.value = data
   } catch (error) {
-    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载电影类别失败')
   }
 }
@@ -346,7 +396,6 @@ const loadTvshowGenres = async () => {
     if (!categoriesRequestGate.isActive()) return
     tvshowGenres.value = data
   } catch (error) {
-    if (!categoriesRequestGate.isActive()) return
     reportError(error, '加载电视剧类别失败')
   }
 }
@@ -355,6 +404,7 @@ const loadCategories = async (refreshAfterSuccess = false) => {
   if (!categoriesRequestGate.isActive()) return
   const requestId = categoriesRequestGate.next()
   const type = activeTab.value
+  loading.value = true
   try {
     // 按发起请求时的分类类型写回，避免切换页签后写入另一类列表。
     const response = await fetchScrapeCategories(http, type)
@@ -368,6 +418,7 @@ const loadCategories = async (refreshAfterSuccess = false) => {
       created_at: item.created_at,
     }))
 
+    runWithoutCardTransition()
     if (type === 'movie') {
       movieCategories.value = categories
     } else {
@@ -375,7 +426,19 @@ const loadCategories = async (refreshAfterSuccess = false) => {
     }
   } catch (error) {
     if (!categoriesRequestGate.isCurrent(requestId)) return
-    reportError(error, '加载分类列表失败', refreshAfterSuccess)
+    if (refreshAfterSuccess) {
+      notifyHttpError(error, '加载分类列表失败', {
+        fallbackMessage: '操作已成功，但刷新分类列表失败',
+        publicMessages: scrapeCategoryPublicMessages,
+        messagePrefix: '操作已成功，但刷新分类列表失败',
+      })
+    } else {
+      reportError(error, '加载分类列表失败')
+    }
+  } finally {
+    if (categoriesRequestGate.isCurrent(requestId)) {
+      loading.value = false
+    }
   }
 }
 
@@ -408,36 +471,18 @@ const handleEdit = (type: 'movie' | 'tvshow', row: ScrapeCategory) => {
 
 const handleDelete = async (type: 'movie' | 'tvshow', id: number) => {
   const key = getDeletingKey(type, id)
-  if (!categoriesRequestGate.isActive() || confirmingDelete || deletingId.value !== null) return
+  if (!categoriesRequestGate.isActive() || deleting.hasAnyPending.value) return
 
-  try {
-    confirmingDelete = true
-    await ElMessageBox.confirm('确定要删除该分类吗？', '确认删除', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-    confirmingDelete = false
-    if (!categoriesRequestGate.isActive()) return
-
-    if (deletingId.value !== null) return
-    deletingId.value = key
-
-    const result = await deleteScrapeCategory(http, type, id)
-    if (!categoriesRequestGate.isActive()) return
-    showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
-    await loadCategories(true)
-  } catch (error: unknown) {
-    if (!categoriesRequestGate.isActive()) return
-    if (!isMessageBoxCancelError(error)) {
+  await deleting.run(key, async () => {
+    try {
+      const result = await deleteScrapeCategory(http, type, id)
+      if (!categoriesRequestGate.isActive()) return
+      showOperationResult(result, '删除成功', { includeFallbackWithWarnings: false })
+      await loadCategories(true)
+    } catch (error: unknown) {
       reportError(error, '删除分类失败')
     }
-  } finally {
-    confirmingDelete = false
-    if (categoriesRequestGate.isActive() && deletingId.value === key) {
-      deletingId.value = null
-    }
-  }
+  })
 }
 
 const resetForm = () => {
@@ -446,11 +491,6 @@ const resetForm = () => {
   formData.languages = []
   formData.genres = []
   formRef.value?.clearValidate()
-}
-
-const handleDialogBeforeClose = (done: () => void) => {
-  if (submitting.value) return
-  done()
 }
 
 const handleDialogClose = () => {
@@ -522,69 +562,22 @@ onMounted(async () => {
   gap: 10px;
 }
 
-.category-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+.category-state-block :deep(.qms-list-state) {
+  margin-bottom: 20px;
 }
 
-.card-title {
+.category-card-title {
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
-}
-
-.cards-container {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 16px;
-}
-
-.category-card {
-  border-radius: var(--qms-radius-card);
-  border: 1px solid var(--qms-border-subtle);
-  background: var(--qms-bg-surface);
-  box-shadow: var(--qms-shadow-card);
-  transition: border-color 0.15s ease;
-}
-
-.category-card:hover {
-  border-color: var(--qms-border-strong);
-}
-
-.category-card-body {
-  padding: 6px 0;
-  min-height: 120px;
-}
-
-.category-info-item {
-  display: flex;
-  align-items: flex-start;
-  margin-bottom: 10px;
-  font-size: var(--qms-font-size-sub, 13px);
-}
-
-.category-info-item:last-child {
-  margin-bottom: 0;
-}
-
-.info-label {
-  font-weight: 500;
-  color: var(--qms-text-secondary);
-  margin-right: 8px;
-  min-width: 64px;
-  white-space: nowrap;
-}
-
-.info-value {
-  flex: 1;
-  color: var(--qms-text-primary);
   word-break: break-word;
+  line-height: 1.4;
 }
 
 .card-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
 }
 
@@ -592,24 +585,12 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.category-empty-state {
-  grid-column: 1 / -1;
-  padding: 12px 0;
+.card-tool-trigger {
+  display: inline-flex;
 }
 
 .text-muted {
   font-size: var(--qms-font-size-caption, 12.5px);
   color: var(--qms-text-secondary);
-}
-
-@media (max-width: 768px) {
-  .cards-container {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .category-card-body {
-    min-height: 0;
-  }
 }
 </style>

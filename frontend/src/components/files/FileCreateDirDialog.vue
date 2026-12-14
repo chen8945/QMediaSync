@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="visible"
     title="新建文件夹"
-    width="min(440px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-sm)"
     destroy-on-close
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
@@ -43,6 +43,7 @@
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 
 const { isMobile } = useDeviceType()
 
@@ -69,10 +70,15 @@ const createRules: FormRules = {
   ],
 }
 
+const { handleBeforeClose: guardBeforeClose, createCancelHandler } = useDialogSubmitGuard(
+  () => props.loading,
+)
+
 function handleBeforeClose(done: () => void) {
-  if (props.loading) return
-  done()
-  emit('cancel')
+  guardBeforeClose(() => {
+    done()
+    emit('cancel')
+  })
 }
 
 function handleVisibleUpdate(value: boolean) {
@@ -80,10 +86,9 @@ function handleVisibleUpdate(value: boolean) {
   emit('update:visible', value)
 }
 
-function handleCancel() {
-  if (props.loading) return
+const handleCancel = createCancelHandler(() => {
   emit('cancel')
-}
+})
 
 function handleConfirm() {
   if (props.loading) return

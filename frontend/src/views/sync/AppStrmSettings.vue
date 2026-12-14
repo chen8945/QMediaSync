@@ -182,10 +182,9 @@
               <summary>可补建后上传的附属目录清单</summary>
               <p>
                 未命中排除规则时，以下附属目录可补建后上传：
-                <code>extrafanart</code
-                >、<code>exfanarts</code>、<code>extrafanarts</code>、<code>extras</code>、<code>specials</code>、<code>shorts</code>、<code>scenes</code>、<code>featurettes</code>、<code
-                  >behind the scenes</code
-                >、<code>trailers</code>、<code>interviews</code>、<code>subs</code>
+                <template v-for="(dir, index) in STRM_AUXILIARY_META_DIRS" :key="dir"
+                  ><template v-if="index > 0">、</template><code>{{ dir }}</code></template
+                >
               </p>
             </details>
           </template>
@@ -415,7 +414,7 @@
 <script setup lang="ts">
 import { useHttpClient } from '@/http/client'
 import { Check } from '@element-plus/icons-vue'
-import { computed, onMounted, reactive, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
@@ -444,6 +443,8 @@ import {
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
+import { buildStrmExampleUrl, STRM_AUXILIARY_META_DIRS } from '@/utils/strmExampleUtils'
+import { validateIntegerRange } from '@/utils/formValidation'
 import { parseHttpError } from '@/http/errors'
 import {
   fetchPlaybackSettings,
@@ -628,13 +629,13 @@ const defaultsFormRules: FormRules = {
   ],
 }
 
-const validateValidityCheckTimeout = (value: unknown): string | null => {
-  const { min, max } = THREAD_LIMITS.urlValidityCheckTimeout
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    return `链接检查超时必须是 ${min} 到 ${max} 的整数`
-  }
-  return null
-}
+const validateValidityCheckTimeout = (value: unknown): string | null =>
+  validateIntegerRange(
+    value,
+    THREAD_LIMITS.urlValidityCheckTimeout.min,
+    THREAD_LIMITS.urlValidityCheckTimeout.max,
+    '链接检查超时',
+  )
 
 const playbackFormRules: FormRules = {
   url_validity_check_timeout_seconds: [
@@ -648,18 +649,18 @@ const playbackFormRules: FormRules = {
   ],
 }
 
+const focusFirstInvalidField = async (formInstance: FormInstance | null) => {
+  await nextTick()
+  const root = formInstance?.$el as HTMLElement | undefined
+  if (!root) return
+  const target = root.querySelector<HTMLElement>(
+    '.el-form-item.is-error input:not([disabled]):not([type="hidden"]), .el-form-item.is-error textarea:not([disabled]), .el-form-item.is-error [tabindex]:not([tabindex="-1"]), .el-form-item.is-error button:not([disabled])',
+  )
+  target?.focus?.()
+}
+
 const updateStrmExample = () => {
-  if (defaultsData.strm_base_url) {
-    const baseUrl = defaultsData.strm_base_url.replace(/\/$/, '')
-    strmExample.value = `${baseUrl}/115/url/video.mp4?pickcode=d6tkyd62bmngxx5bg&userid=5323423`
-    if (defaultsData.add_path === 1) {
-      strmExample.value += '&path=Media%2F电影%2F华语电影%2F让子弹飞%2F让子弹飞.mp4'
-    } else if (defaultsData.add_path === 2) {
-      strmExample.value += '&path=让子弹飞.mp4'
-    }
-  } else {
-    strmExample.value = ''
-  }
+  strmExample.value = buildStrmExampleUrl(defaultsData.strm_base_url, defaultsData.add_path)
 }
 
 const changeDownloadMeta = () => {
@@ -690,6 +691,7 @@ const saveDefaultsConfig = async (): Promise<boolean> => {
   try {
     await defaultsFormRef.value.validate()
   } catch {
+    void focusFirstInvalidField(defaultsFormRef.value)
     return false
   }
   if (!isActive()) return false
@@ -777,6 +779,8 @@ const savePlaybackConfig = async (): Promise<boolean> => {
 
   const timeoutError = validateValidityCheckTimeout(playbackData.url_validity_check_timeout_seconds)
   if (timeoutError) {
+    await playbackFormRef.value.validate().catch(() => false)
+    void focusFirstInvalidField(playbackFormRef.value)
     notify(
       {
         title: '保存播放设置失败',
@@ -791,6 +795,7 @@ const savePlaybackConfig = async (): Promise<boolean> => {
   try {
     await playbackFormRef.value.validate()
   } catch {
+    void focusFirstInvalidField(playbackFormRef.value)
     return false
   }
   if (!isActive()) return false

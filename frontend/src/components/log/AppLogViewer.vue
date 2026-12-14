@@ -17,6 +17,7 @@
               :session-active="isSessionActive"
               :show-realtime-controls="isRealTime"
               :download-disabled="!props.logPath.trim()"
+              :compact="isMobile"
               @connect="connect"
               @disconnect="stop"
               @clear="clearLogs"
@@ -28,50 +29,78 @@
       </template>
 
       <div class="log-content">
-        <!-- 日志显示区域 -->
-        <div
-          class="logs"
-          id="logs"
-          ref="logsContainer"
-          @scroll="handleScroll"
-          @wheel.passive="handleWheel"
-          @touchstart.passive="handleTouchStart"
-          @touchmove.passive="handleTouchMove"
-          @keydown="handleKeydown"
-          tabindex="0"
-          aria-label="日志，向下滚动加载更早内容"
-          v-loading="loading && !logLines.length && !history"
-        >
-          <div :style="{ height: `${before}px` }" aria-hidden="true" />
+        <div class="logs-stage">
+          <!-- 日志显示区域 -->
           <div
-            v-for="log in limitedLogLines"
-            :key="log.id"
-            :data-log-id="log.id"
-            class="log-line"
-            :class="`log-level-${log.level}`"
+            class="logs"
+            id="logs"
+            ref="logsContainer"
+            @scroll="handleScroll"
+            @wheel.passive="handleWheel"
+            @touchstart.passive="handleTouchStart"
+            @touchmove.passive="handleTouchMove"
+            @keydown="handleKeydown"
+            tabindex="0"
+            aria-label="日志，向下滚动加载更早内容"
+            v-loading="loading && !logLines.length && !history"
           >
-            <span class="log-timestamp">{{ log.timestamp }}</span>
-            <span class="log-level">{{ log.level.toUpperCase() }}</span>
-            <span class="log-message">{{ log.message }}</span>
+            <div :style="{ height: `${before}px` }" aria-hidden="true" />
+            <div
+              v-for="log in limitedLogLines"
+              :key="log.id"
+              :data-log-id="log.id"
+              class="log-line"
+              :class="`log-level-${log.level}`"
+            >
+              <span class="log-timestamp">{{ log.timestamp }}</span>
+              <span class="log-level">{{ log.level.toUpperCase() }}</span>
+              <span class="log-message">{{ log.message }}</span>
+            </div>
+            <div :style="{ height: `${after}px` }" aria-hidden="true" />
+            <div v-if="!loading && limitedLogLines.length === 0" class="empty-logs">
+              暂无日志内容
+            </div>
           </div>
-          <div :style="{ height: `${after}px` }" aria-hidden="true" />
-          <div v-if="limitedLogLines.length === 0" class="empty-logs">暂无日志内容</div>
+
+          <div class="return-latest-anchor">
+            <Transition name="qms-pop">
+              <button
+                v-if="history"
+                type="button"
+                class="return-latest-pill"
+                aria-label="返回最新日志"
+                @click="returnLatest"
+              >
+                <el-icon aria-hidden="true"><Top /></el-icon>
+                <span>{{ returnLatestPillLabel }}</span>
+              </button>
+            </Transition>
+          </div>
         </div>
 
         <!-- 日志信息 -->
         <div class="log-info">
           <el-text size="small">
             <span v-if="streamConnectionState === 'connected'" class="status-indicator connected">
-              ● 已连接
+              <span class="status-dot qms-live-dot" aria-hidden="true">●</span> 已连接
             </span>
-            <span v-else-if="streamConnectionState === 'connecting'" class="status-indicator">
-              ● 正在连接
+            <span
+              v-else-if="streamConnectionState === 'connecting'"
+              class="status-indicator connecting"
+            >
+              <span class="status-dot" aria-hidden="true">●</span> 正在连接
+            </span>
+            <span
+              v-else-if="streamConnectionState === 'reconnecting'"
+              class="status-indicator reconnecting"
+            >
+              <span class="status-dot qms-live-dot" aria-hidden="true">●</span> 重连中
             </span>
             <span
               v-else-if="streamConnectionState !== 'unsupported'"
               class="status-indicator disconnected"
             >
-              ● 已断开
+              <span class="status-dot" aria-hidden="true">●</span> 已断开
             </span>
             当前显示 {{ limitedLogLines.length }} / 已加载 {{ loadedCount }} 行日志
             <span
@@ -106,8 +135,10 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, shallowRef, watch, useTemplateRef } from 'vue'
+import { Top } from '@element-plus/icons-vue'
 import LogActionToolbar from '@/components/log/LogActionToolbar.vue'
 import LogLevelFilter from '@/components/log/LogLevelFilter.vue'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { useLogFileActions } from '@/composables/useLogFileActions'
 import { useLogBuffer } from '@/composables/useLogBuffer'
 import { useLogScroll } from '@/composables/useLogScroll'
@@ -131,10 +162,17 @@ const props = withDefaults(defineProps<Props>(), {
   mobileHeight: '',
   fullscreen: false,
 })
-const logViewerStyle = computed<Record<string, string>>(() => ({
-  '--log-viewer-height': props.height || 'calc(100vh - 320px)',
-  '--log-viewer-mobile-height': props.mobileHeight || props.height || 'calc(100dvh - 220px)',
-}))
+const { isMobile } = useDeviceType()
+const logViewerStyle = computed<Record<string, string>>(() => {
+  const style: Record<string, string> = {}
+  if (props.height) {
+    style['--log-viewer-height'] = props.height
+  }
+  if (props.mobileHeight || props.height) {
+    style['--log-viewer-mobile-height'] = props.mobileHeight || props.height
+  }
+  return style
+})
 type StreamConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unsupported'
 const stream = shallowRef<EventSource | null>(null)
 const buffer = useLogBuffer()
@@ -179,7 +217,15 @@ const {
   handleKeydown,
   retry,
 } = scrolling
+const unreadLogCount = ref(0)
+const returnLatestPillLabel = computed(() =>
+  unreadLogCount.value > 0 ? `返回最新 (+${unreadLogCount.value})` : '返回最新',
+)
+watch(history, (value) => {
+  if (!value) unreadLogCount.value = 0
+})
 const returnLatest = () => {
+  unreadLogCount.value = 0
   buffer.flush()
   scrolling.returnLatest()
 }
@@ -217,6 +263,7 @@ const loadInitialLogs = async (resetHistory = false): Promise<boolean> => {
     cursor = undefined
     fileID = undefined
     hasInitialSnapshot = false
+    unreadLogCount.value = 0
     scrolling.returnLatest()
     scrolling.setSnapshot(0, 0)
     buffer.clear()
@@ -230,6 +277,7 @@ const loadInitialLogs = async (resetHistory = false): Promise<boolean> => {
     const page = await fetchLogSnapshot(path, -1, 1000, current.signal)
     if (currentID !== requestID) return false
     if (fileID !== undefined && page.file_id !== fileID) {
+      unreadLogCount.value = 0
       scrolling.returnLatest()
     }
     buffer.replace(
@@ -298,6 +346,9 @@ const recover = async (reset: boolean) => {
         const data = await fetchLogCatchUp(props.logPath, cursor!, current.signal, fileID)
         if (currentID !== requestID || currentRecoveryID !== recoveryID) return
         buffer.append(data.entries)
+        if (history.value && data.entries.length > 0) {
+          unreadLogCount.value += data.entries.length
+        }
         cursor = data.cursor
         more = data.has_more
       }
@@ -374,11 +425,15 @@ const openStream = () => {
         void recover(true)
         return
       }
-      buffer.append(
-        data.entries.filter(
-          (entry) => !entry.cursor || cursor === undefined || entry.cursor > cursor,
-        ),
+      const incoming = data.entries.filter(
+        (entry) => !entry.cursor || cursor === undefined || entry.cursor > cursor,
       )
+      if (incoming.length > 0) {
+        buffer.append(incoming)
+        if (history.value) {
+          unreadLogCount.value += incoming.length
+        }
+      }
       cursor = Math.max(cursor || 0, data.cursor)
     } catch {
       addSystemLog('解析实时日志失败', 'error')
@@ -432,6 +487,7 @@ watch(
     if (path !== previous?.[0]) {
       cancelHistory()
       buffer.clear()
+      unreadLogCount.value = 0
       scrolling.returnLatest()
       cursor = undefined
       fileID = undefined
@@ -451,6 +507,7 @@ onUnmounted(stop)
 const clearLogs = () => {
   cancelHistory()
   buffer.clear()
+  unreadLogCount.value = 0
   scrolling.returnLatest()
 }
 const viewLogs = () => viewLogFile(props.logPath)
@@ -507,6 +564,13 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   flex-direction: column;
 }
 
+.log-viewer-container.is-fullscreen .logs-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .log-viewer-container.is-fullscreen .logs {
   flex: 1 1 auto;
   height: auto;
@@ -558,19 +622,65 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   margin-top: 20px;
 }
 
+.logs-stage {
+  position: relative;
+}
+
 .logs {
   /* 隔离高频日志重排重绘边界；不可改为 contain: strict 以免无显式高度场景塌陷为 0px。 */
   contain: content;
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
-  border-radius: 4px;
+  border-radius: var(--qms-radius-xs, 4px);
   padding: 10px;
-  height: var(--log-viewer-height);
+  height: var(--log-viewer-height, calc(100vh - 320px));
+  height: var(--log-viewer-height, calc(100dvh - 320px));
   overflow-y: auto;
   overflow-anchor: none;
+  overscroll-behavior: contain;
   background-color: var(--qms-code-pre-bg, var(--qms-bg-subtle, var(--el-fill-color-light)));
   font-family: var(--qms-font-mono);
-  font-size: 13px;
+  font-size: var(--qms-font-size-sub, 13px);
   line-height: 1.5;
+}
+
+.return-latest-anchor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.return-latest-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--qms-radius-pill, 999px);
+  background: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  color: var(--qms-on-brand, #ffffff);
+  box-shadow: var(--qms-shadow-sm);
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
+}
+
+.return-latest-pill:hover {
+  background: var(--qms-brand-solid-hover, var(--qms-brand-hover, var(--el-color-primary-light-3)));
+}
+
+.return-latest-pill:active {
+  transform: scale(0.96);
 }
 
 .log-line {
@@ -668,16 +778,25 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .status-indicator {
   margin-right: 10px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
 }
 
+.status-dot {
+  display: inline-block;
+}
+
 .status-indicator.connected {
-  color: var(--el-color-success);
+  color: var(--qms-success, var(--el-color-success));
+}
+
+.status-indicator.connecting,
+.status-indicator.reconnecting {
+  color: var(--qms-warning, var(--el-color-warning));
 }
 
 .status-indicator.disconnected {
-  color: var(--el-color-danger);
+  color: var(--qms-danger, var(--el-color-danger));
 }
 
 .stream-status-message {
@@ -709,6 +828,18 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .logs::-webkit-scrollbar-thumb:hover {
   background: var(--qms-border-strong, var(--el-border-color-dark));
+}
+
+/* 平板端收紧时间戳列宽，为正文留出阅读空间。 */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .log-timestamp {
+    min-width: 148px;
+    margin-right: 8px;
+  }
+
+  .log-level {
+    margin-right: 8px;
+  }
 }
 
 /* 移动端适配 */
@@ -747,7 +878,8 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   }
 
   .logs {
-    height: var(--log-viewer-mobile-height);
+    height: var(--log-viewer-mobile-height, clamp(280px, 52vh, 480px));
+    height: var(--log-viewer-mobile-height, clamp(280px, 52dvh, 480px));
     max-height: none;
     font-size: 12px;
   }

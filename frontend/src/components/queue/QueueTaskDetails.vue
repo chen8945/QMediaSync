@@ -117,6 +117,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
       <h3 class="queue-task-detail-title">{{ group.label }}</h3>
       <el-descriptions
         :class="[
+          'qms-descriptions',
           'queue-task-detail-descriptions',
           { 'queue-task-detail-descriptions--single': getGroupColumns(group) === 1 },
         ]"
@@ -182,27 +183,11 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
   color: var(--qms-text-secondary);
 }
 
-.queue-task-detail-descriptions :deep(.el-descriptions__body) {
-  background: transparent;
-}
-
-.queue-task-detail-descriptions :deep(.el-descriptions__table) {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-}
-
 .queue-task-detail-descriptions
   :deep(
     .el-descriptions__body .el-descriptions__table .el-descriptions__label.el-descriptions__cell
   ) {
   padding: 4px 12px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-secondary);
-  font-size: var(--qms-font-size-micro, 12px);
-  font-weight: 400;
 }
 
 .queue-task-detail-descriptions
@@ -210,11 +195,6 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
     .el-descriptions__body .el-descriptions__table .el-descriptions__content.el-descriptions__cell
   ) {
   padding: 0 12px 8px 0;
-  border: 0;
-  background: transparent;
-  color: var(--qms-text-primary);
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
 }
 
 .queue-task-detail-descriptions--single

@@ -221,4 +221,30 @@ describe('正则排除名称输入', () => {
     expect(controls[1]!.isVisible()).toBe(true)
     expect(wrapper.text()).toContain('列表为空时不按正则排除名称')
   })
+
+  it('按 Escape 或点击取消按钮会清空草稿、收起输入框并恢复焦点到添加按钮', async () => {
+    const wrapper = mount(StrmRegexInput, { attachTo: document.body, props: { modelValue: [] } })
+
+    const input1 = await openEditor(wrapper)
+    await input1.setValue('draft-to-discard')
+    await input1.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(document.activeElement?.textContent?.trim()).toBe('+ 添加')
+
+    const input2 = await openEditor(wrapper)
+    expect(input2.element.value).toBe('')
+    await input2.setValue('draft-for-cancel-btn')
+    const cancelBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '取消')
+    expect(cancelBtn).toBeDefined()
+    await cancelBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(document.activeElement?.textContent?.trim()).toBe('+ 添加')
+
+    const input3 = await openEditor(wrapper)
+    expect(input3.element.value).toBe('')
+  })
 })

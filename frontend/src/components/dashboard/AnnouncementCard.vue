@@ -159,42 +159,44 @@ const sanitizeHtml = (content: string): string => {
 </script>
 
 <template>
-  <section
-    v-if="announcementList.length > 0"
-    v-loading="announcementLoading"
-    class="qms-card-sm announcement-section"
-    aria-label="系统公告"
-  >
-    <div class="section-header">
-      <div class="section-title">
-        <span class="title-icon" aria-hidden="true">
-          <el-icon><Bell /></el-icon>
-        </span>
-        <span>系统公告</span>
+  <Transition name="qms-fade">
+    <section
+      v-if="announcementList.length > 0"
+      v-loading="announcementLoading"
+      class="qms-card-sm announcement-section"
+      aria-label="系统公告"
+    >
+      <div class="section-header">
+        <div class="section-title">
+          <span class="title-icon" aria-hidden="true">
+            <el-icon><Bell /></el-icon>
+          </span>
+          <span>系统公告</span>
+        </div>
       </div>
-    </div>
 
-    <div class="qms-grouped-list announcement-list">
-      <div
-        v-for="(announcement, index) in announcementList"
-        :key="announcement.id || index"
-        class="qms-grouped-row announcement-item"
-      >
-        <div class="announcement-body">
-          <div class="announcement-header">
-            <div class="announcement-title">{{ announcement.title }}</div>
-            <div v-if="announcement.time" class="announcement-time qms-tabular">
-              {{ announcement.time }}
+      <div class="qms-grouped-list announcement-list">
+        <div
+          v-for="(announcement, index) in announcementList"
+          :key="announcement.id || index"
+          class="qms-grouped-row announcement-item"
+        >
+          <div class="announcement-body">
+            <div class="announcement-header">
+              <div class="announcement-title">{{ announcement.title }}</div>
+              <div v-if="announcement.time" class="announcement-time qms-tabular">
+                {{ announcement.time }}
+              </div>
             </div>
-          </div>
-          <div class="announcement-content">
-            <!-- eslint-disable-next-line vue/no-v-html -->
-            <div class="content-text" v-html="sanitizeHtml(announcement.content)"></div>
+            <div class="announcement-content">
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <div class="content-text" v-html="sanitizeHtml(announcement.content)"></div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
+  </Transition>
 </template>
 
 <style scoped>

@@ -262,4 +262,82 @@ describe('首页小时趋势', () => {
     expect(wrapper.find('time').exists()).toBe(false)
     expect(wrapper.find('.chart-detail').exists()).toBe(true)
   })
+
+  it('失焦仅清除悬停态并保留已锁定时段，悬停或锁定时非选中柱条降暗', async () => {
+    const { wrapper } = await render()
+    await resizeTo(300)
+    const plot = wrapper.get('[role="group"]')
+    vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      width: 300,
+    } as DOMRect)
+
+    const svg = wrapper.get('svg[role="img"]')
+    await svg.trigger('pointerdown', { clientX: 80, pointerType: 'mouse' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+
+    const requestBars = wrapper.findAll('rect.requests.bar')
+    expect(requestBars[0]!.classes()).toContain('is-active')
+    expect(requestBars[1]!.classes()).toContain('is-dimmed')
+
+    // 切换图例或点击刷新导致图表失焦时，保留已锁定读数
+    await plot.trigger('blur')
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
+
+    // Escape 仍可显式清除锁定态
+    await plot.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('time').exists()).toBe(false)
+    expect(wrapper.findAll('.bar.is-dimmed')).toHaveLength(0)
+  })
+
+  it('首次加载播一次入场动画，后续刷新不再重播，刷新按钮复用 qms-card-tool', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper, get } = await render()
+      const svg = wrapper.get('svg.chart-svg')
+      expect(svg.classes()).toContain('is-entry-animating')
+      expect(wrapper.get('button[aria-label="刷新请求趋势"]').classes()).toContain('qms-card-tool')
+
+      await vi.advanceTimersByTimeAsync(400)
+      expect(svg.classes()).not.toContain('is-entry-animating')
+
+      get.mockResolvedValueOnce(response(data(hours)))
+      await wrapper.get('button[aria-label="刷新请求趋势"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('svg.chart-svg').classes()).not.toContain('is-entry-animating')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('窄屏加宽 Y 轴边距避免刻度裁切，移动端使用触控提示文案并抑制加载期空态闪烁', async () => {
+    vi.stubGlobal('innerWidth', 375)
+    let resolveStats!: (value: ReturnType<typeof response>) => void
+    const get = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof response>>((resolve) => {
+          resolveStats = resolve
+        }),
+    )
+    const wrapper = mount(HourlyStatsChart, {
+      global: {
+        provide: { [httpKey]: { get } },
+        directives: { loading: () => undefined },
+      },
+    })
+    await nextTick()
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
+
+    resolveStats(response(data(hours)))
+    await flushPromises()
+    await resizeTo(320)
+
+    const gridLine = wrapper.get('line.grid-line')
+    const x1 = Number(gridLine.attributes('x1'))
+    const x2 = Number(gridLine.attributes('x2'))
+    expect(x1).toBeGreaterThanOrEqual(44)
+    expect(320 - x2).toBeGreaterThanOrEqual(46)
+    expect(wrapper.get('.chart-detail-placeholder').text()).toBe('点击柱条查看详情')
+  })
 })

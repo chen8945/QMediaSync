@@ -16,7 +16,7 @@
       </div>
     </div>
 
-    <section class="qms-card form-card">
+    <section class="qms-card qms-form-card">
       <el-form
         ref="formRef"
         :model="form"
@@ -24,9 +24,10 @@
         :disabled="formDisabled"
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
+        scroll-to-error
         @submit.prevent
       >
-        <div class="form-section-title form-section-title--first">基础信息与绑定模式</div>
+        <div class="qms-form-section-title qms-form-section-title--first">基础信息与绑定模式</div>
 
         <el-form-item label="规则名称" prop="name" :error="fieldErrors.name">
           <el-input
@@ -144,10 +145,10 @@
           </el-form-item>
         </template>
 
-        <div class="form-section-title">监控与上传目录</div>
+        <div class="qms-form-section-title">监控与上传目录</div>
 
         <el-form-item label="本地监控目录" prop="monitor_path" :error="fieldErrors.monitor_path">
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input
               v-model="form.monitor_path"
               placeholder="点击选择按钮或输入本地待上传目录路径"
@@ -163,7 +164,7 @@
           prop="remote_root_path"
           :error="fieldErrors.remote_root_path || fieldErrors.remote_root_id"
         >
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input
               v-model="form.remote_root_path"
               placeholder="点击选择按钮选择网盘上传目标目录"
@@ -185,7 +186,7 @@
           <div v-else class="form-tip">选择网盘中用于存放上传文件的目标目录</div>
         </el-form-item>
 
-        <div class="form-section-title">STRM 生成与媒体库刷新</div>
+        <div class="qms-form-section-title">STRM 生成与媒体库刷新</div>
 
         <el-form-item label="上传后生成 STRM" prop="strm_enabled">
           <el-switch v-model="form.strm_enabled" :active-value="true" :inactive-value="false" />
@@ -198,7 +199,7 @@
             prop="local_strm_path"
             :error="fieldErrors.local_strm_path"
           >
-            <div class="pan-dir-input">
+            <div class="qms-form-dir-input">
               <el-input
                 v-model="form.local_strm_path"
                 :disabled="formDisabled || bindingMode === 'bound'"
@@ -323,7 +324,7 @@
           </template>
         </template>
 
-        <div class="form-section-title">监控与上传策略</div>
+        <div class="qms-form-section-title">监控与上传策略</div>
 
         <el-form-item label="监控方式" prop="watch_mode" :error="fieldErrors.watch_mode">
           <el-select v-model="form.watch_mode" class="limited-select">
@@ -445,7 +446,11 @@
         </el-form-item>
       </el-form>
 
-      <div class="form-footer">
+      <div class="qms-form-footer">
+        <span v-if="isDirty" class="qms-form-footer__dirty-hint" aria-live="polite">
+          <span class="dirty-dot" aria-hidden="true">●</span>
+          <span>有未保存的修改</span>
+        </span>
         <el-button @click="goBack">取消</el-button>
         <el-button
           type="primary"
@@ -462,11 +467,11 @@
     <el-dialog
       v-model="showDirDialog"
       :title="dirDialogTitle"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
       destroy-on-close
     >
-      <div class="dir-selector">
+      <div class="qms-dir-selector">
         <DirectorySelector
           v-model="tempSelectedDir"
           :root-id="selectorRootId"
@@ -483,7 +488,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, shallowRef, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowLeft, Check } from '@element-plus/icons-vue'
@@ -503,9 +508,10 @@ import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import StrmRegexInput from '@/components/sync/StrmRegexInput.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
+import { FETCH_ALL_PAGE_SIZE } from '@/constants/http'
 import { useHttpClient } from '@/http/client'
-import { isAPIResponse } from '@/http/envelope'
-import { parseHttpError, type ParsedHttpError } from '@/http/errors'
+import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import type { CloudAccount } from '@/types/account'
 import type {
   DirectoryUploadOverwriteMode,
@@ -514,9 +520,8 @@ import type {
   DirectoryUploadWatchMode,
 } from '@/types/directoryUpload'
 import type { DirInfo } from '@/types/files'
-import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { navigateBackOrReplace } from '@/utils/navigation'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import type { SettingsFeedback } from '@/utils/settingsFeedback'
 import { sourceTypeMap, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import {
@@ -617,6 +622,67 @@ const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
   createLosslessMiBBaseline(null, { inheritValue: -1 }),
 )
 const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
+
+const formDirty = useSettingsDirty(
+  () => ({
+    bindingMode: bindingMode.value,
+    ...form,
+  }),
+  {
+    normalize: (value) => ({
+      bindingMode: value.bindingMode,
+      sync_path_id: value.bindingMode === 'bound' ? (value.sync_path_id ?? null) : null,
+      source_type: value.source_type,
+      account_id: value.account_id ?? null,
+      name: value.name.trim(),
+      enabled: value.enabled,
+      monitor_path: value.monitor_path.trim(),
+      remote_root_path: value.remote_root_path.trim(),
+      remote_root_id: value.remote_root_id.trim(),
+      recursive: value.recursive,
+      upload_metadata: value.upload_metadata,
+      watch_mode: value.watch_mode,
+      startup_scan_enabled: value.startup_scan_enabled,
+      processed_cache_ttl_seconds: Number(value.processed_cache_ttl_seconds) || 0,
+      delete_source_after_success: value.delete_source_after_success,
+      ignore_patterns: [...value.ignore_patterns],
+      overwrite_mode: value.overwrite_mode,
+      strm_enabled: value.strm_enabled,
+      local_strm_path: value.local_strm_path.trim(),
+      custom_strm_config: value.custom_strm_config,
+      strm_base_url: value.strm_base_url.trim(),
+      strm_url_path_mode: value.strm_url_path_mode,
+      video_exts: [...value.video_exts],
+      meta_exts: [...value.meta_exts],
+      exclude_names: [...value.exclude_names],
+      exclude_name_regexes: [...value.exclude_name_regexes],
+      min_video_size_mib: value.min_video_size_mib,
+      refresh_media_servers: value.refresh_media_servers,
+    }),
+  },
+)
+const isDirty = computed(
+  () =>
+    formDirty.isDirty.value ||
+    (formDirty.hasSnapshot.value &&
+      minVideoSizeBaseline.edited &&
+      resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) !==
+        minVideoSizeBaseline.rawBytes),
+)
+
+const reportAccountsError = createErrorReporter(accountPublicMessages, {
+  isActive: () => accountsGate.isActive(),
+})
+
+const focusFirstInvalidField = async () => {
+  await nextTick()
+  const root = formRef.value?.$el as HTMLElement | undefined
+  if (!root) return
+  const target = root.querySelector<HTMLElement>(
+    '.el-form-item.is-error input:not([disabled]):not([type="hidden"]), .el-form-item.is-error textarea:not([disabled]), .el-form-item.is-error [tabindex]:not([tabindex="-1"]), .el-form-item.is-error button:not([disabled])',
+  )
+  target?.focus?.()
+}
 
 const handleMinVideoSizeChange = () => {
   minVideoSizeBaseline.edited = true
@@ -931,21 +997,9 @@ const confirmSelectDir = () => {
   tempSelectedDir.value = null
 }
 
-const extractFieldErrors = (parsed: ParsedHttpError): Record<string, string> => {
+const toFieldErrorMap = (parsed: ParsedHttpError): Record<string, string> => {
   const result: Record<string, string> = {}
-  if (!parsed.response || parsed.response.status < 400 || !isAPIResponse(parsed.response)) {
-    return result
-  }
-  const body = parsed.response.data
-  if (!body || typeof body !== 'object' || !('field_errors' in body)) {
-    return result
-  }
-  const items = (body as { field_errors?: unknown }).field_errors
-  if (!Array.isArray(items)) return result
-  for (const rawItem of items) {
-    if (!rawItem || typeof rawItem !== 'object') continue
-    const item = rawItem as { field?: unknown; message?: unknown }
-    if (typeof item.field !== 'string' || typeof item.message !== 'string') continue
+  for (const item of extractFieldErrors(parsed)) {
     const normalizedField = item.field.replace(/\[\d+\]$/, '')
     if (!result[normalizedField]) {
       result[normalizedField] = item.message
@@ -1042,7 +1096,7 @@ const loadSyncPaths = async () => {
   const requestId = syncPathsGate.next()
   syncPathsLoading.value = true
   try {
-    const data = await fetchSyncPaths(http, { page: 1, page_size: 9999 })
+    const data = await fetchSyncPaths(http, { page: 1, page_size: FETCH_ALL_PAGE_SIZE })
     if (!syncPathsGate.isCurrent(requestId)) return
     syncPaths.value = data.list
     if (bindingMode.value === 'bound' && form.sync_path_id) {
@@ -1074,10 +1128,7 @@ const loadAccounts = async () => {
     accounts.value = data
   } catch (error) {
     if (!accountsGate.isCurrent(requestId)) return
-    notifyHttpError(error, '加载网盘账号列表失败', {
-      fallbackMessage: '加载网盘账号列表失败',
-      publicMessages: accountPublicMessages,
-    })
+    reportAccountsError(error, '加载网盘账号列表失败')
   } finally {
     if (accountsGate.isCurrent(requestId)) {
       accountsLoading.value = false
@@ -1088,6 +1139,7 @@ const loadAccounts = async () => {
 const loadRule = async (id: number) => {
   if (!ruleGate.isActive()) return
   const requestId = ruleGate.next()
+  formDirty.reset()
   loading.value = true
   loadError.value = ''
   ruleLoaded.value = false
@@ -1096,8 +1148,10 @@ const loadRule = async (id: number) => {
     if (!ruleGate.isCurrent(requestId)) return
     applyRuleToForm(rule)
     ruleLoaded.value = true
+    formDirty.markSaved()
   } catch (error) {
     if (!ruleGate.isCurrent(requestId)) return
+    formDirty.reset()
     const parsed = parseHttpError(error, {
       fallbackMessage: '加载目录监控规则失败',
       publicMessages: directoryUploadPublicMessages,
@@ -1129,6 +1183,7 @@ const handleSubmit = async () => {
   try {
     await formRef.value.validate()
   } catch {
+    void focusFirstInvalidField()
     return
   }
 
@@ -1155,6 +1210,7 @@ const handleSubmit = async () => {
       ? await updateDirectoryUpload(http, routeId.value, payload)
       : await createDirectoryUpload(http, payload)
     if (!ruleGate.isActive()) return
+    formDirty.markSaved()
     showOperationResult(result, isEditMode.value ? '目录监控规则已更新' : '目录监控规则已创建', {
       includeFallbackWithWarnings: false,
     })
@@ -1166,7 +1222,7 @@ const handleSubmit = async () => {
       publicMessages: directoryUploadPublicMessages,
     })
     if (!parsed.shouldNotify) return
-    fieldErrors.value = extractFieldErrors(parsed)
+    fieldErrors.value = toFieldErrorMap(parsed)
     console.error('保存目录监控规则失败：', parsed.diagnostics)
     ElMessage.error(parsed.message)
   } finally {
@@ -1178,10 +1234,14 @@ const handleSubmit = async () => {
 
 onMounted(async () => {
   if (hasInvalidRouteId.value) {
+    formDirty.reset()
     return
   }
   if (isEditMode.value) {
     await Promise.all([loadSyncPaths(), loadAccounts(), loadRule(routeId.value)])
+    if (ruleGate.isActive() && ruleLoaded.value) {
+      formDirty.markSaved()
+    }
     return
   }
 
@@ -1191,6 +1251,9 @@ onMounted(async () => {
     form.sync_path_id = querySyncPathId
   }
   await Promise.all([loadSyncPaths(), loadAccounts()])
+  if (ruleGate.isActive()) {
+    formDirty.markSaved()
+  }
 })
 </script>
 
@@ -1198,6 +1261,12 @@ onMounted(async () => {
 .directory-upload-form-page {
   width: 100%;
   min-width: 0;
+}
+
+.dirty-dot {
+  color: var(--qms-status-waiting);
+  font-size: 10px;
+  line-height: 1;
 }
 
 .load-error-banner {
@@ -1219,28 +1288,6 @@ onMounted(async () => {
 
 .load-error-actions :deep(.el-button + .el-button) {
   margin-left: 0;
-}
-
-.form-card {
-  width: 100%;
-  padding: 20px;
-  margin-top: 16px;
-}
-
-.form-section-title {
-  margin: 22px 0 14px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-  font-size: var(--qms-font-size-section-title, 13px);
-  font-weight: 600;
-  color: var(--qms-text-secondary);
-  letter-spacing: 0.01em;
-}
-
-.form-section-title--first {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 
 .full-width-select {
@@ -1299,66 +1346,7 @@ onMounted(async () => {
   font-size: var(--qms-font-size-micro, 12px);
 }
 
-.pan-dir-input {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-}
-
-.pan-dir-input .el-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.pan-dir-input .el-button {
-  flex-shrink: 0;
-}
-
-.form-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-}
-
-.form-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.dir-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  height: min(460px, calc(100dvh - 220px));
-  overflow-y: auto;
-}
-
-.directory-upload-form-page.is-mobile .form-card {
-  padding: 14px;
-  margin-top: 0;
-}
-
-.directory-upload-form-page.is-mobile .form-footer {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.directory-upload-form-page.is-mobile .form-footer :deep(.el-button) {
-  width: 100%;
-  min-width: 0;
-  height: var(--qms-control-height-cta, 34px);
-}
-
 @media (max-width: 768px) {
-  .dir-selector {
-    gap: 10px;
-    height: auto;
-    overflow: visible;
-  }
-
   .bound-summary__row {
     flex-direction: column;
     align-items: flex-start;

@@ -54,12 +54,14 @@ const handleLogDialogClose = () => {
 
     <AnnouncementCard />
 
-    <div class="bento-grid">
-      <div class="bento-left">
-        <QueueStatsCard />
-        <VersionManager class="bento-version-card" />
+    <div class="bento-grid-host">
+      <div class="bento-grid">
+        <div class="bento-left">
+          <QueueStatsCard />
+          <VersionManager class="bento-version-card" />
+        </div>
+        <HourlyStatsChart class="bento-chart-card" />
       </div>
-      <HourlyStatsChart class="bento-chart-card" />
     </div>
 
     <section class="qms-card qms-usage-tips notice-card" aria-label="使用提示">
@@ -152,6 +154,12 @@ const handleLogDialogClose = () => {
   font-weight: 500;
 }
 
+.bento-grid-host {
+  container-type: inline-size;
+  container-name: home-bento;
+  width: 100%;
+}
+
 .bento-grid {
   display: grid;
   grid-template-columns: minmax(290px, 320px) minmax(0, 1fr);
@@ -237,8 +245,8 @@ const handleLogDialogClose = () => {
   background: var(--qms-bg-surface, var(--el-bg-color));
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   border-radius: 50%;
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
-  font-size: 12px;
+  font-family: var(--qms-font-sans);
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1;
   font-weight: 600;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -297,7 +305,8 @@ const handleLogDialogClose = () => {
   overflow: hidden;
 }
 
-@media (max-width: 960px) {
+/* 按内容区实际宽度而非视口宽度折叠双列布局，确保侧栏折叠时充分利用可用空间。 */
+@container home-bento (max-width: 720px) {
   .bento-grid {
     grid-template-columns: 1fr;
   }

@@ -8,12 +8,14 @@ import {
   ref,
   type Ref,
 } from 'vue'
-import { ElMessage, type TableInstance } from 'element-plus'
+import type { TableInstance } from 'element-plus'
 import type { AxiosInstance } from 'axios'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
+import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useOperationContext } from '@/composables/useOperationContext'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
@@ -87,6 +89,11 @@ export function useTransferQueuePage<
   })
   const queueData = ref<TTask[]>([]) as Ref<TTask[]>
   const queryLoading = ref(false)
+  const isInitialMaskPending = computed(
+    () => initialLoading.value || (queryLoading.value && queueData.value.length === 0),
+  )
+  const showInitialLoading = useDelayedFlag(isInitialMaskPending)
+  const isQueryRefreshing = computed(() => queryLoading.value && queueData.value.length > 0)
   const total = ref(0)
   const activeCount = ref(0)
   const queueStatusSnapshot = ref<QueueStatusSnapshot>(emptyQueueStatusSnapshot())
@@ -151,6 +158,10 @@ export function useTransferQueuePage<
   )
 
   const showCellTooltip = (event: MouseEvent, content: string) => {
+    if (isQueryRefreshing.value) {
+      clearCellTooltip()
+      return
+    }
     const normalized = content.trim()
     if (!normalized) {
       clearCellTooltip()
@@ -165,14 +176,23 @@ export function useTransferQueuePage<
   const isRowExpanded = (task: TTask): boolean =>
     pageState.expandedRowKeys.includes(String(task.id))
 
+  const getQueueRowClassName = ({ row }: { row: TTask }): string =>
+    isRowExpanded(row) ? 'queue-row--expanded' : ''
+
   const getExpandButtonLabel = (task: TTask): string =>
     `${isRowExpanded(task) ? '收起' : '展开'}${options.taskLabel} ${task.id} 详情`
 
   const toggleRowExpansion = (task: TTask) => {
+    if (isQueryRefreshing.value) {
+      return
+    }
     options.getActiveTable(isMobileView.value)?.toggleRowExpansion(task, !isRowExpanded(task))
   }
 
   const handleQueueRowClick = (row: TTask, _column: unknown, event: Event) => {
+    if (isQueryRefreshing.value) {
+      return
+    }
     const target = event?.target as HTMLElement | null
     if (
       target?.closest(
@@ -310,14 +330,14 @@ export function useTransferQueuePage<
               loaded = { status: 'stale' }
               return false
             }
-            const parsed = parseHttpError(error, {
-              fallbackMessage: options.listErrorFallback,
-            })
             // 操作后的刷新由协调器报告，避免先报加载失败再重复报快照失败。
-            if (parsed.shouldNotify && !isReloadingQueueSnapshot.value) {
-              console.error(options.listErrorFallback, parsed.diagnostics)
-              ElMessage.error(parsed.message)
-            }
+            const parsed = isReloadingQueueSnapshot.value
+              ? parseHttpError(error, {
+                  fallbackMessage: options.listErrorFallback,
+                })
+              : notifyHttpError(error, options.listErrorFallback, {
+                  fallbackMessage: options.listErrorFallback,
+                })
             queryLoading.value = false
             loaded = { status: 'failed', error: parsed }
             return false
@@ -404,6 +424,7 @@ export function useTransferQueuePage<
   const handleSizeChange = (val: number) => {
     pageSize.value = val
     currentPage.value = 1
+    clearCellTooltip()
     queryLoading.value = true
     queueDataRequestGate.invalidate()
     void loadQueueData()
@@ -411,6 +432,7 @@ export function useTransferQueuePage<
 
   const handleCurrentChange = (val: number) => {
     currentPage.value = val
+    clearCellTooltip()
     queryLoading.value = true
     queueDataRequestGate.invalidate()
     void loadQueueData()
@@ -419,6 +441,7 @@ export function useTransferQueuePage<
   const handleStatusChange = (val: number) => {
     statusFilter.value = val
     currentPage.value = 1
+    clearCellTooltip()
     queryLoading.value = true
     queueDataRequestGate.invalidate()
     void loadQueueData()
@@ -519,6 +542,8 @@ export function useTransferQueuePage<
     initialLoading,
     backgroundRefreshing,
     queryLoading,
+    showInitialLoading,
+    isQueryRefreshing,
     queueData,
     total,
     queueStatusSnapshot,
@@ -537,6 +562,7 @@ export function useTransferQueuePage<
     clearCellTooltip,
     getDetailRegionId,
     isRowExpanded,
+    getQueueRowClassName,
     getExpandButtonLabel,
     toggleRowExpansion,
     handleQueueRowClick,

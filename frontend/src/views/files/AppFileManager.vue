@@ -111,219 +111,243 @@
             </div>
 
             <!-- 批量操作栏 -->
-            <FileBatchBar
-              v-if="batchMode"
-              :selected-count="selectedFileItems.length"
-              :loading="batchDeleteLoading || fileTargetLoading"
-              @toggle-select-all="toggleSelectAllFiles"
-              @move="openBatchTargetDialog('move')"
-              @copy="openBatchTargetDialog('copy')"
-              @generate-strm="openBatchStrmDialog"
-              @delete="handleBatchDelete"
-              @exit="exitBatchMode"
-            />
+            <Transition name="qms-batch-bar">
+              <FileBatchBar
+                v-if="batchMode"
+                :selected-count="selectedFileItems.length"
+                :loading="batchDeleteLoading || fileTargetLoading || isStaleListPending"
+                @toggle-select-all="toggleSelectAllFiles"
+                @move="openBatchTargetDialog('move')"
+                @copy="openBatchTargetDialog('copy')"
+                @generate-strm="openBatchStrmDialog"
+                @delete="handleBatchDelete"
+                @exit="exitBatchMode"
+              />
+            </Transition>
 
-            <button
-              v-if="pathItems.length > 0"
-              type="button"
-              class="file-manager-parent-directory"
-              :disabled="initialLoading || isRefreshing"
-              @click="navigateToPath(pathItems.length - 2)"
-            >
-              <el-icon :size="18" aria-hidden="true"><Back /></el-icon>
-              返回上级目录
-            </button>
+            <Transition name="qms-batch-bar">
+              <button
+                v-if="pathItems.length > 0"
+                type="button"
+                class="file-manager-parent-directory"
+                :disabled="initialLoading || isRefreshing"
+                @click="navigateToPath(pathItems.length - 2)"
+              >
+                <el-icon :size="18" aria-hidden="true"><Back /></el-icon>
+                返回上级目录
+              </button>
+            </Transition>
 
-            <!-- 桌面端表格 -->
-            <el-table
-              v-if="!isMobile"
-              ref="fileTableRef"
-              v-loading="initialLoading"
-              :class="['qms-table', { 'batch-selection-hidden': !batchMode }]"
-              :data="fileList"
-              :row-key="(row: FileSystemItem) => String(row.id || row.path)"
-              style="width: 100%"
-              @row-dblclick="handleRowDoubleClick"
-              @row-contextmenu="handleRowContextMenu"
-              @selection-change="handleFileSelectionChange"
-            >
-              <template #empty>
-                <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
-              </template>
-              <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
-              <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
-              <el-table-column label="名称" min-width="200">
-                <template #default="{ row }">
-                  <div class="file-item-cell">
-                    <span
-                      class="file-item-icon"
-                      :class="{ 'is-directory': row.is_directory }"
-                      role="img"
-                      :aria-label="row.is_directory ? '文件夹' : '文件'"
-                    >
-                      <el-icon :size="16" aria-hidden="true">
-                        <component :is="getFileIconByName(row.name, row.is_directory)" />
-                      </el-icon>
-                    </span>
-                    <button
-                      v-if="row.is_directory"
-                      type="button"
-                      class="file-directory-link"
-                      @click.stop="openDirectory(row)"
-                      @dblclick.stop
-                    >
-                      {{ row.name }}
-                    </button>
-                    <span v-else class="file-item-name">{{ row.name }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="大小" width="96" align="right">
-                <template #default="{ row }">
-                  <span v-if="!row.is_directory" class="qms-tabular">{{
-                    formatFileSize(row.size)
-                  }}</span>
-                  <span v-else class="file-meta-muted">--</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="修改时间" width="156">
-                <template #default="{ row }">
-                  <span class="qms-tabular file-meta-secondary">{{
-                    formatDateTime(row.modified_time)
-                  }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="92" align="right">
-                <template #default="{ row }">
-                  <el-button
-                    size="small"
-                    class="file-operation-trigger"
-                    :aria-label="`操作 ${row.name}`"
-                    @pointerdown="handleOperationTriggerPointerDown"
-                    @click.stop="openRowOperationMenu(row, $event)"
-                  >
-                    操作 <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-                  </el-button>
-                </template>
-              </el-table-column>
-            </el-table>
+            <div class="file-manager-table-stage" :aria-busy="isRefreshing ? 'true' : undefined">
+              <div v-if="showRefreshIndicator" class="qms-refresh-bar" aria-hidden="true" />
 
-            <!-- 移动端表格 -->
-            <el-table
-              v-else
-              ref="fileTableRef"
-              v-loading="initialLoading"
-              :class="[
-                'qms-table',
-                'file-manager-mobile-table',
-                { 'batch-selection-hidden': !batchMode },
-              ]"
-              :data="fileList"
-              :row-key="(row: FileSystemItem) => String(row.id || row.path)"
-              :expand-row-keys="pageState.expandedRowKeys"
-              @expand-change="handleExpandChange"
-              style="width: 100%"
-              @row-click="handleMobileRowClick"
-              @row-dblclick="handleRowDoubleClick"
-              @selection-change="handleFileSelectionChange"
-            >
-              <template #empty>
-                <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
-              </template>
-              <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
-              <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
-              <el-table-column type="expand" width="30">
-                <template #default="{ row }">
-                  <div class="qms-detail-card file-manager-mobile-detail">
-                    <p class="file-manager-mobile-detail-row">
-                      <span class="qms-detail-label">大小</span>
-                      <span class="qms-detail-val qms-tabular">{{
-                        row.is_directory ? '--' : formatFileSize(row.size)
-                      }}</span>
-                    </p>
-                    <p class="file-manager-mobile-detail-row">
-                      <span class="qms-detail-label">修改时间</span>
-                      <span class="qms-detail-val qms-tabular">{{
-                        formatDateTime(row.modified_time)
-                      }}</span>
-                    </p>
-                    <div class="file-manager-row-actions">
-                      <el-button
-                        size="small"
-                        type="primary"
-                        @click="handleSingleOperation('STRM_GENERATE', row)"
+              <!-- 桌面端表格 -->
+              <el-table
+                v-if="!isMobile"
+                ref="fileTableRef"
+                v-loading="initialLoading"
+                :inert="isStaleListPending || undefined"
+                :class="[
+                  'qms-table',
+                  {
+                    'batch-selection-hidden': !batchMode,
+                    'qms-refresh-dimmed': showRefreshIndicator,
+                  },
+                ]"
+                :data="fileList"
+                :row-key="getFileRowKey"
+                :row-class-name="getFileTableRowClassName"
+                style="width: 100%"
+                @row-dblclick="handleRowDoubleClick"
+                @row-contextmenu="handleRowContextMenu"
+                @selection-change="handleFileSelectionChange"
+              >
+                <template #empty>
+                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
+                </template>
+                <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
+                <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
+                <el-table-column label="名称" min-width="200">
+                  <template #default="{ row }">
+                    <div class="file-item-cell">
+                      <span
+                        class="file-item-icon"
+                        :class="{ 'is-directory': row.is_directory }"
+                        role="img"
+                        :aria-label="row.is_directory ? '文件夹' : '文件'"
                       >
-                        STRM 生成
-                      </el-button>
-                      <!--
-                        刮削整理与生成 ED2K 尚未实装，暂时隐藏入口；功能实装后恢复以下按钮，
-                        处理分支保留在 handleSingleOperation 中，勿直接删除。
-                      -->
-                      <!-- <el-button
-                        size="small"
-                        type="success"
-                        @click="handleSingleOperation('SCRAPE_ORGANIZE', row)"
+                        <el-icon :size="16" aria-hidden="true">
+                          <component :is="getFileIconByName(row.name, row.is_directory)" />
+                        </el-icon>
+                      </span>
+                      <button
+                        v-if="row.is_directory"
+                        type="button"
+                        class="file-directory-link"
+                        @click.stop="openDirectory(row)"
+                        @dblclick.stop
                       >
-                        刮削整理
-                      </el-button> -->
-                      <!-- <el-button
-                        v-if="
-                          !row.is_directory &&
-                          (getFileType(row.name) === 'video' || getFileType(row.name) === 'image')
-                        "
-                        size="small"
-                        type="warning"
-                        @click="handleSingleOperation('GENERATE_ED2K', row)"
-                      >
-                        生成 ED2K
-                      </el-button> -->
-                      <el-button size="small" @click="handleSingleOperation('MOVE', row)">
-                        移动
-                      </el-button>
-                      <el-button size="small" @click="handleSingleOperation('COPY', row)">
-                        复制
-                      </el-button>
-                      <el-button size="small" @click="handleSingleOperation('RENAME', row)">
-                        重命名
-                      </el-button>
-                      <el-button
-                        size="small"
-                        type="danger"
-                        @click="handleSingleOperation('DELETE', row)"
-                      >
-                        删除
-                      </el-button>
+                        {{ row.name }}
+                      </button>
+                      <span v-else class="file-item-name">{{ row.name }}</span>
                     </div>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="文件">
-                <template #default="{ row }">
-                  <div class="file-item-cell">
-                    <span
-                      class="file-item-icon"
-                      :class="{ 'is-directory': row.is_directory }"
-                      role="img"
-                      :aria-label="row.is_directory ? '文件夹' : '文件'"
+                  </template>
+                </el-table-column>
+                <el-table-column label="大小" width="96" align="right">
+                  <template #default="{ row }">
+                    <span v-if="!row.is_directory" class="qms-tabular">{{
+                      formatFileSize(row.size)
+                    }}</span>
+                    <span v-else class="file-meta-muted">--</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="修改时间" width="156">
+                  <template #default="{ row }">
+                    <span class="qms-tabular file-meta-secondary">{{
+                      formatDateTime(row.modified_time)
+                    }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="92" align="right">
+                  <template #default="{ row }">
+                    <el-button
+                      size="small"
+                      class="file-operation-trigger"
+                      :class="{ 'is-menu-open': activeMenuRowKey === getFileRowKey(row) }"
+                      :aria-label="`操作 ${row.name}`"
+                      @pointerdown="handleOperationTriggerPointerDown"
+                      @click.stop="openRowOperationMenu(row, $event)"
                     >
-                      <el-icon :size="16" aria-hidden="true">
-                        <component :is="getFileIconByName(row.name, row.is_directory)" />
-                      </el-icon>
-                    </span>
-                    <button
-                      v-if="row.is_directory"
-                      type="button"
-                      class="file-directory-link"
-                      @click.stop="openDirectory(row)"
-                      @dblclick.stop
-                    >
-                      {{ row.name }}
-                    </button>
-                    <span v-else class="file-item-name">{{ row.name }}</span>
-                  </div>
+                      操作
+                      <el-icon class="el-icon--right file-operation-trigger-arrow"
+                        ><ArrowDown
+                      /></el-icon>
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+
+              <!-- 移动端表格 -->
+              <el-table
+                v-else
+                ref="fileTableRef"
+                v-loading="initialLoading"
+                :inert="isStaleListPending || undefined"
+                :class="[
+                  'qms-table',
+                  'file-manager-mobile-table',
+                  {
+                    'batch-selection-hidden': !batchMode,
+                    'qms-refresh-dimmed': showRefreshIndicator,
+                  },
+                ]"
+                :data="fileList"
+                :row-key="getFileRowKey"
+                :expand-row-keys="pageState.expandedRowKeys"
+                @expand-change="handleExpandChange"
+                style="width: 100%"
+                @row-click="handleMobileRowClick"
+                @row-dblclick="handleRowDoubleClick"
+                @selection-change="handleFileSelectionChange"
+              >
+                <template #empty>
+                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
                 </template>
-              </el-table-column>
-            </el-table>
+                <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
+                <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
+                <el-table-column type="expand" width="30">
+                  <template #default="{ row }">
+                    <div class="qms-detail-card file-manager-mobile-detail">
+                      <p class="file-manager-mobile-detail-row">
+                        <span class="qms-detail-label">大小</span>
+                        <span class="qms-detail-val qms-tabular">{{
+                          row.is_directory ? '--' : formatFileSize(row.size)
+                        }}</span>
+                      </p>
+                      <p class="file-manager-mobile-detail-row">
+                        <span class="qms-detail-label">修改时间</span>
+                        <span class="qms-detail-val qms-tabular">{{
+                          formatDateTime(row.modified_time)
+                        }}</span>
+                      </p>
+                      <div class="file-manager-row-actions">
+                        <el-button
+                          size="small"
+                          type="primary"
+                          @click="handleSingleOperation('STRM_GENERATE', row)"
+                        >
+                          STRM 生成
+                        </el-button>
+                        <!--
+                          刮削整理与生成 ED2K 尚未实装，暂时隐藏入口；功能实装后恢复以下按钮，
+                          处理分支保留在 handleSingleOperation 中，勿直接删除。
+                        -->
+                        <!-- <el-button
+                          size="small"
+                          type="success"
+                          @click="handleSingleOperation('SCRAPE_ORGANIZE', row)"
+                        >
+                          刮削整理
+                        </el-button> -->
+                        <!-- <el-button
+                          v-if="
+                            !row.is_directory &&
+                            (getFileType(row.name) === 'video' || getFileType(row.name) === 'image')
+                          "
+                          size="small"
+                          type="warning"
+                          @click="handleSingleOperation('GENERATE_ED2K', row)"
+                        >
+                          生成 ED2K
+                        </el-button> -->
+                        <el-button size="small" @click="handleSingleOperation('MOVE', row)">
+                          移动
+                        </el-button>
+                        <el-button size="small" @click="handleSingleOperation('COPY', row)">
+                          复制
+                        </el-button>
+                        <el-button size="small" @click="handleSingleOperation('RENAME', row)">
+                          重命名
+                        </el-button>
+                        <el-button
+                          size="small"
+                          type="danger"
+                          @click="handleSingleOperation('DELETE', row)"
+                        >
+                          删除
+                        </el-button>
+                      </div>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="文件">
+                  <template #default="{ row }">
+                    <div class="file-item-cell">
+                      <span
+                        class="file-item-icon"
+                        :class="{ 'is-directory': row.is_directory }"
+                        role="img"
+                        :aria-label="row.is_directory ? '文件夹' : '文件'"
+                      >
+                        <el-icon :size="16" aria-hidden="true">
+                          <component :is="getFileIconByName(row.name, row.is_directory)" />
+                        </el-icon>
+                      </span>
+                      <button
+                        v-if="row.is_directory"
+                        type="button"
+                        class="file-directory-link"
+                        @click.stop="openDirectory(row)"
+                        @dblclick.stop
+                      >
+                        {{ row.name }}
+                      </button>
+                      <span v-else class="file-item-name">{{ row.name }}</span>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
 
             <FileOperationMenu
               v-if="!isMobile"
@@ -336,7 +360,7 @@
               <ResponsivePagination
                 v-model:current-page="currentPage"
                 v-model:page-size="pageSize"
-                :page-sizes="[50, 100, 200, 500]"
+                :page-sizes="fileManagerPageSizes"
                 :total="total"
                 :is-mobile="isMobile"
                 @size-change="handlePageSizeChange"
@@ -409,6 +433,7 @@ import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useBackgroundRefresh } from '@/composables/useBackgroundRefresh'
 import { browseSortQuery, useBrowseSort } from '@/composables/useBrowseSort'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
 import {
@@ -459,7 +484,7 @@ interface LoadFileListOptions {
 
 const netFileSortFields = ['default', 'name', 'time', 'size', 'type'] as const
 const netFileSortOrders = ['asc', 'desc'] as const
-const fileManagerPageSizes = [50, 100, 200, 500] as const
+const fileManagerPageSizes = [50, 100, 200, 500]
 function isNetFileSortBy(value: unknown): value is NetFileSortBy {
   return typeof value === 'string' && netFileSortFields.includes(value as NetFileSortBy)
 }
@@ -552,13 +577,28 @@ const pageState = pageStateStore.getPageState('file-manager', {
 // 排序偏好由 useBrowseSort 按用户、账号与场景维护，不再写入会话页面状态。
 delete pageState.filters.sortBy
 delete pageState.filters.sortOrder
-if (!fileManagerPageSizes.includes(pageState.pageSize as (typeof fileManagerPageSizes)[number])) {
+if (!fileManagerPageSizes.includes(pageState.pageSize)) {
   pageStateStore.setPagination('file-manager', pageState.currentPage, 50)
 }
-const { hasLoaded, initialLoading, isRefreshing, runRefresh } = useBackgroundRefresh()
+const { hasLoaded, initialLoading, isRefreshing, backgroundRefreshing, runRefresh } =
+  useBackgroundRefresh()
+const isStaleListPending = ref(false)
+let clearStaleListOnError = false
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const fileOperationMenuRef =
   useTemplateRef<InstanceType<typeof FileOperationMenu>>('fileOperationMenuRef')
+const activeMenuRowKey = computed(() => fileOperationMenuRef.value?.activeRowKey ?? null)
+const isOperationMenuOpen = computed(() => Boolean(fileOperationMenuRef.value?.isOpen))
+
+function getFileRowKey(row: FileSystemItem): string {
+  return String(row.id || row.path)
+}
+
+function getFileTableRowClassName({ row }: { row: FileSystemItem }): string {
+  return activeMenuRowKey.value !== null && getFileRowKey(row) === activeMenuRowKey.value
+    ? 'file-row-menu-active'
+    : ''
+}
 
 const resolveOperationTriggerElement = (event: Event): HTMLElement | null => {
   if (event.currentTarget instanceof HTMLElement) {
@@ -571,10 +611,12 @@ const resolveOperationTriggerElement = (event: Event): HTMLElement | null => {
 }
 
 const handleOperationTriggerPointerDown = (event: PointerEvent) => {
+  if (isStaleListPending.value) return
   fileOperationMenuRef.value?.markTriggerPointerDown?.(resolveOperationTriggerElement(event))
 }
 
 const openRowOperationMenu = (row: FileSystemItem, event: MouseEvent) => {
+  if (isStaleListPending.value) return
   const triggerEl = resolveOperationTriggerElement(event)
   if (!triggerEl) return
   void fileOperationMenuRef.value?.open?.(row, triggerEl)
@@ -582,7 +624,7 @@ const openRowOperationMenu = (row: FileSystemItem, event: MouseEvent) => {
 
 const handleRowContextMenu = (row: FileSystemItem, _column: unknown, event?: MouseEvent) => {
   event?.preventDefault()
-  if (!event) return
+  if (!event || isStaleListPending.value) return
   const fallbackTrigger =
     event.target instanceof Element
       ? (event.target.closest('tr')?.querySelector<HTMLElement>('.file-operation-trigger') ?? null)
@@ -616,6 +658,9 @@ const pageSize = computed({
 })
 const total = ref(0)
 const fileList = ref<FileSystemItem[]>([])
+const showRefreshIndicator = useDelayedFlag(
+  () => backgroundRefreshing.value && fileList.value.length > 0,
+)
 const { isMobile } = useDeviceType()
 
 const http = useHttpClient()
@@ -969,8 +1014,8 @@ function clearFileSelection() {
 }
 
 function handleFileSelectionChange(rows: FileSystemItem[]) {
-  // 原生全选有延迟，退出批量后到达的事件不能恢复隐藏选择。
-  if (!batchMode.value && rows.length > 0) {
+  // 原生全选有延迟，退出批量或目录/分页切换期间到达的事件不能恢复隐藏选择。
+  if ((!batchMode.value || isStaleListPending.value) && rows.length > 0) {
     clearFileSelection()
     return
   }
@@ -978,6 +1023,7 @@ function handleFileSelectionChange(rows: FileSystemItem[]) {
 }
 
 function toggleSelectAllFiles() {
+  if (isStaleListPending.value) return
   fileTableRef.value?.toggleAllSelection?.()
 }
 
@@ -985,10 +1031,57 @@ function exitBatchMode() {
   batchMode.value = false
 }
 
+let batchEscapeListenerAttached = false
+
+function hasOpenMessageBox(): boolean {
+  if (typeof document === 'undefined') return false
+  return Array.from(document.querySelectorAll<HTMLElement>('.el-overlay-message-box')).some(
+    (overlay) => overlay.style.display !== 'none',
+  )
+}
+
+function handleBatchEscapeKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (!isPageActive || !batchMode.value) return
+  if (batchDeleteLoading.value || fileTargetLoading.value) return
+  if (
+    showCreateDialog.value ||
+    showStrmTargetDialog.value ||
+    showFileTargetDialog.value ||
+    batchDeleteConfirmationPending ||
+    isOperationMenuOpen.value ||
+    hasOpenMessageBox()
+  ) {
+    return
+  }
+  const target = event.target instanceof HTMLElement ? event.target : null
+  if (
+    target &&
+    (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+  ) {
+    return
+  }
+  exitBatchMode()
+}
+
+function syncBatchEscapeListener() {
+  if (typeof document === 'undefined') return
+  const shouldAttach = isPageActive && batchMode.value
+  if (shouldAttach && !batchEscapeListenerAttached) {
+    // 捕获阶段先于 Element Plus 弹窗/菜单的冒泡 Escape 监听执行，确保关闭上层弹层时不连带退出批量模式。
+    document.addEventListener('keydown', handleBatchEscapeKeydown, true)
+    batchEscapeListenerAttached = true
+  } else if (!shouldAttach && batchEscapeListenerAttached) {
+    document.removeEventListener('keydown', handleBatchEscapeKeydown, true)
+    batchEscapeListenerAttached = false
+  }
+}
+
 watch(batchMode, (enabled) => {
   if (!enabled) {
     clearFileSelection()
   }
+  syncBatchEscapeListener()
 })
 
 watch(isMobile, () => {
@@ -1013,17 +1106,30 @@ function clearFileListForContextSwitch() {
   fileListAbortController?.abort()
   fileList.value = []
   total.value = 0
+  isStaleListPending.value = false
+  clearStaleListOnError = false
   clearFileSelection()
   pageStateStore.setExpandedRowKeys('file-manager', [])
 }
 
-function clearFileListForPageChange() {
+function prepareFileListForContextSwitch(clearOnError = true) {
+  invalidateDirectoryContext()
+  fileListRequestGate.invalidate()
+  fileListAbortController?.abort()
+  clearFileSelection()
+  pageStateStore.setExpandedRowKeys('file-manager', [])
+  isStaleListPending.value = fileList.value.length > 0
+  clearStaleListOnError = clearOnError
+}
+
+function prepareFileListForPageChange() {
   closeOperationMenu()
   fileListRequestGate.invalidate()
   fileListAbortController?.abort()
-  fileList.value = []
   clearFileSelection()
   pageStateStore.setExpandedRowKeys('file-manager', [])
+  isStaleListPending.value = fileList.value.length > 0
+  clearStaleListOnError = false
 }
 
 // 计算属性
@@ -1130,6 +1236,8 @@ async function loadFileList(options: LoadFileListOptions = {}) {
   if (!selectedAccountId.value || !selectedAccount.value?.source_type) {
     fileList.value = []
     total.value = 0
+    isStaleListPending.value = false
+    clearStaleListOnError = false
     pageStateStore.setExpandedRowKeys('file-manager', [])
     return
   }
@@ -1201,6 +1309,8 @@ async function loadFileList(options: LoadFileListOptions = {}) {
         retainExistingKeys(pageState.expandedRowKeys, fileList.value, (row) => row.id || row.path),
       )
       total.value = responseTotal
+      isStaleListPending.value = false
+      clearStaleListOnError = false
       commitSort(requestedSort)
       return true
     })
@@ -1208,6 +1318,12 @@ async function loadFileList(options: LoadFileListOptions = {}) {
     if (!fileListRequestGate.isCurrent(requestId)) {
       return
     }
+    if (clearStaleListOnError) {
+      fileList.value = []
+      total.value = 0
+    }
+    isStaleListPending.value = false
+    clearStaleListOnError = false
     rollbackSort()
     reportFileError(error, '加载文件列表失败', true)
   } finally {
@@ -1219,13 +1335,13 @@ async function loadFileList(options: LoadFileListOptions = {}) {
   }
 }
 
-function loadFileListForContextSwitch() {
-  clearFileListForContextSwitch()
+function loadFileListForContextSwitch(clearOnError = true) {
+  prepareFileListForContextSwitch(clearOnError)
   loadFileList()
 }
 
 function loadFileListForPageChange() {
-  clearFileListForPageChange()
+  prepareFileListForPageChange()
   loadFileList()
 }
 
@@ -1239,7 +1355,7 @@ function handleSortChange(value: BrowseSortValue) {
   cancelPendingRestore()
   chooseSort(value)
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
-  loadFileListForContextSwitch()
+  loadFileListForContextSwitch(false)
 }
 
 // 导航到指定路径
@@ -1253,7 +1369,7 @@ function navigateToPath(index: number) {
 }
 
 function openDirectory(row: FileSystemItem) {
-  if (!row.is_directory) return
+  if (!row.is_directory || isStaleListPending.value) return
   setPathItems([...pathItems.value, row])
   pageStateStore.setPagination('file-manager', 1, pageState.pageSize)
   loadFileListForContextSwitch()
@@ -1265,6 +1381,7 @@ function handleRowDoubleClick(row: FileSystemItem) {
 }
 
 function handleMobileRowClick(row: FileSystemItem, _column: unknown, event?: Event) {
+  if (isStaleListPending.value) return
   const target = event?.target instanceof Element ? event.target : null
   if (
     target?.closest(
@@ -1300,6 +1417,7 @@ function handlePageChange(newPage: number) {
 
 // 处理单个操作
 async function handleSingleOperation(operation: FileOperationType, item: FileSystemItem) {
+  if (isStaleListPending.value) return
   if (operation === 'DELETE') {
     await handleDeleteItem(item)
     return
@@ -1868,6 +1986,7 @@ async function activateFileManagerPage() {
     return
   }
   isPageActive = true
+  syncBatchEscapeListener()
   directoryContextId = directoryMutationGate.next()
   const loaded = await loadAccountList()
   if (!isPageActive) {
@@ -1882,7 +2001,10 @@ async function activateFileManagerPage() {
 
 function deactivateFileManagerPage() {
   isPageActive = false
+  syncBatchEscapeListener()
   pendingFileListRefresh.value = null
+  isStaleListPending.value = false
+  clearStaleListOnError = false
   fileListAbortController?.abort()
   invalidateDirectoryContext()
   clearFileSelection()
@@ -1895,7 +2017,11 @@ onActivated(activateFileManagerPage)
 
 onDeactivated(deactivateFileManagerPage)
 
-onBeforeUnmount(invalidateDirectoryContext)
+onBeforeUnmount(() => {
+  isPageActive = false
+  syncBatchEscapeListener()
+  invalidateDirectoryContext()
+})
 
 onUnmounted(deactivateFileManagerPage)
 </script>
@@ -1937,7 +2063,9 @@ onUnmounted(deactivateFileManagerPage)
   cursor: pointer;
   overflow-wrap: anywhere;
   word-break: break-word;
-  transition: transform 80ms ease;
+  transition:
+    color var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 
 .file-item-name {
@@ -1974,12 +2102,31 @@ onUnmounted(deactivateFileManagerPage)
 
 .file-manager-shell {
   overflow: hidden;
+  container-type: inline-size;
+  container-name: file-manager;
 }
 
 .file-manager-layout {
   display: flex;
   width: 100%;
   min-height: calc(100vh - 240px);
+  min-height: calc(100dvh - 240px);
+}
+
+.file-manager-table-stage {
+  position: relative;
+}
+
+.file-manager-table-stage > .qms-refresh-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+}
+
+.qms-table :deep(tr.file-row-menu-active > td.el-table__cell) {
+  background-color: var(--qms-bg-active);
 }
 
 .file-content {
@@ -2043,6 +2190,7 @@ onUnmounted(deactivateFileManagerPage)
   cursor: pointer;
   background: transparent;
   border: 0;
+  transition: color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
 .file-manager-breadcrumb-btn:hover {
@@ -2110,6 +2258,14 @@ onUnmounted(deactivateFileManagerPage)
   --el-button-active-text-color: var(--qms-text-primary);
 }
 
+.file-operation-trigger-arrow {
+  transition: transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.file-operation-trigger.is-menu-open .file-operation-trigger-arrow {
+  transform: rotate(180deg);
+}
+
 .file-manager-parent-directory {
   display: flex;
   align-items: center;
@@ -2126,6 +2282,9 @@ onUnmounted(deactivateFileManagerPage)
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
 .file-manager-pagination {
@@ -2194,7 +2353,7 @@ onUnmounted(deactivateFileManagerPage)
   min-height: 360px;
 }
 
-@media (max-width: 1200px) {
+@container file-manager (max-width: 960px) {
   .toolbar-divider {
     display: none;
   }

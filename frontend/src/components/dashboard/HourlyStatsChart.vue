@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { useHourlyStats } from '@/composables/useHourlyStats'
 import { formatDateTime } from '@/utils/timeUtils'
 
+const ENTRY_ANIMATION_DURATION_MS = 320
+
+const { isMobile } = useDeviceType()
 const { hourlyStats, hourlyStatsLoading, hourlyStatsRefreshing, loadHourlyStats } = useHourlyStats()
 const uid = useId()
 const barGradId = `qms-hourly-bar-${uid}`
@@ -22,9 +26,9 @@ const isLocked = computed(() => lockedHour.value !== null)
 const plot = useTemplateRef<HTMLDivElement>('plot')
 const width = ref(640)
 const isCompactChart = computed(() => width.value < 420)
-const left = computed(() => (isCompactChart.value ? 38 : 44))
-const right = computed(() => width.value - (isCompactChart.value ? 38 : 48))
-const axisLabelOffset = computed(() => (isCompactChart.value ? 5 : 8))
+const left = computed(() => (isCompactChart.value ? 46 : 48))
+const right = computed(() => width.value - (isCompactChart.value ? 48 : 52))
+const axisLabelOffset = computed(() => (isCompactChart.value ? 6 : 8))
 const top = 22
 const bottom = 176
 const chartHeight = 216
@@ -103,9 +107,27 @@ const tickIndexes = computed(() => {
 const selectedIndex = computed(() =>
   points.value.findIndex((point) => point.hour === selectedHour.value),
 )
+const hasSelection = computed(() => selectedIndex.value >= 0 && hasVisibleSeries.value)
 const selected = computed(() => points.value[selectedIndex.value])
+const hasPlayedEntry = ref(false)
+const isEntryAnimating = ref(false)
+const entryLineLength = ref(0)
+let entryTimer: ReturnType<typeof setTimeout> | null = null
 let moveFrameId: number | null = null
 let pendingPointerX: number | null = null
+
+const computeTrendLineLength = () => {
+  if (points.value.length < 2) return 0
+  let total = 0
+  for (let i = 1; i < points.value.length; i += 1) {
+    const dx = x(i) - x(i - 1)
+    const dy =
+      y(points.value[i]!.duration, durationMaximum.value) -
+      y(points.value[i - 1]!.duration, durationMaximum.value)
+    total += Math.hypot(dx, dy)
+  }
+  return Number.isFinite(total) && total > 0 ? Math.ceil(total) : 0
+}
 
 const cancelScheduledPointerMove = () => {
   if (moveFrameId !== null) {
@@ -119,6 +141,11 @@ const clearSelection = () => {
   cancelScheduledPointerMove()
   hoveredHour.value = null
   lockedHour.value = null
+}
+// 失焦仅清理临时悬停态，保留用户点击锁定的时段，避免点击图例或刷新按钮时丢失明细。
+const handlePlotBlur = () => {
+  cancelScheduledPointerMove()
+  hoveredHour.value = null
 }
 const resolvePointerHourAt = (clientX: number): number | null => {
   if (!plot.value || !points.value.length) return null
@@ -190,6 +217,20 @@ const selectKey = (event: KeyboardEvent) => {
   hoveredHour.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.hour
   lockedHour.value = null
 }
+watch(
+  () => points.value.length > 0,
+  (hasData) => {
+    if (!hasData || hasPlayedEntry.value) return
+    hasPlayedEntry.value = true
+    entryLineLength.value = computeTrendLineLength()
+    isEntryAnimating.value = true
+    entryTimer = setTimeout(() => {
+      isEntryAnimating.value = false
+      entryTimer = null
+    }, ENTRY_ANIMATION_DURATION_MS)
+  },
+  { immediate: true },
+)
 watch(points, (nextPoints) => {
   if (lockedHour.value !== null && !nextPoints.some((point) => point.hour === lockedHour.value)) {
     lockedHour.value = null
@@ -208,6 +249,10 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   cancelScheduledPointerMove()
+  if (entryTimer !== null) {
+    clearTimeout(entryTimer)
+    entryTimer = null
+  }
   observer?.disconnect()
 })
 </script>
@@ -258,7 +303,7 @@ onBeforeUnmount(() => {
         <el-button
           circle
           size="small"
-          class="chart-refresh-btn"
+          class="qms-card-tool chart-refresh-tool"
           :icon="Refresh"
           :loading="hourlyStatsRefreshing"
           title="刷新请求趋势"
@@ -275,10 +320,12 @@ onBeforeUnmount(() => {
       role="group"
       aria-label="每小时请求趋势，使用左右方向键查看，Home 和 End 跳到首尾，Escape 清除选择"
       @keydown="selectKey"
-      @blur="clearSelection"
+      @blur="handlePlotBlur"
     >
       <svg
         v-if="points.length"
+        class="chart-svg"
+        :class="{ 'is-entry-animating': isEntryAnimating }"
         :viewBox="`0 0 ${width} ${chartHeight}`"
         role="img"
         aria-label="请求数与限流次数柱形图、平均响应时间折线图"
@@ -358,7 +405,10 @@ onBeforeUnmount(() => {
           <rect
             v-if="visible.requests && point.requests > 0"
             class="requests bar"
-            :class="{ 'is-active': selectedIndex === index }"
+            :class="{
+              'is-active': selectedIndex === index,
+              'is-dimmed': hasSelection && selectedIndex !== index,
+            }"
             :x="x(index) - barWidth / 2"
             :y="y(point.requests, countMaximum)"
             :width="barWidth"
@@ -369,6 +419,10 @@ onBeforeUnmount(() => {
           <rect
             v-if="visible.throttled && point.throttled > 0"
             class="throttled bar"
+            :class="{
+              'is-active': selectedIndex === index,
+              'is-dimmed': hasSelection && selectedIndex !== index,
+            }"
             :x="
               visible.requests && point.requests > 0
                 ? x(index) + barWidth * 0.14
@@ -391,6 +445,11 @@ onBeforeUnmount(() => {
           v-if="visible.duration"
           class="duration trend-line"
           :points="linePoints"
+          :style="
+            isEntryAnimating && entryLineLength > 0
+              ? { '--trend-line-length': String(entryLineLength) }
+              : undefined
+          "
           aria-hidden="true"
         />
         <template v-if="visible.duration">
@@ -398,6 +457,10 @@ onBeforeUnmount(() => {
             v-for="(point, index) in points"
             :key="`dot-${point.hour}`"
             class="duration trend-dot"
+            :class="{
+              'is-active': selectedIndex === index,
+              'is-dimmed': hasSelection && selectedIndex !== index,
+            }"
             :cx="x(index)"
             :cy="y(point.duration, durationMaximum)"
             :r="selectedIndex === index || points.length === 1 ? 4.5 : 2.5"
@@ -414,7 +477,7 @@ onBeforeUnmount(() => {
           点击图例显示数据
         </text>
       </svg>
-      <el-empty v-else description="暂无统计数据" :image-size="60" />
+      <el-empty v-else-if="!hourlyStatsLoading" description="暂无统计数据" :image-size="60" />
     </div>
 
     <div v-if="points.length" class="chart-detail" aria-live="polite" aria-atomic="true">
@@ -442,7 +505,13 @@ onBeforeUnmount(() => {
         </dl>
       </template>
       <p v-else class="chart-detail-placeholder">
-        {{ hasVisibleSeries ? '悬停或点击柱条查看该时段详情' : '点击上方图例显示数据系列' }}
+        {{
+          hasVisibleSeries
+            ? isMobile
+              ? '点击柱条查看详情'
+              : '悬停或点击柱条查看该时段详情'
+            : '点击上方图例显示数据系列'
+        }}
       </p>
     </div>
   </section>
@@ -544,10 +613,15 @@ h2 {
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
   font: inherit;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   color: var(--qms-text-regular, var(--el-text-color-regular));
   cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out),
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 .chart-legend button:hover {
   background: var(--qms-bg-track, var(--el-fill-color));
@@ -556,25 +630,6 @@ h2 {
 .chart-legend button.muted {
   opacity: 0.42;
   text-decoration: line-through;
-}
-.chart-refresh-btn {
-  --el-button-size: 30px;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  padding: 0;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  background-color: var(--qms-bg-grouped, var(--el-fill-color));
-  border-color: transparent;
-}
-.chart-refresh-btn:hover:not(.is-disabled),
-.chart-refresh-btn:focus-visible:not(.is-disabled) {
-  color: var(--qms-brand, var(--el-color-primary));
-  background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  border-color: transparent;
-}
-.chart-refresh-btn:active:not(.is-disabled) {
-  transform: scale(0.92);
 }
 .series-marker {
   display: inline-block;
@@ -632,15 +687,24 @@ svg {
 }
 .bar {
   opacity: 0.88;
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-fast) var(--qms-ease-out);
 }
 .bar.is-active {
   opacity: 1;
+}
+.bar.is-dimmed {
+  opacity: 0.45;
 }
 .throttled.bar {
   fill: var(--series-color);
 }
 .selection-band {
   fill: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    fill var(--qms-duration-fast) var(--qms-ease-out);
 }
 .selection-band.is-locked {
   fill: var(--qms-brand-border, var(--el-color-primary-light-8));
@@ -659,6 +723,31 @@ svg {
   fill: var(--series-color);
   stroke: var(--qms-bg-surface, var(--el-bg-color));
   stroke-width: 1.8;
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+.trend-dot.is-dimmed {
+  opacity: 0.45;
+}
+.chart-svg.is-entry-animating .bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: qms-chart-bar-grow var(--qms-duration-slow) var(--qms-ease-out) both;
+}
+.chart-svg.is-entry-animating .trend-line {
+  stroke-dasharray: var(--trend-line-length, 1000);
+  animation: qms-chart-line-draw var(--qms-duration-slow) var(--qms-ease-out) both;
+}
+@keyframes qms-chart-bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes qms-chart-line-draw {
+  from {
+    stroke-dashoffset: var(--trend-line-length, 1000);
+  }
 }
 .chart-detail {
   display: flex;
@@ -680,7 +769,7 @@ svg {
   min-width: 0;
 }
 .chart-detail time {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--qms-text-primary, var(--el-text-color-primary));
@@ -697,7 +786,7 @@ svg {
 }
 .chart-detail-placeholder {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 .chart-detail dl {
@@ -717,12 +806,12 @@ svg {
   align-items: center;
   gap: 4px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.4;
 }
 .chart-detail dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.4;
   font-weight: 600;
   color: var(--series-color, var(--qms-text-primary, var(--el-text-color-primary)));
@@ -730,7 +819,7 @@ svg {
   white-space: nowrap;
 }
 .chart-detail dd span {
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.4;
   font-weight: 500;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -743,10 +832,11 @@ svg {
   .chart-header-controls {
     width: 100%;
     flex-wrap: nowrap;
+    align-items: flex-start;
     justify-content: space-between;
   }
 
-  .chart-refresh-btn {
+  .chart-refresh-tool {
     margin-left: auto;
   }
 
@@ -783,6 +873,16 @@ svg {
   }
   .chart-detail dl {
     gap: 4px 10px;
+  }
+}
+@media (max-width: 360px) {
+  .chart-header-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .chart-legend button {
+    padding: 0 6px;
+    gap: 4px;
   }
 }
 </style>

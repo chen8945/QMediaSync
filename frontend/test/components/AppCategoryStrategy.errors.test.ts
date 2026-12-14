@@ -8,7 +8,6 @@ import {
   ElMessageBox,
   ElSegmented,
   ElSelect,
-  type MessageBoxData,
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppCategoryStrategy from '@/views/scrape/AppCategoryStrategy.vue'
@@ -65,6 +64,17 @@ const clickButton = async (wrapper: VueWrapper, label: string) => {
   await button!.trigger('click')
   await flushPromises()
 }
+const confirmDelete = async (wrapper: VueWrapper) => {
+  await clickButton(wrapper, '删除分类')
+  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+  expect(popover, '删除确认气泡').toBeTruthy()
+  const confirm = Array.from(popover!.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === '确定删除',
+  )
+  expect(confirm, '确定删除按钮').toBeDefined()
+  confirm!.click()
+  await flushPromises()
+}
 const chooseTvshow = async (wrapper: VueWrapper) => {
   const item = wrapper
     .findAll('.el-segmented__item')
@@ -83,10 +93,29 @@ beforeEach(() => {
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   vi.restoreAllMocks()
+  document.body.innerHTML = ''
 })
 
 describe('分类策略请求', () => {
-  it('删除分类保留服务端反馈与警告，提交后刷新', async () => {
+  it('初次加载在途时展示加载态而不闪烁空状态，完成后渲染列表', async () => {
+    const pendingCategories = createDeferred<ReturnType<typeof success>>()
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url) =>
+      url.endsWith('/movie-categories') ? pendingCategories.promise : baseGet(url),
+    )
+
+    const wrapper = await mountPage(http)
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(true)
+    expect(wrapper.findComponent(ElEmpty).exists()).toBe(false)
+
+    pendingCategories.resolve(success([{ ...movie }]))
+    await flushPromises()
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
+    expect(wrapper.text()).toContain('电影规则')
+  })
+
+  it('删除分类使用就地气泡确认，保留服务端反馈与警告，提交后刷新', async () => {
     const http = createHTTP()
     const message = '服务器确认测试分类删除'
     const warning = '测试分类删除仍需人工确认'
@@ -94,9 +123,10 @@ describe('分类策略请求', () => {
       status: 200,
       data: { status: 200, data: null, message, warnings: [warning] },
     })
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const wrapper = await mountPage(http)
-    await clickButton(wrapper, '删除分类')
+    await confirmDelete(wrapper)
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(http.get.mock.calls.filter(([url]) => url.endsWith('/movie-categories'))).toHaveLength(2)
@@ -114,7 +144,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
-    expect(dialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+    expect(dialog.props('width')).toBe('var(--qms-dialog-width-md)')
     await clickButton(dialog, '确认')
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
@@ -242,12 +272,13 @@ describe('分类策略请求', () => {
   })
 
   it.each(['movie', 'tvshow'])('%s 删除失败保留列表且不刷新', async (type) => {
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
     http.delete.mockResolvedValue(failureBody)
     const wrapper = await mountPage(http)
     if (type === 'tvshow') await chooseTvshow(wrapper)
-    await clickButton(wrapper, '删除分类')
+    await confirmDelete(wrapper)
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(http.delete).toHaveBeenCalledExactlyOnceWith(
       `/api/scrape/${type}-categories/${type === 'movie' ? 2 : 3}`,
     )
@@ -274,15 +305,30 @@ describe('分类策略请求', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it.each(['cancel', 'close'])('删除确认 %s 静默结束', async (action) => {
-    vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(action)
-    const http = createHTTP()
-    const wrapper = await mountPage(http)
-    await clickButton(wrapper, '删除分类')
-    expect(http.delete).not.toHaveBeenCalled()
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
+  it.each(['button', 'escape'] as const)(
+    '删除确认使用就地气泡，通过 %s 取消不发送请求且不弹 ElMessageBox',
+    async (mode) => {
+      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+      const http = createHTTP()
+      const wrapper = await mountPage(http)
+      await clickButton(wrapper, '删除分类')
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
+      expect(popover, '删除确认气泡').toBeTruthy()
+      if (mode === 'button') {
+        const cancel = Array.from(popover!.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === '取消',
+        )!
+        cancel.click()
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      }
+      await flushPromises()
+      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(http.delete).not.toHaveBeenCalled()
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      expect(console.error).not.toHaveBeenCalled()
+    },
+  )
 
   it('空列表渲染标准 ElEmpty 且卡片工具按钮统一为 qms-card-tool，窄屏切 top 标签', async () => {
     const http = createHTTP()
@@ -342,12 +388,10 @@ describe('分类策略请求', () => {
     const http = createHTTP()
     const pending = createDeferred<ReturnType<typeof success>>()
     http.delete.mockReturnValueOnce(pending.promise)
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
     const wrapper = await mountPage(http)
     const deleteBtn = () => wrapper.get('button[aria-label="删除分类"]')
 
-    await deleteBtn().trigger('click')
-    await flushPromises()
+    await confirmDelete(wrapper)
     expect(deleteBtn().attributes('disabled')).toBeDefined()
     await deleteBtn().trigger('click')
     await flushPromises()
@@ -426,7 +470,6 @@ describe('分类策略请求', () => {
     const http = createHTTP()
     http.post.mockReturnValueOnce(savePending.promise)
     http.delete.mockReturnValueOnce(deletePending.promise)
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as MessageBoxData)
 
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')

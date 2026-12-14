@@ -24,20 +24,26 @@
       @status-change="handleStatusChange"
     />
 
-    <section class="qms-card queue-table-shell">
+    <section
+      class="qms-card queue-table-shell"
+      :aria-busy="showInitialLoading || isQueryRefreshing || undefined"
+    >
+      <div v-if="isQueryRefreshing" class="qms-refresh-bar" aria-hidden="true" />
       <el-table
         v-if="isMobileView"
         ref="mobileTableRef"
         :data="queueData"
         style="width: 100%"
-        v-loading="initialLoading || queryLoading"
+        v-loading="showInitialLoading"
+        :inert="isQueryRefreshing || undefined"
         :show-header="queueData.length > 0"
         :row-key="(row: DownloadTask) => String(row.id)"
+        :row-class-name="getQueueRowClassName"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
         flexible
-        class="qms-table queue-table-mobile"
+        :class="['qms-table', 'queue-table-mobile', { 'qms-refresh-dimmed': isQueryRefreshing }]"
       >
         <template #empty>
           <el-empty
@@ -101,6 +107,9 @@
                   </span>
                 </span>
                 <el-tag size="small" :type="getDownloadStatusTagType(scope.row.status)">
+                  <el-icon v-if="scope.row.error" class="status-error-icon">
+                    <WarningFilled />
+                  </el-icon>
                   {{ getDownloadStatusText(scope.row.status) }}
                 </el-tag>
               </div>
@@ -109,6 +118,9 @@
               </div>
               <div class="mobile-task-metrics qms-tabular">
                 文件大小：{{ formatFileSize(scope.row.file_size) }}
+              </div>
+              <div v-if="scope.row.error" class="mobile-task-error">
+                {{ scope.row.error }}
               </div>
             </div>
           </template>
@@ -119,13 +131,15 @@
         ref="desktopTableRef"
         :data="queueData"
         style="width: 100%"
-        v-loading="initialLoading || queryLoading"
+        v-loading="showInitialLoading"
+        :inert="isQueryRefreshing || undefined"
         :row-key="(row: DownloadTask) => String(row.id)"
+        :row-class-name="getQueueRowClassName"
         :expand-row-keys="pageState.expandedRowKeys"
         @expand-change="handleExpandChange"
         @row-click="handleQueueRowClick"
         flexible
-        class="qms-table queue-table-desktop"
+        :class="['qms-table', 'queue-table-desktop', { 'qms-refresh-dimmed': isQueryRefreshing }]"
       >
         <template #empty>
           <el-empty
@@ -273,30 +287,16 @@
     </section>
 
     <!-- 页面级单例虚拟触发 Tooltip，避免桌面队列每行挂载多个独立 Popper 实例。 -->
-    <el-tooltip
+    <VirtualCellTooltip
       :visible="Boolean(activeCellTooltip)"
       :virtual-ref="activeCellTooltip?.trigger"
-      virtual-triggering
-      :persistent="false"
-      :enterable="false"
       :content="activeCellTooltip?.content ?? ''"
-      placement="top"
-      popper-class="qms-contained-tooltip"
-      :popper-options="{
-        strategy: 'fixed',
-        modifiers: [
-          { name: 'preventOverflow', options: { padding: 12 } },
-          { name: 'flip', options: { padding: 12 } },
-        ],
-      }"
-      append-to="body"
     />
 
     <ResponsivePagination
       v-if="total > 0"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
-      :page-sizes="[10, 20, 50, 100]"
       :total="total"
       :is-mobile="isMobileView"
       @size-change="handleSizeChange"
@@ -310,6 +310,7 @@ import { useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
 import { WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
 import QueueTaskDetails from '@/components/queue/QueueTaskDetails.vue'
 import TransferQueueToolbar, {
@@ -353,9 +354,9 @@ const desktopTableRef = useTemplateRef<TableInstance>('desktopTableRef')
 const {
   http,
   pageState,
-  initialLoading,
   backgroundRefreshing,
-  queryLoading,
+  showInitialLoading,
+  isQueryRefreshing,
   queueData,
   total,
   queueStatusSnapshot,
@@ -373,6 +374,7 @@ const {
   hideCellTooltip,
   getDetailRegionId,
   isRowExpanded,
+  getQueueRowClassName,
   getExpandButtonLabel,
   toggleRowExpansion,
   handleQueueRowClick,
@@ -471,6 +473,7 @@ const resumeAllTasks = () =>
 .queue-task-details-region {
   padding: 12px 16px 14px;
   background: var(--qms-bg-grouped);
+  animation: qms-fade-in 140ms var(--qms-ease-out) both;
 }
 
 .desktop-task-summary {
@@ -505,7 +508,7 @@ const resumeAllTasks = () =>
 
 .desktop-task-meta {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
 }
 
@@ -533,7 +536,7 @@ const resumeAllTasks = () =>
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.45;
 }
 
@@ -628,6 +631,18 @@ const resumeAllTasks = () =>
   font-variant-numeric: tabular-nums;
 }
 
+.mobile-task-error {
+  font-size: var(--qms-font-size-micro, 12px);
+  line-height: 1.4;
+  color: var(--qms-danger);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 /* 1px 载体列仅用于驱动 Element Plus 展开行，禁止删改或设 0px（0px 会回退默认列宽）。 */
 :deep(.queue-expand-carrier) {
   width: 1px !important;
@@ -655,6 +670,10 @@ const resumeAllTasks = () =>
 :deep(.queue-table-desktop .el-table__row),
 :deep(.queue-table-mobile .el-table__row) {
   cursor: pointer;
+}
+
+:deep(.queue-row--expanded > td.el-table__cell) {
+  background-color: var(--qms-bg-grouped);
 }
 
 :deep(.el-table__expanded-cell) {

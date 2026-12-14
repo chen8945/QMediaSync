@@ -1527,4 +1527,129 @@ describe('AppLogViewer', () => {
     expect(MockEventSource.instances).toHaveLength(2)
     expect(MockEventSource.instances[1]!.url).toContain('file_id=file-b')
   })
+
+  it('reconnecting 状态显示琥珀色重连中而非红色已断开，connected 启用在线呼吸点', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(logReply([], 0, 10)))
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: true } })
+    await flushPromises()
+
+    const source = MockEventSource.instances[0]!
+    expect(wrapper.find('.status-indicator.connecting').exists()).toBe(true)
+
+    source.onopen?.()
+    await flushPromises()
+    expect(wrapper.find('.status-indicator.connected .status-dot.qms-live-dot').exists()).toBe(true)
+
+    source.onerror?.(new Event('error'))
+    await flushPromises()
+    expect(wrapper.find('.status-indicator.reconnecting').text()).toContain('重连中')
+    expect(wrapper.find('.status-indicator.disconnected').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('● 已断开')
+    expect(wrapper.text()).toContain('实时日志暂时断开，正在重新连接…')
+  })
+
+  it('初始加载中抑制空日志占位闪烁，加载为空后再显示空态', async () => {
+    let resolveSnapshot!: (response: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSnapshot = resolve
+          }),
+      ),
+    )
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: false } })
+    await flushPromises()
+    expect(wrapper.find('.empty-logs').exists()).toBe(false)
+
+    resolveSnapshot(logReply([], 0, 0))
+    await flushPromises()
+    expect(wrapper.find('.empty-logs').exists()).toBe(true)
+    expect(wrapper.get('.empty-logs').text()).toContain('暂无日志内容')
+  })
+
+  it('按设备宽度向 LogActionToolbar 透传 compact 标志', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(logReply([], 0, 0))),
+    )
+
+    vi.stubGlobal('innerWidth', 375)
+    const mobileWrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: false } })
+    await flushPromises()
+    expect(mobileWrapper.get('.log-action-toolbar').classes()).toContain('is-compact')
+    mobileWrapper.unmount()
+
+    vi.stubGlobal('innerWidth', 1280)
+    const desktopWrapper = mount(AppLogViewer, { props: { logPath: 'app.log', isRealTime: false } })
+    await flushPromises()
+    expect(desktopWrapper.get('.log-action-toolbar').classes()).not.toContain('is-compact')
+  })
+
+  it('冻结历史模式展示悬浮返回最新胶囊、累计新日志条数并在回底/清空/切文件时归零', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('EventSource', MockEventSource)
+    const entry = (cursor: number) => ({
+      level: 'info',
+      timestamp: 't',
+      message: `line-${cursor}`,
+      cursor,
+    })
+    const initialEntries = Array.from({ length: 40 }, (_, i) => entry(40 - i))
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(logReply(initialEntries, 0, 40, 40, 'file-a'))
+      .mockResolvedValueOnce(logReply([entry(1)], 0, 1, 1, 'file-b'))
+    vi.stubGlobal('fetch', fetch)
+
+    const wrapper = mount(AppLogViewer, { props: { logPath: 'a.log', isRealTime: true } })
+    await flushPromises()
+
+    expect(wrapper.find('.return-latest-pill').exists()).toBe(false)
+
+    const viewport = wrapper.get<HTMLElement>('.logs')
+    mockLogLayout(viewport.element)
+    viewport.element.scrollTop = 60
+    await viewport.trigger('scroll')
+
+    expect(wrapper.find('.log-content .return-latest-pill').exists()).toBe(true)
+    expect(wrapper.get('.return-latest-pill').text()).toBe('返回最新')
+
+    const source = MockEventSource.instances[0]!
+    source.emit('log_batch', {
+      file_id: 'file-a',
+      entries: [entry(41), entry(42)],
+      cursor: 42,
+    })
+    await flushPromises()
+    expect(wrapper.get('.return-latest-pill').text()).toBe('返回最新 (+2)')
+
+    // 一键点击悬浮胶囊回到最新并重置未读计数
+    await wrapper.get('.return-latest-pill').trigger('click')
+    expect(wrapper.find('.return-latest-pill').exists()).toBe(false)
+    expect(wrapper.text()).toContain('line-42')
+    expect(viewport.element.scrollTop).toBe(0)
+
+    // 再次冻结后未读数应从 0 起算
+    viewport.element.scrollTop = 60
+    await viewport.trigger('scroll')
+    expect(wrapper.get('.return-latest-pill').text()).toBe('返回最新')
+
+    // 累计新日志后切换日志文件，悬浮胶囊收起且计数清零
+    source.emit('log_batch', {
+      file_id: 'file-a',
+      entries: [entry(43)],
+      cursor: 43,
+    })
+    await flushPromises()
+    expect(wrapper.get('.return-latest-pill').text()).toBe('返回最新 (+1)')
+
+    await wrapper.setProps({ logPath: 'b.log' })
+    await flushPromises()
+    expect(wrapper.find('.return-latest-pill').exists()).toBe(false)
+  })
 })

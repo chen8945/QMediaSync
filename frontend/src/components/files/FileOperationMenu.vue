@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import {
+  computed,
   nextTick,
   onBeforeUnmount,
+  readonly,
   shallowRef,
   useTemplateRef,
   watch,
@@ -21,6 +23,10 @@ const menuRef = useTemplateRef<ComponentPublicInstance>('menuRef')
 const activeRow = shallowRef<FileSystemItem | null>(null)
 const virtualRef = shallowRef<MenuVirtualRef | undefined>(undefined)
 const isOpen = shallowRef(false)
+const activeRowKey = computed<string | null>(() => {
+  if (!isOpen.value || !activeRow.value) return null
+  return String(activeRow.value.id || activeRow.value.path)
+})
 let closingTriggerEl: HTMLElement | null = null
 let openSequence = 0
 
@@ -179,6 +185,8 @@ defineExpose({
   openAtPoint,
   close,
   markTriggerPointerDown,
+  activeRowKey: readonly(activeRowKey),
+  isOpen: readonly(isOpen),
 })
 </script>
 
@@ -230,7 +238,7 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   line-height: 1.4;
   color: var(--qms-text-secondary);

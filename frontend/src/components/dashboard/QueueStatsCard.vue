@@ -23,33 +23,37 @@ const formatResponseTimeMs = (value: number): string =>
         </div>
       </div>
       <div
+        v-if="queueStats"
         class="status-badge"
-        :class="queueStats?.is_throttled ? 'status-warning' : 'status-success'"
+        :class="queueStats.is_throttled ? 'status-warning' : 'status-success'"
       >
-        {{ queueStats?.is_throttled ? '限流中' : '运行正常' }}
+        <span class="status-dot qms-live-dot" aria-hidden="true" />
+        <span>{{ queueStats.is_throttled ? '限流中' : '运行正常' }}</span>
       </div>
     </div>
 
     <div v-if="queueStats" class="stats-content">
-      <div v-if="queueStats.is_throttled" class="throttle-warning">
-        <span class="throttle-icon" aria-hidden="true">
-          <el-icon><WarningFilled /></el-icon>
-        </span>
-        <div class="throttle-details">
-          <div class="throttle-item">
-            <span class="label">等待时间</span>
-            <span class="value qms-tabular">{{ queueStats.throttle_wait_time }}</span>
-          </div>
-          <div class="throttle-item">
-            <span class="label">已过时间</span>
-            <span class="value qms-tabular">{{ queueStats.throttled_elapsed_time }}</span>
-          </div>
-          <div class="throttle-item">
-            <span class="label">剩余时间</span>
-            <span class="value qms-tabular">{{ queueStats.throttled_remaining_time }}</span>
+      <Transition name="qms-fade">
+        <div v-if="queueStats.is_throttled" class="throttle-warning">
+          <span class="throttle-icon" aria-hidden="true">
+            <el-icon><WarningFilled /></el-icon>
+          </span>
+          <div class="throttle-details">
+            <div class="throttle-item">
+              <span class="label">等待时间</span>
+              <span class="value qms-tabular">{{ queueStats.throttle_wait_time }}</span>
+            </div>
+            <div class="throttle-item">
+              <span class="label">已过时间</span>
+              <span class="value qms-tabular">{{ queueStats.throttled_elapsed_time }}</span>
+            </div>
+            <div class="throttle-item">
+              <span class="label">剩余时间</span>
+              <span class="value qms-tabular">{{ queueStats.throttled_remaining_time }}</span>
+            </div>
           </div>
         </div>
-      </div>
+      </Transition>
 
       <div class="qms-grouped-list rate-strip">
         <div class="rate-cell" :class="{ 'is-warning': queueStats.qps_count > 3 }">
@@ -86,7 +90,7 @@ const formatResponseTimeMs = (value: number): string =>
       </div>
     </div>
 
-    <div v-else class="empty-state">
+    <div v-else-if="!queueStatsLoading" class="empty-state">
       <el-empty description="暂无统计数据" :image-size="60" />
     </div>
   </section>
@@ -95,6 +99,7 @@ const formatResponseTimeMs = (value: number): string =>
 <style scoped>
 .stats-card-main {
   padding: 20px;
+  min-height: 180px;
 }
 
 .stats-card-header {
@@ -140,11 +145,22 @@ const formatResponseTimeMs = (value: number): string =>
 }
 
 .status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 3px 10px;
   border-radius: var(--qms-radius-pill, 999px);
   font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
   flex-shrink: 0;
 }
 

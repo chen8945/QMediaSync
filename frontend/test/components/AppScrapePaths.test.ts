@@ -1002,7 +1002,22 @@ describe('刮削目录列表', () => {
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('title')).toBe('关联同步目录')
-    expect(dialog.props('width')).toBe('min(500px, calc(100vw - 32px))')
+    expect(dialog.props('width')).toBe('var(--qms-dialog-width-md)')
+  })
+
+  it('已有刮削目录刷新在途时不追加底部加载卡片', async () => {
+    const http = createHTTP()
+    const wrapper = await mountPage(AppScrapePaths, http)
+    const pendingReload = createDeferred<ReturnType<typeof success>>()
+    http.get.mockReturnValueOnce(pendingReload.promise)
+
+    realtimeListeners.get('scraper_task_start')?.onReconnect?.()
+    await flushPromises()
+    expect(wrapper.findAll('.path-card')).toHaveLength(1)
+    expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
+
+    pendingReload.resolve(success([{ ...directory }]))
+    await flushPromises()
   })
 
   it('状态分段筛选零后端请求即时过滤，支持空筛选复位与源路径一键复制', async () => {

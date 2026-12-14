@@ -2,10 +2,12 @@
   <el-dialog
     :model-value="visible"
     title="注意"
-    width="min(320px, calc(100vw - 32px))"
+    width="var(--qms-dialog-width-xs)"
     :close-on-click-modal="false"
-    :before-close="beforeClose"
-    @update:model-value="emit('update:visible', $event)"
+    :close-on-press-escape="!submitting"
+    :show-close="!submitting"
+    :before-close="handleBeforeClose"
+    @update:model-value="handleVisibleUpdate"
   >
     <p>
       确认回滚这条刮削记录吗？回滚后，视频和字幕会放回原目录，并根据已查询到的 TMDB
@@ -13,16 +15,21 @@
     </p>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="emit('cancel')">取消</el-button>
-        <el-button type="primary" @click="emit('confirm')"> 确认 </el-button>
+        <el-button :disabled="Boolean(submitting)" @click="handleCancel">取消</el-button>
+        <el-button type="primary" :loading="Boolean(submitting)" @click="emit('confirm')">
+          确认
+        </el-button>
       </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-defineProps<{
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
+
+const props = defineProps<{
   visible: boolean
+  submitting?: boolean
   beforeClose?: (done: () => void) => void
 }>()
 
@@ -31,4 +38,27 @@ const emit = defineEmits<{
   cancel: []
   confirm: []
 }>()
+
+const { handleBeforeClose: guardBeforeClose, createCancelHandler } = useDialogSubmitGuard(() =>
+  Boolean(props.submitting),
+)
+
+const handleBeforeClose = (done: () => void) => {
+  guardBeforeClose(() => {
+    if (props.beforeClose) {
+      props.beforeClose(done)
+      return
+    }
+    done()
+  })
+}
+
+const handleVisibleUpdate = (value: boolean) => {
+  if (!value && props.submitting) return
+  emit('update:visible', value)
+}
+
+const handleCancel = createCancelHandler(() => {
+  emit('cancel')
+})
 </script>

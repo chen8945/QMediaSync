@@ -21,44 +21,48 @@
         </el-popover>
       </div>
     </div>
-    <div class="account-list">
-      <button
-        v-for="account in accounts"
-        :key="account.id"
-        type="button"
-        :class="['account-item', { active: selectedAccountId === account.id }]"
-        :aria-pressed="selectedAccountId === account.id"
-        @click="emit('select', account)"
-      >
-        <span class="account-details">
-          <span class="account-name">
-            {{ account.username }}
-            <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
-          </span>
-          <span class="account-meta-row">
-            <span class="account-type">{{ sourceTypeMap[account.source_type] || '其他' }}</span>
-            <span
-              v-for="abnormalStatus in [getAccountAbnormalStatus(account)].filter(Boolean)"
-              :key="abnormalStatus!.label"
-              class="account-auth-status"
-              :class="`is-${abnormalStatus!.tone}`"
-              :title="abnormalStatus!.title"
-            >
-              {{ abnormalStatus!.label }}
+    <div class="account-list-wrap">
+      <div ref="accountListRef" class="account-list">
+        <button
+          v-for="account in accounts"
+          :key="account.id"
+          type="button"
+          :class="['account-item', { active: selectedAccountId === account.id }]"
+          :aria-pressed="selectedAccountId === account.id"
+          @click="emit('select', account)"
+        >
+          <span class="account-details">
+            <span class="account-name">
+              {{ account.username }}
+              <span v-if="account.source_type === '115'">({{ account.user_id }})</span>
+            </span>
+            <span class="account-meta-row">
+              <span class="account-type">{{ sourceTypeMap[account.source_type] || '其他' }}</span>
+              <span
+                v-for="abnormalStatus in [getAccountAbnormalStatus(account)].filter(Boolean)"
+                :key="abnormalStatus!.label"
+                class="account-auth-status"
+                :class="`is-${abnormalStatus!.tone}`"
+                :title="abnormalStatus!.title"
+              >
+                {{ abnormalStatus!.label }}
+              </span>
             </span>
           </span>
-        </span>
-      </button>
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { useTemplateRef, watch } from 'vue'
 import { InfoFilled } from '@element-plus/icons-vue'
+import { useDeviceType } from '@/composables/useDeviceType'
 import type { CloudAccount } from '@/types/account'
 import { sourceTypeMap } from '@/utils/sourceTypeUtils'
 
-defineProps<{
+const props = defineProps<{
   accounts: CloudAccount[]
   selectedAccountId: number | null
 }>()
@@ -66,6 +70,19 @@ defineProps<{
 const emit = defineEmits<{
   select: [account: CloudAccount]
 }>()
+
+const { isMobile } = useDeviceType()
+const accountListRef = useTemplateRef<HTMLElement>('accountListRef')
+
+watch(
+  [() => props.selectedAccountId, () => props.accounts.length, isMobile],
+  ([selectedId, , mobile]) => {
+    if (!mobile || selectedId == null) return
+    const activeItem = accountListRef.value?.querySelector<HTMLElement>('.account-item.active')
+    activeItem?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 
 interface AccountAbnormalStatus {
   label: string
@@ -134,8 +151,13 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
 :global(.file-manager-summary-popover-text) {
   margin: 0;
   color: var(--qms-text-regular);
-  font-size: 12px;
+  font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.45;
+}
+
+.account-list-wrap {
+  position: relative;
+  min-width: 0;
 }
 
 .account-list {
@@ -144,6 +166,7 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
   flex-direction: column;
   gap: 4px;
   max-height: calc(100vh - 320px);
+  max-height: calc(100dvh - 320px);
   overflow-y: auto;
 }
 
@@ -158,8 +181,8 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
   border-radius: var(--qms-radius-control);
   cursor: pointer;
   transition:
-    background-color 100ms ease,
-    transform 80ms ease;
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 
 .account-item:hover {
@@ -246,10 +269,21 @@ function getAccountAbnormalStatus(account: CloudAccount): AccountAbnormalStatus 
     display: inline-flex;
   }
 
+  .account-list-wrap::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 24px;
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--qms-bg-grouped));
+  }
+
   .account-list {
     flex-direction: row;
     gap: 6px;
-    padding: 4px 12px 10px;
+    padding: 4px 20px 10px 12px;
     max-height: none;
     overflow-x: auto;
     overflow-y: hidden;

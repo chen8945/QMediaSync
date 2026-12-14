@@ -32,7 +32,7 @@ const formatBuildTime = () => {
         <span class="info-value qms-mono qms-tabular">{{ formatBuildTime() }}</span>
       </div>
     </div>
-    <div v-else class="empty-state-small">
+    <div v-else-if="!versionLoading" class="empty-state-small">
       <el-empty description="暂无信息" :image-size="40" />
     </div>
   </section>
@@ -41,6 +41,7 @@ const formatBuildTime = () => {
 <style scoped>
 .system-info {
   padding: 20px;
+  min-height: 120px;
   display: flex;
   flex-direction: column;
 }

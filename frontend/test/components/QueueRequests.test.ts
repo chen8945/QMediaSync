@@ -579,9 +579,12 @@ describe.each([
       await flushPromises()
     }
 
-    // 首刷在途：应展示首屏加载遮罩，不进入后台刷新态
+    // 首刷在途：200ms 内抑制加载遮罩闪烁，超过 200ms 后展示首屏加载遮罩，不进入后台刷新态
     await flushPromises()
     expect(listCallCount).toBe(1)
+    expect(isInitialOverlayVisible()).toBe(false)
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
     expect(isInitialOverlayVisible()).toBe(true)
     expect(toolbar().props('backgroundRefreshing')).toBe(false)
 
@@ -745,10 +748,13 @@ describe.each([
     expect(isInitialOverlayVisible()).toBe(false)
     expect(toolbar().props('backgroundRefreshing')).toBe(false)
 
-    // 重试挂起：由于首屏失败未置 hasLoaded = true，点击刷新仍显示首屏遮罩而非后台静默刷新
+    // 重试挂起：由于首屏失败未置 hasLoaded = true，点击刷新在延迟后仍显示首屏遮罩而非后台静默刷新
     const retryPending = deferred<Reply>()
     initialResponder = () => retryPending.promise
     await findRefresh().trigger('click')
+    expect(isInitialOverlayVisible()).toBe(false)
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
     expect(isInitialOverlayVisible()).toBe(true)
     expect(toolbar().props('backgroundRefreshing')).toBe(false)
 
@@ -762,6 +768,8 @@ describe.each([
     initialResponder = () => reactivatedPending.promise
     visible.value = true
     await flushPromises()
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
     expect(isInitialOverlayVisible()).toBe(true)
     expect(toolbar().props('backgroundRefreshing')).toBe(false)
 
@@ -774,11 +782,46 @@ describe.each([
     const bgPending = deferred<Reply>()
     initialResponder = () => bgPending.promise
     await findRefresh().trigger('click')
+    await vi.advanceTimersByTimeAsync(200)
+    await flushPromises()
     expect(isInitialOverlayVisible()).toBe(false)
     expect(toolbar().props('backgroundRefreshing')).toBe(true)
     bgPending.resolve(ok(listData()))
     await flushLoadingState()
     expect(toolbar().props('backgroundRefreshing')).toBe(false)
+  })
+
+  it('有旧行时切换筛选/分页展示顶部 2px 进度条与表体降暗，不盖全表遮罩并在返回后原子替换', async () => {
+    const state = setup()
+    await flushPromises()
+
+    const nextPage = deferred<Reply>()
+    state.handlers.list = () => nextPage.promise
+    const segmented = state.wrapper.getComponent({ name: 'ElSegmented' })
+    segmented.vm.$emit('update:modelValue', 3)
+    segmented.vm.$emit('change', 3)
+    await flushPromises()
+
+    expect(state.wrapper.find('.qms-refresh-bar').exists()).toBe(true)
+    expect(state.wrapper.find('.qms-refresh-dimmed').exists()).toBe(true)
+    expect(state.wrapper.get('.queue-rows').text()).toContain('pending.mkv')
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    const mask = state.wrapper.find('.el-loading-mask')
+    expect(mask.exists() && mask.isVisible()).toBe(false)
+
+    nextPage.resolve(
+      ok({
+        ...listData(),
+        list: [{ ...rows[1], file_name: 'failed-only.mkv', status: 3 }],
+        total: 1,
+      }),
+    )
+    await flushPromises()
+    expect(state.wrapper.find('.qms-refresh-bar').exists()).toBe(false)
+    expect(state.wrapper.find('.qms-refresh-dimmed').exists()).toBe(false)
+    expect(state.wrapper.get('.queue-rows').text()).toContain('failed-only.mkv')
+    expect(state.wrapper.get('.queue-rows').text()).not.toContain('pending.mkv')
   })
 
   if (queue === 'upload') {

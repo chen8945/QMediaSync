@@ -15,7 +15,7 @@
       </el-button>
     </el-alert>
 
-    <section class="qms-card form-card">
+    <section class="qms-card qms-form-card">
       <el-form
         ref="formRef"
         :model="form"
@@ -23,9 +23,10 @@
         :disabled="formDisabled"
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
+        scroll-to-error
         @submit.prevent
       >
-        <div class="form-section-title form-section-title--first">基础路径</div>
+        <div class="qms-form-section-title qms-form-section-title--first">基础路径</div>
         <el-form-item
           v-if="!isEditMode"
           label="同步源类型"
@@ -83,7 +84,7 @@
           prop="base_cid"
           :error="getSyncPathFieldError('base_cid')"
         >
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input v-model="form.base_cid" placeholder="点击选择按钮选择网盘目录" readonly />
             <el-button type="primary" @click="openDirSelector(false)">选择目录</el-button>
           </div>
@@ -103,7 +104,7 @@
           prop="local_path"
           :error="getSyncPathFieldError('local_path')"
         >
-          <div class="pan-dir-input">
+          <div class="qms-form-dir-input">
             <el-input v-model="form.local_path" placeholder="点击选择按钮选择本地目录" readonly />
             <el-button type="primary" @click="openDirSelector(true)">选择目录</el-button>
           </div>
@@ -127,7 +128,7 @@
           <div class="form-tip">STRM 和元数据实际存放目录（自动生成）</div>
         </el-form-item>
 
-        <div class="form-section-title">自定义 STRM 覆盖</div>
+        <div class="qms-form-section-title">自定义 STRM 覆盖</div>
         <el-form-item label="自定义设置" prop="custom_config">
           <el-switch v-model="form.custom_config" :active-value="true" :inactive-value="false" />
           <div class="form-tip">
@@ -169,7 +170,7 @@
               STRM 文件将使用此地址作为基础 URL，留空则使用 STRM 设置中的值
             </div>
           </el-form-item>
-          <div class="form-section-title">文件过滤与排除规则</div>
+          <div class="qms-form-section-title">文件过滤与排除规则</div>
           <el-form-item
             label="最小视频文件大小"
             prop="min_video_size_mib"
@@ -295,7 +296,7 @@
               </template>
             </StrmRegexInput>
           </el-form-item>
-          <div class="form-section-title">元数据与链接策略</div>
+          <div class="qms-form-section-title">元数据与链接策略</div>
           <el-form-item label="下载元数据" prop="download_meta">
             <el-radio-group v-model="form.download_meta" @change="handleDownloadMetaChange">
               <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[0]"
@@ -342,10 +343,9 @@
               </p>
               <p>
                 未命中排除规则时，以下附属目录可补建后上传：
-                <code>extrafanart</code
-                >、<code>exfanarts</code>、<code>extrafanarts</code>、<code>extras</code>、<code>specials</code>、<code>shorts</code>、<code>scenes</code>、<code>featurettes</code>、<code
-                  >behind the scenes</code
-                >、<code>trailers</code>、<code>interviews</code>、<code>subs</code>
+                <template v-for="(dir, index) in STRM_AUXILIARY_META_DIRS" :key="dir"
+                  ><template v-if="index > 0">、</template><code>{{ dir }}</code></template
+                >
               </p>
               <p>
                 115 同步只在所属影片、剧名或季目录仍在原位置时补建附属目录，无法确认时保留本地文件。
@@ -399,7 +399,11 @@
         </template>
       </el-form>
 
-      <div class="form-footer">
+      <div class="qms-form-footer">
+        <span v-if="isDirty" class="qms-form-footer__dirty-hint" aria-live="polite">
+          <span class="dirty-dot" aria-hidden="true">●</span>
+          <span>有未保存的修改</span>
+        </span>
         <el-button @click="goBack">取消</el-button>
         <el-button
           type="primary"
@@ -511,10 +515,11 @@
     <el-dialog
       v-model="showBindExistingDialog"
       title="绑定已有独立目录监控规则"
-      width="min(520px, calc(100vw - 32px))"
-      :close-on-click-modal="!bindExistingSaving"
+      width="var(--qms-dialog-width-md)"
+      :close-on-click-modal="false"
       :close-on-press-escape="!bindExistingSaving"
       :show-close="!bindExistingSaving"
+      :before-close="handleBindExistingBeforeClose"
       destroy-on-close
     >
       <div class="bind-dialog-body">
@@ -550,7 +555,7 @@
       </div>
       <template #footer>
         <div class="bind-dialog-footer">
-          <el-button :disabled="bindExistingSaving" @click="showBindExistingDialog = false">
+          <el-button :disabled="bindExistingSaving" @click="handleCancelBindExisting">
             取消
           </el-button>
           <el-button
@@ -568,11 +573,11 @@
     <el-dialog
       v-model="showDirDialog"
       :title="directoryDialogTitle"
-      width="min(600px, calc(100vw - 32px))"
+      width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
       destroy-on-close
     >
-      <div class="dir-selector">
+      <div class="qms-dir-selector">
         <DirectorySelector
           v-model="tempSelectedDir"
           :root-id="initialRootId"
@@ -603,10 +608,11 @@ import { STRM_CUSTOM_OPTIONS } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
-import { showOperationResult } from '@/utils/operationFeedback'
+import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { accountPublicMessages, listAccounts } from '@/api/accounts'
 import {
   computed,
+  nextTick,
   onMounted,
   ref,
   reactive,
@@ -621,8 +627,12 @@ import { ArrowLeft, Edit, Link, Plus } from '@element-plus/icons-vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
+import { usePendingKeys } from '@/composables/usePendingKeys'
+import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { sourceTypeOptions } from '@/utils/sourceTypeUtils'
+import { buildStrmExampleUrl, STRM_AUXILIARY_META_DIRS } from '@/utils/strmExampleUtils'
 import {
   createDirectoryOperationIdempotencyKey,
   shouldRotateDirectoryOperationIdempotencyKey,
@@ -709,6 +719,49 @@ const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
 )
 const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
 
+const formDirty = useSettingsDirty(form, {
+  normalize: (value) => ({
+    source_type: value.source_type.trim(),
+    account_id: Number(value.account_id) || 0,
+    base_cid: value.base_cid.trim(),
+    local_path: value.local_path.trim(),
+    remote_path: value.remote_path.trim(),
+    root_path_parts: value.root_path_parts ?? null,
+    custom_config: value.custom_config,
+    video_ext: [...value.video_ext],
+    meta_ext: [...value.meta_ext],
+    exclude_name: [...value.exclude_name],
+    exclude_name_regex: [...value.exclude_name_regex],
+    min_video_size_mib: value.min_video_size_mib,
+    upload_meta: value.upload_meta,
+    download_meta: value.download_meta,
+    delete_dir: value.delete_dir,
+    add_path: value.add_path,
+    check_meta_mtime: value.check_meta_mtime,
+    cron: value.cron.trim(),
+    enable_cron: value.enable_cron,
+    strm_base_url: value.strm_base_url.trim(),
+  }),
+})
+const isDirty = computed(
+  () =>
+    formDirty.isDirty.value ||
+    (formDirty.hasSnapshot.value &&
+      minVideoSizeBaseline.edited &&
+      resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) !==
+        minVideoSizeBaseline.rawBytes),
+)
+
+const focusFirstInvalidField = async () => {
+  await nextTick()
+  const root = formRef.value?.$el as HTMLElement | undefined
+  if (!root) return
+  const target = root.querySelector<HTMLElement>(
+    '.el-form-item.is-error input:not([disabled]):not([type="hidden"]), .el-form-item.is-error textarea:not([disabled]), .el-form-item.is-error [tabindex]:not([tabindex="-1"]), .el-form-item.is-error button:not([disabled])',
+  )
+  target?.focus?.()
+}
+
 const handleMinVideoSizeChange = () => {
   minVideoSizeBaseline.edited = true
   clearSyncPathFieldError('min_video_size_mib')
@@ -786,14 +839,22 @@ const syncPathFieldErrors = ref<Partial<Record<keyof typeof form, string>>>({})
 const boundRules = ref<DirectoryUploadRule[]>([])
 const boundRulesLoading = ref(false)
 const boundRulesLoadError = shallowRef('')
-const unbindingRuleIds = ref<Set<number>>(new Set())
-const isUnbindingRule = (id: number) => unbindingRuleIds.value.has(id)
+const unbindingRules = usePendingKeys<number>()
+const isUnbindingRule = (id: number) => unbindingRules.isPending(id)
 
 const showBindExistingDialog = ref(false)
 const unboundRules = ref<DirectoryUploadRule[]>([])
 const unboundRulesLoading = ref(false)
 const selectedUnboundRuleId = ref<number | undefined>(undefined)
 const bindExistingSaving = ref(false)
+
+const {
+  handleBeforeClose: handleBindExistingBeforeClose,
+  createCancelHandler: createBindExistingCancel,
+} = useDialogSubmitGuard(bindExistingSaving)
+const handleCancelBindExisting = createBindExistingCancel(() => {
+  showBindExistingDialog.value = false
+})
 
 const boundRulesFeedback = computed<SettingsFeedback | null>(() =>
   boundRulesLoadError.value
@@ -849,12 +910,13 @@ const setSyncPathFieldError = (field: string, message: string) => {
   }
 }
 
-const reportRequestError = (error: unknown, fallbackMessage: string) => {
-  return notifyHttpError(error, fallbackMessage, {
-    publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
-    fallbackMessage,
-  })
-}
+const reportRequestError = createErrorReporter(
+  { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
+  { isActive: () => directoryRequestGate.isActive() },
+)
+const reportDirectoryUploadError = createErrorReporter(directoryUploadPublicMessages, {
+  isActive: () => boundRulesGate.isActive(),
+})
 
 const loadBoundDirectoryUploads = async (syncPathId: number) => {
   if (!boundRulesGate.isActive() || !syncPathId || form.source_type === 'local') {
@@ -899,10 +961,7 @@ const openBindExistingDialog = async () => {
   } catch (error) {
     if (!unboundRulesGate.isCurrent(requestId)) return
     unboundRules.value = []
-    notifyHttpError(error, '加载独立目录监控规则失败', {
-      fallbackMessage: '加载独立目录监控规则失败',
-      publicMessages: directoryUploadPublicMessages,
-    })
+    reportDirectoryUploadError(error, '加载独立目录监控规则失败')
   } finally {
     if (unboundRulesGate.isCurrent(requestId)) {
       unboundRulesLoading.value = false
@@ -921,11 +980,7 @@ const confirmBindExistingRule = async () => {
     showOperationResult(result, '已绑定到当前同步目录', { includeFallbackWithWarnings: false })
     void loadBoundDirectoryUploads(form.id)
   } catch (error) {
-    if (!boundRulesGate.isActive()) return
-    notifyHttpError(error, '绑定目录监控规则失败', {
-      fallbackMessage: '绑定目录监控规则失败',
-      publicMessages: directoryUploadPublicMessages,
-    })
+    reportDirectoryUploadError(error, '绑定目录监控规则失败')
   } finally {
     bindExistingSaving.value = false
   }
@@ -933,22 +988,17 @@ const confirmBindExistingRule = async () => {
 
 const handleUnbindRule = async (rule: DirectoryUploadRule) => {
   const id = rule.id
-  if (!boundRulesGate.isActive() || unbindingRuleIds.value.has(id)) return
-  unbindingRuleIds.value.add(id)
-  try {
-    const result = await unbindDirectoryUpload(http, id)
-    if (!boundRulesGate.isActive()) return
-    boundRules.value = boundRules.value.filter((item) => item.id !== id)
-    showOperationResult(result, '已解绑为独立监控规则', { includeFallbackWithWarnings: false })
-  } catch (error) {
-    if (!boundRulesGate.isActive()) return
-    notifyHttpError(error, '解绑目录监控规则失败', {
-      fallbackMessage: '解绑目录监控规则失败',
-      publicMessages: directoryUploadPublicMessages,
-    })
-  } finally {
-    unbindingRuleIds.value.delete(id)
-  }
+  if (!boundRulesGate.isActive()) return
+  await unbindingRules.run(id, async () => {
+    try {
+      const result = await unbindDirectoryUpload(http, id)
+      if (!boundRulesGate.isActive()) return
+      boundRules.value = boundRules.value.filter((item) => item.id !== id)
+      showOperationResult(result, '已解绑为独立监控规则', { includeFallbackWithWarnings: false })
+    } catch (error) {
+      reportDirectoryUploadError(error, '解绑目录监控规则失败')
+    }
+  })
 }
 
 const createAndBindDirectoryUpload = () => {
@@ -1063,17 +1113,7 @@ const handleDownloadMetaChange = () => {
 }
 
 const updateStrmExample = () => {
-  if (form.strm_base_url) {
-    const baseUrl = form.strm_base_url.replace(/\/$/, '')
-    strmExample.value = `${baseUrl}/115/url/video.mp4?pickcode=d6tkyd62bmngxx5bg&userid=5323423`
-    if (form.add_path === 1) {
-      strmExample.value += '&path=Media%2F电影%2F华语电影%2F让子弹飞%2F让子弹飞.mp4'
-    } else if (form.add_path === 2) {
-      strmExample.value += '&path=让子弹飞.mp4'
-    }
-  } else {
-    strmExample.value = ''
-  }
+  strmExample.value = buildStrmExampleUrl(form.strm_base_url, form.add_path)
 }
 
 const goBack = () => {
@@ -1157,6 +1197,7 @@ const loadVersionInfo = async () => {
 const loadDirectoryData = async (id: number) => {
   if (!directoryRequestGate.isActive() || directoryLoading.value) return
   const requestId = directoryRequestGate.next()
+  formDirty.reset()
   try {
     directoryLoading.value = true
     loading.value = true
@@ -1201,11 +1242,13 @@ const loadDirectoryData = async (id: number) => {
       updateStrmExample()
     }
     directoryLoaded.value = true
+    formDirty.markSaved()
     if (directory.source_type !== 'local') {
       void loadBoundDirectoryUploads(directory.id)
     }
   } catch (error) {
     if (!directoryRequestGate.isCurrent(requestId)) return
+    formDirty.reset()
     directoryLoadFailed.value = true
     const failure = parseHttpError(error, {
       publicMessages: { ...systemSettingsPublicMessages, ...syncPathPublicMessages },
@@ -1272,6 +1315,7 @@ const confirmSelectDir = async () => {
     clearSyncPathFieldError('base_cid')
     form.root_path_parts = selectedDir.root_path_parts
     selectedRootLocalPath.value = selectedDir.local_relative_path || ''
+    form.remote_path = selectedDir.path
     selectedDirPath.value = selectedDir.path
     updateStrmPath()
   }
@@ -1300,6 +1344,7 @@ const handleSubmit = async () => {
     try {
       await formRef.value.validate()
     } catch {
+      void focusFirstInvalidField()
       return
     }
     if (!directoryRequestGate.isActive()) return
@@ -1311,6 +1356,7 @@ const handleSubmit = async () => {
       (saved) => {
         rotateIdempotencyKey()
         if (!directoryRequestGate.isActive()) return
+        formDirty.markSaved()
         for (const warning of saved.warnings) {
           ElMessage.warning(warning)
         }
@@ -1374,6 +1420,9 @@ onMounted(async () => {
     await Promise.all([loadVersionInfo(), loadDirectoryData(Number(id))])
   } else {
     await loadVersionInfo()
+    if (directoryRequestGate.isActive()) {
+      formDirty.markSaved()
+    }
   }
 })
 </script>
@@ -1383,39 +1432,10 @@ onMounted(async () => {
   width: 100%;
 }
 
-.form-card {
-  width: 100%;
-  padding: 20px;
-  margin-top: 16px;
-}
-
-.form-section-title {
-  margin: 22px 0 14px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-  font-size: var(--qms-font-size-section-title, 13px);
-  font-weight: 600;
-  color: var(--qms-text-secondary);
-  letter-spacing: 0.01em;
-}
-
-.form-section-title--first {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.form-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--qms-hairline);
-}
-
-.form-footer :deep(.el-button + .el-button) {
-  margin-left: 0;
+.dirty-dot {
+  color: var(--qms-status-waiting);
+  font-size: 10px;
+  line-height: 1;
 }
 
 .form-help-list {
@@ -1426,22 +1446,6 @@ onMounted(async () => {
 .emphasis-strong {
   color: var(--qms-text-primary);
   font-weight: 600;
-}
-
-.pan-dir-input {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-}
-
-.pan-dir-input .el-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.pan-dir-input .el-button {
-  flex-shrink: 0;
 }
 
 .selected-path-inline {
@@ -1467,14 +1471,6 @@ onMounted(async () => {
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
   word-break: break-word;
-}
-
-.dir-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  height: min(460px, calc(100dvh - 220px));
-  overflow-y: auto;
 }
 
 .strm-example-inline {
@@ -1648,33 +1644,11 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.sync-directory-form-page.is-mobile .form-card,
 .sync-directory-form-page.is-mobile .bound-uploads-card {
   padding: 14px;
 }
 
-.sync-directory-form-page.is-mobile .form-card {
-  margin-top: 0;
-}
-
-.sync-directory-form-page.is-mobile .form-footer {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.sync-directory-form-page.is-mobile .form-footer :deep(.el-button) {
-  width: 100%;
-  min-width: 0;
-  height: var(--qms-control-height-cta, 34px);
-}
-
 @media (max-width: 768px) {
-  .dir-selector {
-    gap: 10px;
-    height: auto;
-    overflow: visible;
-  }
-
   .bound-rule-row {
     flex-direction: column;
     align-items: flex-start;

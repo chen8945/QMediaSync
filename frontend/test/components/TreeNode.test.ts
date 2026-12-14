@@ -167,4 +167,59 @@ describe('TreeNode', () => {
     expect(wrapper.emitted('toggle')).toBeUndefined()
     expect(wrapper.emitted('retry')).toBeUndefined()
   })
+
+  it('展开图标使用单图标旋转而非切换图标节点，并遵守 roving tabindex', async () => {
+    const wrapper = mount(TreeNode, {
+      props: {
+        node: {
+          ...node,
+          expanded: false,
+          children: [{ ...node, id: 'shows', name: '剧集', path: '/shows' }],
+        },
+        selectedId: undefined,
+        focusedId: 'shows',
+        sourceType: 'local',
+        accountId: 0,
+      },
+    })
+
+    const treeItem = wrapper.get('[role="treeitem"]')
+    expect(treeItem.attributes('tabindex')).toBe('-1')
+    expect(wrapper.get('.expand-button').attributes('tabindex')).toBe('-1')
+    expect(wrapper.get('.expand-icon').classes()).not.toContain('is-expanded')
+
+    await wrapper.setProps({
+      node: {
+        ...node,
+        expanded: true,
+        children: [{ ...node, id: 'shows', name: '剧集', path: '/shows' }],
+      },
+      focusedId: 'movies',
+    })
+
+    const items = wrapper.findAll('[role="treeitem"]')
+    expect(items[0]!.attributes('tabindex')).toBe('0')
+    expect(items[1]!.attributes('tabindex')).toBe('-1')
+    expect(wrapper.get('.expand-icon').classes()).toContain('is-expanded')
+  })
+
+  it('方向键与 Home/End 上报树导航事件并阻止默认滚动', async () => {
+    const wrapper = mount(TreeNode, {
+      props: {
+        node,
+        focusedId: 'movies',
+        sourceType: 'local',
+        accountId: 0,
+      },
+    })
+
+    const treeItem = wrapper.get('[role="treeitem"]')
+    const keys = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'] as const
+    for (const key of keys) {
+      await treeItem.trigger('keydown', { key })
+    }
+
+    expect(wrapper.emitted('navigate')).toEqual(keys.map((key) => [{ node, key }]))
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
 })

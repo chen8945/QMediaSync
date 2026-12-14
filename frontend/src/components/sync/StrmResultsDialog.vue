@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onDeactivated, ref, watch } from 'vue'
+import { computed, onDeactivated, ref, watch } from 'vue'
 import {
   cancelStrmTask,
   fetchStrmResults,
@@ -8,7 +8,9 @@ import {
   type StrmResult,
 } from '@/api/strmResults'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useHttpClient } from '@/http/client'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { showOperationResult } from '@/utils/operationFeedback'
@@ -32,6 +34,10 @@ const pageSize = ref(20)
 const parent = ref<StrmResult | undefined>(undefined)
 const loading = ref(false)
 const cancellingIds = ref<Set<number>>(new Set())
+const hasActiveCancel = computed(() => cancellingIds.value.size > 0)
+const showInitialLoading = useDelayedFlag(() => loading.value && items.value.length === 0)
+const isListRefreshing = computed(() => loading.value && items.value.length > 0)
+const { handleBeforeClose } = useDialogSubmitGuard(hasActiveCancel)
 
 type StrmResultTagType = 'success' | 'primary' | 'warning' | 'danger' | 'info'
 
@@ -189,7 +195,15 @@ watch(
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="STRM 处理结果" width="min(1120px, calc(100vw - 32px))">
+  <el-dialog
+    v-model="visible"
+    title="STRM 处理结果"
+    width="var(--qms-dialog-width-xl)"
+    :close-on-click-modal="!hasActiveCancel"
+    :close-on-press-escape="!hasActiveCancel"
+    :show-close="!hasActiveCancel"
+    :before-close="handleBeforeClose"
+  >
     <div class="strm-results-dialog">
       <p class="strm-results-dialog__tip">
         上传完成或 Webhook 接收成功只表示进入处理队列。已跳过的文件会保留上传源文件。
@@ -205,13 +219,19 @@ watch(
           任务 <span class="qms-mono">#{{ parent.id }}</span> 的子项
         </p>
       </div>
-      <div class="strm-results-dialog__table-wrap">
+      <div
+        class="strm-results-dialog__table-wrap"
+        :aria-busy="showInitialLoading || isListRefreshing || undefined"
+      >
+        <div v-if="isListRefreshing" class="qms-refresh-bar" aria-hidden="true" />
         <el-table
-          class="qms-table"
+          :class="['qms-table', { 'qms-refresh-dimmed': isListRefreshing }]"
+          :inert="isListRefreshing || undefined"
           :data="items"
+          row-key="id"
           :show-header="!isMobile"
           style="width: 100%"
-          v-loading="loading"
+          v-loading="showInitialLoading"
           empty-text="暂无 STRM 后处理记录"
         >
           <template v-if="!isMobile">
@@ -492,7 +512,11 @@ watch(
 .strm-results-dialog__table-wrap {
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
-  overflow: hidden;
+  overflow: auto;
+  max-height: min(56vh, 520px);
+  max-height: min(56dvh, 520px);
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .strm-results-dialog__id {
@@ -565,6 +589,7 @@ watch(
 .strm-results-dialog__mobile-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
@@ -600,5 +625,24 @@ watch(
 
 .strm-results-dialog__pagination {
   margin-top: 4px;
+}
+
+@media (max-width: 768px) {
+  .strm-results-dialog__table-wrap {
+    max-height: min(52vh, 420px);
+    max-height: min(52dvh, 420px);
+  }
+}
+
+@media (max-width: 360px) {
+  .strm-results-dialog__mobile-head {
+    gap: 4px 6px;
+  }
+
+  .strm-results-dialog__mobile-actions {
+    flex-basis: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
 }
 </style>
