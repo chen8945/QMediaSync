@@ -10,7 +10,7 @@
         aria-controls="mobile-navigation"
         @click="emit('toggleMenu')"
       >
-        <el-icon :size="16" aria-hidden="true">
+        <el-icon :size="15" aria-hidden="true">
           <Menu />
         </el-icon>
       </button>
@@ -27,7 +27,7 @@
           data-testid="mobile-header-quick-jump"
           @click="openQuickJump"
         >
-          <el-icon :size="16" aria-hidden="true">
+          <el-icon :size="15" aria-hidden="true">
             <Search />
           </el-icon>
         </button>
@@ -42,7 +42,7 @@
           :aria-expanded="userMenuOpen"
           @click="toggleUserMenu"
         >
-          <el-icon :size="16" aria-hidden="true">
+          <el-icon :size="15" aria-hidden="true">
             <User />
           </el-icon>
         </button>
@@ -286,7 +286,7 @@ defineExpose({ focusMenuToggle })
 .right-section {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 0 0 auto;
 }
 
@@ -307,7 +307,7 @@ defineExpose({ focusMenuToggle })
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 36px;
+  height: 32px;
   padding: 0 12px;
   border: 1px solid var(--qms-brand-border, var(--el-color-primary-light-7));
   border-radius: var(--qms-radius-pill, 999px);
@@ -329,11 +329,21 @@ defineExpose({ focusMenuToggle })
 .mobile-header-actions :deep(.qms-mobile-header-action)::after {
   content: '';
   position: absolute;
-  inset: -4px 0;
+  inset: -5px 0;
 }
 
-.mobile-header-actions :deep(.qms-mobile-header-action:hover:not(:disabled)),
-.mobile-header-actions :deep(.qms-mobile-header-action:focus-visible:not(:disabled)) {
+.mobile-header-actions
+  :deep(
+    .qms-mobile-header-action:not(.qms-mobile-header-action--icon-only):not(
+        .qms-mobile-header-action--primary
+      ):hover:not(:disabled)
+  ),
+.mobile-header-actions
+  :deep(
+    .qms-mobile-header-action:not(.qms-mobile-header-action--icon-only):not(
+        .qms-mobile-header-action--primary
+      ):focus-visible:not(:disabled)
+  ) {
   background-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
   border-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
   color: var(--qms-on-brand, #ffffff);
@@ -346,8 +356,8 @@ defineExpose({ focusMenuToggle })
 }
 
 .mobile-header-actions :deep(.qms-mobile-header-action--icon-only) {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   gap: 0;
   border-radius: 50%;
@@ -357,12 +367,16 @@ defineExpose({ focusMenuToggle })
 }
 
 .mobile-header-actions :deep(.qms-mobile-header-action--icon-only)::after {
-  inset: -4px;
+  inset: -5px;
 }
 
 @media (hover: hover) {
   .mobile-header-actions
-    :deep(.qms-mobile-header-action--icon-only:not(.is-active):hover:not(:disabled)) {
+    :deep(
+      .qms-mobile-header-action--icon-only:not(.is-active):not(
+          .qms-mobile-header-action--primary
+        ):hover:not(:disabled)
+    ) {
     background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
     border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
     color: var(--qms-brand, var(--el-color-primary));
@@ -370,7 +384,11 @@ defineExpose({ focusMenuToggle })
 }
 
 .mobile-header-actions
-  :deep(.qms-mobile-header-action--icon-only:not(.is-active):focus-visible:not(:disabled)) {
+  :deep(
+    .qms-mobile-header-action--icon-only:not(.is-active):not(
+        .qms-mobile-header-action--primary
+      ):focus-visible:not(:disabled)
+  ) {
   background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
   border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
   color: var(--qms-brand, var(--el-color-primary));
@@ -382,8 +400,44 @@ defineExpose({ focusMenuToggle })
   color: var(--qms-on-brand, #ffffff);
 }
 
+.mobile-header-actions :deep(.qms-mobile-header-action--primary) {
+  background-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  border-color: transparent;
+  color: var(--qms-on-brand, #ffffff);
+}
+
+@media (hover: hover) {
+  .mobile-header-actions :deep(.qms-mobile-header-action--primary:hover:not(:disabled)) {
+    background-color: var(
+      --qms-brand-solid-hover,
+      var(--qms-brand-hover, var(--el-color-primary-light-3))
+    );
+    border-color: transparent;
+    color: var(--qms-on-brand, #ffffff);
+  }
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action--primary:focus-visible:not(:disabled)) {
+  background-color: var(
+    --qms-brand-solid-hover,
+    var(--qms-brand-hover, var(--el-color-primary-light-3))
+  );
+  border-color: transparent;
+  color: var(--qms-on-brand, #ffffff);
+}
+
 .mobile-header-actions :deep(.qms-mobile-header-action:active:not(:disabled)) {
   transform: scale(0.95);
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action--primary:active:not(:disabled)) {
+  background-color: var(
+    --qms-brand-solid-active,
+    var(--qms-brand-active, var(--el-color-primary-dark-2))
+  );
+  border-color: transparent;
+  color: var(--qms-on-brand, #ffffff);
+  transform: scale(0.94);
 }
 
 .mobile-header-actions :deep(.qms-mobile-header-action:disabled) {
@@ -398,8 +452,8 @@ defineExpose({ focusMenuToggle })
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -416,7 +470,7 @@ defineExpose({ focusMenuToggle })
 .user-btn::after {
   content: '';
   position: absolute;
-  inset: -4px;
+  inset: -5px;
 }
 
 .menu-toggle {
@@ -563,17 +617,17 @@ defineExpose({ focusMenuToggle })
 
   .menu-toggle,
   .user-btn {
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
   }
 
   .mobile-header-actions :deep(.qms-mobile-header-action) {
-    height: 32px;
+    height: 30px;
   }
 
   .mobile-header-actions :deep(.qms-mobile-header-action--icon-only) {
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
   }
 }
 </style>

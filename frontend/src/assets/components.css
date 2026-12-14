@@ -293,17 +293,14 @@
   0% {
     background-color: transparent;
   }
-  10% {
+  12% {
     background-color: color-mix(in srgb, var(--qms-brand) 16%, transparent);
   }
-  18% {
-    background-color: color-mix(in srgb, var(--qms-brand) 20%, transparent);
-  }
   45% {
-    background-color: color-mix(in srgb, var(--qms-brand) 14%, transparent);
+    background-color: color-mix(in srgb, var(--qms-brand) 13%, transparent);
   }
-  60% {
-    background-color: var(--qms-brand-soft);
+  72% {
+    background-color: color-mix(in srgb, var(--qms-brand) 5%, transparent);
   }
   100% {
     background-color: transparent;
@@ -311,7 +308,7 @@
 }
 
 .qms-setting-highlight {
-  animation: qms-setting-highlight 2.8s var(--qms-ease-out);
+  animation: qms-setting-highlight 2.6s ease-in-out forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

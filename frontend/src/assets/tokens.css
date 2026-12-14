@@ -1893,67 +1893,13 @@ html[data-theme] {
   grid-row: 5;
 }
 
-/* 桌面端含输入控件的设置分组卡片统一采用左标签列 + 右控件列对齐；纯开关、分段与动作卡片保持右对齐 */
+/* 桌面端所有 SettingRow 统一采用左标签列 + 右控件列两栏对齐（排除全宽编辑器与主题网格） */
 @media (min-width: 769px) {
-  :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    ),
   :root
     :is(
       .qms-setting-row--grid,
       .el-form-item.qms-setting-row,
       .el-form--label-top .el-form-item.qms-setting-row
-    ):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)) {
     grid-template-columns: 168px minmax(0, 1fr);
     column-gap: 16px;
@@ -1961,65 +1907,10 @@ html[data-theme] {
   }
 
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    )
-    > :is(.qms-setting-row__label, .el-form-item__label),
-  :root
     :is(
       .qms-setting-row--grid,
       .el-form-item.qms-setting-row,
       .el-form--label-top .el-form-item.qms-setting-row
-    ):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
     > :is(.qms-setting-row__label, .el-form-item__label) {
     grid-column: 1;
@@ -2029,61 +1920,10 @@ html[data-theme] {
   }
 
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    )
-    .qms-setting-row__control,
-  :root
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
+    :is(
+      .qms-setting-row--grid,
+      .el-form-item.qms-setting-row,
+      .el-form--label-top .el-form-item.qms-setting-row
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
     .qms-setting-row__control {
     grid-column: 2;
@@ -2097,61 +1937,10 @@ html[data-theme] {
   }
 
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    )
-    .qms-setting-row__desc,
-  :root
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
+    :is(
+      .qms-setting-row--grid,
+      .el-form-item.qms-setting-row,
+      .el-form--label-top .el-form-item.qms-setting-row
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
     .qms-setting-row__desc {
     grid-column: 2;
@@ -2160,63 +1949,9 @@ html[data-theme] {
   }
 
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    .el-form-item.qms-setting-row:not(
+    :is(.el-form-item.qms-setting-row, .el-form--label-top .el-form-item.qms-setting-row):not(
       :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
     )
-    > .el-form-item__content
-    > .el-form-item__error,
-  :root
-    .el-form-item.qms-setting-row:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
-    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
     > .el-form-item__content
     > .el-form-item__error {
     grid-column: 2;
@@ -2224,61 +1959,10 @@ html[data-theme] {
   }
 
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    )
-    .qms-setting-row__extra,
-  :root
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
+    :is(
+      .qms-setting-row--grid,
+      .el-form-item.qms-setting-row,
+      .el-form--label-top .el-form-item.qms-setting-row
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
     .qms-setting-row__extra {
     grid-column: 2;
@@ -2331,64 +2015,10 @@ html[data-theme] {
 
 @media (max-width: 1024px) and (min-width: 769px) {
   :root
-    .qms-setting-group__card:has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        ):not(
-          .custom-css-editor,
-          .custom-css-editor *,
-          .theme-grid,
-          .theme-grid *,
-          .asset-list,
-          .asset-list *,
-          .asset-editor,
-          .asset-editor *
-        )
-    )
-    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):not(
-      :has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)
-    ),
-  :root
     :is(
       .qms-setting-row--grid,
       .el-form-item.qms-setting-row,
       .el-form--label-top .el-form-item.qms-setting-row
-    ):has(
-      .qms-setting-row__control
-        :is(
-          .el-input,
-          .el-textarea,
-          .el-input-number,
-          .el-select,
-          .tag-input-container,
-          .tag-input-tags,
-          .cron-preview-input,
-          .qms-cron-preview,
-          .strm-regex-input,
-          .metadata-ext-input,
-          .metadata-ext-input-container,
-          .setting-short-input,
-          .setting-text-input,
-          .setting-url-input,
-          .setting-wide-input,
-          .setting-number-control
-        )
     ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)) {
     grid-template-columns: 148px minmax(0, 1fr);
   }

@@ -1,7 +1,7 @@
 <template>
   <div class="directory-uploads-page">
     <PageHeader>
-      <template #actions>
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <el-tooltip
             content="查看 STRM 后处理结果（Webhook / 上传触发）"
@@ -18,7 +18,6 @@
             />
           </el-tooltip>
           <el-button
-            v-if="!mobileHeaderTarget"
             type="primary"
             :size="isMobile ? 'small' : 'default'"
             :icon="Plus"
@@ -36,14 +35,23 @@
     <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
       <button
         type="button"
-        class="qms-mobile-header-action"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        aria-label="查看 STRM 后处理结果"
+        @click="openStrmResultsDialog()"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <List />
+        </el-icon>
+      </button>
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-action--primary"
         aria-label="新建目录监控"
         @click="handleAdd"
       >
-        <el-icon :size="14" aria-hidden="true">
+        <el-icon :size="15" aria-hidden="true">
           <Plus />
         </el-icon>
-        <span>新建</span>
       </button>
     </Teleport>
 

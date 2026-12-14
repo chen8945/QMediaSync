@@ -1,7 +1,7 @@
 <template>
   <div class="sync-directories-page">
     <PageHeader>
-      <template #actions>
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <el-tooltip
             content="查看 STRM 后处理结果（Webhook / 上传触发）"
@@ -30,6 +30,29 @@
         <PageStats :items="stats" />
       </template>
     </PageHeader>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        aria-label="查看 STRM 后处理结果"
+        @click="openStrmResultsDialog"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <List />
+        </el-icon>
+      </button>
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-action--primary"
+        aria-label="添加同步目录"
+        @click="handleAdd"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <Plus />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <div class="directories-content">
       <StatusFilterBar
@@ -586,6 +609,7 @@ import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.v
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { usePendingKeys } from '@/composables/usePendingKeys'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
@@ -664,6 +688,7 @@ interface SyncTaskEventPayload extends SyncLedgerState {
 const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const { isMobile } = useDeviceType()
+const { mobileHeaderTarget } = useMobileHeaderAction()
 const relativeNow = useRelativeTimeNow()
 const http = useHttpClient()
 const presentOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {

@@ -1,7 +1,7 @@
 <template>
   <div class="cloud-accounts-page">
     <PageHeader>
-      <template #actions>
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <el-button
             type="primary"
@@ -17,6 +17,19 @@
         <PageStats :items="stats" />
       </template>
     </PageHeader>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-action--primary"
+        aria-label="添加账号"
+        @click="showAddAccountDialog = true"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <Plus />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <div class="accounts-content">
       <el-alert
@@ -203,6 +216,7 @@ import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCloudAccountOAuth } from '@/composables/useCloudAccountOAuth'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
@@ -247,6 +261,7 @@ const ACCOUNT_STATUS_QUERY_MAP: Readonly<Record<string, CloudAccountStatusFilter
 }
 
 const { isMobile } = useDeviceType()
+const { mobileHeaderTarget } = useMobileHeaderAction()
 const http = useHttpClient()
 const route = inject(routeLocationKey, null)
 const router = inject(routerKey, null)

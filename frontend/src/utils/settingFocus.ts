@@ -2,7 +2,8 @@ import { nextTick, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
 
 export const SETTING_HIGHLIGHT_CLASS = 'qms-setting-highlight'
-export const SETTING_HIGHLIGHT_DURATION_MS = 2800
+export const SETTING_HIGHLIGHT_DURATION_MS = 2600
+export const SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS = 500
 const SETTING_LOOKUP_INTERVAL_MS = 50
 const SETTING_LOOKUP_MAX_RETRIES = 12
 
@@ -26,6 +27,7 @@ interface ActiveSettingFocusState {
   retryTimer: ReturnType<typeof setTimeout> | null
   highlightTimer: ReturnType<typeof setTimeout> | null
   highlightedEl: HTMLElement | null
+  highlightedAnimationEndHandler: ((event: AnimationEvent) => void) | null
   tempTabIndexEl: HTMLElement | null
   tempBlurHandler: (() => void) | null
 }
@@ -35,6 +37,7 @@ const activeState: ActiveSettingFocusState = {
   retryTimer: null,
   highlightTimer: null,
   highlightedEl: null,
+  highlightedAnimationEndHandler: null,
   tempTabIndexEl: null,
   tempBlurHandler: null,
 }
@@ -50,15 +53,28 @@ const clearTempTabIndex = () => {
   activeState.tempBlurHandler = null
 }
 
-const clearActiveHighlight = () => {
+const clearHighlightEffect = () => {
   if (activeState.highlightTimer !== null) {
     clearTimeout(activeState.highlightTimer)
     activeState.highlightTimer = null
   }
   if (activeState.highlightedEl) {
+    if (activeState.highlightedAnimationEndHandler) {
+      activeState.highlightedEl.removeEventListener(
+        'animationend',
+        activeState.highlightedAnimationEndHandler,
+      )
+      activeState.highlightedAnimationEndHandler = null
+    }
     activeState.highlightedEl.classList.remove(SETTING_HIGHLIGHT_CLASS)
     activeState.highlightedEl = null
+  } else {
+    activeState.highlightedAnimationEndHandler = null
   }
+}
+
+const clearActiveHighlight = () => {
+  clearHighlightEffect()
   clearTempTabIndex()
 }
 
@@ -172,14 +188,26 @@ const applyFocusAndHighlight = (row: HTMLElement, generation: number) => {
   void row.offsetWidth
   row.classList.add(SETTING_HIGHLIGHT_CLASS)
   activeState.highlightedEl = row
-  activeState.highlightTimer = setTimeout(() => {
+
+  const cleanupHighlight = () => {
     if (generation !== activeState.generation) return
-    row.classList.remove(SETTING_HIGHLIGHT_CLASS)
-    if (activeState.highlightedEl === row) {
-      activeState.highlightedEl = null
+    clearHighlightEffect()
+  }
+
+  if (prefersReducedMotion) {
+    activeState.highlightTimer = setTimeout(cleanupHighlight, SETTING_HIGHLIGHT_DURATION_MS)
+  } else {
+    const onAnimationEnd = (event: AnimationEvent) => {
+      if (event.target !== row || event.animationName !== SETTING_HIGHLIGHT_CLASS) return
+      cleanupHighlight()
     }
-    activeState.highlightTimer = null
-  }, SETTING_HIGHLIGHT_DURATION_MS)
+    row.addEventListener('animationend', onAnimationEnd)
+    activeState.highlightedAnimationEndHandler = onAnimationEnd
+    activeState.highlightTimer = setTimeout(
+      cleanupHighlight,
+      SETTING_HIGHLIGHT_DURATION_MS + SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS,
+    )
+  }
 
   focusRowControl(row)
 }

@@ -17,7 +17,7 @@ import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 import { httpKey } from '@/http/client'
 import { HOME_LAYOUT_STORAGE_KEY, saveHomeLayoutPrefs } from '@/utils/homeLayoutPrefs'
 import AppHome from '@/views/dashboard/AppHome.vue'
-import { extractRule } from '../support/css'
+import { extractMediaBlock, extractRule } from '../support/css'
 
 const {
   disconnect,
@@ -545,9 +545,14 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     )
     const hostRule = extractRule(appHomeVue, '.home-cards-host')
     const flowRule = extractRule(appHomeVue, '.home-cards-flow')
+    const pairedBlock = extractMediaBlock(appHomeVue, '@container home-flow (min-width: 820px)')
+    const pairedAvRule = extractRule(pairedBlock, '.home-cards-flow.is-paired-av')
+    const pairedVaRule = extractRule(pairedBlock, '.home-cards-flow.is-paired-va')
     expect(hostRule).toContain('container-type: inline-size')
     expect(hostRule).toContain('container-name: home-flow')
     expect(flowRule).not.toContain('container-name')
+    expect(pairedAvRule).toContain('grid-template-columns: minmax(0, 1fr) minmax(320px, 400px)')
+    expect(pairedVaRule).toContain('grid-template-columns: minmax(320px, 400px) minmax(0, 1fr)')
   })
 
   it('移动端通过顶栏动作槽传送纯图标布局与日志按钮、移除独立移动工具条且卸载时自动清理', async () => {
@@ -595,10 +600,12 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       expect(layoutBtn.getAttribute('aria-label')).toBe('自定义布局')
       expect(layoutBtn.getAttribute('aria-pressed')).toBe('false')
       expect(layoutBtn.textContent?.trim()).toBe('')
+      expect(layoutBtn.querySelector<HTMLElement>('.el-icon')?.style.fontSize).toBe('15px')
 
       expect(logBtn.classList.contains('qms-mobile-header-action--icon-only')).toBe(true)
       expect(logBtn.getAttribute('aria-label')).toBe('运行日志')
       expect(logBtn.textContent?.trim()).toBe('')
+      expect(logBtn.querySelector<HTMLElement>('.el-icon')?.style.fontSize).toBe('15px')
 
       // 点击布局图标进入编辑态：高亮主色并切换为完成布局状态
       layoutBtn.click()

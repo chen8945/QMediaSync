@@ -1,7 +1,7 @@
 <template>
   <div class="notification-page">
     <PageHeader>
-      <template #actions>
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <ResponsiveIconButton
             type="primary"
@@ -20,6 +20,31 @@
         </div>
       </template>
     </PageHeader>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        aria-label="刷新"
+        :disabled="loading"
+        :aria-busy="loading || undefined"
+        @click="refreshChannels"
+      >
+        <el-icon :size="15" :class="{ 'is-loading': loading }" aria-hidden="true">
+          <Refresh />
+        </el-icon>
+      </button>
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-action--primary"
+        aria-label="添加渠道"
+        @click="showCreateDialog"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <Plus />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <div class="main-content-container">
       <ListStateBlock
@@ -363,6 +388,7 @@ import NotificationChannelFormFields, {
   type NotificationChannelFormData,
 } from '@/components/notification/NotificationChannelFormFields.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { formatDateTime } from '@/utils/timeUtils'
 import {
   getChannelTypeName,
@@ -517,6 +543,7 @@ const buildChannelPayload = (
 }
 
 const { isMobile: checkIsMobile } = useDeviceType()
+const { mobileHeaderTarget } = useMobileHeaderAction()
 const http = useHttpClient()
 const reportError = createErrorReporter(notificationPublicMessages)
 

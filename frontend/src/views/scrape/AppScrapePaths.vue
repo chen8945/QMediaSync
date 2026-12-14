@@ -1,7 +1,7 @@
 <template>
   <div class="scrape-pathes-page">
     <PageHeader>
-      <template #actions>
+      <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <el-button
             type="primary"
@@ -16,6 +16,19 @@
         <PageStats :items="stats" />
       </template>
     </PageHeader>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-action--primary"
+        aria-label="添加刮削目录"
+        @click="goToAdd"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <Plus />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <div class="pathes-content">
       <StatusFilterBar
@@ -416,6 +429,7 @@ import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperationRefresh'
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { usePendingKeys } from '@/composables/usePendingKeys'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
@@ -492,6 +506,7 @@ type ScrapePathStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
 const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const { isMobile } = useDeviceType()
+const { mobileHeaderTarget } = useMobileHeaderAction()
 const relativeNow = useRelativeTimeNow()
 const http = useHttpClient()
 const router = useRouter()

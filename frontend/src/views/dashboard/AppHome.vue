@@ -228,7 +228,7 @@ onBeforeUnmount(() => {
         data-testid="mobile-home-layout-btn"
         @click="toggleEditLayout"
       >
-        <el-icon :size="16" aria-hidden="true">
+        <el-icon :size="15" aria-hidden="true">
           <Check v-if="isEditingLayout" />
           <Operation v-else />
         </el-icon>
@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
         data-testid="mobile-home-log-btn"
         @click="showLogDialog = true"
       >
-        <el-icon :size="16" aria-hidden="true">
+        <el-icon :size="15" aria-hidden="true">
           <Document />
         </el-icon>
       </button>
@@ -856,12 +856,12 @@ onBeforeUnmount(() => {
 
 @container home-flow (min-width: 820px) {
   .home-cards-flow.is-paired-av {
-    grid-template-columns: minmax(0, 1.65fr) minmax(280px, 340px);
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
     align-items: stretch;
   }
 
   .home-cards-flow.is-paired-va {
-    grid-template-columns: minmax(280px, 340px) minmax(0, 1.65fr);
+    grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
     align-items: stretch;
   }
 

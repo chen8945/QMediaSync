@@ -24,7 +24,7 @@
       @clear-finished="clearSuccessAndFailedTasks"
       @status-change="handleStatusChange"
     >
-      <template #header-actions>
+      <template v-if="!mobileHeaderTarget" #header-actions>
         <el-tooltip
           content="查看 STRM 后处理结果（Webhook / 上传触发）"
           placement="bottom"
@@ -42,6 +42,19 @@
         </el-tooltip>
       </template>
     </TransferQueueToolbar>
+
+    <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        aria-label="查看 STRM 后处理结果"
+        @click="openStrmResults()"
+      >
+        <el-icon :size="15" aria-hidden="true">
+          <List />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <section
       class="qms-card queue-table-shell"
@@ -428,6 +441,7 @@ import {
   resumeUploadQueue,
   type UploadTask,
 } from '@/api/uploadQueue'
+import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import { getTaskSourceTypeName, getUploadSourceName } from '@/utils/taskSourceUtils'
@@ -484,6 +498,7 @@ const UPLOAD_STATUS_QUERY_MAP: Readonly<Record<string, number>> = {
 }
 
 const relativeNowMs = useRelativeTimeNow()
+const { mobileHeaderTarget } = useMobileHeaderAction()
 
 const progressPatchFields = [
   'uploaded_bytes',
