@@ -21,7 +21,6 @@ export const DEFAULT_EMBY_PROXY_OPTIONS: Readonly<EmbyProxyOptions> = {
   resort_random_items: true,
   cache_enable: false,
   cache_expired: '1d',
-  local_media_root: '/',
 }
 
 export const EMBY_DOWNLOAD_STRATEGY_OPTIONS: ReadonlyArray<{
@@ -78,10 +77,6 @@ export const normalizeEmbyProxyOptions = (
     typeof raw?.cache_expired === 'string' && raw.cache_expired.trim() !== ''
       ? raw.cache_expired.trim()
       : DEFAULT_EMBY_PROXY_OPTIONS.cache_expired,
-  local_media_root:
-    typeof raw?.local_media_root === 'string' && raw.local_media_root.trim() !== ''
-      ? raw.local_media_root.trim()
-      : DEFAULT_EMBY_PROXY_OPTIONS.local_media_root,
 })
 
 export const isValidEmbyCacheDuration = (raw: string): boolean => {

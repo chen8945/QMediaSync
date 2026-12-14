@@ -77,7 +77,7 @@
             :placeholder="activeProtocolMeta.baseUrlPlaceholder"
             :disabled="loading"
             maxlength="255"
-            class="setting-text-input"
+            class="setting-url-input qms-mono"
           />
         </SettingRow>
 
@@ -153,7 +153,7 @@
             maxlength="2000"
             placeholder="留空将使用系统内置默认提示词"
             :disabled="loading"
-            class="ai-prompt-textarea"
+            class="setting-wide-input"
           />
           <template #extra>
             <div class="prompt-extra">
@@ -776,10 +776,6 @@ async function testConnection() {
 
 .proxy-hint-extra {
   margin: 0;
-}
-
-.ai-prompt-textarea {
-  width: 100%;
 }
 
 .prompt-extra {

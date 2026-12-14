@@ -945,8 +945,7 @@ func TestEmbyConfigProxyOptionsAndCustomAssetsRoundTripPreserveAndClear(t *testi
 			"proxy_error_strategy": "reject",
 			"resort_random_items": false,
 			"cache_enable": true,
-			"cache_expired": "12h",
-			"local_media_root": "/media"
+			"cache_expired": "12h"
 		},
 		"custom_assets": [
 			{"name": "theme", "kind": "inline", "asset_type": "css", "content": "body{background:#000}", "enabled": true},
@@ -1044,8 +1043,7 @@ func TestEmbyConfigPartialProxyOptionsPatchPreservesSavedNonDefaultFields(t *tes
 			"proxy_error_strategy": "reject",
 			"resort_random_items": false,
 			"cache_enable": false,
-			"cache_expired": "12h",
-			"local_media_root": "/media"
+			"cache_expired": "12h"
 		}
 	}`
 	resp := requestMediaLibraryConfig(t, r, models.MediaServerEmby, initialBody)
@@ -1076,7 +1074,6 @@ func TestEmbyConfigPartialProxyOptionsPatchPreservesSavedNonDefaultFields(t *tes
 		ResortRandomItems:  false,
 		CacheEnable:        true,
 		CacheExpired:       "12h",
-		LocalMediaRoot:     "/media",
 	}
 
 	// 3) 校验持久化快照、apply 回调以及 GET /emby/config 均完整保留全部非默认字段。
@@ -1107,6 +1104,9 @@ func TestEmbyConfigPartialProxyOptionsPatchPreservesSavedNonDefaultFields(t *tes
 	}
 	if !getResp.Data.Exists || getResp.Data.Config.ProxyOptions != want {
 		t.Fatalf("GET /emby/config proxy_options = %+v, want %+v", getResp.Data.Config.ProxyOptions, want)
+	}
+	if strings.Contains(getW.Body.String(), "local_media_root") {
+		t.Fatalf("GET /emby/config must not expose local_media_root: %s", getW.Body.String())
 	}
 
 	// 4) 显式非法部分补丁返回 400，且不破坏已保存配置。

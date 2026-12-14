@@ -46,7 +46,6 @@ type EmbyProxyOptions struct {
 	ResortRandomItems  bool   `json:"resort_random_items"`
 	CacheEnable        bool   `json:"cache_enable"`
 	CacheExpired       string `json:"cache_expired"`
-	LocalMediaRoot     string `json:"local_media_root"`
 }
 
 // EmbyProxyOptionsPatch 表示 Emby 302 运行参数的部分更新补丁；nil 字段表示保留现有持久化值。
@@ -59,7 +58,6 @@ type EmbyProxyOptionsPatch struct {
 	ResortRandomItems  *bool   `json:"resort_random_items"`
 	CacheEnable        *bool   `json:"cache_enable"`
 	CacheExpired       *string `json:"cache_expired"`
-	LocalMediaRoot     *string `json:"local_media_root"`
 }
 
 // Validate 校验补丁中显式提供的 Emby 302 运行参数字段。
@@ -124,9 +122,6 @@ func (p *EmbyProxyOptionsPatch) ApplyTo(base EmbyProxyOptions) EmbyProxyOptions 
 	if p.CacheExpired != nil {
 		merged.CacheExpired = *p.CacheExpired
 	}
-	if p.LocalMediaRoot != nil {
-		merged.LocalMediaRoot = *p.LocalMediaRoot
-	}
 	return NormalizeEmbyProxyOptions(merged)
 }
 
@@ -150,7 +145,6 @@ func DefaultEmbyProxyOptions() EmbyProxyOptions {
 		ResortRandomItems:  true,
 		CacheEnable:        false,
 		CacheExpired:       "1d",
-		LocalMediaRoot:     "/",
 	}
 }
 
@@ -171,10 +165,6 @@ func NormalizeEmbyProxyOptions(opts EmbyProxyOptions) EmbyProxyOptions {
 	opts.CacheExpired = strings.TrimSpace(opts.CacheExpired)
 	if opts.CacheExpired == "" {
 		opts.CacheExpired = defaults.CacheExpired
-	}
-	opts.LocalMediaRoot = strings.TrimSpace(opts.LocalMediaRoot)
-	if opts.LocalMediaRoot == "" {
-		opts.LocalMediaRoot = defaults.LocalMediaRoot
 	}
 	return opts
 }

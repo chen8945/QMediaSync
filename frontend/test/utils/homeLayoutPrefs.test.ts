@@ -22,12 +22,12 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
     vi.restoreAllMocks()
   })
 
-  it('默认顺序将 115 监控置于最近活动与系统信息之前，并严格过滤非法卡片 ID 与自动补全新增卡片', () => {
+  it('默认顺序将 115 监控置于业务总览、最近活动与系统信息之前，并严格过滤非法卡片 ID 与自动补全新增卡片', () => {
     expect(DEFAULT_HOME_CARD_ORDER).toEqual([
       'announcement',
       'action-required',
-      'business-overview',
       'v115-monitor',
+      'business-overview',
       'recent-activities',
       'version',
       'usage-tips',
@@ -123,15 +123,15 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
       hidden: ['action-required'],
     })
 
-    // 可见列表为 [announcement, business-overview, v115-monitor, ...]
+    // 可见列表为 [announcement, v115-monitor, business-overview, ...]
     const movedUp = reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, 1, 0)
     expect(
       getVisibleHomeCardIds({ order: movedUp, hidden: ['action-required'] }).slice(0, 3),
-    ).toEqual(['business-overview', 'announcement', 'v115-monitor'])
+    ).toEqual(['v115-monitor', 'announcement', 'business-overview'])
 
     const movedDown = reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, 0, 1)
     expect(
       getVisibleHomeCardIds({ order: movedDown, hidden: ['action-required'] }).slice(0, 3),
-    ).toEqual(['business-overview', 'announcement', 'v115-monitor'])
+    ).toEqual(['v115-monitor', 'announcement', 'business-overview'])
   })
 })

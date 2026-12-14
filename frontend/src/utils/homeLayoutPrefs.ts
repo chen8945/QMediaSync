@@ -5,8 +5,8 @@ export const HOME_LAYOUT_STORAGE_KEY = 'qms:home-layout:v1'
 export type HomeCardId =
   | 'announcement'
   | 'action-required'
-  | 'business-overview'
   | 'v115-monitor'
+  | 'business-overview'
   | 'recent-activities'
   | 'version'
   | 'usage-tips'
@@ -20,8 +20,8 @@ export interface HomeCardMeta {
 export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardId[] = Object.freeze([
   'announcement',
   'action-required',
-  'business-overview',
   'v115-monitor',
+  'business-overview',
   'recent-activities',
   'version',
   'usage-tips',

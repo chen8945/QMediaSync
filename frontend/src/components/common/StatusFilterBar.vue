@@ -53,6 +53,14 @@ const EMPTY_SELECT_VALUE = '__qms_status_filter_empty__'
 const controlSize = computed(() => props.size)
 const desktopOptions = computed(() => props.options.map((option) => ({ ...option })))
 const allOptions = computed<StatusFilterOption<T>[]>(() => [...props.options, ...props.moreOptions])
+const allOptionsSignature = computed(() =>
+  allOptions.value
+    .map(
+      (option) =>
+        `${typeof option.value}:${String(option.value)}\0${option.label}\0${option.disabled ? '1' : '0'}`,
+    )
+    .join('\x1f'),
+)
 
 const encodeSelectValue = (value: T): string | number => (value === '' ? EMPTY_SELECT_VALUE : value)
 
@@ -84,8 +92,51 @@ let layoutToken = 0
 let columnsFlushPending = false
 let resizeObserver: ResizeObserver | null = null
 let observedTrack: HTMLElement | null = null
+let thumbArmFrameId: number | null = null
+let thumbArmFallbackTimer: ReturnType<typeof setTimeout> | null = null
 let isDeactivated = false
 let isUnmounted = false
+
+const cancelPendingThumbArm = () => {
+  if (thumbArmFrameId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(thumbArmFrameId)
+  }
+  thumbArmFrameId = null
+  if (thumbArmFallbackTimer !== null) {
+    clearTimeout(thumbArmFallbackTimer)
+    thumbArmFallbackTimer = null
+  }
+}
+
+const scheduleArmThumbAnimation = (expectedToken: number) => {
+  cancelPendingThumbArm()
+  const isStale = () =>
+    isUnmounted ||
+    isDeactivated ||
+    expectedToken !== layoutToken ||
+    !props.isMobile ||
+    props.mobileMode !== 'pills' ||
+    thumbRect.value === null
+  const commit = () => {
+    thumbArmFrameId = null
+    thumbArmFallbackTimer = null
+    if (isStale()) {
+      return
+    }
+    thumbAnimated.value = true
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    thumbArmFrameId = requestAnimationFrame(() => {
+      thumbArmFrameId = null
+      if (isStale()) {
+        return
+      }
+      thumbArmFrameId = requestAnimationFrame(commit)
+    })
+  } else {
+    thumbArmFallbackTimer = setTimeout(commit, 0)
+  }
+}
 
 onBeforeUpdate(() => {
   pillEls.length = 0
@@ -168,22 +219,33 @@ const measureActiveThumb = (animate: boolean) => {
   const activeIndex = allOptions.value.findIndex((option) => option.value === props.modelValue)
   const activeEl = activeIndex >= 0 ? pillEls[activeIndex] : undefined
   if (!activeEl || activeEl.offsetWidth <= 0 || activeEl.offsetHeight <= 0) {
+    cancelPendingThumbArm()
     thumbRect.value = null
     thumbAnimated.value = false
     return
   }
-  thumbAnimated.value = animate && thumbRect.value !== null
+  if (animate) {
+    cancelPendingThumbArm()
+    thumbAnimated.value = thumbRect.value !== null
+  } else {
+    thumbAnimated.value = false
+  }
   thumbRect.value = {
     x: activeEl.offsetLeft,
     y: activeEl.offsetTop,
     width: activeEl.offsetWidth,
     height: activeEl.offsetHeight,
   }
+  if (!animate) {
+    // 非动画重排完成绘制后再开启过渡，确保首次点击切换即可顺滑滑动且挂载/缩放无抖动。
+    scheduleArmThumbAnimation(layoutToken)
+  }
 }
 
 const syncPillsLayout = async (animateThumb = false) => {
   if (!props.isMobile || props.mobileMode !== 'pills') {
     layoutToken += 1
+    cancelPendingThumbArm()
     columnsFlushPending = false
     pillsColumns.value = null
     thumbRect.value = null
@@ -195,6 +257,7 @@ const syncPillsLayout = async (animateThumb = false) => {
     return
   }
   const token = ++layoutToken
+  cancelPendingThumbArm()
   const nextCols = computePillsColumns(trackEl)
   const columnsChanged = pillsColumns.value !== nextCols
   if (columnsChanged) {
@@ -244,7 +307,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.isMobile, props.mobileMode, allOptions.value] as const,
+  () => [props.isMobile, props.mobileMode, allOptionsSignature.value] as const,
   () => {
     void syncPillsLayout(false)
   },
@@ -276,6 +339,7 @@ onDeactivated(() => {
   isDeactivated = true
   moreDropdownOpen.value = false
   layoutToken += 1
+  cancelPendingThumbArm()
   columnsFlushPending = false
   observedTrack = null
   resizeObserver?.disconnect()
@@ -286,6 +350,7 @@ onBeforeUnmount(() => {
   isUnmounted = true
   moreDropdownOpen.value = false
   layoutToken += 1
+  cancelPendingThumbArm()
   columnsFlushPending = false
   observedTrack = null
   resizeObserver?.disconnect()

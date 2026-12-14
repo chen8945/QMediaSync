@@ -470,7 +470,7 @@ onMounted(() => {
             placeholder="输入动态验证码确认启用"
             maxlength="6"
             inputmode="numeric"
-            class="setting-text-input qms-tabular"
+            class="setting-short-input qms-tabular"
             @input="enableFieldErrors.enableCode = ''"
           />
         </SettingRow>
@@ -531,7 +531,7 @@ onMounted(() => {
             placeholder="当前动态验证码"
             maxlength="6"
             inputmode="numeric"
-            class="setting-text-input qms-tabular"
+            class="setting-short-input qms-tabular"
             @input="disableFieldErrors.totpCode = ''"
           />
         </SettingRow>

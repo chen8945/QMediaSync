@@ -68,7 +68,7 @@
 /* 有限宽度输入框 */
 .limited-width-input {
   width: 100%;
-  max-width: 680px;
+  max-width: 600px;
 }
 
 /* 名称、扩展名和 STRM 正则共用标签布局，文本解析仍由各组件负责。 */
@@ -290,20 +290,34 @@
 }
 
 @keyframes qms-setting-highlight {
-  from {
+  0% {
+    background-color: transparent;
+  }
+  10% {
+    background-color: color-mix(in srgb, var(--qms-brand) 16%, transparent);
+  }
+  18% {
+    background-color: color-mix(in srgb, var(--qms-brand) 20%, transparent);
+  }
+  45% {
+    background-color: color-mix(in srgb, var(--qms-brand) 14%, transparent);
+  }
+  60% {
     background-color: var(--qms-brand-soft);
   }
-  to {
+  100% {
     background-color: transparent;
   }
 }
 
 .qms-setting-highlight {
-  animation: qms-setting-highlight 1.4s var(--qms-ease-out);
+  animation: qms-setting-highlight 2.8s var(--qms-ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .qms-setting-highlight {
+    animation: none;
+    background-color: var(--qms-brand-soft);
     outline: 2px solid var(--qms-brand);
     outline-offset: -2px;
   }

@@ -42,11 +42,18 @@ describe('useStatusFilter', () => {
     ])
     expect(filtered.value.map((row) => row.id)).toEqual([1, 2, 3])
 
+    const initialOptions = options.value
+    const initialCounts = counts.value
+
     activeStatus.value = 'cron'
     expect(filtered.value.map((row) => row.id)).toEqual([1, 2])
+    expect(options.value).toBe(initialOptions)
+    expect(counts.value).toBe(initialCounts)
 
     activeStatus.value = 'running'
     expect(filtered.value.map((row) => row.id)).toEqual([1])
+    expect(options.value).toBe(initialOptions)
+    expect(counts.value).toBe(initialCounts)
   })
 
   it('响应源列表变化并支持 initialStatus 与 getter 源', () => {

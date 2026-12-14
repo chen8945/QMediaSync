@@ -22,7 +22,7 @@ const formatBuildTime = () => {
       </span>
       <h2 class="info-card-title">系统信息</h2>
     </div>
-    <div v-if="versionInfo" class="qms-grouped-list">
+    <div v-if="versionInfo" class="qms-grouped-list system-info-list">
       <div class="qms-grouped-row info-row">
         <span class="info-label">当前版本</span>
         <span class="version-tag qms-mono">{{ versionInfo.version }}</span>
@@ -40,6 +40,8 @@ const formatBuildTime = () => {
 
 <style scoped>
 .system-info {
+  container-type: inline-size;
+  container-name: system-info;
   padding: 20px;
   min-height: 120px;
   display: flex;
@@ -76,6 +78,7 @@ const formatBuildTime = () => {
 .info-label {
   font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  flex-shrink: 0;
 }
 
 .info-value {
@@ -96,6 +99,30 @@ const formatBuildTime = () => {
 .empty-state-small {
   padding: 16px;
   text-align: center;
+}
+
+/* 独占宽行时将两条信息横向排布，避免大屏单列中间出现大段留白。 */
+@container system-info (min-width: 560px) {
+  .system-info-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .system-info-list .info-row {
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 12px 16px;
+    min-width: 0;
+  }
+
+  .system-info-list .info-row + .info-row::before {
+    top: 10px;
+    bottom: 10px;
+    left: 0;
+    right: auto;
+    width: 1px;
+    height: auto;
+  }
 }
 
 @media (max-width: 768px) {

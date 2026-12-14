@@ -28,7 +28,7 @@
             aria-label="出站代理地址"
             :disabled="inputsDisabled"
             clearable
-            class="limited-width-input qms-mono"
+            class="setting-url-input qms-mono"
             @update:model-value="handleProxyUrlInput"
           />
           <template v-if="credentialsMasked" #extra>
@@ -76,7 +76,7 @@
             aria-label="GitHub 加速镜像地址"
             :disabled="inputsDisabled"
             clearable
-            class="limited-width-input qms-mono"
+            class="setting-url-input qms-mono"
             @update:model-value="handleMirrorUrlInput"
           />
           <template #extra>

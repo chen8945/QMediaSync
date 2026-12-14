@@ -79,7 +79,6 @@ func (app *App) emby302OptionsWith(stored *models.MediaServerConfig) (emby302.Op
 	config.C.Emby.DownloadStrategy = config.DlStrategy(proxyOpts.DownloadStrategy)
 	config.C.Emby.ProxyErrorStrategy = config.PeStrategy(proxyOpts.ProxyErrorStrategy)
 	config.C.Emby.ResortRandomItems = proxyOpts.ResortRandomItems
-	config.C.Emby.LocalMediaRoot = proxyOpts.LocalMediaRoot
 	config.C.Emby.EpisodesUnplayPrior = false
 	config.C.Cache.Enable = proxyOpts.CacheEnable
 	config.C.Cache.Expired = proxyOpts.CacheExpired

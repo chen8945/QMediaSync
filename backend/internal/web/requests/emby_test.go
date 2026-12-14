@@ -178,8 +178,7 @@ func TestEmbyConfigProxyOptionsAndCustomAssetsRequest(t *testing.T) {
 			emptyObj.ProxyOptions.ProxyErrorStrategy != nil ||
 			emptyObj.ProxyOptions.ResortRandomItems != nil ||
 			emptyObj.ProxyOptions.CacheEnable != nil ||
-			emptyObj.ProxyOptions.CacheExpired != nil ||
-			emptyObj.ProxyOptions.LocalMediaRoot != nil {
+			emptyObj.ProxyOptions.CacheExpired != nil {
 			t.Fatalf("empty object should leave all patch fields nil: %+v", emptyObj.ProxyOptions)
 		}
 		if err := emptyObj.Validate(); err != nil {
@@ -203,8 +202,7 @@ func TestEmbyConfigProxyOptionsAndCustomAssetsRequest(t *testing.T) {
 			partial.ProxyOptions.ImagesQuality != nil ||
 			partial.ProxyOptions.DownloadStrategy != nil ||
 			partial.ProxyOptions.ProxyErrorStrategy != nil ||
-			partial.ProxyOptions.ResortRandomItems != nil ||
-			partial.ProxyOptions.LocalMediaRoot != nil {
+			partial.ProxyOptions.ResortRandomItems != nil {
 			t.Fatalf("partial proxy_options must keep omitted fields nil: %+v", partial.ProxyOptions)
 		}
 
@@ -217,8 +215,7 @@ func TestEmbyConfigProxyOptionsAndCustomAssetsRequest(t *testing.T) {
 			"proxy_error_strategy":"reject",
 			"resort_random_items":false,
 			"cache_enable":true,
-			"cache_expired":"12h",
-			"local_media_root":"/media"
+			"cache_expired":"12h"
 		}}`
 		if err := json.Unmarshal([]byte(fullBody), &full); err != nil {
 			t.Fatalf("unmarshal full proxy_options failed: %v", err)
@@ -230,8 +227,7 @@ func TestEmbyConfigProxyOptionsAndCustomAssetsRequest(t *testing.T) {
 			full.ProxyOptions.ImagesQuality == nil || *full.ProxyOptions.ImagesQuality != 85 ||
 			full.ProxyOptions.DownloadStrategy == nil || *full.ProxyOptions.DownloadStrategy != "origin" ||
 			full.ProxyOptions.ProxyErrorStrategy == nil || *full.ProxyOptions.ProxyErrorStrategy != "reject" ||
-			full.ProxyOptions.ResortRandomItems == nil || *full.ProxyOptions.ResortRandomItems ||
-			full.ProxyOptions.LocalMediaRoot == nil || *full.ProxyOptions.LocalMediaRoot != "/media" {
+			full.ProxyOptions.ResortRandomItems == nil || *full.ProxyOptions.ResortRandomItems {
 			t.Fatalf("full proxy_options decoded unexpectedly: %+v", full.ProxyOptions)
 		}
 

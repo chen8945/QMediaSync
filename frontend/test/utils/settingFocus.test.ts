@@ -48,7 +48,7 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     document.body.innerHTML = ''
   })
 
-  it('立即剥离 query.setting（保留 hash 与其他 query），滚动居中、高亮 1400ms 并聚焦首个可用控件', async () => {
+  it('立即剥离 query.setting（保留 hash 与其他 query），滚动居中、高亮 2800ms 并聚焦首个可用控件', async () => {
     const router = await createTestRouter('/settings/operations?tab=1&setting=出站代理地址#network')
 
     const row = document.createElement('div')
@@ -81,8 +81,11 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
     expect(document.activeElement).toBe(activeInput)
 
-    // 1400ms 后自动移除高亮类
-    vi.advanceTimersByTime(SETTING_HIGHLIGHT_DURATION_MS)
+    // 2800ms 持续期间保持高亮，结束后自动移除高亮类
+    expect(SETTING_HIGHLIGHT_DURATION_MS).toBe(2800)
+    vi.advanceTimersByTime(1400)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    vi.advanceTimersByTime(SETTING_HIGHLIGHT_DURATION_MS - 1400)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
   })
 

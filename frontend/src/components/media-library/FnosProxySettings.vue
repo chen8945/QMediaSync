@@ -222,7 +222,7 @@ onMounted(load)
               v-model="form.fnos_url"
               aria-label="飞牛影视地址"
               placeholder="如 http://192.168.1.10:8005"
-              class="limited-width-input qms-mono"
+              class="setting-url-input qms-mono"
               clearable
             />
             <template #extra>

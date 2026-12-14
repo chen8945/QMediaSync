@@ -590,7 +590,6 @@ func TestHotApplyProxyOptionsUpdatesSessionTransportCacheAndPlaylists(t *testing
 			ResortRandomItems:  true,
 			CacheEnable:        false,
 			CacheExpired:       "1h",
-			LocalMediaRoot:     "/",
 		},
 	}
 	if err := s.Apply(t.Context(), baseCfg); err != nil {

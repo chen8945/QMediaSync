@@ -32,7 +32,7 @@ withDefaults(
     placeholder: '输入 Cron 表达式，如：0 2 * * *',
     disabled: false,
     clearable: false,
-    inputClass: '',
+    inputClass: 'setting-short-input',
     times: () => [],
     timesLoading: false,
     timesLabel: '下 5 次执行时间：',
@@ -62,7 +62,7 @@ defineSlots<{
         :placeholder="placeholder"
         :disabled="disabled"
         :clearable="clearable"
-        :class="inputClass"
+        :class="inputClass || 'setting-short-input'"
         @update:model-value="emit('update:modelValue', $event)"
         @blur="emit('blur', $event)"
         @change="emit('change', String($event))"

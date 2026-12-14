@@ -147,9 +147,6 @@ func (s *Session) cacheEnabled() bool {
 }
 
 func (s *Session) isLocalMediaPath(p string) bool {
-	if s != nil && s.proxyOptions != nil {
-		return config.IsLocalMediaPath(p, s.proxyOptions.LocalMediaRoot)
-	}
 	if config.C != nil && config.C.Emby != nil {
 		return config.C.Emby.IsLocalMediaPath(p)
 	}

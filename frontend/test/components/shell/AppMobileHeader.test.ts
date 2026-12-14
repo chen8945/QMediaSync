@@ -36,7 +36,7 @@ describe('AppMobileHeader 快速跳转入口', () => {
     expect(wrapper.find('[data-testid="mobile-header-quick-jump"]').exists()).toBe(false)
   })
 
-  it('注入并启用触发器时在 .mobile-header-actions 内渲染搜索按钮并响应点击', async () => {
+  it('注入并启用触发器时在 .mobile-header-actions 内渲染纯图标搜索按钮并响应点击', async () => {
     const router = await createHeaderRouter()
     const enabled = ref(true)
     const onOpen = vi.fn()
@@ -63,7 +63,9 @@ describe('AppMobileHeader 快速跳转入口', () => {
     )
     expect(searchBtn.exists()).toBe(true)
     expect(searchBtn.classes()).toContain('qms-mobile-header-action')
-    expect(searchBtn.text()).toContain('搜索')
+    expect(searchBtn.classes()).toContain('qms-mobile-header-action--icon-only')
+    expect(searchBtn.attributes('aria-label')).toBe('快速跳转与设置搜索')
+    expect(searchBtn.text().trim()).toBe('')
 
     await searchBtn.trigger('click')
     expect(onOpen).toHaveBeenCalledTimes(1)

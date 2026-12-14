@@ -96,7 +96,7 @@
             :disabled="formDisabled"
             maxlength="6"
             inputmode="numeric"
-            class="setting-text-input qms-tabular"
+            class="setting-short-input qms-tabular"
             @input="serverFieldErrors.totpCode = ''"
           />
         </SettingRow>

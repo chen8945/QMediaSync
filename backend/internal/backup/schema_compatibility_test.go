@@ -585,3 +585,95 @@ func runStrmRemotePathsBackupCompatibility(t *testing.T) {
 		t.Fatalf("恢复版本未推进：%+v %v", version, err)
 	}
 }
+
+func TestSchemaCompatibilityStripsLegacyLocalMediaRoot(t *testing.T) {
+	t.Run("logical v75 backup strips stale local_media_root", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.MediaServerConfig{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.MediaServerConfig{
+			BaseModel:         models.BaseModel{ID: 1},
+			MediaServerType:   models.MediaServerEmby,
+			ServerURL:         "http://emby.local:8096",
+			APIKey:            "emby-key",
+			SelectedLibraries: "[]",
+			PathMappingsJSON:  "[]",
+			ProxyOptionsJSON:  `{"insecure_skip_verify":true,"images_original":true,"images_quality":85,"download_strategy":"origin","proxy_error_strategy":"reject","resort_random_items":false,"cache_enable":true,"cache_expired":"12h","local_media_root":"/media"}`,
+			CustomAssetsJSON:  "[]",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		archive := logicalArchiveForRestore(t, conn)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("Restore() failed: %v", err)
+		}
+
+		var restored models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&restored).Error; err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(restored.ProxyOptionsJSON, "local_media_root") {
+			t.Fatalf("restored proxy_options_json still contains local_media_root: %s", restored.ProxyOptionsJSON)
+		}
+		opts, err := restored.GetProxyOptions()
+		if err != nil {
+			t.Fatalf("GetProxyOptions() failed: %v", err)
+		}
+		want := models.EmbyProxyOptions{
+			InsecureSkipVerify: true,
+			ImagesOriginal:     true,
+			ImagesQuality:      85,
+			DownloadStrategy:   "origin",
+			ProxyErrorStrategy: "reject",
+			ResortRandomItems:  false,
+			CacheEnable:        true,
+			CacheExpired:       "12h",
+		}
+		if opts != want {
+			t.Fatalf("restored proxy options = %+v, want %+v", opts, want)
+		}
+	})
+
+	t.Run("v74 partial restore strips stale local_media_root on preserved row", func(t *testing.T) {
+		conn := setupBackupTest(t)
+		models.AllTables = []any{&models.Migrator{}, &models.MediaServerConfig{}}
+		if err := conn.AutoMigrate(models.AllTables...); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Create(&models.MediaServerConfig{
+			BaseModel:         models.BaseModel{ID: 1},
+			MediaServerType:   models.MediaServerEmby,
+			ServerURL:         "http://emby.target:8096",
+			APIKey:            "target-key",
+			SelectedLibraries: "[]",
+			PathMappingsJSON:  "[]",
+			ProxyOptionsJSON:  `{"images_quality":90,"cache_enable":true,"local_media_root":"/srv/media"}`,
+			CustomAssetsJSON:  "[]",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		archive := writeBackupArchive(t, map[string]string{
+			"Migrator.json":       "{\"id\":1,\"version_code\":74}\n",
+			"JellyfinConfig.json": "{\"id\":1,\"enabled\":true,\"jellyfin_url\":\"http://jf.local:8096\",\"jellyfin_api_key\":\"jf-key\"}\n",
+		}, zip.Deflate)
+		if err := Restore(archive); err != nil {
+			t.Fatalf("Restore() failed: %v", err)
+		}
+
+		var restoredEmby models.MediaServerConfig
+		if err := conn.Where("media_server_type = ?", models.MediaServerEmby).First(&restoredEmby).Error; err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(restoredEmby.ProxyOptionsJSON, "local_media_root") {
+			t.Fatalf("preserved Emby proxy_options_json still contains local_media_root: %s", restoredEmby.ProxyOptionsJSON)
+		}
+		opts, err := restoredEmby.GetProxyOptions()
+		if err != nil || opts.ImagesQuality != 90 || !opts.CacheEnable {
+			t.Fatalf("preserved Emby proxy options mismatch: %+v err=%v", opts, err)
+		}
+	})
+}

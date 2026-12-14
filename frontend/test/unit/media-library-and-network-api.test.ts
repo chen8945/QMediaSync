@@ -330,7 +330,6 @@ describe('媒体库与网络配置 API', () => {
       resort_random_items: true,
       cache_enable: true,
       cache_expired: '30m',
-      local_media_root: '/media',
     }
     const customAssets = [
       {

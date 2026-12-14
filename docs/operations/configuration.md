@@ -125,7 +125,6 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 | --- | --- | --- |
 | 下载策略 | `proxy_options.download_strategy`（默认 `direct`，可选 `origin`/`403`） | `direct` 对远程 STRM 先核验实时 `CanDownload` 再返回直链（权限规则见 [Emby 代理下载权限](../architecture/authentication-sessions.md#emby-代理下载权限)）；`origin` 回源；`403` 禁用普通与同步下载 |
 | 代理异常与随机重排 | `proxy_options.proxy_error_strategy`（默认 `origin`，可选 `reject`）、`resort_random_items`（默认 `true`） | 控制回源失败处置与随机列表二次重排 |
-| 本地媒体根 | `proxy_options.local_media_root`（默认 `/`） | 补充本地媒体前缀识别（配合内置 Linux/盘符/UNC/`smb://` 识别），非容器挂载映射 |
 | 响应缓存 | `proxy_options.cache_enable`（默认 `false`）、`cache_expired`（默认 `1d`，支持 `s`/`m`/`h`/`d` 至 `365d`） | 直链响应上限 `10 分钟`（115 另受 `t - 5m` 约束）、随机列表 `3 小时`、字幕 `30 天`；读取／写入失败或取消不写部分响应到缓存 |
 | 回源与 WebSocket | `ProxyRequest`/`ProxyPass`、`socket`/`embywebsocket` | 回源随客户端取消立即中止（主动取消记 `DEBUG`）；内置 OpenList API 单次限 `30s`；WebSocket 直连 Emby 地址，不走 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量 |
 | 出站 TLS 信任 | `proxy_options.insecure_skip_verify`（默认 `false`） | 默认校验证书；Windows Go 1.27 下若 `SSL_CERT_FILE`/`SSL_CERT_DIR` 非空，路径无效时**不会回退** Windows 系统证书库，无需自定义信任库时必须移除变量。开启后原子重建连接池与 `m3u8.Store`（仅建议排障，公网有 MITM 风险） |

@@ -2214,11 +2214,49 @@ func loadExistingMediaServerConfigRows(database *gorm.DB, kind models.MediaServe
 			"started_at":                    cfg.StartedAt,
 			"selected_libraries":            cfg.SelectedLibraries,
 			"path_mappings_json":            cfg.PathMappingsJSON,
-			"proxy_options_json":            cfg.ProxyOptionsJSON,
+			"proxy_options_json":            normalizeCompatProxyOptionsJSON(cfg.ProxyOptionsJSON),
 			"custom_assets_json":            cfg.CustomAssetsJSON,
 		})
 	}
 	return rows, nil
+}
+
+func normalizeCompatProxyOptionsJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return raw
+	}
+	opts, err := models.ParseEmbyProxyOptions(trimmed)
+	if err != nil {
+		return raw
+	}
+	encoded, err := models.MarshalEmbyProxyOptions(opts)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+// adaptMediaServerProxyOptionsRestorePlan 在恢复 media_server_configs 时清理已移除的代理参数键。
+func adaptMediaServerProxyOptionsRestorePlan(plan *restorePlan) {
+	if plan == nil {
+		return
+	}
+	for i := range plan.tables {
+		table := &plan.tables[i]
+		if table.schema.Table != "media_server_configs" || table.readRows == nil {
+			continue
+		}
+		readRows := table.readRows
+		table.readRows = func(consume func(map[string]any) error) error {
+			return readRows(func(row map[string]any) error {
+				if raw, ok := row["proxy_options_json"].(string); ok {
+					row["proxy_options_json"] = normalizeCompatProxyOptionsJSON(raw)
+				}
+				return consume(row)
+			})
+		}
+	}
 }
 
 func resolveCompatScrapePathCronEnabled(row map[string]any) bool {

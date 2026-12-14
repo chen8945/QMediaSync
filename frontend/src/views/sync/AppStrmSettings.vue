@@ -26,7 +26,7 @@
             v-model="defaultsData.strm_base_url"
             placeholder="http://192.168.1.100:12333"
             :disabled="defaultsBusy"
-            class="limited-width-input qms-mono"
+            class="setting-url-input qms-mono"
             @input="updateStrmExample"
           />
           <template v-if="strmExample" #extra>
@@ -42,7 +42,6 @@
             v-model="defaultsData.cron"
             placeholder="输入 Cron 表达式，如：0 2 * * *"
             :disabled="defaultsBusy"
-            input-class="limited-width-input"
             :examples="DEFAULT_CRON_PRESET_EXAMPLES"
             :times="cronTimes"
             :times-loading="cronTimesLoading"
@@ -82,7 +81,7 @@
           <MetadataExtInput
             v-model="defaultsData.video_ext_arr"
             placeholder="输入扩展名后按回车，支持逗号/分号分隔"
-            class="meta-ext-input limited-width-input"
+            class="meta-ext-input setting-wide-input"
             :disabled="defaultsBusy"
             clearable
           />
@@ -100,7 +99,7 @@
           <MetadataExtInput
             v-model="defaultsData.meta_ext_arr"
             placeholder="输入扩展名后按回车，支持逗号/分号分隔"
-            class="meta-ext-input limited-width-input"
+            class="meta-ext-input setting-wide-input"
             :disabled="defaultsBusy"
             clearable
           />
@@ -118,7 +117,7 @@
           <MetadataExtInput
             v-model="defaultsData.exclude_name_arr"
             placeholder="输入名称后按回车添加"
-            class="meta-ext-input limited-width-input"
+            class="meta-ext-input setting-wide-input"
             :autoAddDot="false"
             :disabled="defaultsBusy"
             clearable
@@ -132,6 +131,7 @@
         <SettingRow layout="stacked" label="正则排除名称" prop="exclude_name_regex_arr">
           <StrmRegexInput
             v-model="defaultsData.exclude_name_regex_arr"
+            class="setting-wide-input"
             :disabled="defaultsBusy"
             clearable
           />

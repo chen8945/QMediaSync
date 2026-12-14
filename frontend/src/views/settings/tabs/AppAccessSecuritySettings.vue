@@ -353,7 +353,7 @@ onMounted(() => {
             :disabled="formDisabled"
             aria-label="受信任来源列表"
             placeholder="例如：&#10;https://qms.example.com&#10;http://192.168.1.10:12333"
-            class="limited-width-input qms-mono"
+            class="setting-wide-input qms-mono"
             @input="fieldErrors.trustedOrigins = ''"
           />
           <template #extra>
@@ -384,7 +384,7 @@ onMounted(() => {
             :disabled="formDisabled"
             aria-label="受信任代理 IP / 网段"
             placeholder="每行一个 IP 或 CIDR 网段，例如：&#10;127.0.0.1/8&#10;192.168.0.0/16&#10;203.0.113.10"
-            class="limited-width-input qms-mono"
+            class="setting-wide-input qms-mono"
             @input="fieldErrors.trustedProxies = ''"
           />
           <template #extra>

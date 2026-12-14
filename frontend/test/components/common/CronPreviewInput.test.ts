@@ -29,6 +29,7 @@ describe('CronPreviewInput', () => {
     })
 
     const input = wrapper.get('input')
+    expect(wrapper.get('.el-input').classes()).toContain('setting-short-input')
     expect((input.element as HTMLInputElement).value).toBe('0 2 * * *')
     await input.setValue('0 3 * * *')
     await wrapper.setProps({ modelValue: '0 3 * * *' })

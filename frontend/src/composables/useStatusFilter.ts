@@ -29,44 +29,44 @@ export function useStatusFilter<T, K extends string>(
   const fallbackStatus = (initialStatus ?? defs[0]?.value ?? ('' as K)) as K
   const activeStatus = ref<K>(fallbackStatus) as Ref<K>
 
-  const summary = computed(() => {
+  // 计数与选项仅依赖源列表，不读取 activeStatus，避免切换筛选状态时重建 options 引用打断移动端滑块过渡。
+  const countsAndOptions = computed(() => {
     const list = toValue(items)
-    const currentStatus = activeStatus.value
-    const counts = {} as Record<K, number>
+    const nextCounts = {} as Record<K, number>
     for (const def of defs) {
-      counts[def.value] = 0
+      nextCounts[def.value] = 0
     }
 
-    const filtered: T[] = []
-    const hasActiveDef = defs.some((def) => def.value === currentStatus)
-
     for (const item of list) {
-      if (!hasActiveDef) {
-        filtered.push(item)
-      }
       for (const def of defs) {
         const matched = def.match ? def.match(item) : true
         if (matched) {
-          counts[def.value] += 1
-          if (def.value === currentStatus) {
-            filtered.push(item)
-          }
+          nextCounts[def.value] += 1
         }
       }
     }
 
-    const options: StatusFilterResultOption<K>[] = defs.map((def) => ({
-      label: `${def.label} (${counts[def.value]})`,
+    const nextOptions: StatusFilterResultOption<K>[] = defs.map((def) => ({
+      label: `${def.label} (${nextCounts[def.value]})`,
       value: def.value,
       ...(def.disabled !== undefined ? { disabled: def.disabled } : {}),
     }))
 
-    return { counts, options, filtered }
+    return { counts: nextCounts, options: nextOptions }
   })
 
-  const counts = computed(() => summary.value.counts)
-  const options = computed(() => summary.value.options)
-  const filtered = computed(() => summary.value.filtered)
+  const counts = computed(() => countsAndOptions.value.counts)
+  const options = computed(() => countsAndOptions.value.options)
+
+  const filtered = computed<T[]>(() => {
+    const list = toValue(items)
+    const currentStatus = activeStatus.value
+    const activeDef = defs.find((def) => def.value === currentStatus)
+    if (!activeDef || !activeDef.match) {
+      return [...list]
+    }
+    return list.filter((item) => activeDef.match!(item))
+  })
 
   return {
     activeStatus,

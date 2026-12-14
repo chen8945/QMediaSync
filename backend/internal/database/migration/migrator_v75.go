@@ -991,7 +991,17 @@ func buildMergedMediaServerConfigs(tx *gorm.DB, inputs v75PreTxInputs, rescue v7
 			PathMappingsJSON:          oldPathMappingsJSON,
 		}
 		if kind == models.MediaServerEmby {
-			cfg.ProxyOptionsJSON = proxyOptionsJSON
+			embyProxyJSON := proxyOptionsJSON
+			if embyProxyJSON == "" {
+				if existingRaw := strings.TrimSpace(toString(row["proxy_options_json"])); existingRaw != "" {
+					if parsed, parseErr := models.ParseEmbyProxyOptions(existingRaw); parseErr == nil {
+						if normalized, marshalErr := models.MarshalEmbyProxyOptions(parsed); marshalErr == nil {
+							embyProxyJSON = normalized
+						}
+					}
+				}
+			}
+			cfg.ProxyOptionsJSON = embyProxyJSON
 			cfg.CustomAssetsJSON = customAssetsJSON
 		}
 

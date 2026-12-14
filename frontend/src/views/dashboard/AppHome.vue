@@ -221,29 +221,30 @@ onBeforeUnmount(() => {
     <Teleport v-if="mobileHeaderTarget" :to="mobileHeaderTarget">
       <button
         type="button"
-        class="qms-mobile-header-action"
-        aria-label="运行日志"
-        @click="showLogDialog = true"
-      >
-        <el-icon :size="14" aria-hidden="true">
-          <Document />
-        </el-icon>
-        <span>日志</span>
-      </button>
-    </Teleport>
-
-    <div v-if="mobileHeaderTarget" class="home-mobile-toolbar">
-      <el-button
-        size="small"
-        :type="isEditingLayout ? 'primary' : 'default'"
-        :plain="isEditingLayout"
-        class="home-mobile-layout-btn"
-        :icon="isEditingLayout ? Check : Operation"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        :class="{ 'is-active': isEditingLayout }"
+        :aria-label="isEditingLayout ? '完成布局' : '自定义布局'"
+        :aria-pressed="isEditingLayout"
+        data-testid="mobile-home-layout-btn"
         @click="toggleEditLayout"
       >
-        {{ isEditingLayout ? '完成布局' : '自定义布局' }}
-      </el-button>
-    </div>
+        <el-icon :size="16" aria-hidden="true">
+          <Check v-if="isEditingLayout" />
+          <Operation v-else />
+        </el-icon>
+      </button>
+      <button
+        type="button"
+        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
+        aria-label="运行日志"
+        data-testid="mobile-home-log-btn"
+        @click="showLogDialog = true"
+      >
+        <el-icon :size="16" aria-hidden="true">
+          <Document />
+        </el-icon>
+      </button>
+    </Teleport>
 
     <HomeLayoutEditorBar
       v-if="isEditingLayout"
@@ -277,179 +278,180 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div
-      v-else
-      class="home-cards-flow"
-      :class="{
-        'is-editing': isEditingLayout,
-        'is-paired-av': pairedBottomDirection === 'av',
-        'is-paired-va': pairedBottomDirection === 'va',
-      }"
-    >
+    <div v-else class="home-cards-host">
       <div
-        v-for="(cardId, index) in visibleCardIds"
-        :key="cardId"
-        :ref="isEditingLayout ? (el) => setCardElement(cardId, el) : undefined"
-        class="home-card-slot"
-        :data-home-card-id="cardId"
+        class="home-cards-flow"
         :class="{
           'is-editing': isEditingLayout,
-          'is-dragging': isEditingLayout && draggingId === cardId,
-          'is-paired-card': isPairedCard(cardId),
+          'is-paired-av': pairedBottomDirection === 'av',
+          'is-paired-va': pairedBottomDirection === 'va',
         }"
-        :style="isEditingLayout ? getDragCardStyle(cardId) : undefined"
       >
-        <div v-if="isEditingLayout" class="home-card-chrome">
-          <div class="home-card-chrome-left">
-            <button
-              type="button"
-              class="home-drag-handle"
-              :aria-label="`拖动排序：${HOME_CARD_META[cardId].label}`"
-              @pointerdown="onHandlePointerDown(cardId, $event)"
-            >
-              <el-icon aria-hidden="true"><Rank /></el-icon>
-            </button>
-            <span class="home-card-chrome-title">{{ HOME_CARD_META[cardId].label }}</span>
-            <span v-if="HOME_CARD_META[cardId].editHint" class="home-card-chrome-hint">
-              {{ HOME_CARD_META[cardId].editHint }}
-            </span>
-          </div>
-          <div class="home-card-chrome-actions">
-            <el-button
-              size="small"
-              text
-              :icon="ArrowUp"
-              :disabled="index === 0"
-              :aria-label="`上移 ${HOME_CARD_META[cardId].label}`"
-              @click="moveCard(cardId, -1)"
-            />
-            <el-button
-              size="small"
-              text
-              :icon="ArrowDown"
-              :disabled="index === visibleCardIds.length - 1"
-              :aria-label="`下移 ${HOME_CARD_META[cardId].label}`"
-              @click="moveCard(cardId, 1)"
-            />
-            <el-button
-              size="small"
-              text
-              type="danger"
-              :icon="Hide"
-              :aria-label="`隐藏 ${HOME_CARD_META[cardId].label}`"
-              @click="toggleCardVisibility(cardId)"
-            >
-              隐藏
-            </el-button>
-          </div>
-        </div>
-
-        <AnnouncementCard v-if="cardId === 'announcement'" />
-
-        <ActionRequiredCard
-          v-else-if="cardId === 'action-required'"
-          :summary="summary"
-          :loading="summaryLoading"
-          :realtime-state="realtimeConnectionState"
-          :editing="isEditingLayout"
-          @navigate="navigateTo"
-          @refresh="loadSummary()"
-        />
-
-        <BusinessOverviewCard
-          v-else-if="cardId === 'business-overview'"
-          :summary="overviewSummary"
-          :loading="overviewLoading"
-          @navigate="navigateTo"
-        />
-
-        <template v-else-if="cardId === 'v115-monitor'">
-          <section
-            v-if="hasNo115Account && !manual115Expanded"
-            class="qms-card-sm v115-collapsed-notice"
-            aria-label="115 接口监控"
-          >
-            <div class="v115-collapsed-main">
-              <span class="v115-collapsed-icon" aria-hidden="true">
-                <el-icon><DataAnalysis /></el-icon>
-              </span>
-              <span class="v115-collapsed-text">
-                未检测到 115 网盘账号，已折叠 115 接口监控与趋势图
+        <div
+          v-for="(cardId, index) in visibleCardIds"
+          :key="cardId"
+          :ref="isEditingLayout ? (el) => setCardElement(cardId, el) : undefined"
+          class="home-card-slot"
+          :data-home-card-id="cardId"
+          :class="{
+            'is-editing': isEditingLayout,
+            'is-dragging': isEditingLayout && draggingId === cardId,
+            'is-paired-card': isPairedCard(cardId),
+          }"
+          :style="isEditingLayout ? getDragCardStyle(cardId) : undefined"
+        >
+          <div v-if="isEditingLayout" class="home-card-chrome">
+            <div class="home-card-chrome-left">
+              <button
+                type="button"
+                class="home-drag-handle"
+                :aria-label="`拖动排序：${HOME_CARD_META[cardId].label}`"
+                @pointerdown="onHandlePointerDown(cardId, $event)"
+              >
+                <el-icon aria-hidden="true"><Rank /></el-icon>
+              </button>
+              <span class="home-card-chrome-title">{{ HOME_CARD_META[cardId].label }}</span>
+              <span v-if="HOME_CARD_META[cardId].editHint" class="home-card-chrome-hint">
+                {{ HOME_CARD_META[cardId].editHint }}
               </span>
             </div>
-            <el-button link type="primary" size="small" @click="manual115Expanded = true">
-              展开查看
-            </el-button>
-          </section>
-
-          <div v-else-if="show115Monitor" class="bento-grid-host">
-            <div v-if="hasNo115Account && manual115Expanded" class="v115-expanded-bar">
-              <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
-              <el-button link type="primary" size="small" @click="manual115Expanded = false">
-                收起 115 监控
+            <div class="home-card-chrome-actions">
+              <el-button
+                size="small"
+                text
+                :icon="ArrowUp"
+                :disabled="index === 0"
+                :aria-label="`上移 ${HOME_CARD_META[cardId].label}`"
+                @click="moveCard(cardId, -1)"
+              />
+              <el-button
+                size="small"
+                text
+                :icon="ArrowDown"
+                :disabled="index === visibleCardIds.length - 1"
+                :aria-label="`下移 ${HOME_CARD_META[cardId].label}`"
+                @click="moveCard(cardId, 1)"
+              />
+              <el-button
+                size="small"
+                text
+                type="danger"
+                :icon="Hide"
+                :aria-label="`隐藏 ${HOME_CARD_META[cardId].label}`"
+                @click="toggleCardVisibility(cardId)"
+              >
+                隐藏
               </el-button>
             </div>
-            <div class="bento-grid">
-              <QueueStatsCard />
-              <HourlyStatsChart class="bento-chart-card" />
-            </div>
           </div>
-        </template>
 
-        <RecentActivitiesCard
-          v-else-if="cardId === 'recent-activities'"
-          :activities="recentActivitiesData"
-          :loading="recentActivitiesLoading"
-          @navigate="navigateTo"
-        />
+          <AnnouncementCard v-if="cardId === 'announcement'" />
 
-        <VersionManager v-else-if="cardId === 'version'" />
+          <ActionRequiredCard
+            v-else-if="cardId === 'action-required'"
+            :summary="summary"
+            :loading="summaryLoading"
+            :realtime-state="realtimeConnectionState"
+            :editing="isEditingLayout"
+            @navigate="navigateTo"
+            @refresh="loadSummary()"
+          />
 
-        <section
-          v-else-if="cardId === 'usage-tips'"
-          class="qms-card qms-usage-tips notice-card"
-          aria-label="使用提示"
-        >
-          <div class="notice-card-header">
-            <div class="notice-card-heading">
-              <span class="notice-header-icon" aria-hidden="true">
-                <el-icon><InfoFilled /></el-icon>
-              </span>
-              <h2 class="notice-card-title">使用提示</h2>
+          <BusinessOverviewCard
+            v-else-if="cardId === 'business-overview'"
+            :summary="overviewSummary"
+            :loading="overviewLoading"
+            @navigate="navigateTo"
+          />
+
+          <template v-else-if="cardId === 'v115-monitor'">
+            <section
+              v-if="hasNo115Account && !manual115Expanded"
+              class="qms-card-sm v115-collapsed-notice"
+              aria-label="115 接口监控"
+            >
+              <div class="v115-collapsed-main">
+                <span class="v115-collapsed-icon" aria-hidden="true">
+                  <el-icon><DataAnalysis /></el-icon>
+                </span>
+                <span class="v115-collapsed-text">
+                  未检测到 115 网盘账号，已折叠 115 接口监控与趋势图
+                </span>
+              </div>
+              <el-button link type="primary" size="small" @click="manual115Expanded = true">
+                展开查看
+              </el-button>
+            </section>
+
+            <div v-else-if="show115Monitor" class="bento-grid-host">
+              <div v-if="hasNo115Account && manual115Expanded" class="v115-expanded-bar">
+                <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
+                <el-button link type="primary" size="small" @click="manual115Expanded = false">
+                  收起 115 监控
+                </el-button>
+              </div>
+              <div class="bento-grid">
+                <QueueStatsCard />
+                <HourlyStatsChart class="bento-chart-card" />
+              </div>
             </div>
-          </div>
-          <div class="qms-grouped-list notice-list">
-            <div class="qms-grouped-row notice-item notice-important">
-              <span class="notice-number">1</span>
-              <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
+          </template>
+
+          <RecentActivitiesCard
+            v-else-if="cardId === 'recent-activities'"
+            :activities="recentActivitiesData"
+            :loading="recentActivitiesLoading"
+            @navigate="navigateTo"
+          />
+
+          <VersionManager v-else-if="cardId === 'version'" />
+
+          <section
+            v-else-if="cardId === 'usage-tips'"
+            class="qms-card qms-usage-tips notice-card"
+            aria-label="使用提示"
+          >
+            <div class="notice-card-header">
+              <div class="notice-card-heading">
+                <span class="notice-header-icon" aria-hidden="true">
+                  <el-icon><InfoFilled /></el-icon>
+                </span>
+                <h2 class="notice-card-title">使用提示</h2>
+              </div>
             </div>
-            <div class="qms-grouped-row notice-item">
-              <span class="notice-number">2</span>
-              <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
+            <div class="qms-grouped-list notice-list">
+              <div class="qms-grouped-row notice-item notice-important">
+                <span class="notice-number">1</span>
+                <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
+              </div>
+              <div class="qms-grouped-row notice-item">
+                <span class="notice-number">2</span>
+                <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
+              </div>
+              <div class="qms-grouped-row notice-item">
+                <span class="notice-number">3</span>
+                <span>建议将神医助手线程数设置为 1 或 2。</span>
+              </div>
+              <div class="qms-grouped-row notice-item">
+                <span class="notice-number">4</span>
+                <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
+              </div>
+              <div class="qms-grouped-row notice-item">
+                <span class="notice-number">5</span>
+                <span>
+                  遇到问题请在
+                  <a
+                    href="https://github.com/chen8945/QMediaSync"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >GitHub</a
+                  >
+                  提交 Issue。
+                </span>
+              </div>
             </div>
-            <div class="qms-grouped-row notice-item">
-              <span class="notice-number">3</span>
-              <span>建议将神医助手线程数设置为 1 或 2。</span>
-            </div>
-            <div class="qms-grouped-row notice-item">
-              <span class="notice-number">4</span>
-              <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
-            </div>
-            <div class="qms-grouped-row notice-item">
-              <span class="notice-number">5</span>
-              <span>
-                遇到问题请在
-                <a
-                  href="https://github.com/chen8945/QMediaSync"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >GitHub</a
-                >
-                提交 Issue。
-              </span>
-            </div>
-          </div>
-        </section>
+          </section>
+        </div>
       </div>
     </div>
 
@@ -507,12 +509,6 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.home-mobile-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: -6px;
-}
-
 .home-empty-layout {
   display: flex;
   flex-wrap: wrap;
@@ -537,9 +533,13 @@ onBeforeUnmount(() => {
   margin-left: 0;
 }
 
-.home-cards-flow {
+.home-cards-host {
   container-type: inline-size;
   container-name: home-flow;
+  width: 100%;
+}
+
+.home-cards-flow {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -856,12 +856,12 @@ onBeforeUnmount(() => {
 
 @container home-flow (min-width: 820px) {
   .home-cards-flow.is-paired-av {
-    grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+    grid-template-columns: minmax(0, 1.65fr) minmax(280px, 340px);
     align-items: stretch;
   }
 
   .home-cards-flow.is-paired-va {
-    grid-template-columns: minmax(280px, 1fr) minmax(0, 1.55fr);
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1.65fr);
     align-items: stretch;
   }
 

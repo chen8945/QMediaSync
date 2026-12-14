@@ -31,7 +31,7 @@
             placeholder="https://api.tmdb.org"
             :disabled="loading"
             maxlength="255"
-            class="setting-text-input"
+            class="setting-url-input qms-mono"
           />
         </SettingRow>
 
@@ -45,7 +45,7 @@
             placeholder="https://image.tmdb.org"
             :disabled="loading"
             maxlength="255"
-            class="setting-text-input"
+            class="setting-url-input qms-mono"
           />
         </SettingRow>
 

@@ -19,7 +19,6 @@ const defaultProxyOptions: EmbyProxyOptions = {
   resort_random_items: true,
   cache_enable: true,
   cache_expired: '12h',
-  local_media_root: '/media',
 }
 
 const defaultAssets: CustomAssetItem[] = [
@@ -158,7 +157,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
       .get('input')
       .setValue(true)
     await click('7d')
-    await wrapper.get('input[aria-label="本地媒体根目录"]').setValue('/srv/media')
+    expect(wrapper.find('input[aria-label="本地媒体根目录"]').exists()).toBe(false)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
 
     // 添加外部链接 JS 资源
@@ -190,7 +189,6 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
         resort_random_items: true,
         cache_enable: true,
         cache_expired: '7d',
-        local_media_root: '/srv/media',
       },
       custom_assets: [
         {

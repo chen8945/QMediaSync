@@ -2,7 +2,7 @@ import { nextTick, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
 
 export const SETTING_HIGHLIGHT_CLASS = 'qms-setting-highlight'
-export const SETTING_HIGHLIGHT_DURATION_MS = 1400
+export const SETTING_HIGHLIGHT_DURATION_MS = 2800
 const SETTING_LOOKUP_INTERVAL_MS = 50
 const SETTING_LOOKUP_MAX_RETRIES = 12
 

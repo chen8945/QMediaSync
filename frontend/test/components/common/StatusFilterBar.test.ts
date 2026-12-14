@@ -310,6 +310,100 @@ describe('StatusFilterBar', () => {
     }
   })
 
+  it('移动端 pills 首次定位后通过帧回调预激活滑块过渡，且等价 options 重建引用不打断滑动动画', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    const cancelRafSpy = vi.fn()
+    let nextFrameId = 1
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return nextFrameId++
+    })
+    vi.stubGlobal('cancelAnimationFrame', cancelRafSpy)
+
+    const flushRaf = async () => {
+      const pending = rafQueue.splice(0, rafQueue.length)
+      for (const cb of pending) {
+        cb(16)
+      }
+      await nextTick()
+    }
+
+    let resizeCallback: ResizeObserverCallback | null = null
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      const makeOptions = (): StatusFilterOption<number>[] => [
+        { label: '全部 (3)', value: 0 },
+        { label: '运行中 (1)', value: 1 },
+        { label: '已完成 (2)', value: 2 },
+      ]
+
+      const wrapper = mount(StatusFilterBar, {
+        props: {
+          modelValue: 0,
+          options: makeOptions(),
+          isMobile: true,
+          mobileMode: 'pills',
+        },
+        global: { plugins: [ElementPlus] },
+      })
+
+      const trackEl = wrapper.get('[role="radiogroup"]').element as HTMLElement
+      Object.defineProperty(trackEl, 'clientWidth', { configurable: true, get: () => 320 })
+      const radios = wrapper.findAll('[role="radio"]')
+      radios.forEach((radio, index) => {
+        const buttonEl = radio.element as HTMLElement
+        const labelEl = buttonEl.querySelector('.qms-status-filter-pills__label') as HTMLElement
+        Object.defineProperty(labelEl, 'offsetWidth', { configurable: true, get: () => 60 })
+        Object.defineProperty(buttonEl, 'offsetLeft', {
+          configurable: true,
+          get: () => 3 + index * 105,
+        })
+        Object.defineProperty(buttonEl, 'offsetTop', { configurable: true, get: () => 3 })
+        Object.defineProperty(buttonEl, 'offsetWidth', { configurable: true, get: () => 102 })
+        Object.defineProperty(buttonEl, 'offsetHeight', { configurable: true, get: () => 28 })
+      })
+
+      resizeCallback!([], {} as ResizeObserver)
+      await flushPromises()
+
+      const thumb = wrapper.get('.qms-status-filter-pills__thumb')
+      // 初始定位当帧无动画（避免挂载滑入抖动）
+      expect(thumb.classes()).not.toContain('is-animated')
+
+      // 两帧后自动预激活 .is-animated，使首次点击即可直接滑动
+      await flushRaf()
+      expect(thumb.classes()).not.toContain('is-animated')
+      await flushRaf()
+      expect(thumb.classes()).toContain('is-animated')
+
+      // 重建等价 options 引用同时切换 modelValue，不应被 watch 重置为非动画态
+      await wrapper.setProps({
+        options: makeOptions(),
+        modelValue: 2,
+      })
+      await flushPromises()
+      expect(thumb.classes()).toContain('is-animated')
+      expect((thumb.element as HTMLElement).style.transform).toBe('translate3d(213px, 3px, 0)')
+
+      // 触发 resize 排队后立即卸载，应取消挂起帧回调
+      resizeCallback!([], {} as ResizeObserver)
+      await flushPromises()
+      wrapper.unmount()
+      expect(cancelRafSpy).toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('从桌面切换到移动端 pills 模式（同帧双 watcher）与 KeepAlive 失活/重激活时滑块与观察器无竞态', async () => {
     const disconnectSpy = vi.fn()
     const observeSpy = vi.fn()

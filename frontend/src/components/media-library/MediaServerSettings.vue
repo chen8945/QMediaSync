@@ -544,7 +544,7 @@ onMounted(loadSettings)
               v-model="form.server_url"
               placeholder="如 http://192.168.1.10:8096"
               :aria-label="`${productName} 服务器地址`"
-              class="limited-width-input qms-mono"
+              class="setting-url-input qms-mono"
               :prefix-icon="Link"
               clearable
             />
@@ -562,7 +562,7 @@ onMounted(loadSettings)
               show-password
               :placeholder="`请输入 ${productName} API Key`"
               :aria-label="`${productName} API Key`"
-              class="limited-width-input qms-mono"
+              class="setting-text-input qms-mono"
               :prefix-icon="Key"
             />
           </SettingRow>
@@ -652,7 +652,6 @@ onMounted(loadSettings)
               v-model="form.sync_cron"
               :placeholder="`如 ${CRON_DEFAULTS.embySync}`"
               :disabled="formDisabled || !form.sync_enabled"
-              input-class="limited-width-input"
               clearable
               :times="cronNextTimes"
               :times-loading="cronTimesLoading"

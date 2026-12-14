@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent, h, KeepAlive, nextTick, onMounted, ref, shallowRef } from 'vue'
@@ -11,9 +13,11 @@ import {
   mobileHeaderActionsKey,
   provideMobileHeaderTarget,
 } from '@/composables/useMobileHeaderTarget'
+import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 import { httpKey } from '@/http/client'
 import { HOME_LAYOUT_STORAGE_KEY, saveHomeLayoutPrefs } from '@/utils/homeLayoutPrefs'
 import AppHome from '@/views/dashboard/AppHome.vue'
+import { extractRule } from '../support/css'
 
 const {
   disconnect,
@@ -520,7 +524,33 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(http.get).toHaveBeenCalledTimes(3)
   })
 
-  it('移动端通过顶栏动作槽传送「日志」按钮、避免重复渲染且卸载时自动清理', async () => {
+  it('默认渲染 .home-cards-host 容器承载 .home-cards-flow 并在宽屏使底部配对容器查询生效', async () => {
+    const wrapper = mountHome()
+    await flushPromises()
+
+    const host = wrapper.get('.home-cards-host')
+    const flow = host.get('.home-cards-flow')
+    expect(flow.classes()).toContain('is-paired-av')
+
+    const renderedOrder = flow
+      .findAll('.home-card-slot')
+      .map((slot) => slot.attributes('data-home-card-id'))
+    expect(renderedOrder.indexOf('v115-monitor')).toBeLessThan(
+      renderedOrder.indexOf('business-overview'),
+    )
+
+    const appHomeVue = readFileSync(
+      resolve(__dirname, '../../src/views/dashboard/AppHome.vue'),
+      'utf8',
+    )
+    const hostRule = extractRule(appHomeVue, '.home-cards-host')
+    const flowRule = extractRule(appHomeVue, '.home-cards-flow')
+    expect(hostRule).toContain('container-type: inline-size')
+    expect(hostRule).toContain('container-name: home-flow')
+    expect(flowRule).not.toContain('container-name')
+  })
+
+  it('移动端通过顶栏动作槽传送纯图标布局与日志按钮、移除独立移动工具条且卸载时自动清理', async () => {
     const slotEl = document.createElement('div')
     slotEl.className = 'mobile-header-actions'
     document.body.appendChild(slotEl)
@@ -547,19 +577,45 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       })
       await flushPromises()
 
-      // 移动端不再在 PageHeader 内重复渲染「运行日志」按钮
+      // 移动端不再在 PageHeader 内重复渲染桌面按钮，也不再渲染突兀的独立移动工具条
       expect(wrapper.findAll('button').some((button) => button.text().includes('运行日志'))).toBe(
         false,
       )
+      expect(wrapper.find('.home-mobile-toolbar').exists()).toBe(false)
 
       const teleportedButtons = slotEl.querySelectorAll<HTMLButtonElement>(
         'button.qms-mobile-header-action',
       )
-      expect(teleportedButtons).toHaveLength(1)
-      expect(teleportedButtons[0]?.getAttribute('aria-label')).toBe('运行日志')
-      expect(teleportedButtons[0]?.textContent?.trim()).toBe('日志')
+      expect(teleportedButtons).toHaveLength(2)
 
-      teleportedButtons[0]?.click()
+      const layoutBtn = teleportedButtons[0]!
+      const logBtn = teleportedButtons[1]!
+      expect(layoutBtn.classList.contains('qms-mobile-header-action--icon-only')).toBe(true)
+      expect(layoutBtn.classList.contains('is-active')).toBe(false)
+      expect(layoutBtn.getAttribute('aria-label')).toBe('自定义布局')
+      expect(layoutBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(layoutBtn.textContent?.trim()).toBe('')
+
+      expect(logBtn.classList.contains('qms-mobile-header-action--icon-only')).toBe(true)
+      expect(logBtn.getAttribute('aria-label')).toBe('运行日志')
+      expect(logBtn.textContent?.trim()).toBe('')
+
+      // 点击布局图标进入编辑态：高亮主色并切换为完成布局状态
+      layoutBtn.click()
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(layoutBtn.classList.contains('is-active')).toBe(true)
+      expect(layoutBtn.getAttribute('aria-label')).toBe('完成布局')
+      expect(layoutBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(true)
+
+      layoutBtn.click()
+      await flushPromises()
+      expect(layoutBtn.classList.contains('is-active')).toBe(false)
+      expect(layoutBtn.getAttribute('aria-label')).toBe('自定义布局')
+      expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(false)
+
+      logBtn.click()
       await flushPromises()
       expect(logViewerMounts).toHaveBeenCalledTimes(1)
 
@@ -572,7 +628,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     }
   })
 
-  it('集成真实 PageHeader、AppMobileHeader 与 KeepAlive：隐藏移动端空页头、支持缓存切换与视口尺寸回退', async () => {
+  it('集成真实 PageHeader、AppMobileHeader 与 KeepAlive：隐藏移动端空页头、顶栏图标排序一致且支持缓存切换与视口回退', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -588,6 +644,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
 
     const active = ref<'home' | 'other'>('home')
     const showMobileHeader = ref(true)
+    const quickJumpEnabled = ref(true)
     const OtherPage = defineComponent({
       name: 'OtherPage',
       template: '<div class="other-page">其他页面</div>',
@@ -597,6 +654,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       components: { AppMobileHeader, AppHome, OtherPage, KeepAlive },
       setup() {
         provideMobileHeaderTarget()
+        provideQuickJumpTrigger(vi.fn(), quickJumpEnabled)
         return { active, showMobileHeader }
       },
       template: `
@@ -638,24 +696,25 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       const pageHeader = wrapper.get('[data-testid="page-header"]')
       expect(pageHeader.classes()).not.toContain('qms-page-header--with-aside')
       expect(pageHeader.classes()).not.toContain('qms-page-header--with-actions')
-      expect(
-        wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(1)
+      const rightButtons = wrapper
+        .findAll('.right-section button')
+        .map((btn) => btn.attributes('aria-label'))
+      expect(rightButtons).toEqual(['快速跳转与设置搜索', '自定义布局', '运行日志', '打开用户菜单'])
 
-      // KeepAlive 切走时清理顶栏传送按钮，切回时自动恢复
+      // KeepAlive 切走时清理顶栏传送按钮（仅保留搜索按钮），切回时自动恢复
       active.value = 'other'
       await nextTick()
       await flushPromises()
       expect(
         wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(0)
+      ).toHaveLength(1)
 
       active.value = 'home'
       await nextTick()
       await flushPromises()
       expect(
         wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(1)
+      ).toHaveLength(3)
 
       // 切回桌面端（AppMobileHeader 卸载并清零 target）时回退至 PageHeader #actions
       vi.stubGlobal('innerWidth', 1280)
@@ -681,7 +740,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       )
       expect(
         wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(1)
+      ).toHaveLength(3)
     } finally {
       vi.unstubAllGlobals()
     }

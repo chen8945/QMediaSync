@@ -195,7 +195,7 @@ describe('首页总览子卡片', () => {
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 
-  it('BusinessOverviewCard 以紧凑单行指标条使用 .qms-value-in 呈现指标，并优雅降级不可用子域', async () => {
+  it('BusinessOverviewCard 以 5 张独立圆角卡片使用 .qms-value-in 呈现指标，状态文本使用克制徽标并优雅降级不可用子域', async () => {
     const summary = baseSummary({
       scrape: { available: false, total: 0, running: 0, failed_24h: 0, failed_total: 0 },
     })
@@ -204,10 +204,26 @@ describe('首页总览子卡片', () => {
       global: { plugins: [ElementPlus] },
     })
 
+    const grid = wrapper.get('section.overview-grid')
+    expect(grid.classes()).not.toContain('qms-card-sm')
+
     const tiles = wrapper.findAll('.overview-tile')
     expect(tiles).toHaveLength(5)
+    tiles.forEach((tile) => {
+      expect(tile.classes()).toContain('qms-card-sm')
+    })
     expect(wrapper.findAll('.tile-value.qms-value-in')).toHaveLength(5)
-    expect(tiles[2]?.text()).toContain('暂不可用')
+
+    // 数值指标使用等宽数字，不可用子域降级，数据库备份状态使用 is-status-text 胶囊
+    expect(tiles[0]!.get('.tile-value').classes()).toContain('qms-tabular')
+    expect(tiles[2]!.get('.tile-value').classes()).toContain('is-unavailable')
+    expect(tiles[2]!.get('.tile-value').classes()).not.toContain('is-status-text')
+    expect(tiles[2]!.text()).toContain('暂不可用')
+
+    const backupValue = tiles[4]!.get('.tile-value')
+    expect(backupValue.classes()).toContain('is-status-text')
+    expect(backupValue.classes()).not.toContain('qms-tabular')
+    expect(backupValue.text()).toBe('已开启')
 
     await tiles[0]!.trigger('click')
     await tiles[4]!.trigger('click')

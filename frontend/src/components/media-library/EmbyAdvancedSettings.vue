@@ -357,21 +357,6 @@ const canAddAsset = computed(
                 </div>
               </div>
             </SettingRow>
-
-            <SettingRow
-              layout="stacked"
-              label="本地媒体根目录"
-              description="Emby 本地直读媒体的根路径前缀，默认 /。"
-            >
-              <el-input
-                :model-value="proxyOptions.local_media_root"
-                :disabled="disabled"
-                aria-label="本地媒体根目录"
-                placeholder="例如：/"
-                class="limited-width-input qms-mono"
-                @update:model-value="updateProxyOption('local_media_root', String($event))"
-              />
-            </SettingRow>
           </div>
 
           <div class="advanced-subgroup">

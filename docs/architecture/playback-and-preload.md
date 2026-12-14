@@ -16,7 +16,7 @@
 
 | 场景 | 路由／路径识别 | 核心处理 | 失败与回退 |
 | --- | --- | --- | --- |
-| 本地与共享媒体 | Linux 绝对路径、Windows 盘符、UNC／双正斜杠、大小写不敏感 `smb://` 及 `local_media_root` 前缀 | 保留 Emby 播放与转码能力，流请求沿 `/original` 回源，不把共享路径当 HTTP 直链交给播放器；NFS STRM 先读文件内容再解析，`/original` 直接回源 | 回源策略遵循 `proxy_error_strategy` |
+| 本地与共享媒体 | Linux 绝对路径、Windows 盘符、UNC／双正斜杠及大小写不敏感 `smb://` | 保留 Emby 播放与转码能力，流请求沿 `/original` 回源，不把共享路径当 HTTP 直链交给播放器；NFS STRM 先读文件内容再解析，`/original` 直接回源 | 回源策略遵循 `proxy_error_strategy` |
 | 自有 115 接口 | 按 HTTP(S) URL 实际路径识别 `/115/newurl` 与 `/115/url/*filename`（不用 query 子串判断，不要求 STRM 内网域名与播放器一致） | 固定设置 `force=1` 并携带当前客户端 UA 单次请求取链接口，校验跳转状态与绝对 HTTP(S) `Location` 后关闭响应体，直接向播放器返回 `307` 跳转；签名直链原样传递，不跟随 GET 视频 | 网络失败、非跳转响应或 `Location` 缺失／无效时，记录真实原因并回退到带 `force=1` 的原取链接口地址（回退地址不写入外层缓存，播放器跟随时仍受多端隔离判定）；115 单 `pickcode` 返回多个文件时拒绝响应 |
 | 百度与 OpenList | `/baidupan/url/*filename`、`/openlist/url` | 百度直链重定向通过 `playback.ProxyTicketStore` 签发不透明 `ticket` 跳转 `/proxy-115?baidupan=1&ticket=...`；OpenList 解析后按直链或代理返回 | 权限与票据隔离见 [认证会话](authentication-sessions.md#可信来源可信代理与下载代理) |
 | 第三方 HTTP(S) STRM | 非 QMediaSync 自有接口且非本地路径的其他合法 HTTP(S) URL | 普通播放先查第三方共享缓存，命中即复用；未命中按需解析多级重定向 | 解析失败不写入缓存；预加载与普通播放共用外部解析命名空间 |

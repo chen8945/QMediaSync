@@ -33,7 +33,7 @@ const webhookUrl = computed(
         :model-value="webhookUrl"
         readonly
         :prefix-icon="Link"
-        class="limited-width-input qms-mono"
+        class="setting-url-input qms-mono"
       >
         <template #append>
           <CopyTextButton

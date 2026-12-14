@@ -1,5 +1,5 @@
 <template>
-  <div class="cron-selector">
+  <div class="cron-selector setting-short-input">
     <el-select
       v-model="selectedPreset"
       placeholder="选择定时策略"
@@ -90,7 +90,7 @@ defineExpose({
 
 <style scoped>
 .cron-selector {
-  width: 100%;
+  max-width: 100%;
 }
 
 @media (max-width: 768px) {

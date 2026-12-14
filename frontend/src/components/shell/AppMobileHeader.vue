@@ -22,15 +22,14 @@
         <button
           v-if="canOpenQuickJump && openQuickJump"
           type="button"
-          class="qms-mobile-header-action qms-mobile-header-search"
+          class="qms-mobile-header-action qms-mobile-header-action--icon-only qms-mobile-header-search"
           aria-label="快速跳转与设置搜索"
           data-testid="mobile-header-quick-jump"
           @click="openQuickJump"
         >
-          <el-icon :size="14" aria-hidden="true">
+          <el-icon :size="16" aria-hidden="true">
             <Search />
           </el-icon>
-          <span class="qms-mobile-header-search__label">搜索</span>
         </button>
       </div>
       <div ref="userMenuRef" class="user-menu">
@@ -340,6 +339,49 @@ defineExpose({ focusMenuToggle })
   color: var(--qms-on-brand, #ffffff);
 }
 
+.mobile-header-actions :deep(.qms-mobile-header-action.is-active) {
+  background-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  border-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  color: var(--qms-on-brand, #ffffff);
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action--icon-only) {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  border-radius: 50%;
+  border-color: var(--qms-border-subtle, var(--el-border-color-lighter));
+  background-color: var(--qms-bg-grouped, var(--el-fill-color));
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action--icon-only)::after {
+  inset: -4px;
+}
+
+@media (hover: hover) {
+  .mobile-header-actions
+    :deep(.qms-mobile-header-action--icon-only:not(.is-active):hover:not(:disabled)) {
+    background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
+    border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
+    color: var(--qms-brand, var(--el-color-primary));
+  }
+}
+
+.mobile-header-actions
+  :deep(.qms-mobile-header-action--icon-only:not(.is-active):focus-visible:not(:disabled)) {
+  background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
+  color: var(--qms-brand, var(--el-color-primary));
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action--icon-only.is-active) {
+  background-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  border-color: var(--qms-brand-solid, var(--qms-brand, var(--el-color-primary)));
+  color: var(--qms-on-brand, #ffffff);
+}
+
 .mobile-header-actions :deep(.qms-mobile-header-action:active:not(:disabled)) {
   transform: scale(0.95);
 }
@@ -356,8 +398,8 @@ defineExpose({ focusMenuToggle })
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -374,7 +416,7 @@ defineExpose({ focusMenuToggle })
 .user-btn::after {
   content: '';
   position: absolute;
-  inset: -3px;
+  inset: -4px;
 }
 
 .menu-toggle {
@@ -504,13 +546,12 @@ defineExpose({ focusMenuToggle })
 }
 
 @media (max-width: 360px) {
-  .mobile-header-actions .qms-mobile-header-search {
-    width: 36px;
-    padding: 0;
+  .right-section {
+    gap: 6px;
   }
 
-  .qms-mobile-header-search__label {
-    display: none;
+  .mobile-header-actions {
+    gap: 5px;
   }
 }
 
@@ -522,11 +563,16 @@ defineExpose({ focusMenuToggle })
 
   .menu-toggle,
   .user-btn {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
 
   .mobile-header-actions :deep(.qms-mobile-header-action) {
+    height: 32px;
+  }
+
+  .mobile-header-actions :deep(.qms-mobile-header-action--icon-only) {
+    width: 32px;
     height: 32px;
   }
 }

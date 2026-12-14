@@ -24,7 +24,6 @@ export interface EmbyProxyOptions {
   resort_random_items: boolean
   cache_enable: boolean
   cache_expired: string
-  local_media_root: string
 }
 
 export type EmbyProxyOptionsPatch = Partial<EmbyProxyOptions>

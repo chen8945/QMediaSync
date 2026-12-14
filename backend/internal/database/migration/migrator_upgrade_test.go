@@ -1776,6 +1776,9 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	if err != nil || !proxyOpts.ImagesOriginal || !proxyOpts.InsecureSkipVerify {
 		t.Fatalf("Emby proxy_options_json 导入异常：%+v err=%v", proxyOpts, err)
 	}
+	if strings.Contains(embyCfg.ProxyOptionsJSON, "local_media_root") || strings.Contains(jfCfg.ProxyOptionsJSON, "local_media_root") {
+		t.Fatalf("media_server_configs.proxy_options_json 不应包含已移除的 local_media_root：emby=%s jf=%s", embyCfg.ProxyOptionsJSON, jfCfg.ProxyOptionsJSON)
+	}
 	customAssets, err := embyCfg.GetCustomAssets()
 	if err != nil || len(customAssets) != 4 {
 		t.Fatalf("Emby custom_assets_json 导入异常：%+v err=%v", customAssets, err)
