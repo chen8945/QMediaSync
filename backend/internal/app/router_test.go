@@ -122,3 +122,31 @@ func TestStage3CScrapeCanonicalAndLegacyRoutes(t *testing.T) {
 		t.Fatalf("清空后 GET /api/scrape/sync-paths = %d %s", afterClear.Code, afterClear.Body.String())
 	}
 }
+
+func TestDashboardSummaryRouteRequiresAuthAndResponds(t *testing.T) {
+	env := setupStage3BWiringEnv(t)
+
+	if err := db.Db.AutoMigrate(
+		&models.Sync{},
+		&models.DbUploadTask{},
+		&models.DbDownloadTask{},
+		&models.ScrapePath{},
+		&models.ScrapeMediaFile{},
+		&models.MediaServerConfig{},
+		&models.BackupConfig{},
+		&models.BackupRecord{},
+		&models.Settings{},
+	); err != nil {
+		t.Fatalf("迁移首页聚合路由测试表失败：%v", err)
+	}
+
+	unauth := env.doJSON(t, http.MethodGet, "/api/dashboard/summary", nil, "none", nil)
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/dashboard/summary 未鉴权返回 %d，期望 401", unauth.Code)
+	}
+
+	authed := env.doJSON(t, http.MethodGet, "/api/dashboard/summary", nil, "apikey", nil)
+	if authed.Code != http.StatusOK || !strings.Contains(authed.Body.String(), `"accounts"`) || !strings.Contains(authed.Body.String(), `"onboarding"`) {
+		t.Fatalf("GET /api/dashboard/summary 已鉴权返回异常：%d %s", authed.Code, authed.Body.String())
+	}
+}

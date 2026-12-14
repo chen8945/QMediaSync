@@ -19,7 +19,7 @@ qmediasync/
 │   ├── go.mod / go.sum
 │   ├── internal/                     # 26 个生产顶层目录（严格 L0 → L13 单向无环）+ perftest/（仅 //go:build perf）
 │   │   ├── app/                      # [L13] 启动装配、跨层回调注入（bootstrap.go）、路由与停服控制
-│   │   ├── web/                      # [L12] controllers/（HTTP/SSE 入口）、requests/（DTO 校验）
+│   │   ├── web/                      # [L12] controllers/（HTTP/SSE 入口）、dashboard/（首页只读聚合服务）、requests/（DTO 校验）
 │   │   ├── backup/                   # [L11] 逻辑备份导出、预检、跨引擎恢复与停服编排
 │   │   ├── scheduler/                # [L10] cron/、directoryops/、taskcontrol/、telegram/
 │   │   ├── scrape/                   # [L9]  刮削编排与 scan/、rename/、config/

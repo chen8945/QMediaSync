@@ -595,6 +595,12 @@ func GetQueueStats(c *gin.Context) {
 		throttleWaitTime = throttleStatus.WaitTime.String()
 	}
 
+	var lastThrottleTime *int64
+	if stats.LastThrottleTime > 0 {
+		ts := stats.LastThrottleTime
+		lastThrottleTime = &ts
+	}
+
 	// 构建响应数据
 	responseData := gin.H{
 		"total_requests":           stats.TotalRequests,
@@ -603,7 +609,7 @@ func GetQueueStats(c *gin.Context) {
 		"qph_count":                stats.QPHCount,
 		"throttled_count":          stats.ThrottledCount,
 		"avg_response_time_ms":     stats.AvgResponseTimeMS,
-		"last_throttle_time":       nil,
+		"last_throttle_time":       lastThrottleTime,
 		"throttle_wait_time":       throttleWaitTime,
 		"throttle_recover_time":    nil,
 		"time_window_seconds":      req.TimeWindow,

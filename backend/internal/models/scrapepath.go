@@ -93,6 +93,10 @@ type ScrapePath struct {
 	IsScraping            bool       `json:"is_scraping" form:"is_scraping"`                                                                // 是否正在刮削
 	MaxThreads            int        `json:"max_threads" form:"max_threads"`                                                                // 刮削最大线程数，默认值为 5
 	IsTaskRunning         int        `json:"is_running" form:"-" gorm:"-"`                                                                  // 是否正在运行
+	NextRunAt             int64      `json:"next_run_at" form:"-" gorm:"-"`                                                                 // 下次定时执行时间（UTC Unix 毫秒，列表响应现场计算）
+	LastScrapeAt          int64      `json:"last_scrape_at" form:"-" gorm:"-"`                                                              // 最近刮削时间（UTC Unix 毫秒，列表响应聚合计算）
+	ScrapeSuccessCount    int64      `json:"scrape_success_count" form:"-" gorm:"-"`                                                        // 刮削成功数量（列表响应聚合计算）
+	ScrapeFailedCount     int64      `json:"scrape_failed_count" form:"-" gorm:"-"`                                                         // 刮削失败数量（列表响应聚合计算）
 }
 
 type ScrapeStrmPath struct {

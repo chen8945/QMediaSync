@@ -63,7 +63,11 @@ type RequestStatsWindow struct {
 	QPHCount          int64   `json:"qph_count"`
 	ThrottledCount    int64   `json:"throttled_count"`
 	AvgResponseTimeMS float64 `json:"avg_response_time_ms"`
+	LastThrottleTime  int64   `json:"last_throttle_time"` // 留存窗口内最近限流时间（UTC Unix 毫秒，无记录为 0）
 }
+
+// requestStatThrottleLookbackMs 表示查询最近限流时间的最小回看窗口（7 天，毫秒）。
+const requestStatThrottleLookbackMs int64 = 7 * 24 * 60 * 60 * 1000
 
 // GetRequestStatsWindow 获取指定时刻（Unix 毫秒）之前的半开区间请求窗口统计。
 func GetRequestStatsWindow(nowMs int64, timeWindowSeconds int) (RequestStatsWindow, error) {
@@ -113,6 +117,20 @@ func GetRequestStatsWindow(nowMs int64, timeWindowSeconds int) (RequestStatsWind
 	}
 	if avgResult.AvgDuration.Valid {
 		stats.AvgResponseTimeMS = avgResult.AvgDuration.Float64
+	}
+
+	var lastThrottleResult struct {
+		LastThrottleTime sql.NullInt64 `gorm:"column:last_throttle_time"`
+	}
+	throttleLookbackStart := min(windowStart, nowMs-requestStatThrottleLookbackMs)
+	if err := db.Db.Model(&RequestStat{}).
+		Select("MAX(requested_at) AS last_throttle_time").
+		Where("requested_at >= ? AND requested_at < ? AND is_throttled = ?", throttleLookbackStart, nowMs, true).
+		Scan(&lastThrottleResult).Error; err != nil {
+		return stats, err
+	}
+	if lastThrottleResult.LastThrottleTime.Valid && lastThrottleResult.LastThrottleTime.Int64 > 0 {
+		stats.LastThrottleTime = lastThrottleResult.LastThrottleTime.Int64
 	}
 
 	return stats, nil

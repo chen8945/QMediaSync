@@ -347,7 +347,9 @@ STRM 正则输入的语法预检：
 - `formatUnixDateTime(timestamp)`
 - `formatMaybeUnixDateTime(value)`
 - `formatUnixDate(timestamp)`
-- `formatRelativeTime(value, nowMs)`
+- `isWithinRelativeWindow(value, nowMs, maxDays)`：判断时间戳是否在相对时间展示窗口内（默认 `7` 天）。
+- `formatRelativeTime(value, nowMs, maxDays)`：窗口内（默认 `7` 天）显示“刚刚 / N 分钟前 / N 小时前 / N 天前”，超窗或未来时间回退为完整本地日期时间。
+- `formatUpcomingTime(value, nowMs, maxDays)`：用于定时任务下次运行时间；窗口内（默认 `7` 天）显示“1 分钟内 / N 分钟后 / N 小时后 / N 天后”，刚到点短窗口显示“即将运行”，超窗回退为完整本地日期时间。
 - `formatDateTime(timestamp)`：UTC Unix 毫秒格式化为本地日期时间的规范出口。
 - `formatDuration(seconds)`
 - `formatDurationMs(milliseconds)`：毫秒耗时显示，不足 1 秒展示毫秒，满一分钟后使用整秒的时分秒。

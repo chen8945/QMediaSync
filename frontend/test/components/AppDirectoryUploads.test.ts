@@ -7,14 +7,16 @@ import {
   mount,
   type VueWrapper,
 } from '@vue/test-utils'
-import { ElInputNumber, ElMessage, ElSegmented, ElSelect } from 'element-plus'
+import { ElInputNumber, ElMessage, ElSegmented, ElSelect, ElTooltip } from 'element-plus'
 import { defineComponent, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import EntityCard from '@/components/common/EntityCard.vue'
 import AppDirectoryUploads from '@/views/sync/AppDirectoryUploads.vue'
 import AppDirectoryUploadForm from '@/views/sync/AppDirectoryUploadForm.vue'
 import { httpKey } from '@/http/client'
 import type { DirectoryUploadRule } from '@/types/directoryUpload'
+import { formatDateTime } from '@/utils/timeUtils'
 import { createDeferred } from '../support/deferred'
 
 const DialogStub = defineComponent({
@@ -345,6 +347,37 @@ describe('独立目录监控列表页 (AppDirectoryUploads)', () => {
 
     await wrapper.get('button[aria-label="编辑目录监控"]').trigger('click')
     expect(pushSpy).toHaveBeenCalledWith({ name: 'directory-upload-edit', params: { id: 101 } })
+  })
+
+  it('上次扫描展示相对时间与绝对时间提示，并附带候选/跳过/耗时统计，未扫描显示尚未扫描', async () => {
+    const recentScanAt = Date.now() - 10 * 60_000
+    const scannedRule: DirectoryUploadRule = {
+      ...boundRule,
+      runtime_status: {
+        ...boundRule.runtime_status!,
+        last_scan_at: recentScanAt,
+        last_scan_candidates: 12,
+        last_scan_skipped: 3,
+        last_scan_duration_ms: 1500,
+      },
+    }
+    const { wrapper } = await mountList([scannedRule, unboundRule])
+    const cards = wrapper.findAllComponents(EntityCard)
+    expect(cards).toHaveLength(2)
+
+    expect(cards[0]!.text()).toContain('上次扫描')
+    expect(cards[0]!.text()).toContain('10 分钟前')
+    expect(cards[0]!.text()).toContain('候选 12 · 跳过 3 · 耗时 1.5 秒')
+
+    const scanTooltip = cards[0]!
+      .findAllComponents(ElTooltip)
+      .find((t) => t.props('content') === formatDateTime(recentScanAt))
+    expect(scanTooltip).toBeDefined()
+    expect(scanTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(scanTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+
+    expect(cards[1]!.text()).toContain('尚未扫描')
+    expect(cards[1]!.text()).not.toContain('候选 ')
   })
 })
 

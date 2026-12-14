@@ -270,12 +270,17 @@
           label-class-name="queue-time-column"
         >
           <template #default="scope">
-            <div v-if="scope.$index >= 0" class="queue-time-summary qms-tabular">
+            <div
+              v-if="scope.$index >= 0"
+              class="queue-time-summary qms-tabular"
+              @mouseenter="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
+              @mouseleave="hideCellTooltip($event)"
+            >
               <span v-if="scope.row.start_time" class="queue-time-primary">
-                {{ formatDateTime(scope.row.start_time) }}
+                {{ formatRelativeTime(scope.row.start_time, relativeNowMs) }}
               </span>
               <span v-if="scope.row.end_time" class="queue-time-secondary">
-                {{ formatDateTime(scope.row.end_time) }}
+                {{ formatRelativeTime(scope.row.end_time, relativeNowMs) }}
               </span>
               <span v-if="scope.row.retry_count > 0" class="queue-time-retry">
                 重试 {{ scope.row.retry_count }} 次
@@ -326,10 +331,11 @@ import {
   resumeDownloadQueue,
   type DownloadTask,
 } from '@/api/downloadQueue'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { getDownloadSourceName, getTaskSourceTypeName } from '@/utils/taskSourceUtils'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
 import {
   buildDownloadTaskDetailGroups,
   getDownloadStatusTagType,
@@ -346,6 +352,18 @@ const downloadStatusOptions: ReadonlyArray<QueueStatusOption> = [
   { label: '失败', value: 3 },
   { label: '已取消', value: 4 },
 ]
+
+const DOWNLOAD_STATUS_QUERY_MAP: Readonly<Record<string, number>> = {
+  all: -1,
+  pending: 0,
+  downloading: 1,
+  processing: 1,
+  completed: 2,
+  failed: 3,
+  cancelled: 4,
+}
+
+const relativeNowMs = useRelativeTimeNow()
 
 const pageContainerRef = useTemplateRef<HTMLElement>('pageContainerRef')
 const mobileTableRef = useTemplateRef<TableInstance>('mobileTableRef')
@@ -399,6 +417,7 @@ const {
   queueChangedEvent: 'download_queue_changed',
   getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
   getScrollContainer: pageContainerRef,
+  statusQueryMap: DOWNLOAD_STATUS_QUERY_MAP,
 })
 
 const getDownloadTaskName = (task: DownloadTask): string => task.file_name || task.remote_file_id
@@ -416,6 +435,13 @@ const getDownloadTaskTooltipContent = (task: DownloadTask): string =>
   ]
     .filter(Boolean)
     .join('\n')
+
+const getQueueTimeTooltip = (task: DownloadTask): string => {
+  const lines: string[] = []
+  if (task.start_time) lines.push(`开始：${formatDateTime(task.start_time)}`)
+  if (task.end_time) lines.push(`结束：${formatDateTime(task.end_time)}`)
+  return lines.join('\n')
+}
 
 const clearQueue = async () =>
   runClearQueue({

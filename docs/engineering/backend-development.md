@@ -59,7 +59,7 @@
 | `L9` | `scrape` | 刮削扫描、AI/TMDB 识别、重命名整理与配置校验 |
 | `L10` | `scheduler` | Cron 调度、目录操作队列、任务受理与 Telegram Bot 控制 |
 | `L11` | `backup` | 逻辑备份导出、预检、跨引擎恢复与停服编排 |
-| `L12` | `web` | HTTP/SSE 控制器与 Request DTO 校验 |
+| `L12` | `web` | HTTP/SSE 控制器（`controllers/`）、首页只读聚合服务（`dashboard/`）与 Request DTO 校验（`requests/`） |
 | `L13` | `app` | 启动装配、跨层回调注入（`bootstrap.go`）、路由与生命周期控制 |
 
 ### 不可逾越的架构红线

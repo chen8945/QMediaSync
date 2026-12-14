@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/robfig/cron/v3"
 
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -488,5 +490,59 @@ func TestManualSyncSingleFileUsesGenerationPipeline(t *testing.T) {
 	queueStatus = manager.GetQueueStatus(models.SourceType115)
 	if queueStatus["waiting_count"] != 1 {
 		t.Fatalf("手动目录同步应进入批量同步队列：%+v", queueStatus)
+	}
+}
+
+func TestGetSyncPathListComputesNextRunAtUnixMilli(t *testing.T) {
+	conn := setupControllerTestDB(t, &models.SyncPath{}, &models.DirectoryUploadRule{}, &models.Account{})
+
+	paths := []models.SyncPath{
+		{BaseCid: "cid-custom", LocalPath: "/strm/1", RemotePath: "/Movies", SourceType: models.SourceTypeLocal, EnableCron: true, SyncPathStrm: models.SyncPathStrm{Cron: "0 2 * * *"}},
+		{BaseCid: "cid-inherit", LocalPath: "/strm/2", RemotePath: "/Shows", SourceType: models.SourceTypeLocal, EnableCron: true},
+		{BaseCid: "cid-disabled", LocalPath: "/strm/3", RemotePath: "/Docs", SourceType: models.SourceTypeLocal, EnableCron: false, SyncPathStrm: models.SyncPathStrm{Cron: "0 2 * * *"}},
+		{BaseCid: "cid-invalid", LocalPath: "/strm/4", RemotePath: "/Bad", SourceType: models.SourceTypeLocal, EnableCron: true, SyncPathStrm: models.SyncPathStrm{Cron: "not-a-cron"}},
+	}
+	if err := conn.Create(&paths).Error; err != nil {
+		t.Fatalf("创建同步目录失败：%v", err)
+	}
+
+	router := gin.New()
+	router.GET("/api/sync/path-list", GetSyncPathList)
+
+	before := time.Now()
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sync/path-list?page=1&page_size=20", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetSyncPathList 返回 %d，body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp httpapi.APIResponse[struct {
+		List []models.SyncPath `json:"list"`
+	}]
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败：%v", err)
+	}
+
+	byCid := make(map[string]models.SyncPath, len(resp.Data.List))
+	for _, item := range resp.Data.List {
+		byCid[item.BaseCid] = item
+	}
+
+	sched, err := cron.ParseStandard("0 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCustom := sched.Next(before).UTC().UnixMilli()
+	if got := byCid["cid-custom"].NextRunAt; got < wantCustom || got-wantCustom > 60_000 {
+		t.Fatalf("cid-custom next_run_at = %d，期望接近 %d（UTC Unix 毫秒）", got, wantCustom)
+	}
+	if got := byCid["cid-inherit"].NextRunAt; got <= before.UTC().UnixMilli() {
+		t.Fatalf("cid-inherit 继承全局 Cron 时 next_run_at 应大于当前毫秒时间戳，实际 %d", got)
+	}
+	if got := byCid["cid-disabled"].NextRunAt; got != 0 {
+		t.Fatalf("禁用定时时 next_run_at 应为 0，实际 %d", got)
+	}
+	if got := byCid["cid-invalid"].NextRunAt; got != 0 {
+		t.Fatalf("无效 Cron 时 next_run_at 应为 0，实际 %d", got)
 	}
 }

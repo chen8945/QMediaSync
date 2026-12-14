@@ -340,4 +340,45 @@ describe('首页小时趋势', () => {
     expect(320 - x2).toBeGreaterThanOrEqual(46)
     expect(wrapper.get('.chart-detail-placeholder').text()).toBe('点击柱条查看详情')
   })
+
+  it('支持 24 小时与 7 天分段切换，请求按天接口并渲染明细与空态', async () => {
+    const dailyPayload = {
+      start_date: '2026-11-25',
+      end_date: '2026-12-01',
+      total_requests: 3500,
+      total_throttled: 12,
+      daily_stats: [
+        { date: '2026-11-30', total_requests: 1500, throttled_requests: 5, avg_duration: 110.5 },
+        { date: '2026-12-01', total_requests: 2000, throttled_requests: 7, avg_duration: 95.2 },
+      ],
+      query_time_range_days: 6,
+    }
+    const { wrapper, get } = await render()
+    expect(wrapper.get('h2').text()).toBe('24 小时请求趋势')
+
+    get.mockResolvedValueOnce({
+      status: 200,
+      data: { status: 200, data: dailyPayload },
+    })
+
+    const sevenDaysTab = wrapper
+      .findAll('button[role="tab"]')
+      .find((button) => button.text().trim() === '7 天')!
+    await sevenDaysTab.trigger('click')
+    await flushPromises()
+
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get.mock.calls[1]?.[0]).toBe('/api/115/stats/daily')
+    expect(get.mock.calls[1]?.[1]?.params).toEqual({
+      start_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      end_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    expect(wrapper.get('h2').text()).toBe('7 天请求趋势')
+    expect(wrapper.get('[aria-label="请求汇总"]').text()).toContain('3,500')
+    expect(wrapper.findAll('rect.requests')).toHaveLength(2)
+
+    await wrapper.get('[role="group"]').trigger('keydown', { key: 'End' })
+    expect(wrapper.get('time').text()).toBe('2026-12-01')
+    expect(wrapper.get('[aria-live="polite"]').findAll('dd')[0]?.text()).toBe('2,000 次')
+  })
 })

@@ -23,7 +23,10 @@ import (
 	"qmediasync/internal/scrape"
 )
 
-const syncRecordRetentionDays = 7
+const (
+	syncRecordRetentionDays   = 7
+	requestStatRetentionHours = 7 * 24 // 115 请求统计自动留存 7 天，与同步及传输历史对齐
+)
 
 // refreshV115Token 供测试注入 115 刷新结果；为 nil 时调用带取消上下文的默认刷新实现。
 var refreshV115Token func(account models.Account) (*v115open.TokenData, error)
@@ -870,11 +873,11 @@ func InitCron() {
 		StartScrapeRollbackCron()
 	})
 	GlobalCron.AddFunc("0 * * * *", func() {
-		// 每小时清理一次请求统计数据，只保留最近 24 小时
-		if err := models.CleanOldRequestStatsByHours(24); err != nil {
+		// 每小时清理一次请求统计数据，保留最近 7 天
+		if err := models.CleanOldRequestStatsByHours(requestStatRetentionHours); err != nil {
 			helpers.AppLogger.Errorf("清理请求统计数据失败：%v", err)
 		} else {
-			helpers.AppLogger.Infof("已清理 24 小时前的请求统计数据")
+			helpers.AppLogger.Infof("已清理 7 天前的请求统计数据")
 		}
 		cleanup115PlaybackDirectories(cronCtx)
 	})

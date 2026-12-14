@@ -147,6 +147,7 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 			}, "")
 		})
 		sessionAPI.POST("/database/delete-all-table", controllers.DeleteAllTabble) // 删除所有表
+		api.GET("/dashboard/summary", controllers.GetDashboardSummary)             // 获取首页聚合总览
 		api.GET("/announce", controllers.GetAnnounce)                              // 获取公告
 		sessionAPI.POST("/database/repair", controllers.RepairDB)                  // 修复数据库表结构和主键序列
 		sessionAPI.POST("/database/cleanup", controllers.CleanupDatabase)          // 清理过期历史数据并整理数据库空间

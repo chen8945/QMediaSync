@@ -68,6 +68,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | `clean_failed_backups` | `backup_records` | **30 天** | 仅删 `failed`/`cancelled`/`unconfirmed` 记录，不删 `completed` 及磁盘 ZIP |
 
 2. **手动清理与空间整理（`POST /api/database/cleanup`）**：接受上述 5 开关及 `compact_database`（全空返回 `400 / INVALID_REQUEST`）。受单飞互斥与 `db.AcquireOperation` 保护（维护期返回 `503 / DATABASE_MAINTENANCE`，并发冲突返回 `409 / CLEANUP_IN_PROGRESS`）。`compact_database=true` 时 SQLite 在事务外顺序执行 `PRAGMA wal_checkpoint(TRUNCATE)`、`PRAGMA optimize` 与 `VACUUM`；PostgreSQL 执行 `ANALYZE`。
+3. **每小时请求统计留存清理（`request_stats`）**：`internal/scheduler/cron/synccron.go` 每小时按 UTC Unix 毫秒水位调用 `models.CleanOldRequestStatsByHours(168)` 清理超过 **7 天**的 115 接口请求统计记录（与 `syncs`/`download_tasks`/`upload_tasks` 7 天留存对齐），为 `GET /api/115/stats/daily` 7 日统计与 `GET /api/115/queue/stats` 留存窗口内最近限流时间（`last_throttle_time`，UTC Unix 毫秒）提供底层数据边界。
 
 ## 备份
 

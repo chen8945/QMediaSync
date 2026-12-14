@@ -1552,4 +1552,70 @@ describe('同步目录关联窗口请求归属', () => {
     expect(cards[1]!.text()).not.toContain('从未同步')
     expect(cards[1]!.text()).toContain(formatDateTime(syncedAt))
   })
+
+  it('开启定时同步且存在 next_run_at 时展示下次运行，关闭时隐藏，近期最后同步展示相对时间与绝对时间提示', async () => {
+    const now = Date.now()
+    const recentSyncAt = now - 2 * 3_600_000
+    const nextRunAt = now + 45 * 60_000
+    const { wrapper } = await mountDirectories(0, [], {
+      customDirectories: [
+        {
+          id: 201,
+          base_cid: 'root-cron-on',
+          local_path: '/strm-on',
+          remote_path: '/remote-on',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'my-account',
+          enable_cron: true,
+          next_run_at: nextRunAt,
+          directory_upload_enabled: false,
+          is_running: 0,
+          created_at: recentSyncAt,
+          last_sync_at: recentSyncAt,
+        },
+        {
+          id: 202,
+          base_cid: 'root-cron-off',
+          local_path: '/strm-off',
+          remote_path: '/remote-off',
+          source_type: '115',
+          account_id: 1,
+          account_name: 'my-account',
+          enable_cron: false,
+          next_run_at: nextRunAt,
+          directory_upload_enabled: false,
+          is_running: 0,
+          created_at: recentSyncAt,
+          last_sync_at: 0,
+        },
+      ],
+      customRules: [],
+    })
+
+    const cards = wrapper.findAllComponents(EntityCard)
+    expect(cards).toHaveLength(2)
+
+    expect(cards[0]!.text()).toContain('最后同步')
+    expect(cards[0]!.text()).toContain('2 小时前')
+    expect(cards[0]!.text()).toContain('下次运行')
+    expect(cards[0]!.text()).toContain('分钟后')
+
+    const cardTooltips = cards[0]!.findAllComponents(ElTooltip)
+    const syncTooltip = cardTooltips.find(
+      (t) => t.props('content') === formatDateTime(recentSyncAt),
+    )
+    const nextRunTooltip = cardTooltips.find(
+      (t) => t.props('content') === formatDateTime(nextRunAt),
+    )
+    expect(syncTooltip).toBeDefined()
+    expect(syncTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(syncTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+    expect(nextRunTooltip).toBeDefined()
+    expect(nextRunTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(nextRunTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+
+    expect(cards[1]!.text()).not.toContain('下次运行')
+    expect(cards[1]!.text()).toContain('从未同步')
+  })
 })

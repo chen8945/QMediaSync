@@ -208,6 +208,7 @@ import { parseHttpError } from '@/http/errors'
 import type { CloudAccount, CloudDiskStatus } from '@/types/account'
 import { notifyHttpError } from '@/utils/httpErrorNotification'
 import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
+import { consumeWhitelistedStatusQuery } from '@/utils/routeQueryUtils'
 import {
   CircleCheck,
   CircleClose,
@@ -217,7 +218,18 @@ import {
   Warning,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 
 interface AccountRow {
   account: CloudAccount
@@ -227,8 +239,17 @@ interface AccountRow {
 
 type CloudAccountStatusFilter = 'all' | 'authorized' | 'unauthorized' | 'failed'
 
+const ACCOUNT_STATUS_QUERY_MAP: Readonly<Record<string, CloudAccountStatusFilter>> = {
+  all: 'all',
+  authorized: 'authorized',
+  unauthorized: 'unauthorized',
+  failed: 'failed',
+}
+
 const { isMobile } = useDeviceType()
 const http = useHttpClient()
+const route = inject(routeLocationKey, null)
+const router = inject(routerKey, null)
 
 const accountRows = ref<AccountRow[]>([])
 const statusFilter = ref<CloudAccountStatusFilter>('all')
@@ -520,9 +541,45 @@ const handleAddAccount = async (submit: AddAccountSubmitPayload) => {
   }
 }
 
+let isPageActive = false
+
+const applyRouteStatusQuery = (): boolean => {
+  const matched = consumeWhitelistedStatusQuery(route, router, ACCOUNT_STATUS_QUERY_MAP)
+  if (matched === undefined) return false
+  statusFilter.value = matched
+  return true
+}
+
+watch(
+  () => route?.query?.status,
+  () => {
+    if (!isPageActive) return
+    applyRouteStatusQuery()
+  },
+)
+
 onMounted(async () => {
+  if (isPageActive) return
+  isPageActive = true
+  applyRouteStatusQuery()
   await checkOAuthCallback()
   loadAccounts()
+})
+
+onActivated(() => {
+  if (isPageActive) return
+  isPageActive = true
+  if (applyRouteStatusQuery()) {
+    void loadAccounts()
+  }
+})
+
+onDeactivated(() => {
+  isPageActive = false
+})
+
+onBeforeUnmount(() => {
+  isPageActive = false
 })
 </script>
 

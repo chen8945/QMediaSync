@@ -3,10 +3,12 @@ package controllers
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
 	synccron "qmediasync/internal/scheduler/cron"
@@ -23,9 +25,32 @@ func GetScrapePathes(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "获取刮削目录列表失败", Cause: err})
 		return
 	}
+	pathIDs := make([]uint, 0, len(scrapePathes))
+	for _, scrapePath := range scrapePathes {
+		pathIDs = append(pathIDs, scrapePath.ID)
+	}
+	pathStats, statsErr := models.GetScrapePathStatsByPathIDs(c.Request.Context(), pathIDs)
+	if statsErr != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("查询刮削目录聚合统计失败：%s", helpers.SafeLogError(statsErr))
+	}
+
+	now := time.Now()
 	for _, scrapePath := range scrapePathes {
 		// 检查是否正在运行
 		scrapePath.IsTaskRunning = synccron.CheckNewTaskStatus(scrapePath.ID, synccron.SyncTaskTypeScrape)
+		if scrapePath.EnableCron {
+			nextRunAt := helpers.NextCronRunUnixMilli(scrapePath.CronExpression, now)
+			scrapePath.NextRunAt = nextRunAt
+			scrapePath.NextCronRunAt = nextRunAt
+		} else {
+			scrapePath.NextRunAt = 0
+			scrapePath.NextCronRunAt = 0
+		}
+		if stat, ok := pathStats[scrapePath.ID]; ok {
+			scrapePath.LastScrapeAt = stat.LastScrapeAt
+			scrapePath.ScrapeSuccessCount = stat.SuccessCount
+			scrapePath.ScrapeFailedCount = stat.FailedCount
+		}
 	}
 	httpapi.Success(c, http.StatusOK, scrapePathes, "")
 }

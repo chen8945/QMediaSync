@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/robfig/cron/v3"
 
 	"qmediasync/internal/cloud/clients"
 	v115open "qmediasync/internal/cloud/v115/openapi"
@@ -206,5 +207,92 @@ func TestSaveScrapePathRejectsMissingOrCrossProviderAccount(t *testing.T) {
 	var count int64
 	if err := handle.Model(&models.ScrapePath{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("invalid scrape paths should not be persisted: count=%d err=%v", count, err)
+	}
+}
+
+func TestGetScrapePathesComputesNextRunAtAndAggregatedStats(t *testing.T) {
+	conn := setupControllerTestDB(t, &models.ScrapePath{}, &models.ScrapeMediaFile{})
+
+	staleMs := int64(1_600_000_000_000)
+	enabledPath := models.ScrapePath{
+		SourceType:     models.SourceTypeLocal,
+		MediaType:      models.MediaTypeMovie,
+		SourcePath:     "/src/movies",
+		DestPath:       "/dst/movies",
+		EnableCron:     true,
+		CronExpression: "0 4 * * *",
+		NextCronRunAt:  staleMs,
+		VideoExt:       `[".mkv"]`,
+	}
+	disabledPath := models.ScrapePath{
+		SourceType:     models.SourceTypeLocal,
+		MediaType:      models.MediaTypeTvShow,
+		SourcePath:     "/src/shows",
+		DestPath:       "/dst/shows",
+		EnableCron:     false,
+		CronExpression: "0 4 * * *",
+		NextCronRunAt:  staleMs,
+		VideoExt:       `[".mkv"]`,
+	}
+	if err := conn.Create(&enabledPath).Error; err != nil {
+		t.Fatalf("创建启用定时刮削目录失败：%v", err)
+	}
+	if err := conn.Create(&disabledPath).Error; err != nil {
+		t.Fatalf("创建禁用定时刮削目录失败：%v", err)
+	}
+
+	latestMs := int64(1_760_000_123_000)
+	records := []models.ScrapeMediaFile{
+		{ScrapePathId: enabledPath.ID, Name: "Film A", Status: models.ScrapeMediaStatusRenamed, ScrapeTime: latestMs - 10_000, RenameTime: latestMs},
+		{ScrapePathId: enabledPath.ID, Name: "Film B", Status: models.ScrapeMediaStatusScraped, ScrapeTime: latestMs - 5_000},
+		{ScrapePathId: enabledPath.ID, Name: "Film C", Status: models.ScrapeMediaStatusScrapeFailed, ScrapeTime: latestMs - 2_000},
+	}
+	if err := conn.Create(&records).Error; err != nil {
+		t.Fatalf("创建刮削记录失败：%v", err)
+	}
+
+	router := gin.New()
+	router.GET("/api/scrape/paths", GetScrapePathes)
+
+	before := time.Now()
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/scrape/paths", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetScrapePathes 返回 %d，body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp httpapi.APIResponse[[]models.ScrapePath]
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败：%v", err)
+	}
+
+	byID := make(map[uint]models.ScrapePath, len(resp.Data))
+	for _, item := range resp.Data {
+		byID[item.ID] = item
+	}
+
+	sched, err := cron.ParseStandard("0 4 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNext := sched.Next(before).UTC().UnixMilli()
+
+	gotEnabled := byID[enabledPath.ID]
+	if gotEnabled.NextRunAt < wantNext || gotEnabled.NextRunAt-wantNext > 60_000 {
+		t.Fatalf("启用定时的 next_run_at = %d，期望接近 %d（UTC Unix 毫秒）", gotEnabled.NextRunAt, wantNext)
+	}
+	if gotEnabled.NextCronRunAt != gotEnabled.NextRunAt {
+		t.Fatalf("next_cron_run_at (%d) 应同步刷新为 next_run_at (%d)", gotEnabled.NextCronRunAt, gotEnabled.NextRunAt)
+	}
+	if gotEnabled.LastScrapeAt != latestMs || gotEnabled.ScrapeSuccessCount != 2 || gotEnabled.ScrapeFailedCount != 1 {
+		t.Fatalf("启用目录聚合统计异常：last=%d success=%d failed=%d", gotEnabled.LastScrapeAt, gotEnabled.ScrapeSuccessCount, gotEnabled.ScrapeFailedCount)
+	}
+
+	gotDisabled := byID[disabledPath.ID]
+	if gotDisabled.NextRunAt != 0 || gotDisabled.NextCronRunAt != 0 {
+		t.Fatalf("禁用定时应返回 next_run_at=0 且 next_cron_run_at=0，实际 %d/%d", gotDisabled.NextRunAt, gotDisabled.NextCronRunAt)
+	}
+	if gotDisabled.LastScrapeAt != 0 || gotDisabled.ScrapeSuccessCount != 0 || gotDisabled.ScrapeFailedCount != 0 {
+		t.Fatalf("无记录目录应返回 0 统计，实际 last=%d success=%d failed=%d", gotDisabled.LastScrapeAt, gotDisabled.ScrapeSuccessCount, gotDisabled.ScrapeFailedCount)
 	}
 }

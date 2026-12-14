@@ -3,6 +3,7 @@ package models
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -1661,4 +1662,64 @@ func TruncateAllScrapeRecords() error {
 
 	helpers.AppLogger.Info("清空所有刮削记录成功")
 	return nil
+}
+
+// ScrapePathStats 描述单个刮削目录的聚合统计。
+type ScrapePathStats struct {
+	LastScrapeAt int64
+	SuccessCount int64
+	FailedCount  int64
+}
+
+type scrapePathStatsRow struct {
+	ScrapePathID uint          `gorm:"column:scrape_path_id"`
+	LastScrapeAt sql.NullInt64 `gorm:"column:last_scrape_at"`
+	SuccessCount sql.NullInt64 `gorm:"column:success_count"`
+	FailedCount  sql.NullInt64 `gorm:"column:failed_count"`
+}
+
+// GetScrapePathStatsByPathIDs 按 scrape_path_id 执行单次 GROUP BY 聚合查询，返回各目录最近刮削时间（UTC Unix 毫秒）与成功/失败计数。
+func GetScrapePathStatsByPathIDs(ctx context.Context, pathIDs []uint) (map[uint]ScrapePathStats, error) {
+	result := make(map[uint]ScrapePathStats, len(pathIDs))
+	if len(pathIDs) == 0 {
+		return result, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	const batchSize = 500
+	for batch := range slices.Chunk(pathIDs, batchSize) {
+		var rows []scrapePathStatsRow
+		err := db.Db.WithContext(ctx).
+			Model(&ScrapeMediaFile{}).
+			Select(
+				"scrape_path_id, "+
+					"MAX(CASE WHEN COALESCE(scraped_at, 0) >= COALESCE(renamed_at, 0) THEN COALESCE(scraped_at, 0) ELSE COALESCE(renamed_at, 0) END) AS last_scrape_at, "+
+					"COALESCE(SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END), 0) AS success_count, "+
+					"COALESCE(SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END), 0) AS failed_count",
+				ScrapeMediaStatusScraped, ScrapeMediaStatusRenamed,
+				ScrapeMediaStatusScrapeFailed, ScrapeMediaStatusRenameFailed,
+			).
+			Where("scrape_path_id IN ?", batch).
+			Group("scrape_path_id").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			stat := ScrapePathStats{}
+			if row.LastScrapeAt.Valid && row.LastScrapeAt.Int64 > 0 {
+				stat.LastScrapeAt = row.LastScrapeAt.Int64
+			}
+			if row.SuccessCount.Valid {
+				stat.SuccessCount = row.SuccessCount.Int64
+			}
+			if row.FailedCount.Valid {
+				stat.FailedCount = row.FailedCount.Int64
+			}
+			result[row.ScrapePathID] = stat
+		}
+	}
+	return result, nil
 }

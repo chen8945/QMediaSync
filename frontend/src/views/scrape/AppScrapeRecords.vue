@@ -408,20 +408,38 @@ import {
 import { sourceTypeTagMap } from '@/utils/sourceTypeUtils'
 import { getTaskSourceTypeName } from '@/utils/taskSourceUtils'
 import { formatDateTime } from '@/utils/timeUtils'
+import { consumeWhitelistedStatusQuery } from '@/utils/routeQueryUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
 import {
   computed,
+  inject,
   onActivated,
   onDeactivated,
   onMounted,
   onUnmounted,
   ref,
   useTemplateRef,
+  watch,
 } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import { Finished, Loading, Refresh, Search, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const http = useHttpClient()
+const route = inject(routeLocationKey, null)
+const router = inject(routerKey, null)
+
+const SCRAPE_RECORD_STATUS_QUERY_MAP: Readonly<Record<string, string>> = {
+  all: '',
+  scanned: 'scanned',
+  scraping: 'scraping',
+  scraped: 'scraped',
+  failed: 'scrape_failed',
+  scrape_failed: 'scrape_failed',
+  renaming: 'renaming',
+  renamed: 'renamed',
+  rename_failed: 'rename_failed',
+}
 
 const SCRAPE_RECORDS_PAGE_SIZES = [20, 50, 100, 200, 500] as const
 const DEFAULT_SCRAPE_RECORDS_PAGE_SIZE = SCRAPE_RECORDS_PAGE_SIZES[0]
@@ -1598,13 +1616,35 @@ useRealtimeEvent('scraper_task_complete', () => {
   loadRecords()
 })
 
+const applyRouteStatusQuery = (): boolean => {
+  const matched = consumeWhitelistedStatusQuery(route, router, SCRAPE_RECORD_STATUS_QUERY_MAP)
+  if (matched === undefined) return false
+  statusFilter.value = matched
+  pageStateStore.setPagination('scrape-records', 1, pageState.pageSize)
+  clearSelectedRecords()
+  isMerged.value = false
+  pageStateStore.setExpandedRowKeys('scrape-records', [])
+  return true
+}
+
 const activateScrapeRecordsPage = () => {
   if (isPageActive) {
     return
   }
+  applyRouteStatusQuery()
   isPageActive = true
   loadRecords()
 }
+
+watch(
+  () => route?.query?.status,
+  () => {
+    if (!isPageActive) return
+    if (applyRouteStatusQuery()) {
+      void loadRecordsForQuerySwitch()
+    }
+  },
+)
 
 const deactivateScrapeRecordsPage = () => {
   if (!isPageActive) {

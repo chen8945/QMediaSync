@@ -259,12 +259,20 @@
           <span v-else class="sync-sub-status">-</span>
         </template>
         <template #cell-start_time="{ row }">
-          <span class="qms-tabular">{{
-            row.start_time ? formatDateTime(row.start_time) : '-'
-          }}</span>
+          <span
+            class="qms-tabular"
+            @mouseenter="showTimeTooltip($event, row.start_time)"
+            @mouseleave="hideTimeTooltip($event)"
+            >{{ row.start_time ? formatRelativeTime(row.start_time, relativeNowMs) : '-' }}</span
+          >
         </template>
         <template #cell-end_time="{ row }">
-          <span class="qms-tabular">{{ row.end_time ? formatDateTime(row.end_time) : '-' }}</span>
+          <span
+            class="qms-tabular"
+            @mouseenter="showTimeTooltip($event, row.end_time)"
+            @mouseleave="hideTimeTooltip($event)"
+            >{{ row.end_time ? formatRelativeTime(row.end_time, relativeNowMs) : '-' }}</span
+          >
         </template>
         <template #cell-local_path="{ row }">
           <div class="sync-path-cell">
@@ -276,6 +284,12 @@
           </div>
         </template>
       </ResponsiveRecordTable>
+
+      <VirtualCellTooltip
+        :visible="Boolean(activeTimeTooltip)"
+        :virtual-ref="activeTimeTooltip?.trigger"
+        :content="activeTimeTooltip?.data ?? ''"
+      />
 
       <!-- 分页器 -->
       <ResponsivePagination
@@ -297,6 +311,7 @@ import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
+import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import {
   deleteSyncRecords,
@@ -315,6 +330,8 @@ import { useOperationContext } from '@/composables/useOperationContext'
 import { mergeStableList, retainExistingKeys } from '@/composables/useStableList'
 import { usePageScrollRestore } from '@/composables/usePageScrollRestore'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
+import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { usePageStateStore } from '@/stores/pageState'
 import type { RecordColumn } from '@/types/recordTable'
 import {
@@ -339,11 +356,13 @@ import {
   getSyncTotalDuration,
   isSyncTaskTerminal,
 } from '@/utils/syncTaskStatusUtils'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
+import { consumeWhitelistedStatusQuery } from '@/utils/routeQueryUtils'
 import { showOperationResult } from '@/utils/operationFeedback'
 import { ElMessage } from 'element-plus'
 import {
   computed,
+  inject,
   onActivated,
   onDeactivated,
   onMounted,
@@ -352,12 +371,23 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { useRouter } from 'vue-router'
+import { routeLocationKey, useRouter } from 'vue-router'
 
 const http = useHttpClient()
+const route = inject(routeLocationKey, null)
 const router = useRouter()
+const relativeNowMs = useRelativeTimeNow()
 
 type SyncRecordStatusFilter = 'all' | 'running' | 'completed' | 'warning' | 'failed' | 'cancelled'
+
+const SYNC_RECORD_STATUS_QUERY_MAP: Readonly<Record<string, SyncRecordStatusFilter>> = {
+  all: 'all',
+  running: 'running',
+  completed: 'completed',
+  warning: 'warning',
+  failed: 'failed',
+  cancelled: 'cancelled',
+}
 
 const syncRecordStatusOptions: Array<{ label: string; value: SyncRecordStatusFilter }> = [
   { label: '全部', value: 'all' },
@@ -475,6 +505,24 @@ const pageSize = computed({
   set: (value) => pageStateStore.setPagination('sync-records', pageState.currentPage, value),
 })
 const total = ref(0)
+
+const {
+  active: activeTimeTooltip,
+  show: showVirtualTimeTooltip,
+  hide: hideTimeTooltip,
+  clear: clearTimeTooltip,
+} = useVirtualTooltip<string>({
+  clearOn: [isMobileView, currentPage, pageSize, statusFilter],
+  pruneOn: syncRecords,
+})
+
+const showTimeTooltip = (event: MouseEvent, timestamp: number | null | undefined) => {
+  if (!timestamp || isQueryRefreshing.value) {
+    clearTimeTooltip()
+    return
+  }
+  showVirtualTimeTooltip(event, formatDateTime(timestamp))
+}
 
 const pendingSyncRecordsRefresh = ref(false)
 let isPageActive = false
@@ -725,13 +773,35 @@ const handleCurrentChange = (newPage: number) => {
   loadSyncRecords()
 }
 
+const applyRouteStatusQuery = (): boolean => {
+  const matched = consumeWhitelistedStatusQuery(route, router, SYNC_RECORD_STATUS_QUERY_MAP)
+  if (matched === undefined) return false
+  statusFilter.value = matched
+  pageStateStore.setPagination('sync-records', 1, pageState.pageSize)
+  clearSelectedRecords()
+  pageStateStore.setExpandedRowKeys('sync-records', [])
+  return true
+}
+
 const activateSyncRecordsPage = () => {
   if (isPageActive) {
     return
   }
+  applyRouteStatusQuery()
   isPageActive = true
   loadSyncRecords()
 }
+
+watch(
+  () => route?.query?.status,
+  () => {
+    if (!isPageActive) return
+    if (applyRouteStatusQuery()) {
+      prepareSyncRecordsForQuerySwitch()
+      void loadSyncRecords()
+    }
+  },
+)
 
 const deactivateSyncRecordsPage = () => {
   if (!isPageActive) {

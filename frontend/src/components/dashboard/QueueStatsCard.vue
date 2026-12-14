@@ -1,13 +1,42 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { DataAnalysis, WarningFilled } from '@element-plus/icons-vue'
 import { useQueueStats } from '@/composables/useQueueStats'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
+import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
 
 const { queueStats, queueStatsLoading } = useQueueStats()
+const relativeNowMs = useRelativeTimeNow()
 const responseTimeFormatter = new Intl.NumberFormat('zh-CN', {
   maximumFractionDigits: 2,
 })
 const formatResponseTimeMs = (value: number): string =>
   Number.isFinite(value) && value >= 0 ? responseTimeFormatter.format(value) : '0'
+
+const lastThrottleTimeMs = computed<number | null>(() => {
+  const raw = queueStats.value?.last_throttle_time
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : null
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+    }
+  }
+  return null
+})
+
+const showLastThrottleHint = computed(() =>
+  Boolean(queueStats.value && !queueStats.value.is_throttled && lastThrottleTimeMs.value),
+)
+const lastThrottleRelativeText = computed(() =>
+  lastThrottleTimeMs.value ? formatRelativeTime(lastThrottleTimeMs.value, relativeNowMs.value) : '',
+)
+const lastThrottleAbsoluteText = computed(() =>
+  lastThrottleTimeMs.value ? formatDateTime(lastThrottleTimeMs.value) : '',
+)
 </script>
 
 <template>
@@ -54,6 +83,16 @@ const formatResponseTimeMs = (value: number): string =>
           </div>
         </div>
       </Transition>
+
+      <div
+        v-if="showLastThrottleHint"
+        class="last-throttle-hint"
+        :title="lastThrottleAbsoluteText"
+        :aria-label="`上次限流：${lastThrottleAbsoluteText}`"
+      >
+        <span>上次限流：</span>
+        <span class="last-throttle-value qms-tabular">{{ lastThrottleRelativeText }}</span>
+      </div>
 
       <div class="qms-grouped-list rate-strip">
         <div class="rate-cell" :class="{ 'is-warning': queueStats.qps_count > 3 }">
@@ -178,6 +217,23 @@ const formatResponseTimeMs = (value: number): string =>
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.last-throttle-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.last-throttle-value {
+  font-weight: 600;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .throttle-warning {

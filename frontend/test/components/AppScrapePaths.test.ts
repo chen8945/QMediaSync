@@ -9,14 +9,17 @@ import {
   ElSegmented,
   ElSelect,
   ElSwitch,
+  ElTooltip,
 } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
+import EntityCard from '@/components/common/EntityCard.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import AppScrapePathForm from '@/views/scrape/AppScrapePathForm.vue'
 import AppScrapePaths from '@/views/scrape/AppScrapePaths.vue'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { formatDateTime } from '@/utils/timeUtils'
 import type { ScrapePath } from '@/api/scrapePaths'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
@@ -1183,5 +1186,74 @@ describe('刮削目录列表', () => {
     await flushPromises()
     expect(cronSwitch().props('loading')).toBe(false)
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
+  })
+
+  it('展示下次运行与上次刮削相对时间、成功/失败统计及绝对时间提示，未刮削显示尚未刮削', async () => {
+    const now = Date.now()
+    const lastScrapeAt = now - 3 * 3_600_000
+    const nextRunAt = now + 2 * 3_600_000
+    const fallbackCronRunAt = now + 30 * 60_000
+    const rows: ScrapePath[] = [
+      {
+        ...directory,
+        id: 31,
+        source_path: '/media/scraped',
+        enable_cron: true,
+        next_run_at: nextRunAt,
+        last_scrape_at: lastScrapeAt,
+        scrape_success_count: 18,
+        scrape_failed_count: 2,
+      },
+      {
+        ...directory,
+        id: 32,
+        source_path: '/media/fallback-cron',
+        enable_cron: true,
+        next_cron_run_at: fallbackCronRunAt,
+        last_scrape_at: 0,
+      },
+      {
+        ...directory,
+        id: 33,
+        source_path: '/media/cron-off',
+        enable_cron: false,
+        next_run_at: nextRunAt,
+        last_scrape_at: 0,
+      },
+    ]
+    const http = createHTTP()
+    const baseGet = http.get.getMockImplementation()!
+    http.get.mockImplementation((url, config) =>
+      url.endsWith('/scrape/paths') ? Promise.resolve(success(rows)) : baseGet(url, config),
+    )
+
+    const wrapper = await mountPage(AppScrapePaths, http)
+    const cards = wrapper.findAllComponents(EntityCard)
+    expect(cards).toHaveLength(3)
+
+    expect(cards[0]!.text()).toContain('下次运行')
+    expect(cards[0]!.text()).toContain('小时后')
+    expect(cards[0]!.text()).toContain('上次刮削')
+    expect(cards[0]!.text()).toContain('3 小时前')
+    expect(cards[0]!.text()).toContain('完成 18 · 失败 2')
+
+    const firstTooltips = cards[0]!.findAllComponents(ElTooltip)
+    const nextTooltip = firstTooltips.find((t) => t.props('content') === formatDateTime(nextRunAt))
+    const lastTooltip = firstTooltips.find(
+      (t) => t.props('content') === formatDateTime(lastScrapeAt),
+    )
+    expect(nextTooltip).toBeDefined()
+    expect(nextTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(nextTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+    expect(lastTooltip).toBeDefined()
+    expect(lastTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(lastTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+
+    expect(cards[1]!.text()).toContain('下次运行')
+    expect(cards[1]!.text()).toContain('分钟后')
+    expect(cards[1]!.text()).toContain('尚未刮削')
+
+    expect(cards[2]!.text()).not.toContain('下次运行')
+    expect(cards[2]!.text()).toContain('尚未刮削')
   })
 })

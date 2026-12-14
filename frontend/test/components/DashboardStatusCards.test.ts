@@ -4,12 +4,16 @@ import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
 import VersionManager from '@/components/dashboard/VersionManager.vue'
+import { resetRelativeTimeNowForTest } from '@/composables/useRelativeTimeNow'
 import { httpKey } from '@/http/client'
+import { formatDateTime } from '@/utils/timeUtils'
 
 enableAutoUnmount(afterEach)
 
 describe('首页状态卡片加载与空态守卫', () => {
   afterEach(() => {
+    resetRelativeTimeNowForTest()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -107,5 +111,45 @@ describe('首页状态卡片加载与空态守卫', () => {
 
     expect(wrapper.find('.empty-state-small').exists()).toBe(false)
     expect(wrapper.get('.version-tag').text()).toBe('v1.2.3')
+  })
+
+  it('QueueStatsCard 非限流态展示 UTC Unix 毫秒的上次限流相对时间与绝对时间提示', async () => {
+    const nowMs = Date.UTC(2026, 11, 14, 10, 0, 0)
+    const lastThrottleMs = nowMs - 2 * 60 * 60 * 1000
+    vi.useFakeTimers()
+    vi.setSystemTime(nowMs)
+
+    const get = vi.fn().mockResolvedValue({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          is_throttled: false,
+          last_throttle_time: lastThrottleMs,
+          throttle_wait_time: '',
+          throttled_elapsed_time: '',
+          throttled_remaining_time: '',
+          qps_count: 1,
+          qpm_count: 20,
+          qph_count: 300,
+          avg_response_time_ms: 88.5,
+          throttled_count: 1,
+        },
+      },
+    })
+
+    const wrapper = mount(QueueStatsCard, {
+      global: {
+        provide: { [httpKey]: { get } },
+        directives: { loading: () => undefined },
+      },
+    })
+    await flushPromises()
+
+    const hint = wrapper.get('.last-throttle-hint')
+    expect(hint.text()).toContain('上次限流：')
+    expect(hint.text()).toContain('2 小时前')
+    expect(hint.attributes('title')).toBe(formatDateTime(lastThrottleMs))
+    expect(hint.attributes('aria-label')).toBe(`上次限流：${formatDateTime(lastThrottleMs)}`)
   })
 })

@@ -4,9 +4,11 @@ import {
   formatDuration,
   formatDurationMs,
   formatRelativeTime,
+  formatUpcomingTime,
   formatMaybeUnixDateTime,
   formatUnixDate,
   formatUnixDateTime,
+  isWithinRelativeWindow,
   normalizeLegacyDateTime,
 } from '@/utils/timeUtils'
 
@@ -77,6 +79,46 @@ describe('timeUtils', () => {
     expect(formatRelativeTime('-1', nowMs)).toBe('-')
     expect(formatRelativeTime(null, nowMs)).toBe('-')
     expect(formatRelativeTime('not a date', nowMs)).toBe('-')
+  })
+
+  it('相对时间默认仅在 7 天窗口内生效，超窗回退绝对日期时间', () => {
+    const nowMs = Date.parse('2026-06-28T14:31:43Z')
+    const msPerDay = 86_400_000
+
+    expect(formatRelativeTime(nowMs - 30_000, nowMs)).toBe('刚刚')
+    expect(formatRelativeTime(nowMs - 5 * 60_000, nowMs)).toBe('5 分钟前')
+    expect(formatRelativeTime(nowMs - 6 * msPerDay, nowMs)).toBe('6 天前')
+    expect(formatRelativeTime(nowMs - 7 * msPerDay, nowMs)).toBe(
+      formatByRuntime(nowMs - 7 * msPerDay),
+    )
+    expect(formatRelativeTime(nowMs - 10 * msPerDay, nowMs, 14)).toBe('10 天前')
+
+    expect(isWithinRelativeWindow(nowMs - 6 * msPerDay, nowMs)).toBe(true)
+    expect(isWithinRelativeWindow(nowMs + 6 * msPerDay, nowMs)).toBe(true)
+    expect(isWithinRelativeWindow(nowMs - 7 * msPerDay, nowMs)).toBe(false)
+    expect(isWithinRelativeWindow(nowMs + 7 * msPerDay, nowMs)).toBe(false)
+    expect(isWithinRelativeWindow(0, nowMs)).toBe(false)
+    expect(isWithinRelativeWindow(null, nowMs)).toBe(false)
+    expect(isWithinRelativeWindow(undefined, nowMs)).toBe(false)
+    expect(isWithinRelativeWindow(nowMs - 2 * msPerDay, nowMs, 0)).toBe(false)
+  })
+
+  it('格式化即将运行的未来时间戳，超窗回退绝对日期时间', () => {
+    const nowMs = Date.parse('2026-06-28T14:31:43Z')
+    const msPerDay = 86_400_000
+
+    expect(formatUpcomingTime(nowMs + 30_000, nowMs)).toBe('1 分钟内')
+    expect(formatUpcomingTime(nowMs + 15 * 60_000, nowMs)).toBe('15 分钟后')
+    expect(formatUpcomingTime(nowMs + 3 * 3_600_000, nowMs)).toBe('3 小时后')
+    expect(formatUpcomingTime(nowMs + 2 * msPerDay, nowMs)).toBe('2 天后')
+    expect(formatUpcomingTime(nowMs + 7 * msPerDay, nowMs)).toBe(
+      formatByRuntime(nowMs + 7 * msPerDay),
+    )
+    expect(formatUpcomingTime(nowMs, nowMs)).toBe('即将运行')
+    expect(formatUpcomingTime(nowMs - 30_000, nowMs)).toBe('即将运行')
+    expect(formatUpcomingTime(nowMs - 120_000, nowMs)).toBe(formatByRuntime(nowMs - 120_000))
+    expect(formatUpcomingTime(0, nowMs)).toBe('-')
+    expect(formatUpcomingTime(null, nowMs)).toBe('-')
   })
 
   it('将 0 秒耗时格式化为 0 秒而不是缺失占位符', () => {

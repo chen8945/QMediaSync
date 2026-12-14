@@ -4,6 +4,8 @@ export type MaybeUnixDateTime = number | string | null | undefined
 export type MaybeTimeValue = MaybeUnixDateTime
 
 const DATE_TIME_PLACEHOLDER = '-'
+const DEFAULT_RELATIVE_MAX_DAYS = 7
+const MS_PER_DAY = 86_400_000
 
 const dateTimeFormatterOptions: Intl.DateTimeFormatOptions = {
   year: 'numeric',
@@ -122,14 +124,38 @@ export const formatUnixDate = (timestamp: number | null | undefined): string => 
     .replace(/\//g, '-')
 }
 
-export const formatRelativeTime = (value: MaybeTimeValue, nowMs = Date.now()): string => {
+export const isWithinRelativeWindow = (
+  value: MaybeTimeValue,
+  nowMs = Date.now(),
+  maxDays = DEFAULT_RELATIVE_MAX_DAYS,
+): boolean => {
+  const date = parseMaybeTimeValue(value)
+  if (!date || Number.isNaN(date.getTime()) || !Number.isFinite(nowMs)) {
+    return false
+  }
+  if (!Number.isFinite(maxDays) || maxDays <= 0) {
+    return false
+  }
+
+  return Math.abs(nowMs - date.getTime()) < maxDays * MS_PER_DAY
+}
+
+export const formatRelativeTime = (
+  value: MaybeTimeValue,
+  nowMs = Date.now(),
+  maxDays = DEFAULT_RELATIVE_MAX_DAYS,
+): string => {
   const date = parseMaybeTimeValue(value)
   if (!date || Number.isNaN(date.getTime())) {
     return DATE_TIME_PLACEHOLDER
   }
 
   const diffMs = nowMs - date.getTime()
-  if (diffMs < 0) {
+  if (!Number.isFinite(diffMs) || diffMs < 0) {
+    return formatDateObject(date)
+  }
+
+  if (!Number.isFinite(maxDays) || maxDays <= 0 || diffMs >= maxDays * MS_PER_DAY) {
     return formatDateObject(date)
   }
 
@@ -149,11 +175,50 @@ export const formatRelativeTime = (value: MaybeTimeValue, nowMs = Date.now()): s
   }
 
   const diffDays = Math.floor(diffSeconds / 86400)
-  if (diffDays < 30) {
-    return `${diffDays} 天前`
+  return `${diffDays} 天前`
+}
+
+export const formatUpcomingTime = (
+  value: MaybeTimeValue,
+  nowMs = Date.now(),
+  maxDays = DEFAULT_RELATIVE_MAX_DAYS,
+): string => {
+  const date = parseMaybeTimeValue(value)
+  if (!date || Number.isNaN(date.getTime())) {
+    return DATE_TIME_PLACEHOLDER
   }
 
-  return formatDateObject(date)
+  const diffMs = date.getTime() - nowMs
+  if (!Number.isFinite(diffMs)) {
+    return formatDateObject(date)
+  }
+
+  if (diffMs <= 0) {
+    // 定时节点刚到但列表尚未刷新时，短窗口内显示“即将运行”，避免误显旧时间。
+    return diffMs > -60_000 ? '即将运行' : formatDateObject(date)
+  }
+
+  if (!Number.isFinite(maxDays) || maxDays <= 0 || diffMs >= maxDays * MS_PER_DAY) {
+    return formatDateObject(date)
+  }
+
+  const diffSeconds = Math.floor(diffMs / 1000)
+  if (diffSeconds < 60) {
+    return '1 分钟内'
+  }
+
+  const diffMinutes = Math.floor(diffSeconds / 60)
+  if (diffMinutes < 60) {
+    return `${diffMinutes} 分钟后`
+  }
+
+  const diffHours = Math.floor(diffSeconds / 3600)
+  if (diffHours < 24) {
+    return `${diffHours} 小时后`
+  }
+
+  const diffDays = Math.floor(diffSeconds / 86400)
+  return `${diffDays} 天后`
 }
 
 /**

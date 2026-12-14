@@ -3,19 +3,36 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent, h, KeepAlive, nextTick, onMounted, ref, shallowRef } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { DashboardSummary } from '@/api/dashboard'
 import AppMobileHeader from '@/components/shell/AppMobileHeader.vue'
 import {
   mobileHeaderActionsKey,
   provideMobileHeaderTarget,
 } from '@/composables/useMobileHeaderTarget'
+import { httpKey } from '@/http/client'
 import AppHome from '@/views/dashboard/AppHome.vue'
 
-const { disconnect, logViewerMounts } = vi.hoisted(() => ({
-  disconnect: vi.fn(),
-  logViewerMounts: vi.fn(),
-}))
+const { disconnect, logViewerMounts, queueStatsMounts, hourlyStatsMounts, realtimeHandlers } =
+  vi.hoisted(() => ({
+    disconnect: vi.fn(),
+    logViewerMounts: vi.fn(),
+    queueStatsMounts: vi.fn(),
+    hourlyStatsMounts: vi.fn(),
+    realtimeHandlers: new Map<string, { cb: () => void; onReconnect?: () => void }>(),
+  }))
+
+vi.mock('@/composables/useRealtimeEvents', async () => {
+  const { shallowRef: vueShallowRef } = await import('vue')
+  return {
+    realtimeConnectionState: vueShallowRef('connected'),
+    useRealtimeEvent: (type: string, cb: () => void, onReconnect?: () => void) => {
+      realtimeHandlers.set(type, { cb, onReconnect })
+      return { unsubscribe: vi.fn() }
+    },
+  }
+})
 
 // defineAsyncComponent 只会对带 __esModule 标记的模块取 default。
 vi.mock('@/components/log/AppLogViewer.vue', () => ({
@@ -47,32 +64,129 @@ vi.mock('@/components/log/AppLogViewer.vue', () => ({
 
 vi.mock('@/components/dashboard/HourlyStatsChart.vue', () => ({
   __esModule: true,
-  default: defineComponent({ name: 'HourlyStatsChart', render: () => h('div') }),
+  default: defineComponent({
+    name: 'HourlyStatsChart',
+    setup() {
+      onMounted(() => {
+        hourlyStatsMounts()
+      })
+      return () => h('div', { class: 'hourly-stats-double' })
+    },
+  }),
 }))
 
 enableAutoUnmount(afterEach)
 
-const mountHome = () =>
+const makeSummary = (overrides: Partial<DashboardSummary> = {}): DashboardSummary => ({
+  accounts: {
+    available: true,
+    total: 1,
+    unauthorized: 0,
+    by_source_type: { '115': 1 },
+  },
+  sync: {
+    available: true,
+    total: 2,
+    running: 0,
+    waiting: 0,
+    cron_enabled: 1,
+    failed_24h: 0,
+  },
+  queues: {
+    available: true,
+    upload_active: 0,
+    upload_failed: 0,
+    download_active: 0,
+    download_failed: 0,
+  },
+  scrape: {
+    available: true,
+    total: 1,
+    running: 0,
+    failed_24h: 0,
+    failed_total: 0,
+  },
+  media_library: {
+    available: true,
+    emby_configured: true,
+    emby_last_sync_at: Date.now() - 60_000,
+    emby_last_status: 'completed',
+    jellyfin_configured: false,
+    jellyfin_last_sync_at: 0,
+    jellyfin_last_status: '',
+  },
+  backup: {
+    available: true,
+    cron_enabled: true,
+    cron_expression: '0 3 * * *',
+    last_success_at: Date.now() - 3_600_000,
+    overdue_days_threshold: 7,
+    is_overdue: false,
+  },
+  recent_activities: {
+    available: true,
+    items: [],
+  },
+  onboarding: {
+    available: true,
+    has_account: true,
+    has_sync_path: true,
+    has_strm_or_media_library: true,
+    has_completed_sync: true,
+    all_done: true,
+  },
+  ...overrides,
+})
+
+const createMockHttp = (summaryData: DashboardSummary = makeSummary()) => ({
+  get: vi.fn().mockResolvedValue({
+    status: 200,
+    data: { status: 200, data: summaryData },
+  }),
+})
+
+const mountHome = (http = createMockHttp()) =>
   mount(AppHome, {
     attachTo: document.body,
     global: {
       plugins: [ElementPlus],
+      provide: {
+        [httpKey]: http,
+      },
       stubs: {
         // 保留真实 Transition，让 ElDialog 关闭时正常触发生命周期钩子 beforeLeave/afterLeave。
         transition: false,
         PageHeader: { template: '<header><slot name="actions" /></header>' },
         AnnouncementCard: true,
-        QueueStatsCard: true,
+        QueueStatsCard: defineComponent({
+          name: 'QueueStatsCard',
+          setup() {
+            onMounted(() => {
+              queueStatsMounts()
+            })
+            return () => h('div', { class: 'queue-stats-double' })
+          },
+        }),
         VersionManager: true,
       },
     },
   })
 
-describe('首页运行日志弹窗', () => {
+describe('首页总览与运行日志弹窗', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    realtimeHandlers.clear()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  })
+
   afterEach(() => {
     disconnect.mockClear()
     logViewerMounts.mockClear()
+    queueStatsMounts.mockClear()
+    hourlyStatsMounts.mockClear()
     document.body.innerHTML = ''
+    vi.useRealTimers()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -119,7 +233,7 @@ describe('首页运行日志弹窗', () => {
     }
   })
 
-  it('使用提示卡片暴露稳定 .qms-usage-tips 类钩子，且圆形序号不混用 tabular-nums', async () => {
+  it('使用提示卡片暴露稳定 .qms-usage-tips 类钩子，支持折叠/关闭/恢复并持久化偏好', async () => {
     const wrapper = mountHome()
     await flushPromises()
 
@@ -129,6 +243,110 @@ describe('首页运行日志弹窗', () => {
     badges.forEach((badge) => {
       expect(badge.classes()).not.toContain('qms-tabular')
     })
+
+    const collapseBtn = tipsCard.findAll('button').find((btn) => btn.text().trim() === '收起')!
+    await collapseBtn.trigger('click')
+    expect(tipsCard.find('.notice-list').exists()).toBe(false)
+    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
+      collapsed: true,
+      dismissed: false,
+    })
+
+    const dismissBtn = tipsCard.findAll('button').find((btn) => btn.text().trim() === '不再显示')!
+    await dismissBtn.trigger('click')
+    expect(wrapper.find('section.qms-usage-tips').exists()).toBe(false)
+    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
+      collapsed: true,
+      dismissed: true,
+    })
+
+    const restoreBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '重新显示使用提示')!
+    await restoreBtn.trigger('click')
+    expect(wrapper.find('section.qms-usage-tips .notice-list').exists()).toBe(true)
+    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
+      collapsed: false,
+      dismissed: false,
+    })
+  })
+
+  it('首屏仅发一次 /dashboard/summary，无 115 账号时折叠 115 监控且支持手动展开与收起', async () => {
+    const http = createMockHttp(
+      makeSummary({
+        accounts: {
+          available: true,
+          total: 1,
+          unauthorized: 0,
+          by_source_type: { openlist: 1 },
+        },
+        onboarding: {
+          available: true,
+          has_account: true,
+          has_sync_path: false,
+          has_strm_or_media_library: false,
+          has_completed_sync: false,
+          all_done: false,
+        },
+      }),
+    )
+
+    const wrapper = mountHome(http)
+    await flushPromises()
+
+    expect(http.get).toHaveBeenCalledTimes(1)
+    expect(http.get.mock.calls[0]?.[0]).toBe('/api/dashboard/summary')
+    expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(true)
+    expect(wrapper.find('.v115-collapsed-notice').exists()).toBe(true)
+    expect(queueStatsMounts).not.toHaveBeenCalled()
+    expect(hourlyStatsMounts).not.toHaveBeenCalled()
+
+    const expandBtn = wrapper
+      .get('.v115-collapsed-notice')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '展开查看')!
+    await expandBtn.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.v115-collapsed-notice').exists()).toBe(false)
+    expect(queueStatsMounts).toHaveBeenCalledTimes(1)
+    expect(hourlyStatsMounts).toHaveBeenCalledTimes(1)
+
+    const collapseBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '收起 115 监控')!
+    await collapseBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.v115-collapsed-notice').exists()).toBe(true)
+  })
+
+  it('SSE 终态事件触发防抖失效补读，页面隐藏时暂停并在恢复可见后补读一次', async () => {
+    vi.useFakeTimers()
+    const http = createMockHttp()
+    mountHome(http)
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(1)
+
+    realtimeHandlers.get('strm_sync_task_complete')?.cb()
+    realtimeHandlers.get('scraper_task_complete')?.cb()
+    realtimeHandlers.get('upload_queue_status_changed')?.cb()
+    await vi.advanceTimersByTimeAsync(1200)
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(2)
+
+    // 防抖窗口内切后台，应保留待补读标记并在恢复可见后补读一次
+    realtimeHandlers.get('strm_sync_task_complete')?.cb()
+    await vi.advanceTimersByTimeAsync(500)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(2)
+
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(3)
   })
 
   it('移动端通过顶栏动作槽传送「日志」按钮、避免重复渲染且卸载时自动清理', async () => {
@@ -144,6 +362,7 @@ describe('首页运行日志弹窗', () => {
         global: {
           plugins: [ElementPlus],
           provide: {
+            [httpKey]: createMockHttp(),
             [mobileHeaderActionsKey]: targetRef,
           },
           stubs: {
@@ -231,6 +450,9 @@ describe('首页运行日志弹窗', () => {
         attachTo: document.body,
         global: {
           plugins: [router, ElementPlus],
+          provide: {
+            [httpKey]: createMockHttp(),
+          },
           stubs: {
             transition: false,
             AnnouncementCard: true,

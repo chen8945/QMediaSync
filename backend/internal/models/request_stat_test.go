@@ -266,3 +266,73 @@ func TestGetDailyRequestStatsAcrossDSTTransitions(t *testing.T) {
 		assertFloatNear(t, "2026-11-02 avg_duration", rows[1]["avg_duration"].(float64), 55.0, 1e-9)
 	})
 }
+
+func TestGetRequestStatsWindowLastThrottleTimeAndRetention(t *testing.T) {
+	t.Run("空表安全扫描返回零值", func(t *testing.T) {
+		setupRequestStatTestDB(t)
+		nowMs := int64(1_800_000_000_000)
+
+		got, err := GetRequestStatsWindow(nowMs, 3600)
+		if err != nil {
+			t.Fatalf("GetRequestStatsWindow() error = %v", err)
+		}
+		if got.LastThrottleTime != 0 || got.TotalRequests != 0 {
+			t.Fatalf("空表统计异常：%+v", got)
+		}
+	})
+
+	t.Run("返回留存窗口内最近限流毫秒时间戳并排除未来时刻", func(t *testing.T) {
+		setupRequestStatTestDB(t)
+		nowMs := int64(1_800_000_000_000)
+		threeHoursAgo := nowMs - 3*3_600_000
+		stats := []RequestStat{
+			{RequestTime: nowMs - 8*24*3_600_000, Duration: 50, IsThrottled: true}, // 超出 7 天留存回看窗口
+			{RequestTime: threeHoursAgo, Duration: 80, IsThrottled: true},          // 位于 1h 窗外但在 7 天留存窗口内
+			{RequestTime: nowMs - 10_000, Duration: 40, IsThrottled: false},        // 未限流
+			{RequestTime: nowMs, Duration: 99, IsThrottled: true},                  // 右界外
+		}
+		if err := db.Db.Create(&stats).Error; err != nil {
+			t.Fatalf("创建限流测试数据失败：%v", err)
+		}
+
+		got, err := GetRequestStatsWindow(nowMs, 3600)
+		if err != nil {
+			t.Fatalf("GetRequestStatsWindow() error = %v", err)
+		}
+		if got.ThrottledCount != 0 {
+			t.Fatalf("1 小时窗口内 ThrottledCount = %d，期望 0", got.ThrottledCount)
+		}
+		if got.LastThrottleTime != threeHoursAgo {
+			t.Fatalf("LastThrottleTime = %d，期望 %d", got.LastThrottleTime, threeHoursAgo)
+		}
+	})
+
+	t.Run("按 7 天小时数清理仅删除超过 7 天的记录", func(t *testing.T) {
+		setupRequestStatTestDB(t)
+		now := time.Now().UTC()
+		expiredMs := now.Add(-8 * 24 * time.Hour).UnixMilli()
+		keepSixDaysMs := now.Add(-6 * 24 * time.Hour).UnixMilli()
+		keepRecentMs := now.Add(-2 * time.Hour).UnixMilli()
+
+		seed := []RequestStat{
+			{RequestTime: expiredMs, Duration: 100},
+			{RequestTime: keepSixDaysMs, Duration: 120},
+			{RequestTime: keepRecentMs, Duration: 140},
+		}
+		if err := db.Db.Create(&seed).Error; err != nil {
+			t.Fatalf("创建留存清理测试数据失败：%v", err)
+		}
+
+		if err := CleanOldRequestStatsByHours(7 * 24); err != nil {
+			t.Fatalf("CleanOldRequestStatsByHours(168) error = %v", err)
+		}
+
+		var remaining []RequestStat
+		if err := db.Db.Order("requested_at ASC").Find(&remaining).Error; err != nil {
+			t.Fatalf("查询清理后记录失败：%v", err)
+		}
+		if len(remaining) != 2 || remaining[0].RequestTime != keepSixDaysMs || remaining[1].RequestTime != keepRecentMs {
+			t.Fatalf("7 天留存清理结果异常：%+v", remaining)
+		}
+	})
+}

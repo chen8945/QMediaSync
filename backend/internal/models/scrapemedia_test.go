@@ -1075,3 +1075,78 @@ func TestScrapeMediaBatchOperationsChunkLargeIDLists(t *testing.T) {
 		t.Fatalf("expected 0 remaining rows after ClearFailedScrapeRecords, got files=%d media=%d", remainingFiles, remainingMedia)
 	}
 }
+
+func TestGetScrapePathStatsByPathIDsEmptyAndPopulated(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	// 1. 空入参与空表安全返回
+	emptyStats, err := GetScrapePathStatsByPathIDs(t.Context(), nil)
+	if err != nil || len(emptyStats) != 0 {
+		t.Fatalf("空 pathIDs 异常：stats=%+v err=%v", emptyStats, err)
+	}
+	noRowStats, err := GetScrapePathStatsByPathIDs(t.Context(), []uint{10, 20})
+	if err != nil || len(noRowStats) != 0 {
+		t.Fatalf("空表查询异常：stats=%+v err=%v", noRowStats, err)
+	}
+
+	// 2. 多目录混合状态单次 GROUP BY 聚合
+	t1 := int64(1_750_000_001_000)
+	t2 := int64(1_750_000_009_000)
+	t3 := int64(1_750_000_005_000)
+	seed := []ScrapeMediaFile{
+		{ScrapePathId: 10, Name: "m1", Status: ScrapeMediaStatusScraped, ScrapeTime: t1},
+		{ScrapePathId: 10, Name: "m2", Status: ScrapeMediaStatusRenamed, ScrapeTime: t1, RenameTime: t2},
+		{ScrapePathId: 10, Name: "m3", Status: ScrapeMediaStatusScrapeFailed, ScrapeTime: t3},
+		{ScrapePathId: 10, Name: "m4", Status: ScrapeMediaStatusRenameFailed, RenameTime: t1},
+		{ScrapePathId: 10, Name: "m5", Status: ScrapeMediaStatusIgnore},
+		{ScrapePathId: 20, Name: "m6", Status: ScrapeMediaStatusUnscanned},
+	}
+	if err := db.Db.Create(&seed).Error; err != nil {
+		t.Fatalf("写入刮削测试数据失败：%v", err)
+	}
+
+	var queryCount int
+	const cb = "test:count_scrape_path_stats_queries"
+	if err := db.Db.Callback().Row().Before("gorm:row").Register(cb, func(tx *gorm.DB) {
+		queryCount++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Row().Remove(cb) })
+
+	stats, err := GetScrapePathStatsByPathIDs(t.Context(), []uint{10, 20, 30})
+	if err != nil {
+		t.Fatalf("GetScrapePathStatsByPathIDs() error = %v", err)
+	}
+	if queryCount != 1 {
+		t.Fatalf("期望单次 GROUP BY 查询，实际执行 %d 次", queryCount)
+	}
+
+	s10 := stats[10]
+	if s10.LastScrapeAt != t2 || s10.SuccessCount != 2 || s10.FailedCount != 2 {
+		t.Fatalf("目录 10 统计异常：%+v，期望 LastScrapeAt=%d Success=2 Failed=2", s10, t2)
+	}
+	s20 := stats[20]
+	if s20.LastScrapeAt != 0 || s20.SuccessCount != 0 || s20.FailedCount != 0 {
+		t.Fatalf("目录 20 统计异常：%+v，期望全 0", s20)
+	}
+	if _, exists := stats[30]; exists {
+		t.Fatalf("无记录目录 30 不应出现在聚合结果中：%+v", stats[30])
+	}
+
+	// 3. 单列为 SQL NULL 时 COALESCE 仍能保留另一列非空毫秒时间戳
+	tNullCase := int64(1_750_000_020_000)
+	if err := db.Db.Exec(
+		"INSERT INTO scrape_media_files (scrape_path_id, name, status, scraped_at, renamed_at) VALUES (?, ?, ?, ?, NULL)",
+		uint(40), "null-renamed", string(ScrapeMediaStatusScraped), tNullCase,
+	).Error; err != nil {
+		t.Fatalf("写入含 SQL NULL 时间戳测试记录失败：%v", err)
+	}
+	nullStats, err := GetScrapePathStatsByPathIDs(t.Context(), []uint{40})
+	if err != nil {
+		t.Fatalf("含 SQL NULL 列聚合查询失败：%v", err)
+	}
+	if got := nullStats[40]; got.LastScrapeAt != tNullCase || got.SuccessCount != 1 || got.FailedCount != 0 {
+		t.Fatalf("含 SQL NULL 列聚合统计异常：%+v，期望 LastScrapeAt=%d Success=1 Failed=0", got, tNullCase)
+	}
+}

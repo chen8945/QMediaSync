@@ -25,16 +25,36 @@
       class="backup-notice-alert"
     />
 
+    <StatusFilterBar
+      v-model="statusFilter"
+      :options="backupStatusFilterOptions"
+      :is-mobile="isMobile"
+      mobile-mode="select"
+      :size="isMobile ? 'small' : 'default'"
+      aria-label="按备份状态筛选"
+      select-prefix="状态"
+      class="backup-status-filter"
+    />
+
     <ResponsiveRecordTable
-      :rows="backupRecords"
+      :rows="filteredBackupRecords"
       :columns="backupRecordColumns"
       :row-key="getBackupRecordRowKey"
       :loading="recordsLoading"
       :is-mobile="isMobile"
+      :empty-text="statusFilter === 'all' ? '暂无备份记录' : '当前页无符合条件的备份记录'"
       show-all-details
       :detail-columns="3"
       :detail-copyable-keys="backupDetailCopyableKeys"
     >
+      <template #empty>
+        <el-empty
+          :description="isEmptyFilteredResult ? '当前页无符合条件的备份记录' : '暂无备份记录'"
+          :image-size="80"
+        >
+          <el-button v-if="isEmptyFilteredResult" @click="statusFilter = 'all'">查看全部</el-button>
+        </el-empty>
+      </template>
       <template #actions="{ row }">
         <div class="record-actions">
           <el-button
@@ -96,7 +116,12 @@
         </el-tag>
       </template>
       <template #cell-created_at="{ row }">
-        <span class="qms-tabular">{{ formatDateTime(row.created_at) }}</span>
+        <span
+          class="qms-tabular"
+          @mouseenter="showTimeTooltip($event, row.created_at)"
+          @mouseleave="hideTimeTooltip($event)"
+          >{{ formatRelativeTime(row.created_at, relativeNowMs) }}</span
+        >
       </template>
       <template #cell-file_status="{ row }">
         <el-tag :type="row.file_status === 'available' ? 'info' : 'warning'" size="small">
@@ -107,6 +132,12 @@
         <span class="qms-mono backup-file-path">{{ row.file_path || '-' }}</span>
       </template>
     </ResponsiveRecordTable>
+
+    <VirtualCellTooltip
+      :visible="Boolean(activeTimeTooltip)"
+      :virtual-ref="activeTimeTooltip?.trigger"
+      :content="activeTimeTooltip?.data ?? ''"
+    />
 
     <ResponsivePagination
       v-if="totalRecords > 0"
@@ -121,11 +152,25 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import {
+  computed,
+  inject,
+  ref,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onBeforeUnmount,
+  watch,
+} from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
+import StatusFilterBar from '@/components/common/StatusFilterBar.vue'
+import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
+import { useVirtualTooltip } from '@/composables/useVirtualTooltip'
 import { Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useHttpClient } from '@/http/client'
@@ -138,10 +183,30 @@ import type { BackupRecordListItem, BackupStatus } from '@/types/backup'
 import type { RecordColumn } from '@/types/recordTable'
 import { triggerBlobDownload } from '@/utils/fileDownload'
 import { formatFileSize } from '@/utils/fileSizeUtils'
-import { formatDateTime, formatDurationMs } from '@/utils/timeUtils'
+import { consumeWhitelistedStatusQuery } from '@/utils/routeQueryUtils'
+import { formatDateTime, formatDurationMs, formatRelativeTime } from '@/utils/timeUtils'
 import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 
+type BackupStatusFilter = 'all' | 'completed' | 'failed' | 'running'
+
+const BACKUP_STATUS_QUERY_MAP: Readonly<Record<string, BackupStatusFilter>> = {
+  all: 'all',
+  completed: 'completed',
+  failed: 'failed',
+  running: 'running',
+}
+
+const backupStatusFilterOptions: Array<{ label: string; value: BackupStatusFilter }> = [
+  { label: '全部', value: 'all' },
+  { label: '成功', value: 'completed' },
+  { label: '失败', value: 'failed' },
+  { label: '进行中', value: 'running' },
+]
+
 const http = useHttpClient()
+const route = inject(routeLocationKey, null)
+const router = inject(routerKey, null)
+const relativeNowMs = useRelativeTimeNow()
 const showBackupOperationResult = (
   result: Parameters<typeof showOperationResult>[0],
   fallbackMessage: string,
@@ -157,11 +222,57 @@ const restoringBackup = ref(false)
 const downloadingIds = ref(new Set<number>())
 const deletingIds = ref(new Set<number>())
 const backupRecords = ref<BackupRecordListItem[]>([])
+const statusFilter = ref<BackupStatusFilter>('all')
 const currentPage = ref(1)
 const pageSize = ref(20)
 const totalRecords = ref(0)
 const recordsGate = useActiveRequestGate()
 let recordsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const matchesBackupStatus = (row: BackupRecordListItem, filter: BackupStatusFilter): boolean => {
+  switch (filter) {
+    case 'completed':
+      return row.status === 'completed'
+    case 'failed':
+      return row.status === 'failed' || row.status === 'timeout' || row.status === 'unconfirmed'
+    case 'running':
+      return row.status === 'running' || row.status === 'pending'
+    default:
+      return true
+  }
+}
+
+const filteredBackupRecords = computed(() =>
+  statusFilter.value === 'all'
+    ? backupRecords.value
+    : backupRecords.value.filter((row) => matchesBackupStatus(row, statusFilter.value)),
+)
+
+const isEmptyFilteredResult = computed(
+  () =>
+    !recordsLoading.value &&
+    statusFilter.value !== 'all' &&
+    backupRecords.value.length > 0 &&
+    filteredBackupRecords.value.length === 0,
+)
+
+const {
+  active: activeTimeTooltip,
+  show: showVirtualTimeTooltip,
+  hide: hideTimeTooltip,
+  clear: clearTimeTooltip,
+} = useVirtualTooltip<string>({
+  clearOn: [isMobile, currentPage, pageSize, statusFilter],
+  pruneOn: backupRecords,
+})
+
+const showTimeTooltip = (event: MouseEvent, timestamp: number | null | undefined) => {
+  if (!timestamp) {
+    clearTimeTooltip()
+    return
+  }
+  showVirtualTimeTooltip(event, formatDateTime(timestamp))
+}
 
 const clearRecordsRefreshTimer = () => {
   if (recordsRefreshTimer === null) return
@@ -472,19 +583,59 @@ const getFileStatusText = (status: BackupRecordListItem['file_status']) => {
   }
 }
 
+let isPageActive = false
+
+const applyRouteStatusQuery = (): boolean => {
+  const matched = consumeWhitelistedStatusQuery(route, router, BACKUP_STATUS_QUERY_MAP)
+  if (matched === undefined) return false
+  statusFilter.value = matched
+  currentPage.value = 1
+  return true
+}
+
+watch(
+  () => route?.query?.status,
+  () => {
+    if (!isPageActive) return
+    if (applyRouteStatusQuery()) {
+      void loadBackupRecords()
+    }
+  },
+)
+
 onMounted(() => {
+  if (isPageActive) return
+  isPageActive = true
+  applyRouteStatusQuery()
   loadBackupRecords()
 })
 
+onActivated(() => {
+  if (isPageActive) return
+  isPageActive = true
+  if (applyRouteStatusQuery()) {
+    void loadBackupRecords()
+  }
+})
+
+onDeactivated(() => {
+  isPageActive = false
+})
+
 onBeforeUnmount(() => {
+  isPageActive = false
   clearRecordsRefreshTimer()
 })
 </script>
 
 <style scoped>
 .backup-notice-alert {
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   border-radius: var(--qms-radius-inner);
+}
+
+.backup-status-filter {
+  margin-bottom: 14px;
 }
 
 .action-section {

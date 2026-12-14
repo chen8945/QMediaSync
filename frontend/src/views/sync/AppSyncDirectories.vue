@@ -128,9 +128,18 @@
                       <el-icon class="qms-entity-card__info-icon"><Refresh /></el-icon>
                       <span>最后同步</span>
                     </span>
-                    <span class="qms-entity-card__info-value qms-tabular">{{
-                      row.last_sync_at ? formatDateTime(row.last_sync_at) : '从未同步'
-                    }}</span>
+                    <el-tooltip
+                      v-if="(row.last_sync_at ?? 0) > 0"
+                      :content="formatDateTime(row.last_sync_at)"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <span class="qms-entity-card__info-value qms-tabular">{{
+                        formatRelativeTime(row.last_sync_at, relativeNow)
+                      }}</span>
+                    </el-tooltip>
+                    <span v-else class="qms-entity-card__info-value qms-tabular">从未同步</span>
                   </div>
 
                   <div class="qms-grouped-row qms-entity-card__info-row toggle-row">
@@ -155,6 +164,26 @@
                       aria-label="定时同步"
                       @change="toggleCron(row)"
                     />
+                  </div>
+
+                  <div
+                    v-if="row.enable_cron && (row.next_run_at ?? 0) > 0"
+                    class="qms-grouped-row qms-entity-card__info-row"
+                  >
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Clock /></el-icon>
+                      <span>下次运行</span>
+                    </span>
+                    <el-tooltip
+                      :content="formatDateTime(row.next_run_at!)"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <span class="qms-entity-card__info-value qms-tabular">{{
+                        formatUpcomingTime(row.next_run_at!, relativeNow)
+                      }}</span>
+                    </el-tooltip>
                   </div>
 
                   <div
@@ -551,6 +580,7 @@ import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
 import { usePendingKeys } from '@/composables/usePendingKeys'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useStatusFilter } from '@/composables/useStatusFilter'
 import { useHttpClient } from '@/http/client'
@@ -598,7 +628,7 @@ import {
   resetSyncTaskEventSequences,
   shouldApplySyncTaskEvent,
 } from '@/utils/syncTaskEventSequence'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatRelativeTime, formatUpcomingTime } from '@/utils/timeUtils'
 import { isSyncTaskTerminal } from '@/utils/syncTaskStatusUtils'
 import {
   formatDirectoryUploadPathSummary,
@@ -626,6 +656,7 @@ interface SyncTaskEventPayload extends SyncLedgerState {
 const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const { isMobile } = useDeviceType()
+const relativeNow = useRelativeTimeNow()
 const http = useHttpClient()
 const presentOperationResult = (result: SettingsSaveResult, fallbackMessage: string) => {
   showOperationResult(
@@ -902,7 +933,11 @@ const updatePathesStatus = async () => {
     statusErrorNotified = false
     for (const p of data.list) {
       const path = directories.value.find((pa) => pa.id === p.id)
-      if (path) path.is_running = p.is_running
+      if (path) {
+        path.is_running = p.is_running
+        if (typeof p.last_sync_at === 'number') path.last_sync_at = p.last_sync_at
+        if (typeof p.next_run_at === 'number') path.next_run_at = p.next_run_at
+      }
     }
   } catch (error) {
     if (!statusRequestGate.isCurrent(requestId)) return

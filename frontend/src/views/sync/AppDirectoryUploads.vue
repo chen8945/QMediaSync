@@ -212,12 +212,21 @@
                       >
                         待上传 {{ rule.runtime_status?.pending_count }}
                       </span>
-                      <span class="runtime-scan-time qms-tabular">
-                        {{
-                          rule.runtime_status?.last_scan_at
-                            ? `上次扫描 ${formatDateTime(rule.runtime_status.last_scan_at)}`
-                            : '尚未扫描'
-                        }}
+                      <el-tooltip
+                        v-if="(rule.runtime_status?.last_scan_at ?? 0) > 0"
+                        :content="formatDateTime(rule.runtime_status!.last_scan_at)"
+                        placement="top"
+                        popper-class="qms-contained-tooltip"
+                        :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                      >
+                        <span class="runtime-scan-time qms-tabular">
+                          上次扫描
+                          {{ formatRelativeTime(rule.runtime_status!.last_scan_at, relativeNow) }}
+                        </span>
+                      </el-tooltip>
+                      <span v-else class="runtime-scan-time qms-tabular">尚未扫描</span>
+                      <span v-if="hasLastScanStats(rule)" class="runtime-scan-stats qms-tabular">
+                        {{ formatLastScanStats(rule) }}
                       </span>
                     </div>
                   </div>
@@ -463,6 +472,7 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { usePendingKeys } from '@/composables/usePendingKeys'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useStatusFilter } from '@/composables/useStatusFilter'
 import { FETCH_ALL_PAGE_SIZE } from '@/constants/http'
 import { useHttpClient } from '@/http/client'
@@ -470,7 +480,7 @@ import type { CloudAccount } from '@/types/account'
 import type { DirectoryUploadRule } from '@/types/directoryUpload'
 import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import { sourceTypeMap, sourceTypeTagMap } from '@/utils/sourceTypeUtils'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatDurationMs, formatRelativeTime } from '@/utils/timeUtils'
 
 type RuleFilterValue = 'all' | 'enabled' | 'disabled' | 'bound' | 'unbound'
 
@@ -483,6 +493,7 @@ const StrmResultsDialog = defineAsyncComponent(
 const http = useHttpClient()
 const router = useRouter()
 const { isMobile } = useDeviceType()
+const relativeNow = useRelativeTimeNow()
 const { mobileHeaderTarget } = useMobileHeaderAction()
 const requestGate = useActiveRequestGate()
 
@@ -616,6 +627,18 @@ const getWatchModeLabel = (rule: DirectoryUploadRule): string => {
     return `${label}（已回退）`
   }
   return label
+}
+
+const hasLastScanStats = (rule: DirectoryUploadRule): boolean =>
+  (rule.runtime_status?.last_scan_at ?? 0) > 0
+
+const formatLastScanStats = (rule: DirectoryUploadRule): string => {
+  const status = rule.runtime_status
+  if (!status || status.last_scan_at <= 0) return ''
+  const candidates = status.last_scan_candidates ?? 0
+  const skipped = status.last_scan_skipped ?? 0
+  const duration = formatDurationMs(status.last_scan_duration_ms ?? 0)
+  return `候选 ${candidates} · 跳过 ${skipped} · 耗时 ${duration}`
 }
 
 const buildTogglePayload = (
@@ -876,6 +899,13 @@ onMounted(() => {
   color: var(--qms-text-secondary);
 }
 
+.runtime-scan-stats {
+  flex-basis: 100%;
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+  text-align: right;
+}
+
 .runtime-error-alert {
   margin-top: 10px;
 }
@@ -926,6 +956,14 @@ onMounted(() => {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+  }
+
+  .runtime-summary {
+    justify-content: flex-start;
+  }
+
+  .runtime-scan-stats {
+    text-align: left;
   }
 }
 </style>

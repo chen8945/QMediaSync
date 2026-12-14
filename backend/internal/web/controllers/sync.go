@@ -7,6 +7,7 @@ import (
 	pathpkg "path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -110,9 +111,15 @@ func GetSyncPathList(c *gin.Context) {
 		return
 	}
 
+	now := time.Now()
 	for _, sp := range syncPaths {
 		status := synccron.CheckNewTaskStatus(sp.ID, synccron.SyncTaskTypeStrm)
 		sp.IsRunning = int(status)
+		if sp.EnableCron {
+			sp.NextRunAt = helpers.NextCronRunUnixMilli(sp.GetCron(), now)
+		} else {
+			sp.NextRunAt = 0
+		}
 	}
 
 	httpapi.Success(c, http.StatusOK, map[string]any{

@@ -81,6 +81,7 @@ export interface SyncPath extends Omit<SyncPathPayload, 'setting'>, SyncPathSett
   created_at: number
   updated_at: number
   last_sync_at: number
+  next_run_at?: number
   account_name: string
   directory_upload_enabled: boolean
   is_running: number

@@ -67,6 +67,7 @@ type SyncPath struct {
 	AccountName            string                   `json:"account_name" gorm:"-"`                  // 账号名，不参与数据库操作，仅供前端使用
 	IsFullSync             bool                     `json:"is_full_sync"`                           // 是否全量同步，默认 false
 	IsRunning              int                      `json:"is_running" gorm:"-"`                    // 是否正在运行：0 未运行，1 已在队列，2 正在运行
+	NextRunAt              int64                    `json:"next_run_at" gorm:"-"`                   // 下次定时执行时间（UTC Unix 毫秒，列表响应现场计算）
 }
 
 // StrmSetting 返回同步目录内嵌 STRM 配置对应的 SettingStrm 值副本。

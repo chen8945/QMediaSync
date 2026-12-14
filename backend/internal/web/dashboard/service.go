@@ -1,0 +1,764 @@
+package dashboard
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	pathpkg "path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/medialibrary/emby"
+	"qmediasync/internal/models"
+	synccron "qmediasync/internal/scheduler/cron"
+)
+
+const (
+	recentWindow24hMs       int64 = 24 * 60 * 60 * 1000
+	defaultBackupOverdueDay int   = 7
+	maxRecentActivities     int   = 10
+)
+
+// BuildSummary 按各子域独立聚合首页只读总览；任一子域查询失败仅将该子块标记为 available=false。
+func BuildSummary(ctx context.Context) Summary {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return buildSummary(ctx, db.Db, time.Now())
+}
+
+func buildSummary(ctx context.Context, conn *gorm.DB, now time.Time) Summary {
+	nowMs := now.UTC().UnixMilli()
+	cutoff24h := nowMs - recentWindow24hMs
+
+	summary := Summary{
+		Accounts: AccountsSummary{
+			BySourceType: defaultSourceTypeCounts(),
+		},
+		Backup: BackupSummary{
+			OverdueDaysThreshold: defaultBackupOverdueDay,
+		},
+		RecentActivities: RecentActivitiesSummary{
+			Items: []RecentActivityItem{},
+		},
+	}
+
+	if conn == nil {
+		return summary
+	}
+
+	tx := conn.WithContext(ctx)
+	summary.Accounts = queryAccountsSummary(tx)
+	summary.Sync = querySyncSummary(tx, cutoff24h)
+	summary.Queues = queryQueuesSummary(tx)
+	summary.Scrape = queryScrapeSummary(tx, cutoff24h)
+	summary.MediaLibrary = queryMediaLibrarySummary(tx)
+	summary.Backup = queryBackupSummary(tx, now, nowMs)
+	summary.RecentActivities = queryRecentActivitiesSummary(tx)
+	summary.Onboarding = queryOnboardingSummary(tx, summary.Accounts, summary.Sync, summary.MediaLibrary)
+
+	return summary
+}
+
+func defaultSourceTypeCounts() map[string]int64 {
+	return map[string]int64{
+		string(models.SourceType115):      0,
+		string(models.SourceTypeBaiduPan): 0,
+		string(models.SourceTypeOpenList): 0,
+	}
+}
+
+func queryAccountsSummary(tx *gorm.DB) AccountsSummary {
+	res := AccountsSummary{
+		BySourceType: defaultSourceTypeCounts(),
+	}
+
+	type accountGroupRow struct {
+		SourceType   string        `gorm:"column:source_type"`
+		Total        sql.NullInt64 `gorm:"column:total"`
+		Unauthorized sql.NullInt64 `gorm:"column:unauthorized"`
+	}
+	var rows []accountGroupRow
+	err := tx.Model(&models.Account{}).
+		Select(
+			"source_type, " +
+				"COUNT(*) AS total, " +
+				"COALESCE(SUM(CASE WHEN access_token IS NULL OR access_token = '' OR (token_error IS NOT NULL AND token_error <> '') THEN 1 ELSE 0 END), 0) AS unauthorized",
+		).
+		Group("source_type").
+		Scan(&rows).Error
+	if err != nil {
+		logDashboardQueryError("accounts", err)
+		return res
+	}
+
+	for _, row := range rows {
+		count := row.Total.Int64
+		res.Total += count
+		res.Unauthorized += row.Unauthorized.Int64
+		if row.SourceType != "" {
+			res.BySourceType[row.SourceType] = count
+		}
+	}
+	res.Available = true
+	return res
+}
+
+func querySyncSummary(tx *gorm.DB, cutoff24h int64) SyncSummary {
+	res := SyncSummary{}
+
+	var pathAgg struct {
+		Total       sql.NullInt64 `gorm:"column:total"`
+		CronEnabled sql.NullInt64 `gorm:"column:cron_enabled"`
+	}
+	if err := tx.Model(&models.SyncPath{}).
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN cron_enabled THEN 1 ELSE 0 END), 0) AS cron_enabled").
+		Scan(&pathAgg).Error; err != nil {
+		logDashboardQueryError("sync.paths", err)
+		return res
+	}
+
+	var failed24h int64
+	if err := tx.Model(&models.Sync{}).
+		Where("status = ? AND (COALESCE(finished_at, 0) >= ? OR (COALESCE(finished_at, 0) = 0 AND COALESCE(updated_at, 0) >= ?))", models.SyncStatusFailed, cutoff24h, cutoff24h).
+		Count(&failed24h).Error; err != nil {
+		logDashboardQueryError("sync.failed_24h", err)
+		return res
+	}
+
+	running, waiting := synccron.CountQueueTasksByType(synccron.SyncTaskTypeStrm)
+	res.Available = true
+	res.Total = pathAgg.Total.Int64
+	res.CronEnabled = pathAgg.CronEnabled.Int64
+	res.Running = running
+	res.Waiting = waiting
+	res.Failed24h = failed24h
+	return res
+}
+
+func queryQueuesSummary(tx *gorm.DB) QueuesSummary {
+	res := QueuesSummary{}
+
+	type statusCountRow struct {
+		Status int           `gorm:"column:status"`
+		Count  sql.NullInt64 `gorm:"column:count"`
+	}
+
+	var uploadRows []statusCountRow
+	uploadStatuses := []models.UploadStatus{
+		models.UploadStatusPending,
+		models.UploadStatusUploading,
+		models.UploadStatusRemoteCompletedPendingFinalize,
+		models.UploadStatusRemoteCompletedFinalizing,
+		models.UploadStatusFailed,
+	}
+	if err := tx.Model(&models.DbUploadTask{}).
+		Select("status, COUNT(*) AS count").
+		Where("status IN ?", uploadStatuses).
+		Group("status").
+		Scan(&uploadRows).Error; err != nil {
+		logDashboardQueryError("queues.upload", err)
+		return res
+	}
+
+	var downloadRows []statusCountRow
+	downloadStatuses := []models.DownloadStatus{
+		models.DownloadStatusPending,
+		models.DownloadStatusDownloading,
+		models.DownloadStatusFailed,
+	}
+	if err := tx.Model(&models.DbDownloadTask{}).
+		Select("status, COUNT(*) AS count").
+		Where("status IN ?", downloadStatuses).
+		Group("status").
+		Scan(&downloadRows).Error; err != nil {
+		logDashboardQueryError("queues.download", err)
+		return res
+	}
+
+	for _, row := range uploadRows {
+		if row.Status == int(models.UploadStatusFailed) {
+			res.UploadFailed += row.Count.Int64
+		} else {
+			res.UploadActive += row.Count.Int64
+		}
+	}
+	for _, row := range downloadRows {
+		if row.Status == int(models.DownloadStatusFailed) {
+			res.DownloadFailed += row.Count.Int64
+		} else {
+			res.DownloadActive += row.Count.Int64
+		}
+	}
+	res.Available = true
+	return res
+}
+
+func queryScrapeSummary(tx *gorm.DB, cutoff24h int64) ScrapeSummary {
+	res := ScrapeSummary{}
+
+	var totalPaths int64
+	if err := tx.Model(&models.ScrapePath{}).Count(&totalPaths).Error; err != nil {
+		logDashboardQueryError("scrape.paths", err)
+		return res
+	}
+
+	var failedAgg struct {
+		FailedTotal sql.NullInt64 `gorm:"column:failed_total"`
+		Failed24h   sql.NullInt64 `gorm:"column:failed_24h"`
+	}
+	failedStatuses := []models.ScrapeMediaStatus{
+		models.ScrapeMediaStatusScrapeFailed,
+		models.ScrapeMediaStatusRenameFailed,
+	}
+	err := tx.Model(&models.ScrapeMediaFile{}).
+		Select(
+			"COUNT(*) AS failed_total, "+
+				"COALESCE(SUM(CASE "+
+				"WHEN (status = ? AND (COALESCE(scraped_at, 0) >= ? OR (COALESCE(scraped_at, 0) = 0 AND COALESCE(updated_at, 0) >= ?))) "+
+				"OR (status = ? AND (COALESCE(renamed_at, 0) >= ? OR (COALESCE(renamed_at, 0) = 0 AND COALESCE(updated_at, 0) >= ?))) "+
+				"THEN 1 ELSE 0 END), 0) AS failed_24h",
+			models.ScrapeMediaStatusScrapeFailed, cutoff24h, cutoff24h,
+			models.ScrapeMediaStatusRenameFailed, cutoff24h, cutoff24h,
+		).
+		Where("status IN ?", failedStatuses).
+		Scan(&failedAgg).Error
+	if err != nil {
+		logDashboardQueryError("scrape.failed", err)
+		return res
+	}
+
+	running, _ := synccron.CountQueueTasksByType(synccron.SyncTaskTypeScrape)
+	res.Available = true
+	res.Total = totalPaths
+	res.Running = running
+	res.FailedTotal = failedAgg.FailedTotal.Int64
+	res.Failed24h = failedAgg.Failed24h.Int64
+	return res
+}
+
+func queryMediaLibrarySummary(tx *gorm.DB) MediaLibrarySummary {
+	res := MediaLibrarySummary{}
+
+	type mediaServerRow struct {
+		MediaServerType models.MediaServerType `gorm:"column:media_server_type"`
+		HasServerURL    sql.NullInt64          `gorm:"column:has_server_url"`
+		HasAPIKey       sql.NullInt64          `gorm:"column:has_api_key"`
+		LastSyncedAt    sql.NullInt64          `gorm:"column:last_synced_at"`
+		IsRunning       bool                   `gorm:"column:is_running"`
+		HasLastError    sql.NullInt64          `gorm:"column:has_last_error"`
+	}
+
+	var rows []mediaServerRow
+	err := tx.Model(&models.MediaServerConfig{}).
+		Select(
+			"media_server_type, "+
+				"CASE WHEN server_url IS NOT NULL AND TRIM(server_url) <> '' THEN 1 ELSE 0 END AS has_server_url, "+
+				"CASE WHEN api_key IS NOT NULL AND TRIM(api_key) <> '' THEN 1 ELSE 0 END AS has_api_key, "+
+				"last_synced_at, "+
+				"is_running, "+
+				"CASE WHEN last_error IS NOT NULL AND TRIM(last_error) <> '' THEN 1 ELSE 0 END AS has_last_error",
+		).
+		Where("media_server_type IN ?", []models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin}).
+		Scan(&rows).Error
+	if err != nil {
+		logDashboardQueryError("media_library", err)
+		return res
+	}
+
+	for _, row := range rows {
+		configured := row.HasServerURL.Int64 > 0 && row.HasAPIKey.Int64 > 0
+		lastSyncAt := int64(0)
+		if row.LastSyncedAt.Valid && row.LastSyncedAt.Int64 > 0 {
+			lastSyncAt = row.LastSyncedAt.Int64
+		}
+		lastStatus := resolveMediaServerStatus(configured, row.IsRunning || emby.IsMediaLibrarySyncRunning(row.MediaServerType), row.HasLastError.Int64 > 0, lastSyncAt)
+
+		switch row.MediaServerType {
+		case models.MediaServerEmby:
+			res.EmbyConfigured = configured
+			res.EmbyLastSyncAt = lastSyncAt
+			res.EmbyLastStatus = lastStatus
+		case models.MediaServerJellyfin:
+			res.JellyfinConfigured = configured
+			res.JellyfinLastSyncAt = lastSyncAt
+			res.JellyfinLastStatus = lastStatus
+		}
+	}
+
+	res.Available = true
+	return res
+}
+
+func resolveMediaServerStatus(configured bool, running bool, hasError bool, lastSyncAt int64) string {
+	if !configured {
+		return ""
+	}
+	if running {
+		return "running"
+	}
+	if hasError {
+		return "failed"
+	}
+	if lastSyncAt > 0 {
+		return "completed"
+	}
+	return ""
+}
+
+func queryBackupSummary(tx *gorm.DB, now time.Time, nowMs int64) BackupSummary {
+	res := BackupSummary{
+		OverdueDaysThreshold: defaultBackupOverdueDay,
+	}
+
+	type backupConfigRow struct {
+		Enabled        int           `gorm:"column:enabled"`
+		CronExpression string        `gorm:"column:cron_expression"`
+		UpdatedAt      sql.NullInt64 `gorm:"column:updated_at"`
+	}
+	var configs []backupConfigRow
+	if err := tx.Model(&models.BackupConfig{}).
+		Select("enabled, cron_expression, updated_at").
+		Order("id ASC").
+		Limit(1).
+		Scan(&configs).Error; err != nil {
+		logDashboardQueryError("backup.config", err)
+		return res
+	}
+
+	var configUpdatedAt int64
+	if len(configs) > 0 {
+		res.CronEnabled = configs[0].Enabled == 1
+		res.CronExpression = strings.TrimSpace(configs[0].CronExpression)
+		if configs[0].UpdatedAt.Valid && configs[0].UpdatedAt.Int64 > 0 {
+			configUpdatedAt = configs[0].UpdatedAt.Int64
+		}
+	}
+
+	var lastSuccess struct {
+		LastSuccessAt sql.NullInt64 `gorm:"column:last_success_at"`
+	}
+	if err := tx.Model(&models.BackupRecord{}).
+		Select("MAX(CASE WHEN COALESCE(completed_at, 0) > 0 THEN COALESCE(completed_at, 0) ELSE COALESCE(updated_at, 0) END) AS last_success_at").
+		Where("status = ?", models.BackupStatusCompleted).
+		Scan(&lastSuccess).Error; err != nil {
+		logDashboardQueryError("backup.records", err)
+		return res
+	}
+	if lastSuccess.LastSuccessAt.Valid && lastSuccess.LastSuccessAt.Int64 > 0 {
+		res.LastSuccessAt = lastSuccess.LastSuccessAt.Int64
+	}
+
+	res.OverdueDaysThreshold = backupOverdueThresholdDays(res.CronEnabled, res.CronExpression, now)
+	thresholdMs := int64(res.OverdueDaysThreshold) * 24 * 60 * 60 * 1000
+	switch {
+	case res.LastSuccessAt > 0:
+		res.IsOverdue = nowMs-res.LastSuccessAt > thresholdMs
+	case res.CronEnabled && configUpdatedAt > 0:
+		res.IsOverdue = nowMs-configUpdatedAt > thresholdMs
+	default:
+		res.IsOverdue = false
+	}
+
+	res.Available = true
+	return res
+}
+
+func backupOverdueThresholdDays(cronEnabled bool, cronExpr string, now time.Time) int {
+	if !cronEnabled {
+		return defaultBackupOverdueDay
+	}
+	expr := strings.TrimSpace(cronExpr)
+	if expr == "" {
+		return defaultBackupOverdueDay
+	}
+	schedule, err := cron.ParseStandard(expr)
+	if err != nil {
+		return defaultBackupOverdueDay
+	}
+	first := schedule.Next(now)
+	if first.IsZero() {
+		return defaultBackupOverdueDay
+	}
+	second := schedule.Next(first)
+	if second.IsZero() || !second.After(first) {
+		return defaultBackupOverdueDay
+	}
+	intervalDays := int(math.Ceil(second.Sub(first).Hours() / 24.0))
+	if intervalDays < 1 {
+		intervalDays = 1
+	}
+	return intervalDays + 1
+}
+
+func queryRecentActivitiesSummary(tx *gorm.DB) RecentActivitiesSummary {
+	res := RecentActivitiesSummary{
+		Items: []RecentActivityItem{},
+	}
+
+	items := make([]RecentActivityItem, 0, maxRecentActivities*3)
+	succeededSources := 0
+
+	if syncItems, err := queryRecentSyncActivities(tx); err != nil {
+		logDashboardQueryError("recent_activities.sync", err)
+	} else {
+		succeededSources++
+		items = append(items, syncItems...)
+	}
+
+	if scrapeItems, err := queryRecentScrapeActivities(tx); err != nil {
+		logDashboardQueryError("recent_activities.scrape", err)
+	} else {
+		succeededSources++
+		items = append(items, scrapeItems...)
+	}
+
+	if uploadItems, err := queryRecentUploadActivities(tx); err != nil {
+		logDashboardQueryError("recent_activities.upload", err)
+	} else {
+		succeededSources++
+		items = append(items, uploadItems...)
+	}
+
+	if backupItems, err := queryRecentBackupActivities(tx); err != nil {
+		logDashboardQueryError("recent_activities.backup", err)
+	} else {
+		succeededSources++
+		items = append(items, backupItems...)
+	}
+
+	if succeededSources == 0 {
+		return res
+	}
+
+	slices.SortFunc(items, func(a, b RecentActivityItem) int {
+		if c := cmp.Compare(b.FinishedAt, a.FinishedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	if len(items) > maxRecentActivities {
+		items = items[:maxRecentActivities]
+	}
+
+	res.Available = true
+	res.Items = items
+	return res
+}
+
+func queryRecentSyncActivities(tx *gorm.DB) ([]RecentActivityItem, error) {
+	type syncRow struct {
+		ID         uint              `gorm:"column:id"`
+		SyncPathID uint              `gorm:"column:sync_path_id"`
+		Status     models.SyncStatus `gorm:"column:status"`
+		FinishedAt sql.NullInt64     `gorm:"column:finished_at"`
+		UpdatedAt  sql.NullInt64     `gorm:"column:updated_at"`
+		RemotePath string            `gorm:"column:remote_path"`
+	}
+	terminalStatuses := []models.SyncStatus{
+		models.SyncStatusCompleted,
+		models.SyncStatusFailed,
+		models.SyncStatusPartial,
+		models.SyncStatusIncomplete,
+		models.SyncStatusCancelled,
+	}
+	var rows []syncRow
+	err := tx.Model(&models.Sync{}).
+		Select("id, sync_path_id, status, finished_at, updated_at, remote_path").
+		Where("status IN ?", terminalStatuses).
+		Order("CASE WHEN COALESCE(finished_at, 0) > 0 THEN COALESCE(finished_at, 0) ELSE COALESCE(updated_at, 0) END DESC, id DESC").
+		Limit(maxRecentActivities).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]RecentActivityItem, 0, len(rows))
+	for _, row := range rows {
+		finishedAt := row.FinishedAt.Int64
+		if finishedAt <= 0 {
+			finishedAt = row.UpdatedAt.Int64
+		}
+		items = append(items, RecentActivityItem{
+			ID:         fmt.Sprintf("sync:%d", row.ID),
+			Kind:       "sync",
+			Title:      safeSyncActivityTitle(row.RemotePath, row.SyncPathID),
+			Status:     mapSyncActivityStatus(row.Status),
+			FinishedAt: finishedAt,
+			RoutePath:  "/sync-records",
+		})
+	}
+	return items, nil
+}
+
+func queryRecentScrapeActivities(tx *gorm.DB) ([]RecentActivityItem, error) {
+	type scrapeRow struct {
+		ID            uint                     `gorm:"column:id"`
+		Name          string                   `gorm:"column:name"`
+		VideoFilename string                   `gorm:"column:video_file_name"`
+		Status        models.ScrapeMediaStatus `gorm:"column:status"`
+		ScrapedAt     sql.NullInt64            `gorm:"column:scraped_at"`
+		RenamedAt     sql.NullInt64            `gorm:"column:renamed_at"`
+		UpdatedAt     sql.NullInt64            `gorm:"column:updated_at"`
+	}
+	terminalStatuses := []models.ScrapeMediaStatus{
+		models.ScrapeMediaStatusScraped,
+		models.ScrapeMediaStatusRenamed,
+		models.ScrapeMediaStatusScrapeFailed,
+		models.ScrapeMediaStatusRenameFailed,
+	}
+	var rows []scrapeRow
+	err := tx.Model(&models.ScrapeMediaFile{}).
+		Select("id, name, video_file_name, status, scraped_at, renamed_at, updated_at").
+		Where("status IN ?", terminalStatuses).
+		Order("CASE WHEN COALESCE(renamed_at, 0) >= COALESCE(scraped_at, 0) AND COALESCE(renamed_at, 0) > 0 THEN COALESCE(renamed_at, 0) WHEN COALESCE(scraped_at, 0) > 0 THEN COALESCE(scraped_at, 0) ELSE COALESCE(updated_at, 0) END DESC, id DESC").
+		Limit(maxRecentActivities).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]RecentActivityItem, 0, len(rows))
+	for _, row := range rows {
+		finishedAt := max(row.RenamedAt.Int64, row.ScrapedAt.Int64)
+		if finishedAt <= 0 {
+			finishedAt = row.UpdatedAt.Int64
+		}
+		status := "completed"
+		if row.Status == models.ScrapeMediaStatusScrapeFailed || row.Status == models.ScrapeMediaStatusRenameFailed {
+			status = "failed"
+		}
+		items = append(items, RecentActivityItem{
+			ID:         fmt.Sprintf("scrape:%d", row.ID),
+			Kind:       "scrape",
+			Title:      safeScrapeActivityTitle(row.Name, row.VideoFilename, row.ID),
+			Status:     status,
+			FinishedAt: finishedAt,
+			RoutePath:  "/scrape-records",
+		})
+	}
+	return items, nil
+}
+
+func queryRecentUploadActivities(tx *gorm.DB) ([]RecentActivityItem, error) {
+	type uploadRow struct {
+		ID        uint                `gorm:"column:id"`
+		FileName  string              `gorm:"column:file_name"`
+		Status    models.UploadStatus `gorm:"column:status"`
+		EndedAt   sql.NullInt64       `gorm:"column:ended_at"`
+		UpdatedAt sql.NullInt64       `gorm:"column:updated_at"`
+	}
+	terminalStatuses := []models.UploadStatus{
+		models.UploadStatusCompleted,
+		models.UploadStatusFailed,
+		models.UploadStatusCancelled,
+	}
+	var rows []uploadRow
+	err := tx.Model(&models.DbUploadTask{}).
+		Select("id, file_name, status, ended_at, updated_at").
+		Where("status IN ?", terminalStatuses).
+		Order("CASE WHEN COALESCE(ended_at, 0) > 0 THEN COALESCE(ended_at, 0) ELSE COALESCE(updated_at, 0) END DESC, id DESC").
+		Limit(maxRecentActivities).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]RecentActivityItem, 0, len(rows))
+	for _, row := range rows {
+		finishedAt := row.EndedAt.Int64
+		if finishedAt <= 0 {
+			finishedAt = row.UpdatedAt.Int64
+		}
+		items = append(items, RecentActivityItem{
+			ID:         fmt.Sprintf("upload:%d", row.ID),
+			Kind:       "upload",
+			Title:      safeUploadActivityTitle(row.FileName, row.ID),
+			Status:     mapUploadActivityStatus(row.Status),
+			FinishedAt: finishedAt,
+			RoutePath:  "/upload-queue",
+		})
+	}
+	return items, nil
+}
+
+func queryRecentBackupActivities(tx *gorm.DB) ([]RecentActivityItem, error) {
+	type backupRow struct {
+		ID          uint          `gorm:"column:id"`
+		BackupType  string        `gorm:"column:backup_type"`
+		Status      string        `gorm:"column:status"`
+		CompletedAt sql.NullInt64 `gorm:"column:completed_at"`
+		UpdatedAt   sql.NullInt64 `gorm:"column:updated_at"`
+	}
+	terminalStatuses := []string{
+		models.BackupStatusCompleted,
+		models.BackupStatusFailed,
+		models.BackupStatusCancelled,
+		models.BackupStatusTimeout,
+		models.BackupStatusUnconfirmed,
+	}
+	var rows []backupRow
+	err := tx.Model(&models.BackupRecord{}).
+		Select("id, backup_type, status, completed_at, updated_at").
+		Where("status IN ?", terminalStatuses).
+		Order("CASE WHEN COALESCE(completed_at, 0) > 0 THEN COALESCE(completed_at, 0) ELSE COALESCE(updated_at, 0) END DESC, id DESC").
+		Limit(maxRecentActivities).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]RecentActivityItem, 0, len(rows))
+	for _, row := range rows {
+		finishedAt := row.CompletedAt.Int64
+		if finishedAt <= 0 {
+			finishedAt = row.UpdatedAt.Int64
+		}
+		title := "手动备份"
+		if row.BackupType == models.BackupTypeAuto {
+			title = "自动备份"
+		}
+		items = append(items, RecentActivityItem{
+			ID:         fmt.Sprintf("backup:%d", row.ID),
+			Kind:       "backup",
+			Title:      title,
+			Status:     row.Status,
+			FinishedAt: finishedAt,
+			RoutePath:  "/database/backup/records",
+		})
+	}
+	return items, nil
+}
+
+func queryOnboardingSummary(tx *gorm.DB, accounts AccountsSummary, syncSummary SyncSummary, mediaLibrary MediaLibrarySummary) OnboardingSummary {
+	res := OnboardingSummary{}
+	if !accounts.Available || !syncSummary.Available || !mediaLibrary.Available {
+		return res
+	}
+
+	res.HasAccount = accounts.Total > 0
+	res.HasSyncPath = syncSummary.Total > 0
+
+	hasStrmOrMediaLibrary := mediaLibrary.EmbyConfigured || mediaLibrary.JellyfinConfigured
+	if !hasStrmOrMediaLibrary {
+		var settingsCount int64
+		if err := tx.Model(&models.Settings{}).
+			Where("strm_base_url IS NOT NULL AND TRIM(strm_base_url) <> ''").
+			Count(&settingsCount).Error; err != nil {
+			logDashboardQueryError("onboarding.settings", err)
+			return OnboardingSummary{}
+		}
+		if settingsCount > 0 {
+			hasStrmOrMediaLibrary = true
+		} else {
+			var syncPathStrmCount int64
+			if err := tx.Model(&models.SyncPath{}).
+				Where("strm_base_url IS NOT NULL AND TRIM(strm_base_url) <> ''").
+				Count(&syncPathStrmCount).Error; err != nil {
+				logDashboardQueryError("onboarding.sync_path_strm", err)
+				return OnboardingSummary{}
+			}
+			hasStrmOrMediaLibrary = syncPathStrmCount > 0
+		}
+	}
+	res.HasStrmOrMediaLibrary = hasStrmOrMediaLibrary
+
+	var completedIDs []uint
+	if err := tx.Model(&models.Sync{}).
+		Select("id").
+		Where("status = ?", models.SyncStatusCompleted).
+		Limit(1).
+		Pluck("id", &completedIDs).Error; err != nil {
+		logDashboardQueryError("onboarding.completed_sync", err)
+		return OnboardingSummary{}
+	}
+	res.HasCompletedSync = len(completedIDs) > 0
+	res.AllDone = res.HasAccount && res.HasSyncPath && res.HasStrmOrMediaLibrary && res.HasCompletedSync
+	res.Available = true
+	return res
+}
+
+func safeSyncActivityTitle(remotePath string, syncPathID uint) string {
+	if base := safePathBasename(remotePath); base != "" {
+		return base
+	}
+	if syncPathID > 0 {
+		return fmt.Sprintf("同步目录 #%d", syncPathID)
+	}
+	return "手动同步"
+}
+
+func safeScrapeActivityTitle(name string, videoFilename string, id uint) string {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return trimmed
+	}
+	if base := safePathBasename(videoFilename); base != "" {
+		return base
+	}
+	return fmt.Sprintf("刮削任务 #%d", id)
+}
+
+func safeUploadActivityTitle(fileName string, id uint) string {
+	if base := safePathBasename(fileName); base != "" {
+		return base
+	}
+	return fmt.Sprintf("上传任务 #%d", id)
+}
+
+func mapUploadActivityStatus(status models.UploadStatus) string {
+	switch status {
+	case models.UploadStatusCompleted:
+		return "completed"
+	case models.UploadStatusFailed:
+		return "failed"
+	case models.UploadStatusCancelled:
+		return "cancelled"
+	default:
+		return "pending"
+	}
+}
+
+func safePathBasename(raw string) string {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if cleaned == "" {
+		return ""
+	}
+	base := pathpkg.Base(cleaned)
+	if base == "" || base == "." || base == "/" {
+		return ""
+	}
+	return base
+}
+
+func mapSyncActivityStatus(status models.SyncStatus) string {
+	switch status {
+	case models.SyncStatusCompleted:
+		return "completed"
+	case models.SyncStatusFailed:
+		return "failed"
+	case models.SyncStatusPartial:
+		return "partial"
+	case models.SyncStatusIncomplete:
+		return "incomplete"
+	case models.SyncStatusCancelled:
+		return "cancelled"
+	case models.SyncStatusInProgress:
+		return "running"
+	default:
+		return "pending"
+	}
+}
+
+func logDashboardQueryError(domain string, err error) {
+	if helpers.AppLogger != nil && err != nil {
+		helpers.AppLogger.Warnf("聚合首页总览子域 %s 查询失败：%s", domain, helpers.SafeLogError(err))
+	}
+}

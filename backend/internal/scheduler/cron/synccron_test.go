@@ -931,3 +931,39 @@ func TestTokenCronAndRefreshSkipDuringMaintenance(t *testing.T) {
 		t.Fatalf("维护模式下不应触发上游 OAuth 刷新，实际调用 %d 次", refreshed.Load())
 	}
 }
+
+func TestRequestStatRetentionHoursIsSevenDays(t *testing.T) {
+	if requestStatRetentionHours != 7*24 {
+		t.Fatalf("requestStatRetentionHours = %d，期望 %d（7 天）", requestStatRetentionHours, 7*24)
+	}
+}
+
+func TestCountQueueTasksByTypeCountsRunningAndWaitingSeparately(t *testing.T) {
+	prevGlobal := GlobalNewSyncQueueManager
+	t.Cleanup(func() { GlobalNewSyncQueueManager = prevGlobal })
+
+	GlobalNewSyncQueueManager = nil
+	if running, waiting := CountQueueTasksByType(SyncTaskTypeStrm); running != 0 || waiting != 0 {
+		t.Fatalf("队列未初始化时 CountQueueTasksByType = (%d, %d)，期望 (0, 0)", running, waiting)
+	}
+
+	manager := &NewSyncQueueManager{
+		queues:        make(map[models.SourceType]*NewSyncQueuePerType),
+		accountQueues: make(map[accountQueueKey]*NewSyncQueuePerType),
+	}
+	q := NewQueuePerType(models.SourceType115)
+	q.currentTask = &NewSyncTask{ID: 1, TaskType: SyncTaskTypeStrm}
+	q.waitingQueue["2-strm_sync"] = &NewSyncTask{ID: 2, TaskType: SyncTaskTypeStrm}
+	q.waitingQueue["3-scrape_organize"] = &NewSyncTask{ID: 3, TaskType: SyncTaskTypeScrape}
+	manager.queues[models.SourceType115] = q
+	GlobalNewSyncQueueManager = manager
+
+	strmRun, strmWait := CountQueueTasksByType(SyncTaskTypeStrm)
+	if strmRun != 1 || strmWait != 1 {
+		t.Fatalf("STRM 队列统计 = (%d, %d)，期望 (1, 1)", strmRun, strmWait)
+	}
+	scrapeRun, scrapeWait := CountQueueTasksByType(SyncTaskTypeScrape)
+	if scrapeRun != 0 || scrapeWait != 1 {
+		t.Fatalf("刮削队列统计 = (%d, %d)，期望 (0, 1)", scrapeRun, scrapeWait)
+	}
+}

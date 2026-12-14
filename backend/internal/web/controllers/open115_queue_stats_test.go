@@ -82,6 +82,30 @@ func TestGetQueueStatsReturnsPersistedStatsAfterRestart(t *testing.T) {
 	if got := resp.Data["avg_response_time_ms"].(float64); math.Abs(got-125.5) > 1e-6 {
 		t.Fatalf("avg_response_time_ms = %v，期望 125.5", got)
 	}
+	if got, ok := resp.Data["last_throttle_time"].(float64); !ok || int64(got) != nowMs-30_000 {
+		t.Fatalf("last_throttle_time = %v，期望 %d", resp.Data["last_throttle_time"], nowMs-30_000)
+	}
+}
+
+func TestGetQueueStatsLastThrottleTimeNilWhenEmpty(t *testing.T) {
+	r := setupQueueStatsControllerTest(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/115/queue/stats?time_window=3600", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP status = %d，期望 200，body=%s", w.Code, w.Body.String())
+	}
+
+	var resp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	val, exists := resp.Data["last_throttle_time"]
+	if !exists || val != nil {
+		t.Fatalf("无限流记录时 last_throttle_time 应为 null，实际 exists=%v val=%v", exists, val)
+	}
 }
 
 func TestGetQueueStatsReturnsTotalWaitTimeWhenThrottled(t *testing.T) {
@@ -337,5 +361,43 @@ func TestRequestStatsByDayAndHourMillisHalfOpenAndDST(t *testing.T) {
 	fallRows := fallResp.Data["daily_stats"].([]any)
 	if len(fallRows) != 1 || fallRows[0].(map[string]any)["date"] != "2026-11-01" {
 		t.Fatalf("fall DST daily_stats mismatch: %+v", fallRows)
+	}
+}
+
+func TestGetRequestStatsByDaySevenDayRange(t *testing.T) {
+	r := setupQueueStatsControllerTest(t)
+
+	prevLocation := requestStatsLocation
+	requestStatsLocation = func() *time.Location { return time.UTC }
+	t.Cleanup(func() { requestStatsLocation = prevLocation })
+
+	base := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	seed := []models.RequestStat{
+		{RequestTime: base.AddDate(0, 0, -6).UnixMilli(), Duration: 100, IsThrottled: false},
+		{RequestTime: base.AddDate(0, 0, -3).UnixMilli(), Duration: 200, IsThrottled: true},
+		{RequestTime: base.UnixMilli(), Duration: 300, IsThrottled: false},
+	}
+	if err := db.Db.Create(&seed).Error; err != nil {
+		t.Fatalf("写入 7 天统计数据失败：%v", err)
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/daily?start_date=2026-06-04&end_date=2026-06-10", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("7 天日统计返回 %d，body=%s", w.Code, w.Body.String())
+	}
+
+	var resp httpapi.APIResponse[map[string]any]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应失败：%v", err)
+	}
+	if got := int64(resp.Data["total_requests"].(float64)); got != 3 {
+		t.Fatalf("total_requests = %d，期望 3", got)
+	}
+	if got := int64(resp.Data["total_throttled"].(float64)); got != 1 {
+		t.Fatalf("total_throttled = %d，期望 1", got)
+	}
+	if rows := resp.Data["daily_stats"].([]any); len(rows) != 3 {
+		t.Fatalf("len(daily_stats) = %d，期望 3：%s", len(rows), w.Body.String())
 	}
 }

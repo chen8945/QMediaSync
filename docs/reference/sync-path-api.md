@@ -6,7 +6,7 @@
 >
 > 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 9 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
 >
-> 相关代码：`backend/internal/web/controllers/{sync_config,sync,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/{browser,openlist,baidupan,v115/openapi}/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,directory_upload,scrape_category}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
+> 相关代码：`backend/internal/web/controllers/{sync_config,sync,scrape_path,dashboard,open115,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/dashboard/`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/{browser,openlist,baidupan,v115/openapi}/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,scrapepath,scrapemedia,directory_upload,scrape_category,request_stat}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
 
 同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 8 个规范端点（及按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`）管理，聚合接口中的 `directory_upload` 保持向后兼容。
 
@@ -16,6 +16,9 @@
 
 |动作|方法与路径|说明|
 |---|---|---|
+|同步目录列表|`GET /api/sync/path-list`|分页返回同步目录配置与运行态；启用定时的目录按当前时间现场计算 `next_run_at`（UTC Unix 毫秒，空自定义表达式继承全局 STRM Cron；禁用或无效表达式为 `0`）|
+|刮削目录列表|`GET /api/scrape/paths`|返回刮削目录列表与运行态；启用定时时现场计算 `next_run_at` 并同步刷新 `next_cron_run_at`（UTC Unix 毫秒；禁用或无效为 `0`），同时经单次 `GROUP BY scrape_path_id` 聚合附带 `last_scrape_at`（UTC Unix 毫秒，从未刮削为 `0`）、`scrape_success_count` 与 `scrape_failed_count`|
+|首页聚合总览|`GET /api/dashboard/summary`|只读聚合 `accounts`、`sync`、`queues`、`scrape`、`media_library`、`backup`、`recent_activities`、`onboarding` 8 个子块；全走索引/`COUNT`/`LIMIT` 且零凭据/宿主机路径泄露，单子域查询异常仅标记该块 `available: false`；所有时间字段均为 UTC Unix 毫秒|
 |创建同步目录|`POST /api/sync/paths`|创建同步目录（可选携带兼容 `directory_upload` 规则集合）|
 |更新同步目录|`PUT /api/sync/paths/:id`|更新既有同步目录（路径 `id` 须正整数）|
 |删除同步目录|`DELETE /api/sync/path/:id?directory_upload_action=detach\|delete`|删除同步目录并按 `directory_upload_action` 处置已绑定规则（默认 `detach`）|

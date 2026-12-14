@@ -356,12 +356,17 @@
           label-class-name="queue-time-column"
         >
           <template #default="scope">
-            <div v-if="scope.$index >= 0" class="queue-time-summary qms-tabular">
+            <div
+              v-if="scope.$index >= 0"
+              class="queue-time-summary qms-tabular"
+              @mouseenter="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
+              @mouseleave="hideCellTooltip($event)"
+            >
               <span v-if="scope.row.start_time" class="queue-time-primary">
-                {{ formatDateTime(scope.row.start_time) }}
+                {{ formatRelativeTime(scope.row.start_time, relativeNowMs) }}
               </span>
               <span v-if="scope.row.end_time" class="queue-time-secondary">
-                {{ formatDateTime(scope.row.end_time) }}
+                {{ formatRelativeTime(scope.row.end_time, relativeNowMs) }}
               </span>
               <span v-if="scope.row.retry_count > 0" class="queue-time-retry">
                 重试 {{ scope.row.retry_count }} 次
@@ -415,9 +420,10 @@ import {
   resumeUploadQueue,
   type UploadTask,
 } from '@/api/uploadQueue'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useTransferQueuePage } from '@/composables/useTransferQueuePage'
 import { getTaskSourceTypeName, getUploadSourceName } from '@/utils/taskSourceUtils'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
 import {
   buildUploadTaskDetailGroups,
   getQueueRemotePathSummary,
@@ -454,6 +460,20 @@ const uploadMoreStatusOptions: ReadonlyArray<QueueStatusOption> = [
   { label: '待后处理', value: 5 },
   { label: '后处理中', value: 6 },
 ]
+
+const UPLOAD_STATUS_QUERY_MAP: Readonly<Record<string, number>> = {
+  all: -1,
+  pending: 0,
+  uploading: 1,
+  processing: 1,
+  completed: 2,
+  failed: 3,
+  cancelled: 4,
+  post_pending: 5,
+  post_processing: 6,
+}
+
+const relativeNowMs = useRelativeTimeNow()
 
 const progressPatchFields = [
   'uploaded_bytes',
@@ -537,6 +557,7 @@ const {
   queueChangedEvent: 'upload_queue_changed',
   getActiveTable: (isMobile) => (isMobile ? mobileTableRef.value : desktopTableRef.value),
   getScrollContainer: pageContainerRef,
+  statusQueryMap: UPLOAD_STATUS_QUERY_MAP,
   // 上传队列例外：仅 progress / source_cleanup_changed 事件执行局部合并，其余原因回退权威快照刷新。
   onQueueChangedPatch: (data) => {
     if (!isUploadQueuePatch(data)) {
@@ -596,6 +617,13 @@ const getUploadTaskTooltipContent = (task: UploadTask): string =>
   ]
     .filter(Boolean)
     .join('\n')
+
+const getQueueTimeTooltip = (task: UploadTask): string => {
+  const lines: string[] = []
+  if (task.start_time) lines.push(`开始：${formatDateTime(task.start_time)}`)
+  if (task.end_time) lines.push(`结束：${formatDateTime(task.end_time)}`)
+  return lines.join('\n')
+}
 
 const strmResultsMounted = ref(false)
 const strmResultsVisible = ref(false)

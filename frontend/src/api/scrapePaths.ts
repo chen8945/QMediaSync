@@ -29,6 +29,11 @@ export interface ScrapePath {
   enable_cron?: boolean
   cron_expression?: string
   cron_description?: string
+  next_run_at?: number
+  next_cron_run_at?: number
+  last_scrape_at?: number
+  scrape_success_count?: number
+  scrape_failed_count?: number
   enable_fanart_tv: boolean
   max_threads: number
   is_running: number
@@ -38,7 +43,17 @@ export interface ScrapePath {
 
 export type SaveScrapePathPayload = Omit<
   ScrapePath,
-  'source_type' | 'account_id' | 'media_type' | 'is_running' | 'created_at' | 'updated_at'
+  | 'source_type'
+  | 'account_id'
+  | 'media_type'
+  | 'is_running'
+  | 'created_at'
+  | 'updated_at'
+  | 'next_run_at'
+  | 'next_cron_run_at'
+  | 'last_scrape_at'
+  | 'scrape_success_count'
+  | 'scrape_failed_count'
 > &
   Partial<Pick<ScrapePath, 'source_type' | 'account_id' | 'media_type'>>
 

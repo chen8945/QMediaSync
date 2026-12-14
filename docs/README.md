@@ -69,7 +69,7 @@
 - [数据库 schema 与迁移](reference/database-schema.md)：全量 54 张持久化表结构、索引、UTC Unix 毫秒 `int64` 时间策略、稳定存储枚举、`v66–v75` 逻辑备份数据契约及 `v35 → v75` 重点迁移历史。
 - [刮削命名模板与其他类型 NFO 契约](reference/scrape-rename-templates.md)：旧语法与 Pongo2 v6 模板渲染、空值回退、三层路径安全、NFO `dateadded` 格式及「其他」类型仅整理 NFO 解析契约。
 - [账号授权与更换](reference/account-authorization.md)：115 更换授权短时会话、QR/OAuth 传递与原子落库、115/百度旋转令牌定时刷新判死与内存待写补传及 OpenList 登录与 Token 回写契约。
-- [同步目录与目录监控 API](reference/sync-path-api.md)：同步目录聚合保存／删除、关联刮削目录、独立目录监控 `/api/directory-uploads*` 8 个规范端点、原子幂等及后台目录操作异步契约。
+- [同步目录与目录监控 API](reference/sync-path-api.md)：同步目录聚合保存／删除、关联刮削目录、列表动态 `next_run_at` 与刮削聚合统计、首页只读聚合 `GET /api/dashboard/summary`、独立目录监控 `/api/directory-uploads*` 8 个规范端点、原子幂等及后台目录操作异步契约。
 - [STRM Webhook 与任务查询](reference/strm-webhook.md)：外部程序通过 6 个规范路由提交、查询和取消 STRM 任务的 API、请求字段、批量 `200` 项上限、`Idempotency-Key` 哈希及逐项 `422` 响应契约。
 - [飞牛影视反代 API](reference/fnos-proxy-api.md)：`/api/setting/fnos-proxy` 字段与运行状态、Emby 兼容与飞牛 0.9.8 原生网页播放接管／回退、兼容条目时长校正、预加载观察与来源缓存契约。
 - [任务来源枚举](reference/task-sources.md)：下载、上传、同步队列与 `strm_generation_tasks` 的稳定机器值、前端展示映射及 `v43/v60` 迁移边界。

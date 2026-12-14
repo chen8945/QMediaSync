@@ -2,13 +2,26 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { useDeviceType } from '@/composables/useDeviceType'
-import { useHourlyStats } from '@/composables/useHourlyStats'
+import { useHourlyStats, type RequestStatsRange } from '@/composables/useHourlyStats'
 import { formatDateTime } from '@/utils/timeUtils'
 
 const ENTRY_ANIMATION_DURATION_MS = 320
 
+const rangeOptions: ReadonlyArray<{ value: RequestStatsRange; label: string }> = [
+  { value: '24h', label: '24 小时' },
+  { value: '7d', label: '7 天' },
+]
+
 const { isMobile } = useDeviceType()
-const { hourlyStats, hourlyStatsLoading, hourlyStatsRefreshing, loadHourlyStats } = useHourlyStats()
+const {
+  range,
+  hourlyStats,
+  dailyStats,
+  hourlyStatsLoading,
+  hourlyStatsRefreshing,
+  loadHourlyStats,
+  setRange,
+} = useHourlyStats()
 const uid = useId()
 const barGradId = `qms-hourly-bar-${uid}`
 const areaGradId = `qms-hourly-area-${uid}`
@@ -19,10 +32,10 @@ const series = [
   { key: 'duration', label: '平均响应时间', shortLabel: '响应', unit: 'ms' },
 ] as const
 const visible = ref({ requests: true, throttled: true, duration: true })
-const hoveredHour = ref<number | null>(null)
-const lockedHour = ref<number | null>(null)
-const selectedHour = computed(() => lockedHour.value ?? hoveredHour.value)
-const isLocked = computed(() => lockedHour.value !== null)
+const hoveredKey = ref<string | null>(null)
+const lockedKey = ref<string | null>(null)
+const selectedKey = computed(() => lockedKey.value ?? hoveredKey.value)
+const isLocked = computed(() => lockedKey.value !== null)
 const plot = useTemplateRef<HTMLDivElement>('plot')
 const width = ref(640)
 const isCompactChart = computed(() => width.value < 420)
@@ -44,17 +57,58 @@ const nonnegative = (value: unknown) => {
   const number = Number(value)
   return Number.isFinite(number) ? Math.max(0, number) : 0
 }
-const points = computed(() =>
-  (hourlyStats.value?.hourly_stats ?? [])
-    .filter((item) => Number.isFinite(item.hour_ts))
-    .map((item) => ({
-      hour: item.hour_ts,
-      time: formatDateTime(item.hour_ts),
-      requests: nonnegative(item.total_requests),
-      throttled: nonnegative(item.throttled_requests),
-      duration: nonnegative(item.avg_duration),
-    })),
+
+const activeStats = computed(() => (range.value === '24h' ? hourlyStats.value : dailyStats.value))
+const chartHeading = computed(() => (range.value === '24h' ? '24 小时请求趋势' : '7 天请求趋势'))
+const plotAriaLabel = computed(() =>
+  range.value === '24h'
+    ? '每小时请求趋势，使用左右方向键查看，Home 和 End 跳到首尾，Escape 清除选择'
+    : '近 7 天请求趋势，使用左右方向键查看，Home 和 End 跳到首尾，Escape 清除选择',
 )
+
+interface ChartPoint {
+  key: string
+  time: string
+  primaryTick: string
+  secondaryTick: string
+  requests: number
+  throttled: number
+  duration: number
+}
+
+const points = computed<ChartPoint[]>(() => {
+  if (range.value === '24h') {
+    return (hourlyStats.value?.hourly_stats ?? [])
+      .filter((item) => Number.isFinite(item.hour_ts))
+      .map((item) => {
+        const time = formatDateTime(item.hour_ts)
+        return {
+          key: String(item.hour_ts),
+          time,
+          primaryTick: time.slice(11, 16),
+          secondaryTick: time.slice(5, 10),
+          requests: nonnegative(item.total_requests),
+          throttled: nonnegative(item.throttled_requests),
+          duration: nonnegative(item.avg_duration),
+        }
+      })
+  }
+  return (dailyStats.value?.daily_stats ?? [])
+    .filter((item) => typeof item.date === 'string' && item.date.trim().length > 0)
+    .map((item) => {
+      const date = item.date.trim()
+      return {
+        key: date,
+        time: date,
+        primaryTick: date.length >= 10 ? date.slice(5, 10) : date,
+        secondaryTick: date.length >= 4 ? date.slice(0, 4) : '',
+        requests: nonnegative(item.total_requests),
+        throttled: nonnegative(item.throttled_requests),
+        duration: nonnegative(item.avg_duration),
+      }
+    })
+})
+
 const hasVisibleSeries = computed(() => Object.values(visible.value).some(Boolean))
 const showCounts = computed(() => visible.value.requests || visible.value.throttled)
 
@@ -105,7 +159,7 @@ const tickIndexes = computed(() => {
   )
 })
 const selectedIndex = computed(() =>
-  points.value.findIndex((point) => point.hour === selectedHour.value),
+  points.value.findIndex((point) => point.key === selectedKey.value),
 )
 const hasSelection = computed(() => selectedIndex.value >= 0 && hasVisibleSeries.value)
 const selected = computed(() => points.value[selectedIndex.value])
@@ -139,15 +193,15 @@ const cancelScheduledPointerMove = () => {
 
 const clearSelection = () => {
   cancelScheduledPointerMove()
-  hoveredHour.value = null
-  lockedHour.value = null
+  hoveredKey.value = null
+  lockedKey.value = null
 }
 // 失焦仅清理临时悬停态，保留用户点击锁定的时段，避免点击图例或刷新按钮时丢失明细。
 const handlePlotBlur = () => {
   cancelScheduledPointerMove()
-  hoveredHour.value = null
+  hoveredKey.value = null
 }
-const resolvePointerHourAt = (clientX: number): number | null => {
+const resolvePointerKeyAt = (clientX: number): string | null => {
   if (!plot.value || !points.value.length) return null
   // 必须使用 getBoundingClientRect() 获取 bounds.left，ResizeObserver 不提供水平视口偏移。
   const bounds = plot.value.getBoundingClientRect()
@@ -157,37 +211,37 @@ const resolvePointerHourAt = (clientX: number): number | null => {
     0,
     Math.min(points.value.length - 1, Math.floor((position - left.value) / stepWidth.value)),
   )
-  return points.value[index]!.hour
+  return points.value[index]!.key
 }
 const handlePointerMove = (event: PointerEvent) => {
   if (event.pointerType && event.pointerType !== 'mouse') return
-  if (lockedHour.value !== null) return
+  if (lockedKey.value !== null) return
   pendingPointerX = event.clientX
   if (moveFrameId !== null) return
   moveFrameId = requestAnimationFrame(() => {
     moveFrameId = null
     const clientX = pendingPointerX
     pendingPointerX = null
-    if (clientX === null || lockedHour.value !== null) return
-    const hour = resolvePointerHourAt(clientX)
-    if (hour !== null) hoveredHour.value = hour
+    if (clientX === null || lockedKey.value !== null) return
+    const key = resolvePointerKeyAt(clientX)
+    if (key !== null) hoveredKey.value = key
   })
 }
 const handlePointerDown = (event: PointerEvent) => {
   cancelScheduledPointerMove()
-  const hour = resolvePointerHourAt(event.clientX)
-  if (hour === null) return
-  if (lockedHour.value === hour) {
+  const key = resolvePointerKeyAt(event.clientX)
+  if (key === null) return
+  if (lockedKey.value === key) {
     clearSelection()
   } else {
-    lockedHour.value = hour
-    hoveredHour.value = null
+    lockedKey.value = key
+    hoveredKey.value = null
   }
 }
 const handlePointerLeave = (event: PointerEvent) => {
   if (event.pointerType && event.pointerType !== 'mouse') return
   cancelScheduledPointerMove()
-  hoveredHour.value = null
+  hoveredKey.value = null
 }
 const selectKey = (event: KeyboardEvent) => {
   if (!points.value.length) return
@@ -214,8 +268,13 @@ const selectKey = (event: KeyboardEvent) => {
   }
   event.preventDefault()
   cancelScheduledPointerMove()
-  hoveredHour.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.hour
-  lockedHour.value = null
+  hoveredKey.value = points.value[Math.max(0, Math.min(points.value.length - 1, index))]!.key
+  lockedKey.value = null
+}
+const handleRangeSelect = (nextRange: RequestStatsRange) => {
+  if (nextRange === range.value) return
+  clearSelection()
+  setRange(nextRange)
 }
 watch(
   () => points.value.length > 0,
@@ -232,11 +291,11 @@ watch(
   { immediate: true },
 )
 watch(points, (nextPoints) => {
-  if (lockedHour.value !== null && !nextPoints.some((point) => point.hour === lockedHour.value)) {
-    lockedHour.value = null
+  if (lockedKey.value !== null && !nextPoints.some((point) => point.key === lockedKey.value)) {
+    lockedKey.value = null
   }
-  if (hoveredHour.value !== null && !nextPoints.some((point) => point.hour === hoveredHour.value)) {
-    hoveredHour.value = null
+  if (hoveredKey.value !== null && !nextPoints.some((point) => point.key === hoveredKey.value)) {
+    hoveredKey.value = null
   }
 })
 let observer: ResizeObserver | undefined
@@ -267,18 +326,18 @@ onBeforeUnmount(() => {
           <span class="title-icon-bar title-icon-bar--md"></span>
         </span>
         <div class="chart-title-copy">
-          <h2>24 小时请求趋势</h2>
+          <h2>{{ chartHeading }}</h2>
           <p
-            v-if="hourlyStats"
+            v-if="activeStats"
             class="chart-period qms-tabular"
             aria-label="请求汇总"
-            :title="`${hourlyStats.start_date} — ${hourlyStats.end_date}`"
+            :title="`${activeStats.start_date} — ${activeStats.end_date}`"
           >
-            共 {{ numberFormatter.format(hourlyStats.total_requests) }} 次请求 · 限流
+            共 {{ numberFormatter.format(activeStats.total_requests) }} 次请求 · 限流
             <strong
               class="chart-period-throttled"
-              :class="{ 'is-danger': hourlyStats.total_throttled > 0 }"
-              >{{ numberFormatter.format(hourlyStats.total_throttled) }}</strong
+              :class="{ 'is-danger': activeStats.total_throttled > 0 }"
+              >{{ numberFormatter.format(activeStats.total_throttled) }}</strong
             >
             次
           </p>
@@ -286,6 +345,21 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="chart-header-controls">
+        <div class="chart-range-switch" role="tablist" aria-label="统计时间范围">
+          <button
+            v-for="option in rangeOptions"
+            :key="option.value"
+            type="button"
+            role="tab"
+            class="chart-range-tab"
+            :class="{ 'is-active': range === option.value }"
+            :aria-selected="range === option.value"
+            @click="handleRangeSelect(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+
         <div v-if="points.length" class="chart-legend" aria-label="显示的数据系列">
           <button
             v-for="item in series"
@@ -308,7 +382,7 @@ onBeforeUnmount(() => {
           :loading="hourlyStatsRefreshing"
           title="刷新请求趋势"
           aria-label="刷新请求趋势"
-          @click="loadHourlyStats"
+          @click="loadHourlyStats()"
         />
       </div>
     </header>
@@ -318,7 +392,7 @@ onBeforeUnmount(() => {
       class="chart-plot"
       :tabindex="points.length ? 0 : undefined"
       role="group"
-      aria-label="每小时请求趋势，使用左右方向键查看，Home 和 End 跳到首尾，Escape 清除选择"
+      :aria-label="plotAriaLabel"
       @keydown="selectKey"
       @blur="handlePlotBlur"
     >
@@ -384,10 +458,16 @@ onBeforeUnmount(() => {
           </g>
           <g v-for="index in tickIndexes" :key="index">
             <text :x="x(index)" y="194" text-anchor="middle">
-              {{ points[index]!.time.slice(11, 16) }}
+              {{ points[index]!.primaryTick }}
             </text>
-            <text class="date-label" :x="x(index)" y="209" text-anchor="middle">
-              {{ points[index]!.time.slice(5, 10) }}
+            <text
+              v-if="points[index]!.secondaryTick"
+              class="date-label"
+              :x="x(index)"
+              y="209"
+              text-anchor="middle"
+            >
+              {{ points[index]!.secondaryTick }}
             </text>
           </g>
         </g>
@@ -401,7 +481,7 @@ onBeforeUnmount(() => {
           :height="bottom - top"
           rx="6"
         />
-        <g v-for="(point, index) in points" :key="point.hour" aria-hidden="true">
+        <g v-for="(point, index) in points" :key="point.key" aria-hidden="true">
           <rect
             v-if="visible.requests && point.requests > 0"
             class="requests bar"
@@ -455,7 +535,7 @@ onBeforeUnmount(() => {
         <template v-if="visible.duration">
           <circle
             v-for="(point, index) in points"
-            :key="`dot-${point.hour}`"
+            :key="`dot-${point.key}`"
             class="duration trend-dot"
             :class="{
               'is-active': selectedIndex === index,
@@ -597,6 +677,40 @@ h2 {
   align-items: center;
   gap: 6px;
 }
+.chart-range-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+}
+.chart-range-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--qms-radius-control, 10px) - 2px);
+  background: transparent;
+  font: inherit;
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 500;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out);
+}
+.chart-range-tab:hover {
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+}
+.chart-range-tab.is-active {
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  font-weight: 600;
+}
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
@@ -662,6 +776,7 @@ h2 {
   border-radius: var(--qms-radius-control, 10px);
 }
 .chart-plot:focus-visible,
+.chart-range-tab:focus-visible,
 .chart-legend button:focus-visible {
   outline: 2px solid var(--qms-brand, var(--el-color-primary));
   outline-offset: 2px;
@@ -831,8 +946,8 @@ svg {
 
   .chart-header-controls {
     width: 100%;
-    flex-wrap: nowrap;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
   }
 
@@ -854,6 +969,10 @@ svg {
 @media (max-width: 480px) {
   .chart-card {
     padding: 14px 12px;
+  }
+  .chart-range-tab {
+    padding: 0 8px;
+    font-size: var(--qms-font-size-micro, 11.5px);
   }
   .chart-legend button {
     height: 26px;

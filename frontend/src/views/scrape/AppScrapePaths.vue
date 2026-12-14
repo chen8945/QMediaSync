@@ -155,6 +155,55 @@
                     />
                   </div>
 
+                  <div
+                    v-if="row.enable_cron && getNextRunAt(row) > 0"
+                    class="qms-grouped-row qms-entity-card__info-row"
+                  >
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Clock /></el-icon>
+                      <span>下次运行</span>
+                    </span>
+                    <el-tooltip
+                      :content="formatDateTime(getNextRunAt(row))"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                    >
+                      <span class="qms-entity-card__info-value qms-tabular">{{
+                        formatUpcomingTime(getNextRunAt(row), relativeNow)
+                      }}</span>
+                    </el-tooltip>
+                  </div>
+
+                  <div class="qms-grouped-row qms-entity-card__info-row">
+                    <span class="qms-entity-card__info-label">
+                      <el-icon class="qms-entity-card__info-icon"><Refresh /></el-icon>
+                      <span>上次刮削</span>
+                    </span>
+                    <div
+                      v-if="(row.last_scrape_at ?? 0) > 0"
+                      class="qms-entity-card__info-value-group scrape-last-run"
+                    >
+                      <el-tooltip
+                        :content="formatDateTime(row.last_scrape_at!)"
+                        placement="top"
+                        popper-class="qms-contained-tooltip"
+                        :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                      >
+                        <span class="qms-entity-card__info-value qms-tabular">{{
+                          formatRelativeTime(row.last_scrape_at!, relativeNow)
+                        }}</span>
+                      </el-tooltip>
+                      <span
+                        v-if="getScrapeCountSummary(row)"
+                        class="scrape-run-summary qms-tabular"
+                      >
+                        {{ getScrapeCountSummary(row) }}
+                      </span>
+                    </div>
+                    <span v-else class="qms-entity-card__info-value qms-tabular">尚未刮削</span>
+                  </div>
+
                   <div class="qms-grouped-row qms-entity-card__info-row">
                     <span class="qms-entity-card__info-label">
                       <el-icon class="qms-entity-card__info-icon"><Calendar /></el-icon>
@@ -369,6 +418,7 @@ import { useDirectoryOperationRefresh } from '@/composables/useDirectoryOperatio
 import { useDirectoryRelationDialog } from '@/composables/useDirectoryRelationDialog'
 import { usePendingKeys } from '@/composables/usePendingKeys'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
+import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { useStatusFilter } from '@/composables/useStatusFilter'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard from '@/components/common/EntityCard.vue'
@@ -417,11 +467,12 @@ import {
   Operation,
   Sort,
   CircleCheck,
+  Refresh,
   Setting,
   Warning,
   Link,
 } from '@element-plus/icons-vue'
-import { formatDateTime } from '@/utils/timeUtils'
+import { formatDateTime, formatRelativeTime, formatUpcomingTime } from '@/utils/timeUtils'
 import {
   getDirectoryRunStatusText,
   getDirectoryRunStatusTone,
@@ -441,6 +492,7 @@ type ScrapePathStatusFilter = 'all' | 'running' | 'waiting' | 'idle' | 'cron'
 const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const { isMobile } = useDeviceType()
+const relativeNow = useRelativeTimeNow()
 const http = useHttpClient()
 const router = useRouter()
 
@@ -530,6 +582,26 @@ const getAccountName = (accountId?: number): string => {
   return account ? account.name : ''
 }
 
+const getNextRunAt = (row: ScrapePath): number => {
+  if (typeof row.next_run_at === 'number' && row.next_run_at > 0) {
+    return row.next_run_at
+  }
+  if (typeof row.next_cron_run_at === 'number' && row.next_cron_run_at > 0) {
+    return row.next_cron_run_at
+  }
+  return 0
+}
+
+const getScrapeCountSummary = (row: ScrapePath): string => {
+  const hasSuccess = typeof row.scrape_success_count === 'number'
+  const hasFailed = typeof row.scrape_failed_count === 'number'
+  if (!hasSuccess && !hasFailed) return ''
+  const parts: string[] = []
+  if (hasSuccess) parts.push(`完成 ${row.scrape_success_count}`)
+  if (hasFailed) parts.push(`失败 ${row.scrape_failed_count}`)
+  return parts.join(' · ')
+}
+
 const refreshPathes = async (mode: PathRefreshMode) => {
   if (!pathRefreshGate.isActive()) return
   if (pathRefreshInFlight) {
@@ -551,6 +623,13 @@ const refreshPathes = async (mode: PathRefreshMode) => {
         const path = pathes.value.find((pa) => pa.id === p.id)
         if (path) {
           path.is_running = p.is_running
+          if (typeof p.next_run_at === 'number') path.next_run_at = p.next_run_at
+          if (typeof p.next_cron_run_at === 'number') path.next_cron_run_at = p.next_cron_run_at
+          if (typeof p.last_scrape_at === 'number') path.last_scrape_at = p.last_scrape_at
+          if (typeof p.scrape_success_count === 'number')
+            path.scrape_success_count = p.scrape_success_count
+          if (typeof p.scrape_failed_count === 'number')
+            path.scrape_failed_count = p.scrape_failed_count
         }
       }
     }
@@ -757,6 +836,16 @@ onMounted(async () => {
 
 .source-tag {
   flex-shrink: 0;
+}
+
+.scrape-last-run {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.scrape-run-summary {
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
 }
 
 .status-row {

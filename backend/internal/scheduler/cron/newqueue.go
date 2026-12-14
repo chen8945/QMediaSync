@@ -1596,6 +1596,35 @@ func GetAllNewQueueStatus() map[models.SourceType]map[string]any {
 	return GlobalNewSyncQueueManager.GetAllStatus()
 }
 
+// CountQueueTasksByType 统计指定任务类型在内存队列中当前运行中与排队等待的任务数量。
+func CountQueueTasksByType(taskType SyncTaskType) (running int64, waiting int64) {
+	m := GlobalNewSyncQueueManager
+	if m == nil {
+		return 0, 0
+	}
+	m.mutex.RLock()
+	entries := m.allQueuesSnapshotLocked()
+	m.mutex.RUnlock()
+
+	for _, entry := range entries {
+		q := entry.queue
+		if q == nil {
+			continue
+		}
+		q.mutex.RLock()
+		if q.currentTask != nil && q.currentTask.TaskType == taskType {
+			running++
+		}
+		for _, task := range q.waitingQueue {
+			if task != nil && task.TaskType == taskType {
+				waiting++
+			}
+		}
+		q.mutex.RUnlock()
+	}
+	return running, waiting
+}
+
 // CheckNewTaskStatusBySource 使用已知来源查询内存队列，不为目录列表重复读库。
 func CheckNewTaskStatusBySource(id uint, kind SyncTaskType, source models.SourceType) int {
 	m := GlobalNewSyncQueueManager

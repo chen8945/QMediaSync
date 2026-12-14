@@ -1,20 +1,101 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, useTemplateRef } from 'vue'
-import { Document, InfoFilled } from '@element-plus/icons-vue'
+import { computed, defineAsyncComponent, inject, reactive, ref, useTemplateRef } from 'vue'
+import { routerKey } from 'vue-router'
+import { DataAnalysis, Document, InfoFilled } from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
-import VersionManager from '@/components/dashboard/VersionManager.vue'
-import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
+import ActionRequiredCard from '@/components/dashboard/ActionRequiredCard.vue'
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
+import BusinessOverviewCard from '@/components/dashboard/BusinessOverviewCard.vue'
+import OnboardingCard from '@/components/dashboard/OnboardingCard.vue'
+import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
+import RecentActivitiesCard from '@/components/dashboard/RecentActivitiesCard.vue'
+import VersionManager from '@/components/dashboard/VersionManager.vue'
+import { useDashboardSummary } from '@/composables/useDashboardSummary'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
+import { realtimeConnectionState } from '@/composables/useRealtimeEvents'
 
 const HourlyStatsChart = defineAsyncComponent(
   () => import('@/components/dashboard/HourlyStatsChart.vue'),
 )
 const AppLogViewer = defineAsyncComponent(() => import('@/components/log/AppLogViewer.vue'))
 
+const HOME_TIPS_STORAGE_KEY = 'qms:home-tips:v1'
+
+interface HomeTipsPrefs {
+  collapsed: boolean
+  dismissed: boolean
+}
+
+const loadHomeTipsPrefs = (): HomeTipsPrefs => {
+  try {
+    const raw = window.localStorage.getItem(HOME_TIPS_STORAGE_KEY)
+    if (!raw) return { collapsed: false, dismissed: false }
+    const parsed = JSON.parse(raw) as Partial<HomeTipsPrefs> | null
+    return {
+      collapsed: parsed?.collapsed === true,
+      dismissed: parsed?.dismissed === true,
+    }
+  } catch {
+    return { collapsed: false, dismissed: false }
+  }
+}
+
+const saveHomeTipsPrefs = (prefs: HomeTipsPrefs) => {
+  try {
+    window.localStorage.setItem(
+      HOME_TIPS_STORAGE_KEY,
+      JSON.stringify({ collapsed: prefs.collapsed, dismissed: prefs.dismissed }),
+    )
+  } catch {
+    // 浏览器隐私模式或禁用存储时静默降级为内存态。
+  }
+}
+
+const router = inject(routerKey, null)
 const { mobileHeaderTarget } = useMobileHeaderAction()
+const { summary, summaryLoading, summaryLoaded, summaryError, loadSummary } = useDashboardSummary()
+
 const showLogDialog = ref(false)
 const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
+const manual115Expanded = ref(false)
+const tipsPrefs = reactive<HomeTipsPrefs>(loadHomeTipsPrefs())
+
+const showOnboarding = computed(() =>
+  Boolean(summary.value?.onboarding.available && !summary.value.onboarding.all_done),
+)
+
+const hasNo115Account = computed(() => {
+  const accounts = summary.value?.accounts
+  if (!accounts || !accounts.available) return false
+  return !((accounts.by_source_type?.['115'] ?? 0) > 0)
+})
+
+const show115Monitor = computed(() => {
+  if (manual115Expanded.value) return true
+  if (summaryLoaded.value) return !hasNo115Account.value
+  return summaryError.value
+})
+
+const navigateTo = (path: string) => {
+  if (!path) return
+  void router?.push(path)
+}
+
+const toggleTipsCollapsed = () => {
+  tipsPrefs.collapsed = !tipsPrefs.collapsed
+  saveHomeTipsPrefs(tipsPrefs)
+}
+
+const dismissTips = () => {
+  tipsPrefs.dismissed = true
+  saveHomeTipsPrefs(tipsPrefs)
+}
+
+const restoreTips = () => {
+  tipsPrefs.dismissed = false
+  tipsPrefs.collapsed = false
+  saveHomeTipsPrefs(tipsPrefs)
+}
 
 const handleLogDialogClose = () => {
   logViewerRef.value?.disconnect?.()
@@ -54,24 +135,82 @@ const handleLogDialogClose = () => {
 
     <AnnouncementCard />
 
-    <div class="bento-grid-host">
+    <OnboardingCard
+      v-if="showOnboarding"
+      :onboarding="summary?.onboarding ?? null"
+      @navigate="navigateTo"
+    />
+
+    <ActionRequiredCard
+      :summary="summary"
+      :loading="summaryLoading"
+      :realtime-state="realtimeConnectionState"
+      @navigate="navigateTo"
+      @refresh="loadSummary()"
+    />
+
+    <BusinessOverviewCard :summary="summary" :loading="summaryLoading" @navigate="navigateTo" />
+
+    <RecentActivitiesCard
+      :activities="summary?.recent_activities ?? null"
+      :loading="summaryLoading"
+      @navigate="navigateTo"
+    />
+
+    <section
+      v-if="hasNo115Account && !manual115Expanded"
+      class="qms-card-sm v115-collapsed-notice"
+      aria-label="115 接口监控"
+    >
+      <div class="v115-collapsed-main">
+        <span class="v115-collapsed-icon" aria-hidden="true">
+          <el-icon><DataAnalysis /></el-icon>
+        </span>
+        <span class="v115-collapsed-text">
+          未检测到 115 网盘账号，已折叠 115 接口监控与趋势图
+        </span>
+      </div>
+      <el-button link type="primary" size="small" @click="manual115Expanded = true">
+        展开查看
+      </el-button>
+    </section>
+
+    <div v-else-if="show115Monitor" class="bento-grid-host">
+      <div v-if="hasNo115Account && manual115Expanded" class="v115-expanded-bar">
+        <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
+        <el-button link type="primary" size="small" @click="manual115Expanded = false">
+          收起 115 监控
+        </el-button>
+      </div>
       <div class="bento-grid">
-        <div class="bento-left">
-          <QueueStatsCard />
-          <VersionManager class="bento-version-card" />
-        </div>
+        <QueueStatsCard />
         <HourlyStatsChart class="bento-chart-card" />
       </div>
     </div>
 
-    <section class="qms-card qms-usage-tips notice-card" aria-label="使用提示">
+    <VersionManager />
+
+    <section
+      v-if="!tipsPrefs.dismissed"
+      class="qms-card qms-usage-tips notice-card"
+      :class="{ 'is-collapsed': tipsPrefs.collapsed }"
+      aria-label="使用提示"
+    >
       <div class="notice-card-header">
-        <span class="notice-header-icon" aria-hidden="true">
-          <el-icon><InfoFilled /></el-icon>
-        </span>
-        <h2 class="notice-card-title">使用提示</h2>
+        <div class="notice-card-heading">
+          <span class="notice-header-icon" aria-hidden="true">
+            <el-icon><InfoFilled /></el-icon>
+          </span>
+          <h2 class="notice-card-title">使用提示</h2>
+        </div>
+        <div class="notice-card-actions">
+          <el-button link size="small" @click="toggleTipsCollapsed">
+            {{ tipsPrefs.collapsed ? '展开' : '收起' }}
+          </el-button>
+          <el-button link size="small" @click="dismissTips">不再显示</el-button>
+        </div>
       </div>
-      <div class="qms-grouped-list notice-list">
+      <div v-if="!tipsPrefs.collapsed" class="qms-grouped-list notice-list">
         <div class="qms-grouped-row notice-item notice-important">
           <span class="notice-number">1</span>
           <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
@@ -103,6 +242,10 @@ const handleLogDialogClose = () => {
         </div>
       </div>
     </section>
+
+    <div v-else class="home-tips-restore">
+      <el-button link size="small" @click="restoreTips">重新显示使用提示</el-button>
+    </div>
 
     <!-- 日志查看弹窗 -->
     <el-dialog
@@ -154,6 +297,53 @@ const handleLogDialogClose = () => {
   font-weight: 500;
 }
 
+.v115-collapsed-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+}
+
+.v115-collapsed-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.v115-collapsed-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+.v115-collapsed-text {
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.v115-expanded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 0 4px;
+}
+
+.v115-expanded-note {
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
 .bento-grid-host {
   container-type: inline-size;
   container-name: home-bento;
@@ -162,20 +352,9 @@ const handleLogDialogClose = () => {
 
 .bento-grid {
   display: grid;
-  grid-template-columns: minmax(290px, 320px) minmax(0, 1fr);
+  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
   gap: 20px;
   align-items: stretch;
-}
-
-.bento-left {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  min-width: 0;
-}
-
-.bento-version-card {
-  flex: 1 1 auto;
 }
 
 .bento-chart-card {
@@ -186,11 +365,38 @@ const handleLogDialogClose = () => {
   padding: 20px;
 }
 
+.notice-card.is-collapsed {
+  padding: 14px 20px;
+}
+
 .notice-card-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.notice-card.is-collapsed .notice-card-header {
+  margin-bottom: 0;
+}
+
+.notice-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.notice-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.notice-card-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .notice-header-icon {
@@ -269,6 +475,12 @@ const handleLogDialogClose = () => {
   text-decoration: underline;
 }
 
+.home-tips-restore {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0;
+}
+
 .log-dialog-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -310,10 +522,6 @@ const handleLogDialogClose = () => {
   .bento-grid {
     grid-template-columns: 1fr;
   }
-
-  .bento-version-card {
-    flex: initial;
-  }
 }
 
 @media (max-width: 768px) {
@@ -321,13 +529,21 @@ const handleLogDialogClose = () => {
     gap: 14px;
   }
 
-  .bento-grid,
-  .bento-left {
+  .bento-grid {
     gap: 14px;
+  }
+
+  .v115-collapsed-notice {
+    padding: 12px 14px;
+    flex-wrap: wrap;
   }
 
   .notice-card {
     padding: 16px;
+  }
+
+  .notice-card.is-collapsed {
+    padding: 12px 16px;
   }
 
   :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {

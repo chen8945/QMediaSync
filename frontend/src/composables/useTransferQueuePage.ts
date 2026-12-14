@@ -1,13 +1,16 @@
 import {
   computed,
+  inject,
   nextTick,
   onActivated,
   onDeactivated,
   onMounted,
   onUnmounted,
   ref,
+  watch,
   type Ref,
 } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import type { TableInstance } from 'element-plus'
 import type { AxiosInstance } from 'axios'
 import { useHttpClient } from '@/http/client'
@@ -33,6 +36,7 @@ import {
   removePendingQueueRows,
   type QueueStatusSnapshot,
 } from '@/utils/queueStatusUtils'
+import { consumeWhitelistedStatusQuery } from '@/utils/routeQueryUtils'
 
 export interface TransferQueueTaskBase {
   id: number | string
@@ -65,6 +69,7 @@ export interface UseTransferQueuePageOptions<
   queueChangedEvent: RealtimeEventType
   getActiveTable: (isMobile: boolean) => TableInstance | null | undefined
   getScrollContainer: (() => HTMLElement | null) | Readonly<Ref<HTMLElement | null>>
+  statusQueryMap?: Readonly<Record<string, number>>
   onQueueChangedPatch?: (data: Record<string, unknown>) => boolean
   shouldRefreshAfterInFlightPatch?: (data: Record<string, unknown>) => boolean
 }
@@ -74,6 +79,8 @@ export function useTransferQueuePage<
   TListResponse extends TransferQueueListResponse<TTask>,
 >(options: UseTransferQueuePageOptions<TTask, TListResponse>) {
   const http = useHttpClient()
+  const route = inject(routeLocationKey, null)
+  const router = inject(routerKey, null)
   const pageStateStore = usePageStateStore()
   const pageState = pageStateStore.getPageState(options.pageKey, {
     currentPage: 1,
@@ -447,15 +454,38 @@ export function useTransferQueuePage<
     void loadQueueData()
   }
 
+  const applyRouteStatusQuery = (): boolean => {
+    if (!options.statusQueryMap) return false
+    const matched = consumeWhitelistedStatusQuery(route, router, options.statusQueryMap)
+    if (matched === undefined) return false
+    statusFilter.value = matched
+    currentPage.value = 1
+    clearCellTooltip()
+    return true
+  }
+
   const activateQueuePage = () => {
     if (isPageActive) {
       return
     }
+    applyRouteStatusQuery()
     isPageActive = true
     void loadQueueData()
     void loadQueueStatus()
     startAutoRefresh()
   }
+
+  watch(
+    () => route?.query?.status,
+    () => {
+      if (!isPageActive) return
+      if (applyRouteStatusQuery()) {
+        queryLoading.value = true
+        queueDataRequestGate.invalidate()
+        void loadQueueData()
+      }
+    },
+  )
 
   const deactivateQueuePage = () => {
     if (!isPageActive) {
