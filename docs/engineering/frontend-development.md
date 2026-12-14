@@ -18,13 +18,13 @@
   - `MediaServerSettings.vue` 与 `FnosProxySettings.vue` 因跨 Emby/Jellyfin 端点参数化复用且与同域子组件强内聚，有意保留在 `src/components/media-library/`。
 - **复用组件（`src/components/`）**：
   - `shell/`：应用壳组件（`AppSidebar`、`AppMobileHeader`、`SafeThemeBanner`、`RealtimeStatusBanner`、`DirectoryOperations`）。
-  - `common/`：不含业务 API、HTTP 或 store 依赖的共享 UI 原语（`PageHeader`、`PageStats`、`StatusFilterBar`、`EntityCard`、`SettingSection`、`SettingRow`、`InlineConfirmPopover`、`CopyTextButton`、`SettingsDirtyBar`、`SettingsFeedbackAlert`、`ComponentErrorBoundary`、`CronPreviewInput`、`ResponsiveActionBar`、`ResponsivePagination` 等）。
+  - `common/`：不含业务 API、HTTP 或 store 依赖的共享 UI 原语（`PageHeader`、`PageStats`、`StatusFilterBar`、`EntityCard`、`ListStateBlock`、`SettingSection`、`SettingRow`、`SettingsTabShell`、`InlineConfirmPopover`、`CopyTextButton`、`SettingsDirtyBar`、`SettingsFeedbackAlert`、`ComponentErrorBoundary`、`CronPreviewInput`、`ResponsiveActionBar`、`ResponsivePagination`、`ResponsiveIconButton`、`VirtualCellTooltip` 等）。
   - 领域组件：`accounts/`、`auth/`、`backup/`、`cloud-auth/`、`dashboard/`、`files/`、`log/`、`media-library/`、`notification/`、`queue/`、`records/`、`scrape/`、`sync/`、`user-settings/`，遵循显式单向 `props` / `emits`。
 - **类型、常量与测试**：
-  - `src/constants/`：`http.ts`（`SERVER_URL` 与规范化）、`validation.ts`（前后端一致的范围/枚举常量）。
+  - `src/constants/`：`http.ts`（`SERVER_URL`、规范化、`FETCH_ALL_PAGE_SIZE` 与 `HTTP_TIMEOUT_MS`）、`layout.ts`（响应式断点阶梯 `BREAKPOINTS = { xs: 360, sm: 480, md: 768, lg: 1024 }` 与 `MOBILE_BREAKPOINT_PX = 768`）、`validation.ts`（前后端一致的范围/枚举常量）。
   - `src/types/`：仅存放跨层共享的领域类型；API 专用响应类型就近放在 `src/api/`，控件局部类型留在组件旁；`src/api/` 不从 `components/` 导入类型。
   - `frontend/test/`：按 `components/`、`composables/`、`stores/`、`utils/`、`unit/`、`router/`、`regression/`、`support/` 分类维护；Vitest 测试使用 `*.test.ts`，构建产物检查脚本使用 `*.check.mjs`（如 `regression/charts-chunk-cycle.check.mjs`）。`.dockerignore` 忽略 `frontend/test/` 时，`tsconfig.vitest.json` 的 `include` 必须保留 `env.d.ts` 与 `src/**/*.d.ts`，防止 Docker 构建执行 `vue-tsc --build` 报 `TS18003`。
-  - `vite.config.ts` 分包与测试配置：移动、重命名或新增共享 API、composable、通用组件或记录/队列组件时，必须同步更新 `vite.config.ts` 中 `app-http`、`app-shared`、`app-shared-form`、`app-shared-table` 等手动分包路径正则；`mode === 'test'` 下必须保留 `environments.client.resolve.noExternal: ['element-plus']`，确保 Vitest 5 中 Element Plus 表单校验等 CJS/ESM 互操作正常。
+  - `vite.config.ts` 分包与测试配置：移动、重命名或新增共享 API、composable、通用组件或记录/队列组件时，必须同步更新 `vite.config.ts` 中 `app-http`、`app-shared`（含 `ListStateBlock.vue` 与无表单/表格重依赖的共享 composable：`useDelayedFlag`、`useDialogSubmitGuard`、`usePendingKeys`、`useStatusFilter` 等）、`app-shared-form`（含依赖 `ElSegmented` 的 `SettingsTabShell.vue` 与 `useHashTabs.ts`，严禁合入 `app-shared`）、`app-shared-table`（含依赖 `ElTooltip` 的 `VirtualCellTooltip.vue` 与 `ResponsivePagination.vue`，严禁合入 `app-shared` 或 `app-shared-form`）等手动分包路径正则；`mode === 'test'` 下必须保留 `environments.client.resolve.noExternal: ['element-plus']`，确保 Vitest 5 中 Element Plus 表单校验等 CJS/ESM 互操作正常。
 
 完整目录树见 [仓库结构](repository-structure.md)。
 
@@ -44,9 +44,9 @@
 ### 组件与组合式函数准则
 
 - **写法与解引用边界**：统一使用 Vue 3 `<script setup lang="ts">` 与 Composition API。组合式函数接收普通响应式值时使用 `MaybeRefOrGetter` + `toValue()`；接收 axios 实例、回调、SDK client 等可调用对象时必须使用 `MaybeRef` + `unref()`，防止将可调用对象误当作 getter 执行。
-- **单根 `v-show` 面板**：由 `v-show` 切换的嵌入 Tab 面板必须保持单一根节点或由宿主外包 `<div class="settings-tab-panel">`，防止 Vue 3 多根节点（Fragment）导致 `v-show` 失效与多标签重叠渲染。
-- **表单与弹窗安全**：`<el-form>` 统一绑定 `@submit.prevent`；调用 Element Plus `validate()` 时显式捕获校验拒绝（`.catch(() => false)` 或 `try/catch`）；含未保存状态的写入弹窗设置 `:close-on-click-modal="false"` 与提交期关闭保护；外部链接使用 `'noopener,noreferrer'`（需检测拦截的同源下载弹窗使用 `window.open(url, '_blank')` 后置空 `popup.opener = null`）。
-- **低配机克制**：大表行内浮层使用单例虚拟触发（`useVirtualTooltip`、`FileOperationMenu`），避免热路径 `backdrop-filter`、`transition: all` / `box-shadow` 或逐帧 `max-height` 动画；所有动效遵守 `prefers-reduced-motion: reduce`。
+- **单根 `v-show` 面板**：由 `v-show` 切换的嵌入 Tab 面板必须保持单一根节点或由宿主（优先复用 `SettingsTabShell` + `useHashTabs`）外包 `<div class="settings-tab-panel">`，防止 Vue 3 多根节点（Fragment）导致 `v-show` 失效与多标签重叠渲染。
+- **表单与弹窗安全**：`<el-form>` 统一绑定 `@submit.prevent`；调用 Element Plus `validate()` 时显式捕获校验拒绝（`.catch(() => false)` 或 `try/catch`）；含未保存状态的写入弹窗设置 `:close-on-click-modal="false"` 与提交期关闭保护（可复用 `useDialogSubmitGuard`），宽度统一引用 `--qms-dialog-width-{xs,sm,md,lg,xl}`；外部链接使用 `'noopener,noreferrer'`（需检测拦截的同源下载弹窗使用 `window.open(url, '_blank')` 后置空 `popup.opener = null`）。
+- **低配机克制与动效边界**：大表行内浮层使用单例虚拟触发（`useVirtualTooltip` + `VirtualCellTooltip`、`FileOperationMenu`）；动效仅限合成层 `opacity`/`transform` 与轻量颜色过渡（80–240ms，引用 `--qms-duration-*` / `--qms-ease-*`），终态不依赖动画（入场关键帧只写 `from` + `both`）；避免热路径 `backdrop-filter`、`transition: all` / `box-shadow` 或逐帧 `max-height` 动画；所有动效遵守 `prefers-reduced-motion: reduce`（同时豁免 `.el-icon.is-loading` / `.qms-spin` / `.el-loading-spinner .path` 慢速旋转以保留加载反馈）。
 
 ## HTTP 与实时状态生命周期
 
@@ -74,12 +74,13 @@
   4. `AppScrapeRecords`
   5. `AppFileManager`
 - **滚动与状态持久化**：上述 5 个列表页通过 `usePageScrollRestore` 联动 `hasLoaded` 与 `stores/pageState.ts`（含原型污染防护与 `sessionStorage` 去重写入）；`stores/auth.ts` 的 `clearAuth()` 必须同步清空内存与 `sessionStorage` 页面状态并停止非恢复态备份弹窗，防止跨账号残留。
-- **视图键与历史兼容性**：4 个多标签设置页（`settings-account-security`、`settings-media-library`、`settings-operations`、`settings-scrape`）与上述 5 个 KeepAlive 列表页通过 `getRouteViewKey` 以稳定 `route.name` 为视图 key，其余页面使用 `routeView.path`（而非 `fullPath`），防止剥离 `?safe_theme=1` 等 query 时重建页面丢失草稿。移动/改名路由须保留无 `meta.showInMenu` 的 `redirect`；路由表末尾必须保留 `/:pathMatch(.*)*` 回首页兜底以维持 `requiresAuth` 守卫；页面标题仅在导航完成后更新，返回/取消使用 `navigateBackOrReplace`，表单保存成功直接 `replace`。
-- **菜单归属与侧栏护栏**：一级菜单仅作 `redirect` 容器，子菜单归属以 `meta.parent` 为唯一来源；`App.vue` 维持薄装配壳（不静态导入 `stores/backup.ts`、`api/backup.ts`、`ElDropdown` 或 `ElMessageBox`）；`.el-menu-vertical` 必须保留 `will-change: transform` 以规避 Chromium 子菜单位移后 `<svg><path>` 漏绘缺陷；移动端抽屉开关通过 `:inert` 与 `focusNavigation()`/`focusMenuToggle()` 隔离并恢复焦点。
+- **视图键、路由过渡与历史兼容性**：4 个多标签设置页（`settings-account-security`、`settings-media-library`、`settings-operations`、`settings-scrape`）与上述 5 个 KeepAlive 列表页通过 `getRouteViewKey` 以稳定 `route.name` 为视图 key，其余页面使用 `routeView.path`（而非 `fullPath`），防止剥离 `?safe_theme=1` 等 query 时重建页面丢失草稿。`App.vue` 在 `ComponentErrorBoundary` 内以 `<Transition name="qms-page" @leave="(_el, done) => done()">` 包裹 `<keep-alive>`，仅做纯 `opacity` 入场淡入（严禁对路由根节点施加 `transform` 以免破坏后代 `fixed`/`sticky` 定位）并同步卸载旧页（零双页重叠闪烁，零延迟影响 `onActivated` 与 `usePageScrollRestore`）；`RouteLoading` 保持 `delay: 0` 立即挂载并通过 CSS `150ms` 延迟淡入抑制快速切页闪烁。移动/改名路由须保留无 `meta.showInMenu` 的 `redirect`；路由表末尾必须保留 `/:pathMatch(.*)*` 回首页兜底以维持 `requiresAuth` 守卫；页面标题仅在导航完成后更新，返回/取消使用 `navigateBackOrReplace`，表单保存成功直接 `replace`。
+- **菜单归属与侧栏护栏**：一级菜单仅作 `redirect` 容器，子菜单归属以 `meta.parent` 为唯一来源；`App.vue` 维持薄装配壳（不静态导入 `stores/backup.ts`、`api/backup.ts`、`ElDropdown` 或 `ElMessageBox`）；`.el-menu-vertical` 必须保留 `will-change: transform` 以规避 Chromium 子菜单位移后 `<svg><path>` 漏绘缺陷；移动端抽屉仅在打开/关闭过渡态启用 `will-change: transform`，开关通过 `:inert` 与 `focusNavigation()`/`focusMenuToggle()` 隔离并恢复焦点。
 
 ## 主题、样式与自定义 CSS 护栏
 
-- **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接（含明暗/反色对比度 Token `--qms-on-*`、`--qms-brand-solid` 及布局限宽 `--qms-page-max-width`），`src/assets/themes/` 与 `src/theme/registry.ts` 提供 `light`（默认）、`dark`、`starlight`、`midnight-titanium` 4 套主题与 `system` 跟随系统外观。`frontend/index.html` 内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `.dark`，防止首屏 FOUC。
+- **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接，包含明暗/反色对比度 Token（`--qms-on-*`、`--qms-brand-solid*`、`--qms-*-disabled-text`、`--qms-scrim`、`--qms-qr-fg/bg`）、字号与圆角 Token（含 `--qms-font-size-nav: 13.5px`、`--qms-radius-xs/sm/popover`）、5 档弹窗宽度（`--qms-dialog-width-{xs,sm,md,lg,xl}`）、动效时长与缓动（`--qms-duration-{instant,fast,base,slow}`、`--qms-ease-{out,in,in-out}`）、全局层级标尺（`--qms-z-{sticky,local-loading,header,header-popover,drawer-scrim,drawer,sidebar-popover,safe-banner}`）及布局限宽 `--qms-page-max-width`。`src/assets/themes/` 与 `src/theme/registry.ts` 提供 `light`（默认）、`dark`、`starlight`、`midnight-titanium` 4 套主题与 `system` 跟随系统外观；`setTheme()` 在浏览器支持且未开启 `prefers-reduced-motion: reduce` 时通过 `document.startViewTransition` 平滑切换主题（`applyThemeToDom()` 保持同步直写）。`frontend/index.html` 声明 `viewport-fit=cover`，并通过内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `.dark`，防止首屏 FOUC。
+- **响应式断点与移动端适配**：全站媒体查询固定使用 `360px` / `480px` / `768px` / `1024px` 阶梯（保留 `min-width: 769px` 桌面态）；JS 侧统一消费 `src/constants/layout.ts` 导出的 `BREAKPOINTS` 与 `MOBILE_BREAKPOINT_PX`（仍经 `useDeviceType` 订阅）；满屏容器成对声明 `100vh` 与 `100dvh`，移动端顶栏、主内容区、侧栏抽屉与吸底操作条统一适配 `env(safe-area-inset-*)` 与 `overscroll-behavior: contain`。
 - **自定义 CSS 6 道安全护栏（`src/theme/appearance.ts`）**：
   1. 仅通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML/脚本逃逸；
   2. UTF-8 体积硬上限 `32 KiB`（`MAX_CUSTOM_CSS_BYTES = 32768`）；
@@ -98,9 +99,10 @@
 | 应用壳与导航 | `.qms-shell`、`.qms-sidebar`、`.qms-sidebar-brand`、`.qms-sidebar-user`、`.qms-mobile-header` | `App.vue`、`AppSidebar.vue`、`AppMobileHeader.vue` |
 | 主内容与页面定位 | `.qms-main-shell`、`.qms-main`、`data-qms-page="<route.name>"`、`.qms-main-inner` | `App.vue` |
 | 页头与统计提示 | `.qms-page-header`、`.qms-page-stats`、`.qms-usage-tips` | `PageHeader.vue`、`PageStats.vue`、`AppHome.vue` |
-| 卡片与设置组 | `.qms-card`、`.qms-card-sm`、`.qms-card-status-bar`、`.qms-card-tool`、`.qms-setting-group`、`.qms-setting-row` | `assets/components.css`、`EntityCard.vue`、`SettingSection.vue`、`SettingRow.vue` |
-| 表格与工具组件 | `.qms-table`、`.qms-action-bar`、`.qms-log-viewer`、`.qms-code-example-list`、`.qms-segmented--natural` | `ResponsiveRecordTable.vue`、`ResponsiveActionBar.vue`、`AppLogViewer.vue`、`StatusFilterBar.vue` |
-| 按钮与浮层提示 | `.qms-btn-tinted-danger`、`.qms-contained-tooltip`、`.qms-settings-notification--*` | `assets/tokens.css`、`assets/components.css`、`utils/settingsFeedback.ts` |
+| 卡片与设置组 | `.qms-card`、`.qms-card-sm`、`.qms-card-status-bar`、`.qms-card-tool`、`.qms-card-grid`、`.qms-entity-card__*`、`.qms-status-pill`、`.qms-setting-group`、`.qms-setting-row`、`.qms-settings-tab-shell`、`.settings-tab-panel` | `assets/components.css`、`EntityCard.vue`、`SettingSection.vue`、`SettingRow.vue`、`SettingsTabShell.vue` |
+| 表单、描述与列表态 | `.qms-descriptions`、`.qms-form-card`、`.qms-form-section-title`、`.qms-form-footer`、`.qms-dir-selector`、`.qms-settings-save-status`、`.qms-settings-section-body`、`.qms-list-state` | `assets/components.css`、`ListStateBlock.vue` |
+| 表格与工具组件 | `.qms-table`、`.qms-action-bar`、`.qms-log-viewer`、`.qms-code-example-list`、`.qms-segmented--natural`、`.qms-refresh-bar`、`.qms-refresh-dimmed` | `ResponsiveRecordTable.vue`、`ResponsiveActionBar.vue`、`AppLogViewer.vue`、`StatusFilterBar.vue`、`assets/components.css` |
+| 动效、按钮与浮层提示 | `.qms-spin`、`.qms-value-in`、`.qms-live-dot`、`.qms-btn-tinted-danger`、`.qms-btn-stack-reset`、`.qms-contained-tooltip`、`.qms-settings-notification--*` | `assets/tokens.css`、`assets/components.css`、`utils/settingsFeedback.ts` |
 
 ## 关键交互与组件不变量
 

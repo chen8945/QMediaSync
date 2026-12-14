@@ -22,7 +22,9 @@ defineProps<{
         </el-icon>
       </div>
       <div class="qms-page-stats__info">
-        <span class="qms-page-stats__value">{{ item.value }}</span>
+        <span :key="String(item.value)" class="qms-page-stats__value qms-value-in">{{
+          item.value
+        }}</span>
         <span class="qms-page-stats__label">{{ item.label }}</span>
       </div>
     </div>
@@ -116,6 +118,10 @@ defineProps<{
     grid-template-columns: repeat(2, minmax(0, 240px));
     max-width: 492px;
   }
+
+  .qms-page-stats__item:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 768px) {
@@ -174,6 +180,10 @@ defineProps<{
 
   .qms-page-stats__label {
     font-size: var(--qms-font-size-micro, 11.5px);
+    line-height: 1.3;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
   }
 }
 </style>

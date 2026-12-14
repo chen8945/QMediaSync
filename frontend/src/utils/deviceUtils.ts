@@ -1,3 +1,5 @@
+import { MOBILE_BREAKPOINT_PX } from '@/constants/layout'
+
 type DeviceTypeListener = (isMobile: boolean) => void
 
 interface DeviceTypeEntry {
@@ -14,7 +16,7 @@ let resizeListening = false
  */
 export function isMobile(): boolean {
   if (typeof window !== 'undefined') {
-    return window.innerWidth <= 768
+    return window.innerWidth <= MOBILE_BREAKPOINT_PX
   }
   return false
 }

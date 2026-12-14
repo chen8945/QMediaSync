@@ -1,4 +1,5 @@
 import { isAxiosError, isCancel } from 'axios'
+import type { APIFieldError } from '@/api/types'
 import { isAPIResponse } from './envelope'
 
 export { isAxiosError }
@@ -155,7 +156,7 @@ export function parseHttpError(
   const transport = asRecord(transportError)
   let kind: HttpErrorKind = 'unknown'
 
-  if (isCancel(transportError) || transport?.name === 'AbortError') {
+  if (isRequestCanceledError(error)) {
     kind = 'cancelled'
   } else if (
     // 客户端开启 clarifyTimeoutError，ECONNABORTED 仅表示浏览器中止，不归为超时。
@@ -241,4 +242,29 @@ export function parseHttpError(
     details,
     retryAfterSeconds,
   }
+}
+
+export function isRequestCanceledError(error: unknown): boolean {
+  const transportError = error instanceof FetchRequestError ? error.cause : error
+  const transport = asRecord(transportError)
+  return (
+    isCancel(transportError) ||
+    (isAxiosError(transportError) && transportError.code === 'ERR_CANCELED') ||
+    transport?.name === 'AbortError'
+  )
+}
+
+export function extractFieldErrors(failure: ParsedHttpError): APIFieldError[] {
+  const response = failure.response
+  if (!response || !isAPIResponse(response)) return []
+  const body = asRecord(response.data)
+  const fields = body?.field_errors
+  if (!Array.isArray(fields)) return []
+  return fields.filter(
+    (item): item is APIFieldError =>
+      item !== null &&
+      typeof item === 'object' &&
+      typeof (item as Record<string, unknown>).field === 'string' &&
+      typeof (item as Record<string, unknown>).message === 'string',
+  )
 }

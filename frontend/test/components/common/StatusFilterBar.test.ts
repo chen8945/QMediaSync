@@ -40,6 +40,15 @@ describe('StatusFilterBar', () => {
     expect(segmented.props('modelValue')).toBe(-1)
     expect(wrapper.get('.more-status-trigger').classes()).not.toContain('is-active')
     expect(wrapper.get('.more-status-trigger').text()).toContain('更多状态')
+    expect(wrapper.get('.more-status-caret').classes()).not.toContain('is-open')
+
+    dropdown.vm.$emit('visible-change', true)
+    await nextTick()
+    expect(wrapper.get('.more-status-caret').classes()).toContain('is-open')
+
+    dropdown.vm.$emit('visible-change', false)
+    await nextTick()
+    expect(wrapper.get('.more-status-caret').classes()).not.toContain('is-open')
 
     dropdown.vm.$emit('command', 5)
     await flushPromises()

@@ -2,7 +2,7 @@
 
 /* 避免局部加载遮罩盖住移动导航，全屏加载仍使用 Element Plus 层级。 */
 .main-content .el-loading-mask:not(.is-fullscreen) {
-  z-index: 10;
+  z-index: var(--qms-z-local-loading);
 }
 
 /* 容器样式：统一由 .main-content 提供单层 Shell 留白，页面根容器不再叠加内边距。 */
@@ -243,5 +243,515 @@
 
   .qms-code-example-list--with-action .qms-code-example-row {
     display: contents;
+  }
+}
+
+/* 共享合成层过渡与关键帧原语（基础状态默认可见，入场关键帧仅声明 from 以便减弱动效安全回退） */
+@keyframes qms-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes qms-fade-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes qms-value-in {
+  from {
+    opacity: 0.35;
+    transform: translateY(2px);
+  }
+}
+
+@keyframes qms-pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes qms-refresh-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(45%) scaleX(0.6);
+  }
+  100% {
+    transform: translateX(200%) scaleX(0.35);
+  }
+}
+
+.qms-value-in {
+  display: inline-block;
+  animation: qms-value-in var(--qms-duration-fast) var(--qms-ease-out) both;
+}
+
+.qms-live-dot {
+  animation: qms-pulse-dot 2s ease-in-out infinite;
+}
+
+.qms-fade-enter-active,
+.qms-fade-leave-active {
+  transition: opacity var(--qms-duration-base) var(--qms-ease-out);
+}
+
+.qms-fade-enter-from,
+.qms-fade-leave-to {
+  opacity: 0;
+}
+
+.qms-pop-enter-active,
+.qms-pop-leave-active {
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.qms-pop-enter-from,
+.qms-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+}
+
+/* 路由页面切换：仅 opacity 入场，严禁 transform 以避免破坏后代 fixed/sticky 定位 */
+.qms-page-enter-active {
+  animation: qms-fade-in 140ms var(--qms-ease-out) both;
+}
+
+/* 设置标签面板切换：轻量入场淡入与 4px 上浮 */
+.qms-tab-fade-enter-active {
+  animation: qms-fade-up-in 140ms var(--qms-ease-out) both;
+}
+
+/* 卡片网格单条增删过渡（仅 enter/leave，不启用 -move 避免重排动画） */
+.qms-card-list-enter-active {
+  transition:
+    opacity var(--qms-duration-base) var(--qms-ease-out),
+    transform var(--qms-duration-base) var(--qms-ease-out);
+}
+
+.qms-card-list-leave-active {
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-in),
+    transform var(--qms-duration-fast) var(--qms-ease-in);
+}
+
+.qms-card-list-enter-from,
+.qms-card-list-leave-to {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+/* 批量操作条入场与离场过渡 */
+.qms-batch-bar-enter-active,
+.qms-batch-bar-leave-active {
+  transition:
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.qms-batch-bar-enter-from,
+.qms-batch-bar-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* 表格/列表刷新期间的顶部进度条与降暗态 */
+.qms-refresh-bar {
+  position: relative;
+  width: 100%;
+  height: 2px;
+  overflow: hidden;
+  background: var(--qms-brand-soft);
+  pointer-events: none;
+}
+
+.qms-refresh-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: var(--qms-brand);
+  transform-origin: left center;
+  animation: qms-refresh-indeterminate 1.2s var(--qms-ease-in-out) infinite;
+}
+
+.qms-refresh-dimmed {
+  opacity: 0.58;
+  transition: opacity var(--qms-duration-fast) var(--qms-ease-out);
+  pointer-events: none;
+}
+
+/* 公共页面布局与卡片、详情描述、表单、设置区原语 */
+
+/* 实体卡片网格、信息行、状态胶囊与操作底栏 */
+.qms-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.qms-entity-card__title-wrapper {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qms-entity-card__id {
+  display: inline-block;
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 500;
+  color: var(--qms-text-secondary);
+  background: var(--qms-bg-grouped);
+  padding: 2px 8px;
+  border-radius: var(--qms-radius-pill);
+  flex-shrink: 0;
+}
+
+.qms-entity-card__info-list {
+  width: 100%;
+}
+
+.qms-entity-card__info-row {
+  min-height: 40px;
+}
+
+.qms-entity-card__info-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary);
+}
+
+.qms-entity-card__info-icon {
+  font-size: 14px;
+  color: var(--qms-text-muted);
+}
+
+.qms-entity-card__info-value-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 76%;
+}
+
+.qms-entity-card__info-value {
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-primary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.qms-entity-card__path-value {
+  font-size: var(--qms-font-size-caption, 12.5px);
+  word-break: break-all;
+}
+
+.qms-entity-card__footer {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.qms-entity-card__footer-primary,
+.qms-entity-card__footer-secondary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qms-entity-card__footer-primary {
+  flex-wrap: wrap;
+}
+
+.qms-entity-card__footer-secondary {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  width: max-content;
+}
+
+.qms-entity-card__footer .el-button + .el-button {
+  margin-left: 0;
+}
+
+.qms-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--qms-radius-pill);
+  font-size: var(--qms-font-size-caption, 12.5px);
+  font-weight: 500;
+}
+
+.qms-status-pill--running {
+  background: var(--qms-success-soft);
+  color: var(--qms-success);
+}
+
+.qms-status-pill--waiting {
+  background: var(--qms-warning-soft);
+  color: var(--qms-warning);
+}
+
+.qms-status-pill--idle {
+  background: var(--qms-info-soft);
+  color: var(--qms-text-secondary);
+}
+
+/* 统一 ElDescriptions 轻量排版覆写 */
+.qms-descriptions .el-descriptions__body {
+  background: transparent;
+}
+
+.qms-descriptions .el-descriptions__table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.qms-descriptions
+  .el-descriptions__body
+  .el-descriptions__table
+  .el-descriptions__label.el-descriptions__cell {
+  padding: 6px 12px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-secondary);
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 400;
+}
+
+.qms-descriptions
+  .el-descriptions__body
+  .el-descriptions__table
+  .el-descriptions__content.el-descriptions__cell {
+  padding: 0 12px 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--qms-text-primary);
+  font-size: var(--qms-font-size-sub, 13px);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 独立表单页卡片、分节标题、底栏与目录选择器 */
+.qms-form-card {
+  width: 100%;
+  padding: 20px;
+  margin-top: 16px;
+}
+
+.qms-form-section-title {
+  margin: 22px 0 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+  font-size: var(--qms-font-size-section-title, 12.5px);
+  font-weight: 600;
+  color: var(--qms-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.qms-form-section-title--first {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.qms-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.qms-form-footer .el-button + .el-button {
+  margin-left: 0;
+}
+
+.qms-form-footer__dirty-hint {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--qms-font-size-caption, 12.5px);
+  font-weight: 500;
+  color: var(--qms-warning);
+}
+
+.qms-form-dir-input {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+.qms-form-dir-input .el-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.qms-form-dir-input .el-button {
+  flex-shrink: 0;
+}
+
+.qms-dir-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: min(460px, calc(100vh - 220px));
+  height: min(460px, calc(100dvh - 220px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 设置页状态反馈、分节体、标签面板与按钮零边距辅助 */
+.qms-settings-save-status {
+  margin-top: 16px;
+}
+
+.qms-settings-section-body {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-tab-panel {
+  min-width: 0;
+}
+
+.qms-btn-stack-reset .el-button + .el-button {
+  margin-left: 0;
+}
+
+@media (max-width: 768px) {
+  .qms-card-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .qms-entity-card__footer:not(.qms-entity-card__footer--single-primary) {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .qms-entity-card__footer:not(.qms-entity-card__footer--single-primary)
+    .qms-entity-card__footer-primary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    width: 100%;
+  }
+
+  .qms-entity-card__footer:not(.qms-entity-card__footer--single-primary)
+    .qms-entity-card__footer-secondary {
+    display: flex;
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  .qms-entity-card__footer:not(.qms-entity-card__footer--single-primary)
+    .qms-entity-card__footer-primary
+    .el-button {
+    width: 100%;
+  }
+
+  .qms-entity-card__footer-secondary .el-button.is-circle {
+    flex: 0 0 auto;
+  }
+
+  .qms-descriptions
+    .el-descriptions__body
+    .el-descriptions__table
+    .el-descriptions__label.el-descriptions__cell,
+  .qms-descriptions
+    .el-descriptions__body
+    .el-descriptions__table
+    .el-descriptions__content.el-descriptions__cell {
+    padding-right: 0;
+  }
+
+  .qms-form-card {
+    padding: 14px;
+    margin-top: 0;
+  }
+
+  .qms-form-footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .qms-form-footer__dirty-hint {
+    grid-column: 1 / -1;
+    margin-right: 0;
+  }
+
+  .qms-form-footer .el-button {
+    width: 100%;
+    min-width: 0;
+    height: var(--qms-control-height-cta, 34px);
+  }
+
+  .qms-dir-selector {
+    gap: 10px;
+    height: auto;
+    max-height: min(400px, calc(100vh - 220px));
+    max-height: min(400px, calc(100dvh - 220px));
+  }
+
+  .qms-settings-section-body {
+    padding: 12px 14px 14px;
+  }
+}
+
+@media (max-width: 480px) {
+  .qms-entity-card__info-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .qms-entity-card__info-value-group {
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .qms-entity-card__info-value {
+    text-align: left;
+  }
+}
+
+@media (pointer: coarse) {
+  :root .el-button.qms-card-tool {
+    --el-button-size: 36px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    font-size: 15px;
   }
 }

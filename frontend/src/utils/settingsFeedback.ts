@@ -1,5 +1,6 @@
 import { ElNotification, type NotificationHandle } from 'element-plus'
 import type { SettingsSaveResult } from '@/api/types'
+import { MOBILE_BREAKPOINT_PX } from '@/constants/layout'
 import { registerSettingsFeedbackCloser } from '@/utils/settingsFeedbackRegistry'
 
 export interface SettingsFeedback {
@@ -58,7 +59,6 @@ export const LONG_SUCCESS_DURATION_MS = 5500
 export const LONG_DESCRIPTION_THRESHOLD = 28
 
 const DESKTOP_NOTIFICATION_OFFSET = 4
-const MOBILE_BREAKPOINT_PX = 768
 const MOBILE_MIN_NOTIFICATION_OFFSET = 56
 const MOBILE_HEADER_GAP_PX = 12
 const ELEMENT_NOTIFICATION_GAP_PX = 16

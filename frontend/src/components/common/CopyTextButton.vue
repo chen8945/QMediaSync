@@ -105,15 +105,59 @@ onUnmounted(() => {
     :aria-label="resolvedAriaLabel"
     @click="handleCopy"
   >
-    <template v-if="!iconOnly">
-      {{ copied ? copiedLabel : label }}
-    </template>
+    <span
+      v-if="!iconOnly"
+      class="qms-copy-button__label"
+      :data-label="label"
+      :data-copied-label="copiedLabel"
+    >
+      <span class="qms-copy-button__text">{{ copied ? copiedLabel : label }}</span>
+    </span>
   </el-button>
 </template>
 
 <style scoped>
 .qms-copy-button {
   flex-shrink: 0;
+}
+
+.qms-copy-button__label {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.qms-copy-button__label::before,
+.qms-copy-button__label::after {
+  grid-area: 1 / 1;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.qms-copy-button__label::before {
+  content: attr(data-label);
+}
+
+.qms-copy-button__label::after {
+  content: attr(data-copied-label);
+}
+
+.qms-copy-button__text {
+  grid-area: 1 / 1;
+}
+
+.qms-copy-button.is-copied :deep(.el-icon) {
+  animation: qms-copy-check-pop var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out) both;
+}
+
+@keyframes qms-copy-check-pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0.5;
+  }
 }
 
 .qms-copy-button.is-icon-only:not(.is-copied) {

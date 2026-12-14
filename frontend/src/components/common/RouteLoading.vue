@@ -17,7 +17,9 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   >
     <header class="route-loading-header">
       <h1 class="route-loading-title">{{ pageTitle }}</h1>
-      <span class="route-loading-status"><span class="route-loading-spinner" />加载中…</span>
+      <span class="route-loading-status"
+        ><span class="route-loading-spinner qms-spin" />加载中…</span
+      >
     </header>
     <div class="route-loading-skeleton" aria-hidden="true">
       <span v-for="index in 5" :key="index" class="route-loading-skeleton-row" />
@@ -31,6 +33,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   border-radius: var(--qms-radius-card, 18px);
   background: var(--qms-bg-surface, var(--el-bg-color));
+  animation: qms-fade-in var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out) 150ms both;
 }
 
 .route-loading-header {
@@ -62,13 +65,13 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   border: 2px solid var(--qms-brand-border, var(--el-color-primary-light-7));
   border-top-color: var(--qms-brand, var(--el-color-primary));
   border-radius: 50%;
-  animation: route-loading-spin 0.75s linear infinite;
 }
 
 .route-loading-skeleton {
   display: grid;
   gap: 16px;
   padding: 24px;
+  animation: route-loading-breath 1.8s var(--qms-ease-in-out, ease-in-out) 300ms infinite;
 }
 
 .route-loading-skeleton-row {
@@ -78,15 +81,14 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 
-@keyframes route-loading-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes route-loading-breath {
+  0%,
+  100% {
+    opacity: 1;
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  .route-loading-spinner {
-    animation: none;
+  50% {
+    opacity: 0.65;
   }
 }
 

@@ -28,6 +28,14 @@ describe('fileSizeUtils', () => {
     expect(formatFileSize(Number.POSITIVE_INFINITY)).toBe('N/A')
   })
 
+  it('支持通过 options.decimals 自定义小数位并保持默认 2 位兼容', () => {
+    const value = 1024 + 512 + 256 // 1.75 KiB
+    expect(formatFileSize(value)).toBe('1.75 KiB')
+    expect(formatFileSize(value, { decimals: 1 })).toBe('1.8 KiB')
+    expect(formatFileSize(value, { decimals: 0 })).toBe('2 KiB')
+    expect(formatFileSize(0, { decimals: 1 })).toBe('0 B')
+  })
+
   it('无损基线原样保留 1 B / 524,288 B / 1,572,864 B / 非整 MiB 精度，主动编辑后按 1024 进制精确换算', () => {
     for (const rawBytes of [1, 524288, 1572864, 1048577, 104857600]) {
       const baseline = createLosslessMiBBaseline(rawBytes)

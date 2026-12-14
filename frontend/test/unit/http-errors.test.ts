@@ -1,9 +1,11 @@
 import { AxiosError, AxiosHeaders, CanceledError } from 'axios'
 import { describe, expect, it } from 'vitest'
 import {
+  extractFieldErrors,
   FetchRequestError,
   HttpResponseError,
   isAxiosError,
+  isRequestCanceledError,
   markAuthInvalidationHandled,
   parseHttpError,
 } from '@/http/errors'
@@ -262,5 +264,37 @@ describe('公共 HTTP 错误解析', () => {
   it('统一转发 isAxiosError 供领域 API 复用而无需直接导入 axios', () => {
     expect(isAxiosError(new AxiosError('boom', 'ERR_NETWORK'))).toBe(true)
     expect(isAxiosError(new Error('plain'))).toBe(false)
+  })
+
+  it('isRequestCanceledError 识别 Axios 取消与 AbortError', () => {
+    expect(isRequestCanceledError(new CanceledError('canceled'))).toBe(true)
+    expect(isRequestCanceledError(new AxiosError('canceled', 'ERR_CANCELED'))).toBe(true)
+    expect(isRequestCanceledError(new DOMException('aborted', 'AbortError'))).toBe(true)
+    expect(
+      isRequestCanceledError(
+        new FetchRequestError(new DOMException('aborted', 'AbortError'), { method: 'GET' }),
+      ),
+    ).toBe(true)
+    expect(isRequestCanceledError(new AxiosError('aborted', 'ECONNABORTED'))).toBe(false)
+    expect(isRequestCanceledError(new Error('other'))).toBe(false)
+  })
+
+  it('extractFieldErrors 仅从合法 API 错误包络提取字段错误列表', () => {
+    const valid = parseHttpError(
+      responseError(400, {
+        ...failureBody(400, 'INVALID_REQUEST', '参数错误'),
+        field_errors: [
+          { field: 'username', message: '不能为空' },
+          { field: 'port', message: '范围错误' },
+        ],
+      }),
+    )
+    expect(extractFieldErrors(valid)).toEqual([
+      { field: 'username', message: '不能为空' },
+      { field: 'port', message: '范围错误' },
+    ])
+
+    const nonApi = parseHttpError(new HttpResponseError({ status: 400, data: 'bad request' }))
+    expect(extractFieldErrors(nonApi)).toEqual([])
   })
 })

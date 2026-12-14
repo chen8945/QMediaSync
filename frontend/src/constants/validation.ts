@@ -10,6 +10,44 @@ export const THREAD_LIMITS = {
   urlValidityCheckTimeout: { min: 1, max: 9 },
 } as const
 
+export const DEFAULT_BAIDUPAN_API_QPS = 3
+
+export const RAPID_WAIT_LIMITS = {
+  intervalSeconds: { min: 1, max: 3600 },
+  timeoutSeconds: { min: 0, max: 86400 },
+} as const
+
+export const BACKUP_LIMITS = {
+  retention: { min: 1, max: 365 },
+  maxCount: { min: 0, max: 1000 },
+} as const
+
+export const BACKUP_DEFAULT_CRON = '0 3 * * *'
+
+export const BACKUP_MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
+
+const LOG_BYTES_PER_MIB = 1024 * 1024
+
+export const LOG_ROTATION_LIMITS = {
+  maxSizeBytes: {
+    min: 1 * LOG_BYTES_PER_MIB,
+    max: 1024 * LOG_BYTES_PER_MIB,
+    default: 10 * LOG_BYTES_PER_MIB,
+  },
+  maxSizeMiB: { min: 1, max: 1024, default: 10 },
+  maxBackups: { min: 1, max: 100, default: 15 },
+  maxAgeDays: { min: 1, max: 365, default: 7 },
+} as const
+
+export const EMBY_ADVANCED_LIMITS = {
+  imagesQuality: { min: 1, max: 100, default: 100 },
+  maxCustomAssetCount: 64,
+  maxCustomAssetNameLength: 128,
+  maxCustomAssetItemBytes: 512 * 1024,
+  maxCustomAssetTotalBytes: 2 * 1024 * 1024,
+  maxProxyCacheDays: 365,
+} as const
+
 export const AI_TIMEOUT_LIMITS = {
   min: 5,
   max: 300,

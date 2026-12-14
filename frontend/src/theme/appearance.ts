@@ -425,11 +425,52 @@ export function setAppearanceRoute(routeName: string | symbol | null | undefined
   syncCustomCssToDom()
 }
 
+const prefersReducedMotion = (): boolean => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  try {
+    return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  } catch {
+    return false
+  }
+}
+
+const applyThemeWithTransition = (): void => {
+  if (typeof document === 'undefined' || prefersReducedMotion()) {
+    applyThemeToDom()
+    return
+  }
+  const startViewTransition = document.startViewTransition
+  if (typeof startViewTransition !== 'function') {
+    applyThemeToDom()
+    return
+  }
+  try {
+    const transition = startViewTransition.call(document, () => {
+      applyThemeToDom()
+    })
+    if (transition) {
+      if (isPromiseLike(transition.ready)) {
+        void Promise.resolve(transition.ready).catch(() => undefined)
+      }
+      if (isPromiseLike(transition.updateCallbackDone)) {
+        void Promise.resolve(transition.updateCallbackDone).catch(() => undefined)
+      }
+      if (isPromiseLike(transition.finished)) {
+        void Promise.resolve(transition.finished).catch(() => undefined)
+      }
+    }
+  } catch {
+    applyThemeToDom()
+  }
+}
+
 export function setTheme(preference: ThemePreference): void {
   initEpoch += 1
   themePreference.value = isValidThemePreference(preference) ? preference : DEFAULT_THEME_PREFERENCE
   persistConfig()
-  applyThemeToDom()
+  applyThemeWithTransition()
 }
 
 export function toggleDark(): void {

@@ -47,7 +47,8 @@ withDefaults(
   gap: 12px;
 }
 
-.responsive-action-bar__actions :deep(.el-button + .el-button) {
+.responsive-action-bar__actions :deep(.el-button + .el-button),
+.responsive-action-bar__actions > :deep(* + .el-button) {
   margin-left: 0;
 }
 
@@ -76,15 +77,29 @@ withDefaults(
   gap: 8px;
 }
 
-.responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button) {
+.responsive-action-bar--mobile .responsive-action-bar__actions > :deep(*) {
   flex: 1 1 130px;
   min-width: 0;
+}
+
+.responsive-action-bar--mobile .responsive-action-bar__actions > :deep(*:only-child) {
+  flex: 0 1 auto;
+  min-width: 140px;
+}
+
+.responsive-action-bar--mobile .responsive-action-bar__actions > :deep(.el-button) {
   justify-content: center;
 }
 
-.responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button:only-child) {
-  flex: 0 1 auto;
-  min-width: 140px;
+.responsive-action-bar--mobile .responsive-action-bar__actions > :deep(:not(.el-button)) {
+  display: inline-flex;
+}
+
+.responsive-action-bar--mobile
+  .responsive-action-bar__actions
+  > :deep(:not(.el-button) > .el-button) {
+  width: 100%;
+  justify-content: center;
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button--large) {

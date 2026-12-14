@@ -50,12 +50,14 @@
                   :reset-key="routeView.fullPath"
                   @home="handleErrorGoHome"
                 >
-                  <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
-                    <component
-                      :is="Component"
-                      :key="getRouteViewKey(routeView.name, routeView.path)"
-                    />
-                  </keep-alive>
+                  <Transition name="qms-page" @leave="handleRouteLeave">
+                    <keep-alive :include="cachedComponentNames" :max="isMobile ? 2 : 3">
+                      <component
+                        :is="Component"
+                        :key="getRouteViewKey(routeView.name, routeView.path)"
+                      />
+                    </keep-alive>
+                  </Transition>
                 </ComponentErrorBoundary>
               </router-view>
             </div>
@@ -193,6 +195,10 @@ const closeMenu = () => {
   isMenuOpen.value = false
 }
 
+const handleRouteLeave = (_el: Element, done: () => void) => {
+  done()
+}
+
 const handleErrorGoHome = async () => {
   if (route.path === '/') {
     errorBoundaryRef.value?.reset()
@@ -230,7 +236,7 @@ const handleLogout = async () => {
 .login-layout {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  background-color: var(--qms-bg-canvas, #f5f5f7);
+  background-color: var(--qms-bg-canvas, var(--el-bg-color-page));
 }
 
 .el-container {
@@ -252,8 +258,9 @@ const handleLogout = async () => {
   flex: 1 1 auto;
   min-height: 0;
   padding: 24px 28px;
-  background-color: var(--qms-bg-canvas, #f5f5f7);
+  background-color: var(--qms-bg-canvas, var(--el-bg-color-page));
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .qms-main-inner {
@@ -265,7 +272,8 @@ const handleLogout = async () => {
 
 @media (max-width: 768px) {
   .main-content {
-    padding: 12px;
+    padding: 12px max(12px, env(safe-area-inset-right, 0px))
+      calc(12px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
     margin-left: 0 !important;
     width: 100% !important;
   }
@@ -279,14 +287,15 @@ const handleLogout = async () => {
 
 @media (max-width: 480px) {
   .main-content {
-    padding: 10px;
+    padding: 10px max(10px, env(safe-area-inset-right, 0px))
+      calc(10px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
   }
 }
 
 /* 滚动条样式统一，普通主内容容器使用 6px；日志容器在自身样式中覆盖为 8px。 */
 html {
   scrollbar-width: thin;
-  scrollbar-color: var(--qms-border-default, #c1c1c1) transparent;
+  scrollbar-color: var(--qms-border-default, var(--el-border-color)) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -298,11 +307,11 @@ html {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--qms-border-default, #c1c1c1);
+  background: var(--qms-border-default, var(--el-border-color));
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--qms-border-strong, #a1a1a1);
+  background: var(--qms-border-strong, var(--el-border-color-darker));
 }
 </style>

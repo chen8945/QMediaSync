@@ -1,3 +1,5 @@
+import { sourceTypeMap } from './sourceTypeUtils'
+
 const downloadSourceNameMap: Record<string, string> = {
   strm_sync: 'STRM 同步',
   local_file: '本地文件',
@@ -18,9 +20,9 @@ const syncTaskTypeNameMap: Record<string, string> = {
 }
 
 const taskSourceTypeNameMap: Record<string, string> = {
-  '115': '115 网盘',
-  baidupan: '百度网盘',
-  openlist: 'OpenList',
+  '115': sourceTypeMap['115']!,
+  baidupan: sourceTypeMap.baidupan!,
+  openlist: sourceTypeMap.openlist!,
   local: '本地文件',
   emby_media: 'Emby 媒体信息提取',
   jellyfin_media: 'Jellyfin 媒体信息提取',

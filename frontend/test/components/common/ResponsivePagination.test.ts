@@ -25,7 +25,7 @@ describe('ResponsivePagination', () => {
     })
 
     const pagination = wrapper.find('.el-pagination')
-    expect(pagination.attributes('data-layout')).toBe('total, sizes, prev, pager, next')
+    expect(pagination.attributes('data-layout')).toBe('prev, pager, next, sizes, total')
     expect(pagination.attributes('data-pager-count')).toBe('5')
     expect(pagination.attributes('data-size')).toBe('small')
   })

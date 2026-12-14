@@ -6,12 +6,18 @@ export const BYTES_PER_KIB = 1024
 export const BYTES_PER_MIB = 1024 * 1024
 export const MAX_SAFE_MIB = Math.floor(Number.MAX_SAFE_INTEGER / BYTES_PER_MIB)
 
+export interface FormatFileSizeOptions {
+  /** 保留的小数位数，默认 2。 */
+  decimals?: number
+}
+
 /**
  * 将字节大小格式化为 1024 进制单位（B / KiB / MiB / GiB / TiB / PiB）
  * @param bytes 字节大小
+ * @param options 可选格式选项（小数位数）
  * @returns 格式化后的文件大小字符串
  */
-export function formatFileSize(bytes: number): string {
+export function formatFileSize(bytes: number, options?: FormatFileSizeOptions): string {
   // 处理无效输入
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
     return 'N/A'
@@ -25,7 +31,13 @@ export function formatFileSize(bytes: number): string {
   // 确保索引在有效范围内
   const index = Math.max(0, Math.min(i, sizes.length - 1))
 
-  return parseFloat((bytes / Math.pow(BYTES_PER_KIB, index)).toFixed(2)) + ' ' + sizes[index]
+  const rawDecimals = options?.decimals
+  const decimals =
+    typeof rawDecimals === 'number' && Number.isFinite(rawDecimals)
+      ? Math.max(0, Math.min(20, Math.trunc(rawDecimals)))
+      : 2
+
+  return parseFloat((bytes / Math.pow(BYTES_PER_KIB, index)).toFixed(decimals)) + ' ' + sizes[index]
 }
 
 /**

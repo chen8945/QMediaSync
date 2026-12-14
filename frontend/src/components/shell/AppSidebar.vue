@@ -1,6 +1,8 @@
 <template>
   <!-- 移动端遮罩层 -->
-  <div v-if="isMobile && isMenuOpen" class="mobile-overlay" @click="emit('toggleMenu')" />
+  <Transition name="qms-fade">
+    <div v-if="isMobile && isMenuOpen" class="mobile-overlay" @click="emit('toggleMenu')" />
+  </Transition>
 
   <!-- 侧边栏 -->
   <el-aside
@@ -14,10 +16,12 @@
       {
         'mobile-aside': isMobile,
         'mobile-aside--animated': isMobile && animateMobileDrawer,
+        'mobile-aside--closing': isMobile && isDrawerClosing,
         'mobile-aside-open': isMobile && isMenuOpen,
         'is-menu-scrolling': isMenuScrolling,
       },
     ]"
+    @transitionend="handleDrawerTransitionEnd"
     @wheel.passive="handleMenuWheel"
   >
     <!-- 品牌位与浅/暗一键切换 -->
@@ -33,10 +37,12 @@
         :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'"
         @click="emit('toggleDark')"
       >
-        <el-icon :size="16" aria-hidden="true">
-          <Sunny v-if="isDark" />
-          <Moon v-else />
-        </el-icon>
+        <Transition name="qms-theme-icon" mode="out-in">
+          <el-icon :key="isDark ? 'dark' : 'light'" :size="16" aria-hidden="true">
+            <Sunny v-if="isDark" />
+            <Moon v-else />
+          </el-icon>
+        </Transition>
       </button>
     </div>
 
@@ -82,7 +88,7 @@
       </button>
     </div>
 
-    <!-- 方案 A：左下角单色极简用户单行 + 零依赖原生就地退出确认气泡 -->
+    <!-- 左下角用户身份单行与零依赖原生就地退出确认气泡 -->
     <div ref="userAreaRef" class="qms-sidebar-user">
       <div class="qms-sidebar-user__identity">
         <el-icon class="qms-sidebar-user__icon" :size="15" aria-hidden="true">
@@ -119,32 +125,39 @@
         </svg>
       </button>
 
-      <div
-        v-if="logoutConfirmOpen"
-        class="qms-sidebar-logout-popover"
-        role="alertdialog"
-        aria-modal="false"
-        :aria-labelledby="logoutTitleId"
-        :aria-describedby="logoutDescId"
-      >
-        <div :id="logoutTitleId" class="qms-sidebar-logout-popover__title">退出当前登录？</div>
-        <p :id="logoutDescId" class="qms-sidebar-logout-popover__desc">
-          退出后需重新验证管理员密码。
-        </p>
-        <div class="qms-sidebar-logout-popover__actions">
-          <el-button
-            ref="logoutCancelBtnRef"
-            size="small"
-            :disabled="loggingOut"
-            @click="closeLogoutConfirm(true)"
-          >
-            取消
-          </el-button>
-          <el-button type="danger" size="small" :loading="loggingOut" @click="handleConfirmLogout">
-            确认退出
-          </el-button>
+      <Transition name="qms-pop">
+        <div
+          v-if="logoutConfirmOpen"
+          class="qms-sidebar-logout-popover"
+          role="alertdialog"
+          aria-modal="false"
+          :aria-labelledby="logoutTitleId"
+          :aria-describedby="logoutDescId"
+        >
+          <div :id="logoutTitleId" class="qms-sidebar-logout-popover__title">退出当前登录？</div>
+          <p :id="logoutDescId" class="qms-sidebar-logout-popover__desc">
+            退出后需重新验证管理员密码。
+          </p>
+          <div class="qms-sidebar-logout-popover__actions">
+            <el-button
+              ref="logoutCancelBtnRef"
+              size="small"
+              :disabled="loggingOut"
+              @click="closeLogoutConfirm(true)"
+            >
+              取消
+            </el-button>
+            <el-button
+              type="danger"
+              size="small"
+              :loading="loggingOut"
+              @click="handleConfirmLogout"
+            >
+              确认退出
+            </el-button>
+          </div>
         </div>
-      </div>
+      </Transition>
     </div>
   </el-aside>
 </template>
@@ -197,6 +210,8 @@ const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
 const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const logoutConfirmOpen = ref(false)
 const animateMobileDrawer = ref(false)
+const isDrawerClosing = ref(false)
+let drawerCloseTimer: ReturnType<typeof setTimeout> | undefined
 const logoutUid = useId()
 const logoutTitleId = `qms-sidebar-logout-title-${logoutUid}`
 const logoutDescId = `qms-sidebar-logout-desc-${logoutUid}`
@@ -405,15 +420,36 @@ watch(logoutConfirmOpen, async (open) => {
   }
 })
 
+const handleDrawerTransitionEnd = (event: TransitionEvent) => {
+  if (event.target !== event.currentTarget || event.propertyName !== 'transform') return
+  clearTimeout(drawerCloseTimer)
+  drawerCloseTimer = undefined
+  isDrawerClosing.value = false
+}
+
 watch(
   () => [props.isMobile, props.isMenuOpen] as const,
-  ([mobile, open]) => {
+  ([mobile, open], prev) => {
+    clearTimeout(drawerCloseTimer)
+    drawerCloseTimer = undefined
     if (!mobile) {
       animateMobileDrawer.value = false
+      isDrawerClosing.value = false
       return
     }
     if (open) {
       animateMobileDrawer.value = true
+      isDrawerClosing.value = false
+      return
+    }
+    if (prev?.[0] && prev?.[1] && animateMobileDrawer.value) {
+      isDrawerClosing.value = true
+      drawerCloseTimer = setTimeout(() => {
+        isDrawerClosing.value = false
+        drawerCloseTimer = undefined
+      }, 260)
+    } else {
+      isDrawerClosing.value = false
     }
   },
   { immediate: true },
@@ -448,6 +484,7 @@ watch(
 
 onUnmounted(() => {
   clearTimeout(menuScrollIdleTimer)
+  clearTimeout(drawerCloseTimer)
   document.removeEventListener('keydown', handleEscapeKey)
   document.removeEventListener('pointerdown', handleLogoutPointerDown, true)
 })
@@ -481,7 +518,7 @@ defineExpose({ focusNavigation, containsElement })
 
   background-color: var(--qms-bg-sidebar, #efeff4);
   border-right: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
-  z-index: 1000;
+  z-index: var(--qms-z-drawer-scrim);
   display: flex;
   flex-direction: column;
 }
@@ -530,7 +567,27 @@ defineExpose({ focusNavigation, containsElement })
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   cursor: pointer;
   flex: 0 0 auto;
-  transition: transform 80ms ease;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
+}
+
+.qms-theme-icon-enter-active,
+.qms-theme-icon-leave-active {
+  transition:
+    opacity var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease),
+    transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
+}
+
+.qms-theme-icon-enter-from {
+  opacity: 0;
+  transform: rotate(-30deg) scale(0.8);
+}
+
+.qms-theme-icon-leave-to {
+  opacity: 0;
+  transform: rotate(30deg) scale(0.8);
 }
 
 .qms-sidebar-theme-btn:hover {
@@ -569,11 +626,12 @@ defineExpose({ focusNavigation, containsElement })
   left: 10px;
   right: 10px;
   bottom: calc(100% + 8px);
-  z-index: 1020;
+  z-index: var(--qms-z-sidebar-popover);
+  max-height: calc(100vh - 120px);
   max-height: calc(100dvh - 120px);
   overflow-y: auto;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: var(--qms-radius-popover, 14px);
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   background: var(--qms-bg-surface, var(--el-bg-color));
   box-shadow: var(--qms-shadow-pop);
@@ -637,12 +695,13 @@ defineExpose({ focusNavigation, containsElement })
   --el-menu-icon-width: 16px;
   --el-menu-item-height: 36px;
   --el-menu-sub-item-height: 34px;
-  --el-menu-item-font-size: 13.5px;
+  --el-menu-item-font-size: var(--qms-font-size-nav, 13.5px);
 
   background-color: transparent;
   border-right: none;
   padding: 4px 10px 10px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   flex: 1;
   /* 规避 Chromium 缺陷：菜单整体位移后图标 <path> 会被跳过绘制，提升为独立合成层修复 */
   will-change: transform;
@@ -656,7 +715,9 @@ defineExpose({ focusNavigation, containsElement })
 .el-aside .el-sub-menu__title {
   border-radius: var(--qms-radius-control, 10px);
   margin-bottom: 2px;
-  transition: none;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .el-aside .el-menu-item > .el-icon,
@@ -695,10 +756,13 @@ defineExpose({ focusNavigation, containsElement })
   border-radius: var(--qms-radius-control, 10px);
   background: transparent;
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-nav, 13.5px);
   color: var(--qms-text-regular, var(--el-text-color-regular));
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .qms-sidebar-help-btn:hover {
@@ -737,19 +801,23 @@ defineExpose({ focusNavigation, containsElement })
     height: 100dvh !important;
     transform: translateX(-100%);
     visibility: hidden;
-    will-change: transform;
-    z-index: 1001;
+    z-index: var(--qms-z-drawer);
   }
 
   .mobile-aside--animated {
     transition:
-      transform 0.22s ease,
+      transform 0.22s var(--qms-ease-out, ease),
       visibility 0s linear 0.22s;
+  }
+
+  .mobile-aside--closing {
+    will-change: transform;
   }
 
   .mobile-aside-open {
     transform: translateX(0) !important;
     visibility: visible;
+    will-change: transform;
     transition-delay: 0s;
   }
 
@@ -760,14 +828,23 @@ defineExpose({ focusNavigation, containsElement })
     width: 100vw;
     height: 100vh;
     height: 100dvh;
-    background-color: rgba(0, 0, 0, 0.45);
-    z-index: 1000;
+    background-color: var(--qms-scrim, rgba(0, 0, 0, 0.45));
+    touch-action: none;
+    z-index: var(--qms-z-drawer-scrim);
+  }
+
+  .mobile-aside .qms-sidebar-brand {
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+  }
+
+  .mobile-aside .qms-sidebar-user {
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   .mobile-aside .qms-sidebar-theme-btn,
   .mobile-aside .qms-sidebar-logout-btn {
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
   }
 
   .mobile-aside .el-menu-vertical {
@@ -776,8 +853,8 @@ defineExpose({ focusNavigation, containsElement })
 
   .mobile-aside .el-menu-item,
   .mobile-aside .el-sub-menu__title {
-    height: 42px !important;
-    line-height: 42px !important;
+    height: 44px !important;
+    line-height: 44px !important;
     font-size: 14px;
   }
 
@@ -792,13 +869,45 @@ defineExpose({ focusNavigation, containsElement })
   }
 
   .mobile-aside .qms-sidebar-help-btn {
-    height: 42px;
+    height: 44px;
     font-size: 14px;
     gap: 10px;
   }
 
   .mobile-aside .qms-sidebar-help-btn__icon {
     width: 22px;
+  }
+}
+
+@media (max-width: 768px) and (pointer: coarse) {
+  .mobile-aside .qms-sidebar-theme-btn,
+  .mobile-aside .qms-sidebar-logout-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 768px) and (max-height: 500px) and (orientation: landscape) {
+  .mobile-aside .qms-sidebar-brand {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 8px;
+  }
+
+  .mobile-aside .el-menu-item,
+  .mobile-aside .el-sub-menu__title {
+    height: 36px !important;
+    line-height: 36px !important;
+  }
+
+  .mobile-aside .qms-sidebar-help {
+    padding-bottom: 4px;
+  }
+
+  .mobile-aside .qms-sidebar-help-btn {
+    height: 36px;
+  }
+
+  .mobile-aside .qms-sidebar-user {
+    padding: 6px 14px calc(6px + env(safe-area-inset-bottom, 0px));
   }
 }
 

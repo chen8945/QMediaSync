@@ -52,7 +52,7 @@ defineSlots<{
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  transition: border-color 120ms ease;
+  transition: border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .qms-entity-card:hover {
@@ -60,8 +60,6 @@ defineSlots<{
 }
 
 .qms-card-status-bar {
-  width: 100%;
-  height: 3px;
   flex-shrink: 0;
 }
 
@@ -129,12 +127,6 @@ defineSlots<{
 
   .qms-entity-card__footer {
     padding: 10px 16px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .qms-entity-card {
-    transition: none;
   }
 }
 </style>

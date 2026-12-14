@@ -115,9 +115,21 @@ describe('侧边栏菜单动效源码契约', () => {
 describe('页面加载遮罩层级源码契约', () => {
   it('正文局部遮罩低于移动导航遮罩和侧边栏，全屏遮罩不受覆盖', () => {
     const sharedStyles = readFileSync(resolve(__dirname, '../../src/assets/components.css'), 'utf8')
+    const tokenStyles = readFileSync(resolve(__dirname, '../../src/assets/tokens.css'), 'utf8')
+    const rootTokens = extractRule(tokenStyles, ':root')
     const loading = extractRule(sharedStyles, '.main-content .el-loading-mask:not(.is-fullscreen)')
     const mobile = extractMediaBlock(sidebarVue, '@media (max-width: 768px)')
-    const zIndex = (rule: string) => Number(rule.match(/z-index:\s*(\d+)/)?.[1])
+    const zIndex = (rule: string) => {
+      const value = rule.match(/z-index:\s*([^;]+)/)?.[1]?.trim()
+      if (!value) return Number.NaN
+      if (/^\d+$/.test(value)) return Number(value)
+      const tokenName = value.match(/^var\((--qms-z-[a-z0-9-]+)(?:\s*,[^)]+)?\)$/)?.[1]
+      if (!tokenName) return Number.NaN
+      const tokenMatch = rootTokens.match(
+        new RegExp(`${tokenName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*(\\d+)`),
+      )
+      return tokenMatch ? Number(tokenMatch[1]) : Number.NaN
+    }
     const overlayZIndex = zIndex(extractRule(mobile, '.mobile-overlay'))
 
     expect(zIndex(loading)).toBeGreaterThan(0)

@@ -56,7 +56,7 @@ const emit = defineEmits<{
 .qms-dirty-bar {
   position: sticky;
   bottom: 12px;
-  z-index: 9;
+  z-index: var(--qms-z-sticky, 9);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -70,11 +70,16 @@ const emit = defineEmits<{
   box-shadow: var(--qms-shadow-pop, 0 14px 40px -4px rgba(0, 0, 0, 0.16));
 }
 
-.qms-dirty-bar-enter-active,
+.qms-dirty-bar-enter-active {
+  transition:
+    opacity var(--qms-duration-base, 180ms) var(--qms-ease-out, ease-out),
+    transform var(--qms-duration-base, 180ms) var(--qms-ease-out, ease-out);
+}
+
 .qms-dirty-bar-leave-active {
   transition:
-    opacity 160ms ease,
-    transform 160ms ease;
+    opacity var(--qms-duration-fast, 120ms) var(--qms-ease-in, ease-in),
+    transform var(--qms-duration-fast, 120ms) var(--qms-ease-in, ease-in);
 }
 
 .qms-dirty-bar-enter-from,
@@ -118,7 +123,7 @@ const emit = defineEmits<{
 
 @media (max-width: 768px) {
   .qms-dirty-bar {
-    bottom: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     margin-top: 12px;
     padding: 8px 12px;
     gap: 8px 10px;
@@ -135,32 +140,27 @@ const emit = defineEmits<{
 
   .qms-dirty-bar__actions {
     flex: 1 0 auto;
-    gap: 6px;
+    gap: 8px;
     justify-content: flex-end;
   }
 
   .qms-dirty-bar__actions :deep(.el-button) {
-    height: var(--qms-control-height-sm, 28px);
-    padding: 4px 10px;
+    min-height: 34px;
+    height: auto;
+    padding: 6px 12px;
     font-size: var(--qms-font-size-control-sm, 12px);
+  }
+}
+
+@media (max-width: 768px) and (pointer: coarse) {
+  .qms-dirty-bar__actions :deep(.el-button) {
+    min-height: 36px;
   }
 }
 
 @media (max-width: 360px) {
   .qms-dirty-bar__actions {
     width: 100%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .qms-dirty-bar-enter-active,
-  .qms-dirty-bar-leave-active {
-    transition: none;
-  }
-
-  .qms-dirty-bar-enter-from,
-  .qms-dirty-bar-leave-to {
-    transform: none;
   }
 }
 </style>

@@ -270,7 +270,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDirectoryOperationRefresh|useOperationContext|usePageScrollRestore|useScopedSettingsFeedback|useSettingsDirty|useStableList|useVersion|useVirtualTooltip)\.ts|components\/common\/(?:CopyTextButton|EntityCard|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
+                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDelayedFlag|useDialogSubmitGuard|useDirectoryOperationRefresh|useOperationContext|usePageScrollRestore|usePendingKeys|useScopedSettingsFeedback|useSettingsDirty|useStableList|useStatusFilter|useVersion|useVirtualTooltip)\.ts|components\/common\/(?:CopyTextButton|EntityCard|ListStateBlock|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {
@@ -293,7 +293,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/(?:useBrowseSort|useCronPreview|useDirectoryRelationDialog)\.ts)/.test(
+                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput|SettingsTabShell)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/(?:useBrowseSort|useCronPreview|useDirectoryRelationDialog|useHashTabs)\.ts)/.test(
                     normalized,
                   )
                 ) {
@@ -313,7 +313,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/ResponsivePagination\.vue|components\/records\/|components\/queue\/|composables\/(?:useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
+                  !/\/src\/(?:components\/common\/(?:ResponsivePagination|VirtualCellTooltip)\.vue|components\/records\/|components\/queue\/|composables\/(?:useQueueMutations|useResponsiveRecordTable|useTransferQueuePage)\.ts)/.test(
                     normalized,
                   )
                 ) {

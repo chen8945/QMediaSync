@@ -33,47 +33,49 @@
             <User />
           </el-icon>
         </button>
-        <div v-if="userMenuOpen" class="user-menu-popover">
-          <div class="user-menu-identity">{{ username || '用户' }}</div>
-          <div class="user-menu-divider" aria-hidden="true" />
-          <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
-            <button
-              type="button"
-              class="user-menu-item user-menu-item--danger"
-              role="menuitem"
-              @click="confirmingLogout = true"
+        <Transition name="qms-pop">
+          <div v-if="userMenuOpen" class="user-menu-popover">
+            <div class="user-menu-identity">{{ username || '用户' }}</div>
+            <div class="user-menu-divider" aria-hidden="true" />
+            <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
+              <button
+                type="button"
+                class="user-menu-item user-menu-item--danger"
+                role="menuitem"
+                @click="confirmingLogout = true"
+              >
+                退出登录
+              </button>
+            </div>
+            <div
+              v-else
+              class="user-menu-confirm"
+              role="alertdialog"
+              aria-modal="false"
+              aria-label="确认退出登录"
             >
-              退出登录
-            </button>
-          </div>
-          <div
-            v-else
-            class="user-menu-confirm"
-            role="alertdialog"
-            aria-modal="false"
-            aria-label="确认退出登录"
-          >
-            <div class="user-menu-confirm__title">确认退出登录？</div>
-            <div class="user-menu-confirm__actions">
-              <el-button
-                ref="logoutCancelBtnRef"
-                size="small"
-                :disabled="loggingOut"
-                @click="cancelLogoutConfirm"
-              >
-                取消
-              </el-button>
-              <el-button
-                type="danger"
-                size="small"
-                :loading="loggingOut"
-                @click="handleConfirmLogout"
-              >
-                确认退出
-              </el-button>
+              <div class="user-menu-confirm__title">确认退出登录？</div>
+              <div class="user-menu-confirm__actions">
+                <el-button
+                  ref="logoutCancelBtnRef"
+                  size="small"
+                  :disabled="loggingOut"
+                  @click="cancelLogoutConfirm"
+                >
+                  取消
+                </el-button>
+                <el-button
+                  type="danger"
+                  size="small"
+                  :loading="loggingOut"
+                  @click="handleConfirmLogout"
+                >
+                  确认退出
+                </el-button>
+              </div>
             </div>
           </div>
-        </div>
+        </Transition>
       </div>
     </div>
   </div>
@@ -246,7 +248,7 @@ defineExpose({ focusMenuToggle })
 <style scoped>
 .mobile-header {
   position: relative;
-  z-index: 20;
+  z-index: var(--qms-z-header);
   flex: 0 0 auto;
   display: flex;
   min-width: 0;
@@ -254,7 +256,8 @@ defineExpose({ focusMenuToggle })
   justify-content: space-between;
   gap: 8px;
   background-color: var(--qms-bg-surface, var(--el-bg-color));
-  padding: 10px 14px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px))
+    10px max(14px, env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
@@ -284,12 +287,13 @@ defineExpose({ focusMenuToggle })
 }
 
 .mobile-header-actions :deep(.qms-mobile-header-action) {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 30px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border: 1px solid var(--qms-brand-border, var(--el-color-primary-light-7));
   border-radius: var(--qms-radius-pill, 999px);
   background-color: var(--qms-brand-soft, var(--el-color-primary-light-9));
@@ -301,10 +305,16 @@ defineExpose({ focusMenuToggle })
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease,
-    transform 80ms ease;
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
+}
+
+.mobile-header-actions :deep(.qms-mobile-header-action)::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
 }
 
 .mobile-header-actions :deep(.qms-mobile-header-action:hover:not(:disabled)),
@@ -325,19 +335,30 @@ defineExpose({ focusMenuToggle })
 
 .menu-toggle,
 .user-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
+  width: 38px;
+  height: 38px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background-color: var(--qms-bg-grouped, var(--el-fill-color));
   color: var(--qms-text-regular, var(--el-text-color-regular));
   cursor: pointer;
-  transition: transform 80ms ease;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
+}
+
+.menu-toggle::after,
+.user-btn::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
 }
 
 .menu-toggle {
@@ -376,11 +397,11 @@ defineExpose({ focusMenuToggle })
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 900;
+  z-index: var(--qms-z-header-popover);
   min-width: 176px;
   max-width: calc(100vw - 24px);
   padding: 6px;
-  border-radius: 14px;
+  border-radius: var(--qms-radius-popover, 14px);
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   background: var(--qms-bg-surface, var(--el-bg-color));
   box-shadow: var(--qms-shadow-pop);
@@ -406,6 +427,7 @@ defineExpose({ focusMenuToggle })
   display: flex;
   width: 100%;
   align-items: center;
+  min-height: 36px;
   padding: 8px 10px;
   border: 0;
   border-radius: var(--qms-radius-control, 10px);
@@ -416,6 +438,9 @@ defineExpose({ focusMenuToggle })
   color: var(--qms-text-primary, var(--el-text-color-primary));
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .user-menu-item--danger {
@@ -457,13 +482,25 @@ defineExpose({ focusMenuToggle })
 
 @media (max-width: 480px) {
   .mobile-header {
-    padding: 8px 12px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+      8px max(12px, env(safe-area-inset-left, 0px));
   }
 }
 
 @media (max-width: 768px) and (max-height: 500px) and (orientation: landscape) {
   .mobile-header {
-    padding: 6px 12px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+      6px max(12px, env(safe-area-inset-left, 0px));
+  }
+
+  .menu-toggle,
+  .user-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mobile-header-actions :deep(.qms-mobile-header-action) {
+    height: 32px;
   }
 }
 </style>

@@ -70,4 +70,20 @@ function handleClick(event: MouseEvent) {
   width: var(--qms-control-height-sm, 28px);
   height: var(--qms-control-height-sm, 28px);
 }
+
+@media (max-width: 768px) {
+  .responsive-icon-button--icon-only,
+  .responsive-icon-button--icon-only.el-button--small {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (max-width: 768px) and (pointer: coarse) {
+  .responsive-icon-button--icon-only,
+  .responsive-icon-button--icon-only.el-button--small {
+    width: 40px;
+    height: 40px;
+  }
+}
 </style>

@@ -523,6 +523,83 @@ describe('外观与主题引擎 (appearance)', () => {
 
     wrapper.unmount()
   })
+
+  it('setTheme 在支持 View Transitions 且未开启减弱动效时包裹过渡，减弱动效或系统切换时直写 DOM', async () => {
+    let reduceMotion = false
+    const matchMediaMock = vi.fn((query: string) => ({
+      matches: query.includes('prefers-reduced-motion') ? reduceMotion : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: () => true,
+    }))
+    vi.stubGlobal('matchMedia', matchMediaMock)
+
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb()
+      return {
+        ready: Promise.resolve(),
+        updateCallbackDone: Promise.resolve(),
+        finished: Promise.resolve(),
+      }
+    })
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startViewTransition,
+    })
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      initAppearance()
+      // 初始化不触发 startViewTransition
+      expect(startViewTransition).not.toHaveBeenCalled()
+
+      const { setTheme } = useAppearance()
+      setTheme('dark')
+      expect(startViewTransition).toHaveBeenCalledTimes(1)
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+
+      // prefers-reduced-motion: reduce 时跳过 startViewTransition
+      reduceMotion = true
+      setTheme('starlight')
+      expect(startViewTransition).toHaveBeenCalledTimes(1)
+      expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+
+      // ready / updateCallbackDone / finished 被浏览器中止拒绝时不产生未处理 Promise 拒绝
+      reduceMotion = false
+      startViewTransition.mockImplementationOnce((cb: () => void) => {
+        cb()
+        return {
+          ready: Promise.reject(new DOMException('Transition skipped', 'AbortError')),
+          updateCallbackDone: Promise.reject(new DOMException('Callback aborted', 'AbortError')),
+          finished: Promise.reject(new DOMException('Transition aborted', 'AbortError')),
+        }
+      })
+      setTheme('light')
+      await flushPromises()
+      expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+      expect(unhandledRejections).toHaveLength(0)
+
+      // startViewTransition 抛错时安全回退直写 DOM
+      startViewTransition.mockImplementationOnce(() => {
+        throw new Error('unsupported')
+      })
+      setTheme('midnight-titanium')
+      expect(document.documentElement.getAttribute('data-theme')).toBe('midnight-titanium')
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+      delete (document as unknown as Record<string, unknown>).startViewTransition
+    }
+  })
 })
 
 describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {

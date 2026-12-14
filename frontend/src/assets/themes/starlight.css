@@ -54,16 +54,19 @@ html[data-theme='starlight'] {
   --qms-success: #176932;
   --qms-success-hover: #125629;
   --qms-success-active: #0e4520;
+  --qms-success-muted: #75b98b;
   --qms-success-soft: rgba(45, 164, 78, 0.11);
   --qms-success-border: rgba(45, 164, 78, 0.24);
   --qms-warning: #914d08;
   --qms-warning-hover: #7a4006;
   --qms-warning-active: #643404;
+  --qms-warning-muted: #d99b59;
   --qms-warning-soft: rgba(217, 130, 43, 0.11);
   --qms-warning-border: rgba(217, 130, 43, 0.25);
   --qms-danger: #b5261e;
   --qms-danger-hover: #981f18;
   --qms-danger-active: #7d1913;
+  --qms-danger-muted: #e38983;
   --qms-danger-soft: rgba(201, 52, 43, 0.09);
   --qms-danger-border: rgba(201, 52, 43, 0.22);
   --qms-info: #5c544a;
@@ -79,7 +82,7 @@ html[data-theme='starlight'] {
   --qms-shadow-card: 0 1px 2px rgba(45, 36, 20, 0.04), 0 8px 24px -4px rgba(45, 36, 20, 0.06);
   --qms-shadow-sm: 0 1px 3px rgba(45, 36, 20, 0.04);
   --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --qms-shadow-pop: 0 14px 36px rgba(45, 36, 20, 0.16);
+  --qms-shadow-pop: 0 14px 36px rgba(45, 36, 20, 0.16), 0 0 0 0.5px rgba(45, 36, 20, 0.09);
   --qms-segmented-thumb-shadow:
     0 1px 3px rgba(45, 36, 20, 0.12), 0 0 0 0.5px rgba(45, 36, 20, 0.05);
 

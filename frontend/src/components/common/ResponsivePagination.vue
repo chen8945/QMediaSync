@@ -16,7 +16,7 @@ const props = withDefaults(
   {
     pageSizes: () => [10, 20, 50, 100],
     isMobile: false,
-    mobileLayout: 'total, sizes, prev, pager, next',
+    mobileLayout: 'prev, pager, next, sizes, total',
     desktopLayout: 'total, sizes, prev, pager, next, jumper',
     background: true,
   },
@@ -71,6 +71,28 @@ const pagerCount = computed(() => (props.isMobile ? 5 : 7))
 @media (max-width: 768px) {
   .responsive-pagination {
     margin-top: 12px;
+  }
+
+  .responsive-pagination :deep(.el-pagination) {
+    gap: 8px 6px;
+  }
+
+  .responsive-pagination :deep(.el-pagination.is-background .btn-prev),
+  .responsive-pagination :deep(.el-pagination.is-background .btn-next),
+  .responsive-pagination :deep(.el-pagination.is-background .el-pager li) {
+    min-width: 32px;
+    height: 32px;
+    line-height: 32px;
+  }
+}
+
+@media (max-width: 768px) and (pointer: coarse) {
+  .responsive-pagination :deep(.el-pagination.is-background .btn-prev),
+  .responsive-pagination :deep(.el-pagination.is-background .btn-next),
+  .responsive-pagination :deep(.el-pagination.is-background .el-pager li) {
+    min-width: 36px;
+    height: 36px;
+    line-height: 36px;
   }
 }
 </style>

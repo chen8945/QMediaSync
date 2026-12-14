@@ -79,10 +79,13 @@ const pillEls: HTMLButtonElement[] = []
 const pillsColumns = shallowRef<number | null>(null)
 const thumbRect = shallowRef<ThumbRect | null>(null)
 const thumbAnimated = shallowRef(false)
+const moreDropdownOpen = shallowRef(false)
 let layoutToken = 0
 let columnsFlushPending = false
 let resizeObserver: ResizeObserver | null = null
 let observedTrack: HTMLElement | null = null
+let isDeactivated = false
+let isUnmounted = false
 
 onBeforeUpdate(() => {
   pillEls.length = 0
@@ -231,6 +234,13 @@ watch(pillsTrackRef, attachTrackObserver, { flush: 'post' })
 
 onMounted(() => {
   attachTrackObserver(pillsTrackRef.value)
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!isUnmounted && !isDeactivated && props.isMobile && props.mobileMode === 'pills') {
+        void syncPillsLayout(false)
+      }
+    })
+  }
 })
 
 watch(
@@ -252,6 +262,7 @@ watch(
 )
 
 onActivated(() => {
+  isDeactivated = false
   if (props.isMobile && props.mobileMode === 'pills') {
     if (observedTrack === pillsTrackRef.value) {
       void syncPillsLayout(false)
@@ -262,6 +273,8 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
+  isDeactivated = true
+  moreDropdownOpen.value = false
   layoutToken += 1
   columnsFlushPending = false
   observedTrack = null
@@ -270,6 +283,8 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  moreDropdownOpen.value = false
   layoutToken += 1
   columnsFlushPending = false
   observedTrack = null
@@ -316,6 +331,10 @@ const handleSelectChange = (value: string | number) => {
 
 const handleDropdownCommand = (command: string | number) => {
   emitSelection(command as T)
+}
+
+const handleDropdownVisibleChange = (visible: boolean) => {
+  moreDropdownOpen.value = visible
 }
 
 const activeTabbablePillIndex = computed(() => {
@@ -387,7 +406,12 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
         @update:model-value="handleSegmentedUpdate"
         @change="handleSegmentedChange"
       />
-      <el-dropdown v-if="moreOptions.length > 0" trigger="click" @command="handleDropdownCommand">
+      <el-dropdown
+        v-if="moreOptions.length > 0"
+        trigger="click"
+        @command="handleDropdownCommand"
+        @visible-change="handleDropdownVisibleChange"
+      >
         <el-button
           :size="controlSize"
           :class="[
@@ -397,7 +421,10 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
           ]"
         >
           <span>{{ activeMoreOption ? activeMoreOption.label : moreLabel }}</span>
-          <el-icon class="el-icon--right more-status-caret" aria-hidden="true">
+          <el-icon
+            :class="['el-icon--right', 'more-status-caret', { 'is-open': moreDropdownOpen }]"
+            aria-hidden="true"
+          >
             <ArrowDown />
           </el-icon>
         </el-button>
@@ -513,6 +540,11 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
 
 .more-status-caret {
   font-size: var(--qms-font-size-micro, 12px);
+  transition: transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
+}
+
+.more-status-caret.is-open {
+  transform: rotate(180deg);
 }
 
 :global(.qms-status-filter-bar__dropdown-item.is-active) {
@@ -570,9 +602,9 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
 
 .qms-status-filter-pills__thumb.is-animated {
   transition:
-    transform 180ms ease,
-    width 180ms ease,
-    height 180ms ease;
+    transform var(--qms-duration-base, 180ms) var(--qms-ease-out, ease),
+    width var(--qms-duration-base, 180ms) var(--qms-ease-out, ease),
+    height var(--qms-duration-base, 180ms) var(--qms-ease-out, ease);
 }
 
 .qms-status-filter-pills__item {
@@ -583,8 +615,8 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   justify-content: center;
   flex: 1 0 auto;
   min-width: 0;
-  min-height: 26px;
-  padding: 4px 8px;
+  min-height: 30px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 7.5px;
   background-color: transparent;
@@ -596,7 +628,7 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   white-space: nowrap;
   box-sizing: border-box;
   cursor: pointer;
-  transition: color 140ms ease;
+  transition: color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
 .qms-status-filter-pills__item:focus-visible {
@@ -610,7 +642,7 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
 .qms-status-filter-pills__label {
   display: inline-block;
   white-space: nowrap;
-  transition: transform 80ms ease;
+  transition: transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
 }
 
 .qms-status-filter-pills__item:active:not(:disabled) {
@@ -641,11 +673,31 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   cursor: not-allowed;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .qms-status-filter-pills__thumb.is-animated,
-  .qms-status-filter-pills__item,
-  .qms-status-filter-pills__label {
-    transition: none;
+@media (min-width: 769px) and (max-width: 900px) {
+  .qms-status-filter-bar--desktop {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .qms-status-filter-bar--desktop::-webkit-scrollbar {
+    display: none;
+  }
+
+  .qms-status-filter-bar__segmented {
+    flex: 0 0 auto;
+    max-width: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .qms-status-filter-pills__item {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .qms-status-filter-bar__select :deep(.el-select__wrapper) {
+    min-height: 36px;
   }
 }
 </style>
