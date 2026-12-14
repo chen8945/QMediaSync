@@ -2,6 +2,7 @@ package requests
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"qmediasync/internal/validation"
@@ -30,6 +31,9 @@ func TestUserSettingsRequestValidate(t *testing.T) {
 		{name: "新增 Unicode 字母仍拒绝纯字母密码", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\u1c89\u1c89\u1c89\u1c89\u1c89\u1c89"}, wantErr: true, wantField: "new_password"},
 		{name: "新增 Unicode 数字仍拒绝纯数字密码", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\U00011bf0\U00011bf1\U00011bf2\U00011bf3\U00011bf4\U00011bf5"}, wantErr: true, wantField: "new_password"},
 		{name: "Unicode 字母数字混合密码通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: "\u1c89\u1c89\u1c89\U00011bf0\U00011bf1\U00011bf2"}},
+		{name: "72字节密码通过", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: strings.Repeat("a", 71) + "1"}},
+		{name: "73字节ASCII密码失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: strings.Repeat("a", 72) + "1"}, wantErr: true, wantField: "new_password"},
+		{name: "76字节中文混合密码失败", req: ChangeUserCredentialRequest{Username: "admin", CurrentPassword: "old-password", NewPassword: strings.Repeat("密", 25) + "1"}, wantErr: true, wantField: "new_password"},
 	}
 
 	for _, tt := range tests {

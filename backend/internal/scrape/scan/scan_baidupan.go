@@ -112,7 +112,10 @@ pageloop:
 			continue pageloop
 		}
 		retryCount = 0
-		parentPath = pathId
+		parentPath = normalizeScanCloudPath(pathId)
+		if parentPath == "" {
+			parentPath = "/"
+		}
 		// 取完就跳出
 		if len(fsList) == 0 {
 			helpers.AppLogger.Debugf("worker %d 处理目录 %s 完成，本次没有查询到文件，offset=%d", workerID, pathId, offset)
@@ -126,10 +129,12 @@ pageloop:
 				return false
 			}
 			// helpers.AppLogger.Infof("worker %d 处理文件 %+v", workerID, file)
-			fullFilePathName := filepath.ToSlash(filepath.Join(parentPath, file.ServerFilename))
+			fullFilePathName := joinScanCloudPath(parentPath, file.ServerFilename)
 			if file.IsDir == uint32(1) {
-				// 是目录且不为空，加入队列
-				s.addPathToTasks(fullFilePathName)
+				// 是目录且不与父目录重合，加入队列（避免空名或 "." 引起自循环）
+				if fullFilePathName != "" && fullFilePathName != parentPath {
+					s.addPathToTasks(fullFilePathName)
+				}
 				continue fileloop
 			}
 			if file.Size > math.MaxInt64 {
@@ -194,6 +199,6 @@ pageloop:
 			break pageloop
 		}
 	}
-	verr := s.processVideoFile(parentPath, pathId, videoFiles, picFiles, nfoFiles, subFiles)
+	verr := s.processVideoFile(parentPath, parentPath, videoFiles, picFiles, nfoFiles, subFiles)
 	return verr == nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	posixpath "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,55 @@ import (
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 )
+
+func isScanCloudSourceType(sourceType models.SourceType) bool {
+	return sourceType == models.SourceType115 ||
+		sourceType == models.SourceTypeBaiduPan ||
+		sourceType == models.SourceTypeOpenList
+}
+
+func normalizeScanCloudPath(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(raw, "\\", "/")
+	cleaned := posixpath.Clean(slashed)
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func joinScanCloudPath(dir, name string) string {
+	normDir := normalizeScanCloudPath(dir)
+	if name == "" {
+		return normDir
+	}
+	cleanName := strings.ReplaceAll(name, "\\", "/")
+	if normDir == "" {
+		return posixpath.Clean(cleanName)
+	}
+	joined := posixpath.Join(normDir, cleanName)
+	if strings.HasPrefix(normDir, "/") && !strings.HasPrefix(joined, "/") {
+		joined = "/" + joined
+	}
+	return joined
+}
+
+func scanCloudRelPath(basePath, targetPath string) string {
+	normBase := strings.TrimPrefix(normalizeScanCloudPath(basePath), "/")
+	normTarget := strings.TrimPrefix(normalizeScanCloudPath(targetPath), "/")
+	if normBase == "" {
+		return normTarget
+	}
+	if normTarget == normBase {
+		return "."
+	}
+	if strings.HasPrefix(normTarget, normBase+"/") {
+		return strings.TrimPrefix(normTarget, normBase+"/")
+	}
+	return normTarget
+}
 
 type localFile struct {
 	Id       string
@@ -126,6 +176,10 @@ func (s *scanBaseImpl) runWorkers(threadCount int, rootPathID string, processDir
 		threadCount = 2
 	}
 	s.pathTasks = make(chan string, threadCount)
+	s.mu.Lock()
+	s.pathBuffer = nil
+	s.mu.Unlock()
+	s.wg = sync.WaitGroup{}
 	// 使用独立 context 控制 bufferMonitor，确保 s.ctx 取消时先排空 pathBuffer 并回退 WaitGroup 计数再退出。
 	bufferCtx, cancelBuffer := context.WithCancel(context.Background())
 	bufferDone := make(chan struct{})
@@ -133,7 +187,6 @@ func (s *scanBaseImpl) runWorkers(threadCount int, rootPathID string, processDir
 		defer close(bufferDone)
 		s.bufferMonitor(bufferCtx)
 	}()
-	s.wg = sync.WaitGroup{}
 	s.addPathToTasks(rootPathID)
 	helpers.AppLogger.Debugf("开始处理目录 %s，开启 %d 个任务", s.scrapePath.SourcePath, threadCount)
 	var workers sync.WaitGroup
@@ -216,7 +269,9 @@ func (s *scanBaseImpl) bufferMonitor(ctx context.Context) {
 			// 清空缓存
 			s.mu.Lock()
 			// 根据 buffer 长度操作 wg
-			s.wg.Add(-len(s.pathBuffer))
+			if n := len(s.pathBuffer); n > 0 {
+				s.wg.Add(-n)
+			}
 			s.pathBuffer = nil
 			s.mu.Unlock()
 			return
@@ -428,21 +483,49 @@ func (m *scanBaseImpl) ExtractSeasonEpisode(mediaFile *models.ScrapeMediaFile) e
 		helpers.AppLogger.Debugf("从文件名中提取到季集：%s %d, %d", mediaFile.VideoFilename, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 	}
 	// 提取季相对目录（相对来源目录）
-	relSeasonPath, _ := filepath.Rel(mediaFile.SourcePath, mediaFile.TvshowPath)
-	// 分割路径
-	pathPartCount := strings.Count(relSeasonPath, string(os.PathSeparator))
-	seasonFolderNumber := mediautil.ExtractSeasonsFromSeasonPath(filepath.Base(mediaFile.TvshowPath))
+	var (
+		relSeasonPath      string
+		pathPartCount      int
+		seasonFolderNumber int
+	)
+	if isScanCloudSourceType(mediaFile.SourceType) {
+		normTvshowPath := normalizeScanCloudPath(mediaFile.TvshowPath)
+		if normTvshowPath != "" {
+			mediaFile.TvshowPath = normTvshowPath
+		}
+		if mediaFile.SourceType != models.SourceType115 {
+			if normTvshowPathID := normalizeScanCloudPath(mediaFile.TvshowPathId); normTvshowPathID != "" {
+				mediaFile.TvshowPathId = normTvshowPathID
+			}
+		}
+		relSeasonPath = scanCloudRelPath(mediaFile.SourcePath, mediaFile.TvshowPath)
+		pathPartCount = strings.Count(relSeasonPath, "/")
+		seasonFolderNumber = mediautil.ExtractSeasonsFromSeasonPath(posixpath.Base(mediaFile.TvshowPath))
+	} else {
+		relSeasonPath, _ = filepath.Rel(mediaFile.SourcePath, mediaFile.TvshowPath)
+		pathPartCount = strings.Count(relSeasonPath, string(os.PathSeparator))
+		seasonFolderNumber = mediautil.ExtractSeasonsFromSeasonPath(filepath.Base(mediaFile.TvshowPath))
+	}
 	helpers.AppLogger.Debugf("季相对目录：%s", relSeasonPath)
 	helpers.AppLogger.Debugf("识别到的季编号：%d, 路径切片数量：%d", seasonFolderNumber, pathPartCount)
 	if seasonFolderNumber >= 0 && pathPartCount >= 1 {
 		// 有季文件夹
 		mediaFile.Path = mediaFile.TvshowPath
 		mediaFile.PathId = mediaFile.TvshowPathId
-		mediaFile.TvshowPath = filepath.Dir(mediaFile.Path)
-		if mediaFile.SourceType != models.SourceType115 {
-			mediaFile.TvshowPathId = filepath.Dir(mediaFile.PathId)
+		if isScanCloudSourceType(mediaFile.SourceType) {
+			mediaFile.TvshowPath = posixpath.Dir(mediaFile.Path)
+			if mediaFile.SourceType != models.SourceType115 {
+				mediaFile.TvshowPathId = posixpath.Dir(mediaFile.PathId)
+			} else {
+				mediaFile.TvshowPathId = ""
+			}
 		} else {
-			mediaFile.TvshowPathId = ""
+			mediaFile.TvshowPath = filepath.Dir(mediaFile.Path)
+			if mediaFile.SourceType != models.SourceType115 {
+				mediaFile.TvshowPathId = filepath.Dir(mediaFile.PathId)
+			} else {
+				mediaFile.TvshowPathId = ""
+			}
 		}
 		helpers.AppLogger.Debugf("识别到有季文件夹，电视剧路径：%s， 季路径：%s", mediaFile.TvshowPath, mediaFile.Path)
 		if mediaFile.SeasonNumber == -1 {

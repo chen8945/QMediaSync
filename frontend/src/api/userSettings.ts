@@ -30,6 +30,7 @@ export const userSettingsPublicMessages: Readonly<Record<string, string>> = {
   'username：只能包含英文和数字': '用户名只能包含英文和数字',
   'current_password：不能为空': '请输入当前密码',
   'new_password：长度不能小于 6': '密码长度不能小于 6',
+  'new_password：长度不能超过 72 字节': '密码长度不能超过 72 字节',
   'new_password：不能是纯数字或纯字母': '密码不能是纯数字或纯字母',
   'totp_code：不能为空': '请输入动态验证码',
 }

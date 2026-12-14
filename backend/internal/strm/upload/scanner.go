@@ -54,16 +54,18 @@ type RuleRuntime struct {
 	lastScanError      string
 	lastRuntimeError   string
 
-	rule            *models.DirectoryUploadRule
-	ctx             context.Context
-	cancel          context.CancelFunc
-	watcher         RuleWatcher
-	scheduler       *StabilityScheduler
-	pollingSlot     uint64
-	done            chan struct{}
-	once            sync.Once
-	pollingMu       sync.Mutex
-	pollingSnapshot map[string]string
+	rule                   *models.DirectoryUploadRule
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	watcher                RuleWatcher
+	scheduler              *StabilityScheduler
+	scanExecutor           *scanExecutor
+	pollingSlot            uint64
+	done                   chan struct{}
+	once                   sync.Once
+	pollingMu              sync.Mutex
+	pollingSnapshot        map[string]string
+	pollingBaselinePending bool
 }
 
 // Stop 停止目录监控规则运行时。
@@ -83,6 +85,9 @@ func (runtime *RuleRuntime) Stop() {
 		}
 		if runtime.done != nil {
 			<-runtime.done
+		}
+		if runtime.scanExecutor != nil {
+			runtime.scanExecutor.WaitRule(runtime.RuleID)
 		}
 	})
 }
@@ -109,6 +114,36 @@ func (runtime *RuleRuntime) replaceSnapshot(snapshot map[string]string) {
 	defer runtime.pollingMu.Unlock()
 
 	runtime.pollingSnapshot = next
+}
+
+func (runtime *RuleRuntime) markPollingBaselinePending() {
+	if runtime == nil {
+		return
+	}
+	runtime.pollingMu.Lock()
+	runtime.pollingBaselinePending = true
+	runtime.pollingMu.Unlock()
+}
+
+func (runtime *RuleRuntime) isPollingBaselinePending() bool {
+	if runtime == nil {
+		return false
+	}
+	runtime.pollingMu.Lock()
+	defer runtime.pollingMu.Unlock()
+	return runtime.pollingBaselinePending
+}
+
+func (runtime *RuleRuntime) establishPollingBaseline(snapshot map[string]string) {
+	if runtime == nil {
+		return
+	}
+	next := make(map[string]string, len(snapshot))
+	maps.Copy(next, snapshot)
+	runtime.pollingMu.Lock()
+	runtime.pollingSnapshot = next
+	runtime.pollingBaselinePending = false
+	runtime.pollingMu.Unlock()
 }
 
 // Start 启动所有已启用的目录上传规则。
@@ -663,11 +698,12 @@ func (service *Service) StartRule(ctx context.Context, rule *models.DirectoryUpl
 	ruleCopy := *rule
 	ruleCtx, cancel := context.WithCancel(ctx)
 	runtime := &RuleRuntime{
-		RuleID: ruleCopy.ID,
-		rule:   &ruleCopy,
-		ctx:    ruleCtx,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		RuleID:       ruleCopy.ID,
+		rule:         &ruleCopy,
+		ctx:          ruleCtx,
+		cancel:       cancel,
+		scanExecutor: service.ensureScanExecutor(),
+		done:         make(chan struct{}),
 	}
 
 	if syncPath, _, err := resolveRuleSyncPath(&ruleCopy); err == nil {
@@ -703,9 +739,11 @@ func (service *Service) StartRule(ctx context.Context, rule *models.DirectoryUpl
 				service.deleteRuleMatcher(ruleCopy.ID)
 				return nil, fmt.Errorf("建立 polling baseline 失败：%w", err)
 			}
-			runtime.replaceSnapshot(result.Snapshot)
 			if err != nil {
+				runtime.markPollingBaselinePending()
 				helpers.AppLogger.Warnf("[目录上传] 规则 %d polling baseline 建立失败，后续 polling 将重试：%v", ruleCopy.ID, err)
+			} else {
+				runtime.replaceSnapshot(result.Snapshot)
 			}
 		}
 	} else if ruleCopy.StartupScanEnabled {
@@ -716,6 +754,9 @@ func (service *Service) StartRule(ctx context.Context, rule *models.DirectoryUpl
 		cancel()
 		if watcher != nil {
 			_ = watcher.Close()
+		}
+		if runtime.scanExecutor != nil {
+			runtime.scanExecutor.WaitRule(runtime.RuleID)
 		}
 		service.deleteRuleMatcher(ruleCopy.ID)
 		if err := ruleCtx.Err(); err != nil {
@@ -872,10 +913,13 @@ func (service *Service) runPollingLoop(ctx context.Context, runtime *RuleRuntime
 }
 
 func (service *Service) processStableFiles(ctx context.Context, rule *models.DirectoryUploadRule) {
+	if rule == nil {
+		return
+	}
 	files, err := service.CheckStableFiles(rule)
 	if err != nil {
 		helpers.AppLogger.Warnf("[目录上传] 规则 %d 稳定性检查失败：%v", rule.ID, err)
-		return
+		service.recordRuleRuntimeError(rule.ID, err)
 	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {

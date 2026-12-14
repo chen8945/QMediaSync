@@ -127,7 +127,7 @@ func TestEpisodeScrapeOptionalPoster(t *testing.T) {
 							t.Fatalf("上传任务应只包含本集有效文件：%+v", tasks)
 						}
 						for _, task := range tasks {
-							if _, ok := wantFiles[task.FileName]; !ok || task.LocalFullPath != filepath.Join(sourcePath, task.FileName) || task.RemoteFullPath != filepath.Join(mediaFile.GetDestFullSeasonPath(), task.FileName) {
+							if _, ok := wantFiles[task.FileName]; !ok || task.LocalFullPath != filepath.Join(sourcePath, task.FileName) || task.RemoteFullPath != joinRollbackPath(sourceType, mediaFile.GetDestFullSeasonPath(), task.FileName) {
 								t.Fatalf("上传任务使用了错误的剧集文件或目标：%+v", task)
 							}
 						}

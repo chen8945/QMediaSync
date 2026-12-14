@@ -18,6 +18,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
@@ -221,7 +222,7 @@ func migrateV74ToV75(dbConn *gorm.DB) error {
 
 	inputs := inspectLegacyDiskInputsForV75()
 
-	err := dbConn.Transaction(func(tx *gorm.DB) error {
+	err := dbConn.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		switch tx.Dialector.Name() {
 		case "sqlite":
 			return migrateV74ToV75SQLite(tx, inputs)

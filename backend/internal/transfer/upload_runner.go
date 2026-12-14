@@ -16,32 +16,47 @@ import (
 	"qmediasync/internal/models"
 )
 
+var (
+	markPendingFinalizeMaxAttempts = 3
+	markPendingFinalizeRetryDelay  = 100 * time.Millisecond
+)
+
+type uploadTaskExecutionResult struct {
+	finalizeAttempted bool
+	finalizeErr       error
+}
+
 // ExecuteUploadTask 执行单条持久化上传任务，覆盖待收尾恢复、多云盘上传执行与上传后 STRM 收尾。
 func ExecuteUploadTask(ctx context.Context, task *models.DbUploadTask) {
+	_ = executeUploadTask(ctx, task)
+}
+
+func executeUploadTask(ctx context.Context, task *models.DbUploadTask) uploadTaskExecutionResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil || task == nil {
-		return
+		return uploadTaskExecutionResult{}
 	}
 	settings := configsettings.GetThreadSettingsSnapshot()
 	task.SetUploadSettings(&settings)
 	if task.Status == models.UploadStatusRemoteCompletedPendingFinalize {
-		if err := FinalizeRemoteCompletedUploadWithClaim(ctx, task); err != nil {
+		err := FinalizeRemoteCompletedUploadWithClaim(ctx, task)
+		if err != nil {
 			helpers.AppLogger.Warnf("[上传] 远端完成任务收尾失败：task_id=%d，原因=%q，错误类型=%T", task.ID, helpers.SafeLogError(err), err)
 		}
-		return
+		return uploadTaskExecutionResult{finalizeAttempted: true, finalizeErr: err}
 	}
 	if task.Status != models.UploadStatusPending {
-		return
+		return uploadTaskExecutionResult{}
 	}
 	claimed, err := task.ClaimPendingUpload(ctx)
 	if err != nil {
 		helpers.AppLogger.Warnf("[上传] 获取待上传任务失败：task_id=%d err=%v", task.ID, err)
-		return
+		return uploadTaskExecutionResult{}
 	}
 	if !claimed {
-		return
+		return uploadTaskExecutionResult{}
 	}
 	defer func() {
 		if ctx.Err() != nil {
@@ -50,39 +65,73 @@ func ExecuteUploadTask(ctx context.Context, task *models.DbUploadTask) {
 	}()
 	if !helpers.PathExists(task.LocalFullPath) {
 		task.Fail(fmt.Errorf("本地文件 %s 不存在", task.LocalFullPath))
-		return
+		return uploadTaskExecutionResult{}
 	}
 	if err := task.ValidateDirectoryMonitorSourceFingerprint(); err != nil {
 		task.CancelWithError(err)
-		return
+		return uploadTaskExecutionResult{}
 	}
 	switch task.SourceType {
 	case models.SourceType115:
 		if !Upload115File(ctx, task) {
-			return
+			return uploadTaskExecutionResult{}
 		}
 	case models.SourceTypeOpenList:
 		if !UploadOpenListFile(ctx, task) {
-			return
+			return uploadTaskExecutionResult{}
 		}
 	case models.SourceTypeLocal:
 		if !UploadLocalFile(task) {
-			return
+			return uploadTaskExecutionResult{}
 		}
 	case models.SourceTypeBaiduPan:
 		if !UploadBaiduPanFile(ctx, task) {
-			return
+			return uploadTaskExecutionResult{}
 		}
 	default:
 		task.Fail(fmt.Errorf("未知的上传来源类型 %s", task.SourceType))
-		return
+		return uploadTaskExecutionResult{}
 	}
-	if err := task.MarkRemoteCompletedPendingFinalize(); err != nil {
-		return
+	if err := markRemoteCompletedPendingFinalizeWithRetry(ctx, task); err != nil {
+		if ctx.Err() == nil {
+			task.Fail(fmt.Errorf("持久化远端完成待收尾状态失败：%w", err))
+		}
+		return uploadTaskExecutionResult{}
 	}
-	if err := FinalizeRemoteCompletedUploadWithClaim(ctx, task); err != nil {
+	err = FinalizeRemoteCompletedUploadWithClaim(ctx, task)
+	if err != nil {
 		helpers.AppLogger.Warnf("[上传] 远端完成任务收尾失败：task_id=%d，原因=%q，错误类型=%T", task.ID, helpers.SafeLogError(err), err)
 	}
+	return uploadTaskExecutionResult{finalizeAttempted: true, finalizeErr: err}
+}
+
+func markRemoteCompletedPendingFinalizeWithRetry(ctx context.Context, task *models.DbUploadTask) error {
+	attempts := max(markPendingFinalizeMaxAttempts, 1)
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err = task.MarkRemoteCompletedPendingFinalize()
+		if err == nil {
+			return nil
+		}
+		if attempt == attempts {
+			break
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delay := markPendingFinalizeRetryDelay * time.Duration(attempt)
+		if delay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 func failUploadTaskIfNotCancelled(ctx context.Context, task *models.DbUploadTask, err error) {

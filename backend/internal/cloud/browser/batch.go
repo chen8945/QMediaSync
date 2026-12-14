@@ -9,6 +9,7 @@ import (
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/validation"
 )
 
 // SourceCapability 描述指定网盘来源单次批拉取的容量和总数精确度。
@@ -101,6 +102,9 @@ func NormalizeOpenListPath(value string) string {
 	}
 	if value != "/" {
 		value = strings.TrimRight(value, "/")
+		if value == "" {
+			return "/"
+		}
 	}
 	return value
 }
@@ -119,12 +123,27 @@ func BuildOpenListRemoveTarget(parentID string, fileID string) (string, []string
 	return SplitOpenListFileIDs(parentID, []string{fileID})
 }
 
+func hasDotPathSegment(normalized string) bool {
+	for segment := range strings.SplitSeq(normalized, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // SplitOpenListFileIDs 把同一父目录下的完整路径文件 ID 拆分为父目录和文件名列表。
 func SplitOpenListFileIDs(parentID string, fileIDs []string) (string, []string, error) {
+	if hasDotPathSegment(strings.ReplaceAll(parentID, "\\", "/")) {
+		return "", nil, fmt.Errorf("OpenList 父目录路径无效")
+	}
 	parentID = NormalizeOpenListPath(parentID)
 	dir := parentID
 	names := make([]string, 0, len(fileIDs))
 	for _, fileID := range fileIDs {
+		if hasDotPathSegment(strings.ReplaceAll(fileID, "\\", "/")) {
+			return "", nil, fmt.Errorf("OpenList 操作目标路径无效")
+		}
 		fileID = NormalizeOpenListPath(fileID)
 		name := pathpkg.Base(fileID)
 		if name == "" || name == "." || name == ".." || name == "/" {
@@ -144,19 +163,57 @@ func SplitOpenListFileIDs(parentID string, fileIDs []string) (string, []string, 
 	return dir, names, nil
 }
 
-// BuildBaiduTransferItems 构造百度网盘批量移动或复制条目，保持原文件名并补全前导斜杠。
-func BuildBaiduTransferItems(fileIDs []string, targetParentID string) []baidupan.MoveOrCopyItem {
-	dest := "/" + strings.TrimPrefix(targetParentID, "/")
+func normalizeRemoteTargetDir(targetParentID string) (string, error) {
+	if strings.TrimSpace(targetParentID) == "" {
+		return "", validation.New("target_parent_id", "目标目录不能为空")
+	}
+	dest := strings.ReplaceAll(targetParentID, "\\", "/")
+	if hasDotPathSegment(dest) {
+		return "", validation.New("target_parent_id", "目标目录路径无效")
+	}
+	if !strings.HasPrefix(dest, "/") {
+		dest = "/" + dest
+	}
+	return pathpkg.Clean(dest), nil
+}
+
+// BuildBaiduTransferItems 构造百度网盘批量移动或复制条目，先规范化分隔符再提取原文件名，拒绝空路径、根目录及 . / .. 路径段。
+func BuildBaiduTransferItems(fileIDs []string, targetParentID string) ([]baidupan.MoveOrCopyItem, error) {
+	if len(fileIDs) == 0 {
+		return nil, validation.New("file_ids", "不能为空")
+	}
+	dest, err := normalizeRemoteTargetDir(targetParentID)
+	if err != nil {
+		return nil, err
+	}
+
 	items := make([]baidupan.MoveOrCopyItem, 0, len(fileIDs))
 	for _, fileID := range fileIDs {
-		source := "/" + strings.TrimPrefix(fileID, "/")
+		if strings.TrimSpace(fileID) == "" {
+			return nil, validation.New("file_ids", "包含无效的文件 ID")
+		}
+		source := strings.ReplaceAll(fileID, "\\", "/")
+		if hasDotPathSegment(source) {
+			return nil, validation.New("file_ids", "包含无效的文件 ID")
+		}
+		if !strings.HasPrefix(source, "/") {
+			source = "/" + source
+		}
+		source = pathpkg.Clean(source)
+		if source == "/" {
+			return nil, validation.New("file_ids", "包含无效的文件 ID")
+		}
+		newName := pathpkg.Base(source)
+		if newName == "" || newName == "." || newName == ".." || newName == "/" || strings.ContainsAny(newName, "/\\") {
+			return nil, validation.New("file_ids", "包含无效的文件名")
+		}
 		items = append(items, baidupan.MoveOrCopyItem{
 			Path:    source,
 			Dest:    dest,
-			NewName: pathpkg.Base(source),
+			NewName: newName,
 		})
 	}
-	return items
+	return items, nil
 }
 
 // NormalizeFileIDs 仅裁剪 115 数字 ID 的空白，并按原始顺序去重；路径型 ID 保留原始空白。

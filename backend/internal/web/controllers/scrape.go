@@ -322,7 +322,7 @@ func ScrapeTmpImage(c *gin.Context) {
 	file, info, err := helpers.OpenRegularFileInRoot(imageRootPath, req.Path)
 	if err != nil {
 		switch {
-		case errors.Is(err, helpers.ErrPathOutsideRoot):
+		case errors.Is(err, helpers.ErrPathOutsideRoot), errors.Is(err, helpers.ErrNotRegularFile):
 			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "图片路径不合法", Cause: err})
 		case errors.Is(err, os.ErrNotExist):
 			httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "SCRAPE_IMAGE_NOT_FOUND", Message: "刮削图片不存在", Cause: err})
@@ -552,7 +552,7 @@ func SaveScrapeStrmPath(c *gin.Context) {
 		httpapi.Failure(c, status, failure)
 		return
 	}
-	if err := scrapePath.SaveStrmPath(req.SyncPathIDs); err != nil {
+	if err := scrapePath.SaveStrmPath(req.NormalizedSyncPathIDs()); err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存关联同步目录失败", Cause: err})
 		return
 	}

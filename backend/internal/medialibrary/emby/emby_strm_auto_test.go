@@ -15,6 +15,7 @@ import (
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 type embyAutoSTRMFixture struct {
@@ -466,21 +467,15 @@ func TestEmbyAutoSTRMReadRejectsSymlinksAndNonRegularFiles(t *testing.T) {
 			writeEmbyAutoSTRMTestFile(t, filepath.Join(outside, "file.strm"), "source")
 			switch scenario {
 			case "file_symlink":
-				if err := os.Symlink(filepath.Join(outside, "file.strm"), local); err != nil {
-					t.Skip(err)
-				}
+				testfs.Symlink(t, filepath.Join(outside, "file.strm"), local)
 			case "directory_symlink":
 				if err := os.Remove(filepath.Dir(local)); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(outside, filepath.Dir(local)); err != nil {
-					t.Skip(err)
-				}
+				testfs.Symlink(t, outside, filepath.Dir(local))
 			case "root_symlink":
 				root = filepath.Join(root, "link")
-				if err := os.Symlink(outside, root); err != nil {
-					t.Skip(err)
-				}
+				testfs.Symlink(t, outside, root)
 				local = filepath.Join(root, "file.strm")
 			case "directory":
 				if err := os.Mkdir(local, 0700); err != nil {

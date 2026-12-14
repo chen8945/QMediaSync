@@ -19,13 +19,15 @@ type IdTvShowImpl struct {
 }
 
 func NewIdTvShowImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *ai.Client, aiPrompt string) *IdTvShowImpl {
+	settings := resolveSettingsFromTmdb(tmdbImpl)
 	return &IdTvShowImpl{IdBase: IdBase{
 		tmdbImpl:      tmdbImpl,
 		scrapePath:    scrapePath,
 		ctx:           ctx,
 		aiClient:      aiClient,
 		aiPrompt:      aiPrompt,
-		defaultAIMode: resolveDefaultAIModeFromTmdb(tmdbImpl),
+		settings:      settings,
+		defaultAIMode: settings.EnableAi,
 	}}
 }
 
@@ -43,7 +45,7 @@ func (i *IdTvShowImpl) Identify(mediaFile *models.ScrapeMediaFile) error {
 		mediaFile.Save()
 	}
 	if err != nil {
-		reason := err.Error()
+		reason := i.safeErrorReason(err)
 		if err.Error() == "多条记录" {
 			reason = "通过名称和年份查到多部电视剧，请手工重新识别并指定准确的 TMDB ID"
 		}

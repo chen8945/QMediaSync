@@ -6,7 +6,7 @@
 >
 > 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 9 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
 >
-> 相关代码：`backend/internal/web/controllers/{sync_config,sync,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/browser/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,directory_upload,scrape_category}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
+> 相关代码：`backend/internal/web/controllers/{sync_config,sync,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/{browser,openlist,baidupan,v115/openapi}/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,directory_upload,scrape_category}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
 
 同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 8 个规范端点（及按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`）管理，聚合接口中的 `directory_upload` 保持向后兼容。
 
@@ -130,8 +130,9 @@
 - **文件写操作安全契约（`internal/web/controllers/path.go`、`internal/cloud/browser/operations.go`、`internal/web/requests/file_ops.go`）**：
   - **OpenList 移动/复制（`POST /api/path/move`、`POST /api/path/copy`）**：同步完成返回 `200`（`status="completed", task_ids=[]`）；返回后台任务时仅返 **`202`（`status="submitted", task_ids=[...]`）**，绝不宣称操作已完成。`MoveWithTasksContext` 与 `CopyWithTasksContext` 传入 `MakeRequestConfig(0, 0, 0)` **禁用普通重试**（超时或响应丢失直接失败防重放），仅明确凭据过期允许 1 次认证恢复。
   - **OpenList 重命名与同父目录约束**：`POST /api/path/rename` 调用 `RenameNoReplace` 走 `/api/fs/rename` 且固定传 `overwrite=false`（禁用普通重试），不支持时直接失败、**不回退到批量重命名**（刮削保留 `/api/fs/batch_rename`）。OpenList 删除、移动、复制与重命名均经 `SplitOpenListFileIDs` 校验全部条目同父目录（传 `parent_id` 时须一致，省略从首项推导），不一致在调用上游前整批拒绝。
-  - **多网盘结果校验与 ID 规范化**：批量 `file_ids` 限 `1–500` 项且拒 `""`/`"0"`/`"/"`；`115` 写操作经 `Check115FileOperationResult` **同时检查 `err` 与 `bool` 成功标志**（`err == nil && !ok` 仍失败）；`baidupan` 文件管理必须**同时检查顶层 `errno` 与逐项 `info[].errno`**（任一条目失败按对应错误码报错）。路径型 ID（百度/OpenList）保留首尾空白并仅对原文相同条目去重，仅 `115` 数字 ID 裁剪空白（`NormalizeFileIDs`）。
+  - **多网盘结果校验、根目录防护与 ID 规范化**：`DELETE /api/path`、`POST /api/path/delete-batch`、`POST /api/path/move`、`POST /api/path/copy`、`POST /api/path/rename` 在 HTTP DTO（`web/requests/file_ops.go`）对源/被删/重命名 `file_id` 与批量 `file_ids`（批量限 `1–500` 项）拒绝空串/纯空白、零等价数字 ID（可选 `+`/`-` 后全 `0`，如 `"0"`、`"00"`、`"+0"`、`"-0"`）、含 `.` 或 `..` 路径段（`/` 与 `\` 统一按分隔符切分）及归一化后为根目录 `"/"` 的路径，同时保留合法字面空格条目（如 `"/ "`）与百度网盘/OpenList 文件名中的逗号；`move`/`copy` 的目标父目录 `target_parent_id` 允许传入根目录（`"0"` 或 `"/"`）。下层按来源收紧：`115` 可变文件 ID 在 `browser` 与 `cloud/v115/openapi` 强制仅允许正整数 ASCII 数字（拦截逗号注入如 `"123,0"` 及 `"00"`/`"+0"`/`"-0"` 等非正形式）；OpenList SDK（`cloud/openlist/fs.go`）与百度网盘 SDK/`browser`（`cloud/baidupan/client.go`、`BuildBaiduTransferItems`）同样拒绝空、`.`、`..`、含路径分隔符的条目名以及根目录操作目标（保留 `"/ "` 与目标父目录 `"/"`）。`115` 写操作经 `Check115FileOperationResult` **同时检查 `err` 与 `bool` 成功标志**（`err == nil && !ok` 仍失败）；`baidupan` 文件管理必须**同时检查顶层 `errno` 与逐项 `info[].errno`**（任一条目失败按对应错误码报错）。路径型 ID（百度/OpenList）保留首尾空白并仅对原文相同条目去重，仅 `115` 数字 ID 裁剪空白（`DeleteDir`、`RenameFile` 与 `NormalizeFileIDs`）。
   - **外调后无条件失效、脱敏与分类保存**：批量删除、移动、复制与单个重命名**一旦实际外调上游，即使返回错误也必须立即失效受影响路径缓存**（删除清父目录与被删路径，移动清源与目标路径，复制清目标路径，重命名清原与新路径；115 另清数字 ID 子树）；错误返回前经 `writeCloudUpstreamError` 清理账号 `Token`/`RefreshToken`/`Password` 与 URL 凭据。`MovieCategory.Save` 与 `TvShowCategory.Save` 不得吞掉 GORM 错误返回成功，写库失败控制器须返回 `500 / INTERNAL_ERROR`。
+  - **飞牛本地目录授权边界（`helpers.IsFnOS`）**：飞牛原生模式下 `GET /api/path/list` 与 `POST /api/path/create` 对 `source_type=local` 校验目标路径须位于已授权目录内（未授权或空白路径返回 `403 / FORBIDDEN`）；授权目录列表为空时 **fail-closed 拒绝访问**。`POST /api/update-fn-access-path`（`UpdateFNPath`）允许显式传入空 `path`（如 `path=` 或 `{"path":""}`）将授权目录清空为 fail-closed 且不再复活进程启动时的 `TRIM_DATA_ACCESSIBLE_PATHS`，省略 `path` 或传 `null` 返回 `400 / INVALID_REQUEST`（非飞牛环境不受此白名单限制；`UpdateFNPath` 的环回与系统目录过滤边界见 [认证与浏览器会话](../architecture/authentication-sessions.md#可信来源可信代理与下载代理)）。
 
 ## 响应、错误码与验证
 
@@ -142,6 +143,7 @@
 |`400`|`INVALID_REQUEST`|JSON/基础字段/来源不可变/枚举错误、无效 `directory_upload_action`、`sync_path_id` 与 `unbound` 互斥|
 |`400`|`ACCOUNT_SOURCE_INVALID`|账号不存在或 `source_type` 不匹配|
 |`400`|`DIRECTORY_UPLOAD_RULE_OWNERSHIP` / `BOUNDARY` / `CONFLICT`|既有规则越权、超出同步边界/缺根信息、重复/嵌套或总开关开而无启用规则|
+|`403`|`FORBIDDEN`|飞牛环境（`IsFnOS`）下访问或创建未授权本地目录|
 |`404`|`SYNC_PATH_NOT_FOUND` / `DIRECTORY_UPLOAD_RULE_NOT_FOUND` / `RESOURCE_NOT_FOUND`|目标同步目录、目录监控规则或关联资源不存在|
 |`409`|`IDEMPOTENCY_CONFLICT` / `DIRECTORY_UPLOAD_DISABLED`|创建幂等键仍在处理，或手动扫描未启用规则|
 |`500`|`DATABASE_SAVE_FAILED` / `DIRECTORY_SCAN_FAILED`|保存失败或目录扫描失败|
@@ -154,4 +156,4 @@
 (cd frontend && pnpm run type-check && pnpm run test --maxWorkers=4)
 ```
 
-> 契约覆盖范围：覆盖同步目录聚合保存／删除与 `directory_upload_action` 处置、非 115 空 `directory_upload` 保留绑定规则、独立目录监控 9 个端点与绑定／解绑快照、创建幂等、后台目录操作异步受理及文件浏览排序／批缓存／写操作安全契约。
+> 契约覆盖范围：覆盖同步目录聚合保存／删除与 `directory_upload_action` 处置、非 115 空 `directory_upload` 保留绑定规则、独立目录监控 9 个端点与绑定／解绑快照、创建幂等、后台目录操作异步受理及文件浏览排序／批缓存／写操作安全与飞牛本地路径授权边界。

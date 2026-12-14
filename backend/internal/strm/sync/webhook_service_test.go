@@ -2196,6 +2196,100 @@ func TestWebhookServiceConcurrentIdempotencyKeyCollisionAndOrphanCleanup(t *test
 		t.Fatalf("本事务新建的孤儿任务未被清理: rows=%+v wantOnlyID=%d", raceTasks, wantWinnerID)
 	}
 
+	// 1b. 确定性复现目录触发 Idempotency-Key 并发撞车分支：本事务刚新建目录扫描任务后，
+	// BindStrmWebhookRequest 命中并发先行绑定，必须删除本事务新建的孤儿目录任务且不误触发 notify。
+	notifyCount.Store(0)
+	const dirRaceCallbackName = "test:webhook_dir_idem_race_orphan"
+	var dirInjected atomic.Bool
+	var dirWinnerTaskID atomic.Uint64
+	if err := db.Db.Callback().Create().Before("gorm:create").Register(dirRaceCallbackName, func(cbDB *gorm.DB) {
+		if cbDB.Statement == nil {
+			return
+		}
+		table := cbDB.Statement.Table
+		if table == "" && cbDB.Statement.Schema != nil {
+			table = cbDB.Statement.Schema.Table
+		}
+		if table != "strm_webhook_requests" {
+			return
+		}
+		rec, ok := cbDB.Statement.Dest.(*models.StrmWebhookRequest)
+		if !ok || rec.Scope != "directory" || rec.IdempotencyHash == "" {
+			return
+		}
+		if !dirInjected.CompareAndSwap(false, true) {
+			return
+		}
+		sess := cbDB.Session(&gorm.Session{NewDB: true})
+		winnerTask := &models.StrmGenerationTask{
+			Source:        models.StrmGenerationSourceWebhook,
+			TaskType:      models.StrmGenerationTaskTypeDirectoryScan,
+			SyncPathId:    rec.SyncPathId,
+			AccountId:     rec.AccountId,
+			RequestId:     "strm_dir_race_winner",
+			DirectoryPath: "/remote/race-orphan-dir",
+			Status:        models.StrmGenerationStatusPending,
+			RequestHash:   "dir-race-winner-other-hash",
+		}
+		if err := sess.Create(winnerTask).Error; err != nil {
+			_ = cbDB.AddError(err)
+			return
+		}
+		dirWinnerTaskID.Store(uint64(winnerTask.ID))
+		winnerReq := &models.StrmWebhookRequest{
+			RequestId:       "strm_dir_race_winner",
+			IdempotencyHash: rec.IdempotencyHash,
+			Scope:           "directory",
+			SyncPathId:      rec.SyncPathId,
+			AccountId:       rec.AccountId,
+			DownloadMeta:    rec.DownloadMeta,
+			RefreshEmby:     rec.RefreshEmby,
+			ContentHash:     rec.ContentHash,
+			ParentTaskId:    winnerTask.ID,
+		}
+		winnerReq.SetTaskIDs([]uint{winnerTask.ID})
+		if err := sess.Create(winnerReq).Error; err != nil {
+			_ = cbDB.AddError(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var removeDirRaceCallbackOnce sync.Once
+	removeDirRaceCallback := func() {
+		removeDirRaceCallbackOnce.Do(func() {
+			_ = db.Db.Callback().Create().Remove(dirRaceCallbackName)
+		})
+	}
+	t.Cleanup(removeDirRaceCallback)
+
+	dirOrphanRes, err := svc.SubmitWebhookDirectory(ctx, WebhookDirectoryRequest{
+		SyncPathID:     sp.ID,
+		IdempotencyKey: "dir-race-orphan-k1",
+		DirectoryPath:  "/remote/race-orphan-dir",
+	})
+	removeDirRaceCallback()
+	if err != nil {
+		t.Fatalf("模拟目录并发撞车 SubmitWebhookDirectory 失败: %v", err)
+	}
+	wantDirWinnerID := uint(dirWinnerTaskID.Load())
+	if !dirInjected.Load() || wantDirWinnerID == 0 {
+		t.Fatal("目录并发撞车测试注入未触发")
+	}
+	if dirOrphanRes.ParentTaskID != wantDirWinnerID || len(dirOrphanRes.TaskIDs) != 1 || dirOrphanRes.TaskIDs[0] != wantDirWinnerID ||
+		dirOrphanRes.RequestID != "strm_dir_race_winner" || dirOrphanRes.ReusedCount != 1 {
+		t.Fatalf("目录并发撞车应返回先行绑定任务与 request_id 并标记复用: got=%+v wantTaskID=%d", dirOrphanRes, wantDirWinnerID)
+	}
+	if notifyCount.Load() != 0 {
+		t.Fatalf("目录并发撞车回退复用时不应触发 notify，got=%d", notifyCount.Load())
+	}
+	var dirRaceTasks []models.StrmGenerationTask
+	if err := db.Db.Where("directory_path = ?", "/remote/race-orphan-dir").Find(&dirRaceTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(dirRaceTasks) != 1 || dirRaceTasks[0].ID != wantDirWinnerID {
+		t.Fatalf("目录并发撞车新建的孤儿任务未被清理: rows=%+v wantOnlyID=%d", dirRaceTasks, wantDirWinnerID)
+	}
+
 	// 2. 多协程同 Idempotency-Key + 同参并发（单文件 + 批量）：不产生孤儿任务且全部收敛到同一任务。
 	notifyCount.Store(0)
 	const singleWorkers = 8
@@ -2749,5 +2843,1017 @@ func TestComputeStrmRefreshStatusRequiresActualSubmission(t *testing.T) {
 	parentSubmittedDetail, err := svc.GetStrmTaskDetail(ctx, parent.ID, StrmTaskDetailOptions{IncludeChildren: true})
 	if err != nil || len(parentSubmittedDetail.Children) != 1 || parentSubmittedDetail.Children[0].RefreshStatus != "submitted" {
 		t.Fatalf("父任务刷新已提交后，已完成子项应同步报 submitted：detail=%+v err=%v", parentSubmittedDetail, err)
+	}
+}
+
+func TestWebhookBatchAndStandaloneCrossModeDedupConflict(t *testing.T) {
+	ctx := context.Background()
+
+	actions := []struct {
+		name     string
+		action   string
+		taskType models.StrmGenerationTaskType
+	}{
+		{name: "upsert", action: WebhookFileActionUpsert, taskType: models.StrmGenerationTaskTypeFile},
+		{name: "delete", action: WebhookFileActionDelete, taskType: models.StrmGenerationTaskTypeFileDelete},
+	}
+
+	for _, act := range actions {
+		t.Run("115_standalone_to_batch_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceType115]
+
+			oldStandalone, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "fid_115_old",
+					PickCode: "pc_115_old",
+					Path:     "/remote/cross-s2b",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil || len(oldStandalone.TaskIDs) != 1 {
+				t.Fatalf("submit old standalone 115 %s failed: res=%+v err=%v", act.name, oldStandalone, err)
+			}
+			oldID := oldStandalone.TaskIDs[0]
+
+			// Replacement with differing file_id & pick_code MUST NOT reuse old standalone task.
+			batchReplace, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_new",
+						PickCode: "pc_115_new",
+						Path:     "/remote/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit replacement batch 115 %s failed: %v", act.name, err)
+			}
+			if batchReplace.ReusedCount != 0 || batchReplace.Results[0].Reused || batchReplace.Results[0].TaskID == oldID || batchReplace.ParentTaskID == 0 {
+				t.Fatalf("replacement batch 115 %s should create new child instead of reusing oldID=%d: res=%+v", act.name, oldID, batchReplace)
+			}
+			newChild, err := models.GetStrmGenerationTaskByID(batchReplace.Results[0].TaskID)
+			if err != nil || newChild.FileId != "fid_115_new" || newChild.PickCode != "pc_115_new" || newChild.TaskType != act.taskType {
+				t.Fatalf("unexpected new child 115 %s: task=%+v err=%v", act.name, newChild, err)
+			}
+
+			// Same file_id but conflicting pick_code MUST ALSO NOT reuse old standalone task.
+			batchPickConflict, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_old",
+						PickCode: "pc_115_conflict",
+						Path:     "/remote/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit pick_code-conflict batch 115 %s failed: %v", act.name, err)
+			}
+			if batchPickConflict.ReusedCount != 0 || batchPickConflict.Results[0].Reused || batchPickConflict.Results[0].TaskID == oldID {
+				t.Fatalf("pick_code-conflict batch 115 %s must not reuse oldID=%d: res=%+v", act.name, oldID, batchPickConflict)
+			}
+
+			// Genuinely identical item MUST still reuse old standalone task.
+			batchSame, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_old",
+						PickCode: "pc_115_old",
+						Path:     "/remote/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "fid_115_extra",
+						PickCode: "pc_115_extra",
+						Path:     "/remote/cross-s2b",
+						FileName: "Extra.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit identical batch 115 %s failed: %v", act.name, err)
+			}
+			if !batchSame.Results[0].Reused || batchSame.Results[0].TaskID != oldID {
+				t.Fatalf("identical batch item 115 %s should reuse oldID=%d: res=%+v", act.name, oldID, batchSame.Results)
+			}
+		})
+
+		t.Run("115_batch_to_standalone_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceType115]
+
+			oldBatch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_old",
+						PickCode: "pc_115_old",
+						Path:     "/remote/cross-b2s",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || len(oldBatch.Results) != 1 {
+				t.Fatalf("submit old batch 115 %s failed: res=%+v err=%v", act.name, oldBatch, err)
+			}
+			oldChildID := oldBatch.Results[0].TaskID
+
+			// Standalone replacement with differing file_id & pick_code MUST NOT reuse old batch child.
+			singleReplace, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "fid_115_new",
+					PickCode: "pc_115_new",
+					Path:     "/remote/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit replacement standalone 115 %s failed: %v", act.name, err)
+			}
+			if singleReplace.ReusedCount != 0 || singleReplace.TaskIDs[0] == oldChildID {
+				t.Fatalf("replacement standalone 115 %s must not reuse oldChildID=%d: res=%+v", act.name, oldChildID, singleReplace)
+			}
+			stored, err := models.GetStrmGenerationTaskByID(singleReplace.TaskIDs[0])
+			if err != nil || stored.ParentTaskId != 0 || stored.FileId != "fid_115_new" || stored.PickCode != "pc_115_new" || stored.TaskType != act.taskType {
+				t.Fatalf("unexpected standalone replacement 115 %s: task=%+v err=%v", act.name, stored, err)
+			}
+
+			// Standalone with same file_id but differing pick_code MUST NOT reuse old batch child.
+			singlePickConflict, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "fid_115_old",
+					PickCode: "pc_115_conflict",
+					Path:     "/remote/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit pick_code-conflict standalone 115 %s failed: %v", act.name, err)
+			}
+			if singlePickConflict.ReusedCount != 0 || singlePickConflict.TaskIDs[0] == oldChildID {
+				t.Fatalf("pick_code-conflict standalone 115 %s must not reuse oldChildID=%d: res=%+v", act.name, oldChildID, singlePickConflict)
+			}
+
+			// Genuinely identical standalone MUST still reuse old batch child.
+			singleSame, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "fid_115_old",
+					PickCode: "pc_115_old",
+					Path:     "/remote/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit identical standalone 115 %s failed: %v", act.name, err)
+			}
+			if singleSame.ReusedCount != 1 || singleSame.TaskIDs[0] != oldChildID {
+				t.Fatalf("identical standalone 115 %s should reuse oldChildID=%d: res=%+v", act.name, oldChildID, singleSame)
+			}
+		})
+
+		t.Run("baidupan_standalone_to_batch_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceTypeBaiduPan]
+
+			// Create two active standalone tasks at the same path with identical path FileId but distinct fs_id PickCodes.
+			standalone1, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/cross-s2b/Movie.mkv",
+					PickCode: "900100",
+					Path:     "/baidu_media/cross-s2b",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone1 BaiduPan %s failed: %v", act.name, err)
+			}
+			standalone2, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/cross-s2b/Movie.mkv",
+					PickCode: "900200",
+					Path:     "/baidu_media/cross-s2b",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone2 BaiduPan %s failed: %v", act.name, err)
+			}
+			id1, id2 := standalone1.TaskIDs[0], standalone2.TaskIDs[0]
+			if id1 == id2 {
+				t.Fatalf("distinct BaiduPan fs_id standalone tasks should not collapse: id=%d", id1)
+			}
+
+			// 1. Replacement with same path FileID and new PickCode 900300 MUST NOT reuse id1 or id2.
+			batchNewPick, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/cross-s2b/Movie.mkv",
+						PickCode: "900300",
+						Path:     "/baidu_media/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit batch new pick_code BaiduPan %s failed: %v", act.name, err)
+			}
+			if batchNewPick.ReusedCount != 0 || batchNewPick.Results[0].Reused || batchNewPick.Results[0].TaskID == id1 || batchNewPick.Results[0].TaskID == id2 {
+				t.Fatalf("new pick_code batch BaiduPan %s must not reuse id1=%d or id2=%d: res=%+v", act.name, id1, id2, batchNewPick)
+			}
+
+			// 2. Replacement passing new fs_id 900400 in FileID (empty PickCode) MUST NOT reuse id1 or id2 (cross-representation conflict).
+			batchNewFsID, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "900400",
+						PickCode: "",
+						Path:     "/baidu_media/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit batch new fs_id BaiduPan %s failed: %v", act.name, err)
+			}
+			if batchNewFsID.ReusedCount != 0 || batchNewFsID.Results[0].Reused || batchNewFsID.Results[0].TaskID == id1 || batchNewFsID.Results[0].TaskID == id2 {
+				t.Fatalf("new fs_id-in-file_id batch BaiduPan %s must not reuse id1=%d or id2=%d: res=%+v", act.name, id1, id2, batchNewFsID)
+			}
+
+			// 3. Batch item matching standalone2 (PickCode 900200) must skip conflicting standalone1 in byFileID slice and reuse id2.
+			batchMatch2, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/cross-s2b/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/cross-s2b/Anchor.mkv",
+						PickCode: "900999",
+						Path:     "/baidu_media/cross-s2b",
+						FileName: "Anchor.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit matching standalone2 batch BaiduPan %s failed: %v", act.name, err)
+			}
+			if !batchMatch2.Results[0].Reused || batchMatch2.Results[0].TaskID != id2 {
+				t.Fatalf("matching batch item BaiduPan %s should reuse id2=%d: res=%+v", act.name, id2, batchMatch2.Results)
+			}
+
+			// 4. Batch item carrying standalone1's fs_id 900100 in FileID (empty PickCode) should reuse id1 via byPathName.
+			batchMatch1Cross, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "900100",
+						PickCode: "",
+						Path:     "/baidu_media/cross-s2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit cross-repr matching batch BaiduPan %s failed: %v", act.name, err)
+			}
+			if !batchMatch1Cross.Results[0].Reused || batchMatch1Cross.Results[0].TaskID != id1 {
+				t.Fatalf("cross-repr matching batch item BaiduPan %s should reuse id1=%d: res=%+v", act.name, id1, batchMatch1Cross.Results)
+			}
+		})
+
+		t.Run("baidupan_batch_to_standalone_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceTypeBaiduPan]
+
+			// Active batch containing two distinct BaiduPan versions at the same (path, file_name):
+			// child1 uses path FileID + PickCode=910100, child2 uses fs_id FileID=910200 + empty PickCode.
+			batch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/cross-b2s/Movie.mkv",
+						PickCode: "910100",
+						Path:     "/baidu_media/cross-b2s",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "910200",
+						PickCode: "",
+						Path:     "/baidu_media/cross-b2s",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || len(batch.Results) != 2 {
+				t.Fatalf("submit active batch BaiduPan %s failed: res=%+v err=%v", act.name, batch, err)
+			}
+			child1ID, child2ID := batch.Results[0].TaskID, batch.Results[1].TaskID
+			if child1ID == child2ID {
+				t.Fatalf("two distinct BaiduPan batch items should produce separate children: id=%d", child1ID)
+			}
+
+			// 1. Standalone replacement with PickCode 910300 MUST NOT reuse child1 or child2.
+			singleNewPick, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/cross-b2s/Movie.mkv",
+					PickCode: "910300",
+					Path:     "/baidu_media/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone new pick_code BaiduPan %s failed: %v", act.name, err)
+			}
+			if singleNewPick.ReusedCount != 0 || singleNewPick.TaskIDs[0] == child1ID || singleNewPick.TaskIDs[0] == child2ID {
+				t.Fatalf("new pick_code standalone BaiduPan %s must not reuse child1=%d or child2=%d: res=%+v", act.name, child1ID, child2ID, singleNewPick)
+			}
+
+			// 2. Standalone replacement with fs_id 910400 in FileID MUST NOT reuse child1 or child2.
+			singleNewFsID, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "910400",
+					PickCode: "",
+					Path:     "/baidu_media/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone new fs_id BaiduPan %s failed: %v", act.name, err)
+			}
+			if singleNewFsID.ReusedCount != 0 || singleNewFsID.TaskIDs[0] == child1ID || singleNewFsID.TaskIDs[0] == child2ID {
+				t.Fatalf("new fs_id standalone BaiduPan %s must not reuse child1=%d or child2=%d: res=%+v", act.name, child1ID, child2ID, singleNewFsID)
+			}
+
+			// 3. Standalone matching child1 (PickCode 910100) MUST reuse child1.
+			singleMatch1, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/cross-b2s/Movie.mkv",
+					PickCode: "910100",
+					Path:     "/baidu_media/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone matching child1 BaiduPan %s failed: %v", act.name, err)
+			}
+			if singleMatch1.ReusedCount != 1 || singleMatch1.TaskIDs[0] != child1ID {
+				t.Fatalf("matching standalone BaiduPan %s should reuse child1=%d: res=%+v", act.name, child1ID, singleMatch1)
+			}
+
+			// 4. Standalone with path FileID + PickCode 910200 must skip conflicting child1 (Find+skip) and reuse child2.
+			singleMatch2Cross, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/cross-b2s/Movie.mkv",
+					PickCode: "910200",
+					Path:     "/baidu_media/cross-b2s",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit standalone matching child2 cross-repr BaiduPan %s failed: %v", act.name, err)
+			}
+			if singleMatch2Cross.ReusedCount != 1 || singleMatch2Cross.TaskIDs[0] != child2ID {
+				t.Fatalf("cross-repr matching standalone BaiduPan %s should skip child1=%d and reuse child2=%d: res=%+v", act.name, child1ID, child2ID, singleMatch2Cross)
+			}
+		})
+	}
+
+	t.Run("source_aware_conflict_helper", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			sourceType models.SourceType
+			row        models.StrmGenerationTask
+			item       WebhookFileItem
+			want       bool
+		}{
+			{
+				name:       "openlist_same_normalized_path",
+				sourceType: models.SourceTypeOpenList,
+				row:        models.StrmGenerationTask{FileId: "/openlist_media/Movie.mkv", FileName: "Movie.mkv"},
+				item:       WebhookFileItem{FileID: "openlist_media//Movie.mkv", FileName: "Movie.mkv"},
+				want:       false,
+			},
+			{
+				name:       "openlist_different_path",
+				sourceType: models.SourceTypeOpenList,
+				row:        models.StrmGenerationTask{FileId: "/openlist_media/Old.mkv", FileName: "Movie.mkv"},
+				item:       WebhookFileItem{FileID: "/openlist_media/New.mkv", FileName: "Movie.mkv"},
+				want:       true,
+			},
+			{
+				name:       "openlist_different_pick_code",
+				sourceType: models.SourceTypeOpenList,
+				row:        models.StrmGenerationTask{FileId: "/openlist_media/Movie.mkv", PickCode: "sign-1", FileName: "Movie.mkv"},
+				item:       WebhookFileItem{FileID: "/openlist_media/Movie.mkv", PickCode: "sign-2", FileName: "Movie.mkv"},
+				want:       true,
+			},
+			{
+				name:       "local_same_normalized_path",
+				sourceType: models.SourceTypeLocal,
+				row:        models.StrmGenerationTask{FileId: "/local/dir/Movie.mkv", FileName: "Movie.mkv"},
+				item:       WebhookFileItem{FileID: "/local/dir//Movie.mkv", FileName: "Movie.mkv"},
+				want:       false,
+			},
+			{
+				name:       "local_different_path",
+				sourceType: models.SourceTypeLocal,
+				row:        models.StrmGenerationTask{FileId: "/local/dir/Old.mkv", FileName: "Movie.mkv"},
+				item:       WebhookFileItem{FileID: "/local/dir/New.mkv", FileName: "Movie.mkv"},
+				want:       true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := webhookTaskConflictsWithItem(tc.sourceType, tc.row, tc.item); got != tc.want {
+					t.Fatalf("webhookTaskConflictsWithItem(%s) = %v, want %v", tc.sourceType, got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestWebhookBatchCanonicalKeyIncludesPickCode(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("canonical_key_helper_includes_pick_code", func(t *testing.T) {
+		k1 := canonicalWebhookItemKey(models.SourceTypeBaiduPan, WebhookFileActionUpsert, WebhookFileItem{
+			FileID:   "/baidu_media/Movie.mkv",
+			PickCode: "900100",
+			Path:     "/baidu_media",
+			FileName: "Movie.mkv",
+		})
+		k2 := canonicalWebhookItemKey(models.SourceTypeBaiduPan, WebhookFileActionUpsert, WebhookFileItem{
+			FileID:   "/baidu_media/Movie.mkv",
+			PickCode: "900200",
+			Path:     "/baidu_media",
+			FileName: "Movie.mkv",
+		})
+		if k1 == k2 {
+			t.Fatalf("differing pick_code must produce distinct canonical keys: %q", k1)
+		}
+		fromTask := canonicalKeyFromTask(models.SourceTypeBaiduPan, &models.StrmGenerationTask{
+			TaskType: models.StrmGenerationTaskTypeFile,
+			FileId:   "/baidu_media/Movie.mkv",
+			PickCode: "900100",
+			Path:     "/baidu_media",
+			FileName: "Movie.mkv",
+		})
+		if fromTask != k1 {
+			t.Fatalf("canonicalKeyFromTask mismatch: got=%q want=%q", fromTask, k1)
+		}
+	})
+
+	actions := []struct {
+		name     string
+		action   string
+		taskType models.StrmGenerationTaskType
+	}{
+		{name: "upsert", action: WebhookFileActionUpsert, taskType: models.StrmGenerationTaskTypeFile},
+		{name: "delete", action: WebhookFileActionDelete, taskType: models.StrmGenerationTaskTypeFileDelete},
+	}
+
+	for _, act := range actions {
+		t.Run("batch_to_batch_replacement_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			spBaidu := paths[models.SourceTypeBaiduPan]
+			sp115 := paths[models.SourceType115]
+
+			// BaiduPan: same (action, file_id, path, file_name) with differing pick_code creates a new batch & child.
+			b1, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: spBaidu.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/b2b/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/b2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || b1.ParentTaskID == 0 || len(b1.Results) != 1 {
+				t.Fatalf("submit baidu batch 1 (%s) failed: res=%+v err=%v", act.name, b1, err)
+			}
+
+			b2, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: spBaidu.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/b2b/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/b2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit baidu replacement batch 2 (%s) failed: %v", act.name, err)
+			}
+			if b2.ParentTaskID == 0 || b2.ParentTaskID == b1.ParentTaskID || b2.ReusedCount != 0 || b2.Results[0].Reused || b2.Results[0].TaskID == b1.Results[0].TaskID {
+				t.Fatalf("baidu replacement batch 2 (%s) must create new task instead of replaying batch 1: b1=%+v b2=%+v", act.name, b1, b2)
+			}
+			child2, err := models.GetStrmGenerationTaskByID(b2.Results[0].TaskID)
+			if err != nil || child2.PickCode != "900200" || child2.TaskType != act.taskType {
+				t.Fatalf("unexpected baidu batch 2 child (%s): task=%+v err=%v", act.name, child2, err)
+			}
+
+			// Clear snapshot JSON on b1 parent to verify legacy replay fallback via canonicalKeyFromTask still matches 900100.
+			if err := db.Db.Model(&models.StrmGenerationTask{}).
+				Where("id = ?", b1.ParentTaskID).
+				Update("remote_paths_json", "").Error; err != nil {
+				t.Fatal(err)
+			}
+			b1Replay, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: spBaidu.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/b2b/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/b2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || b1Replay.ParentTaskID != b1.ParentTaskID || b1Replay.ReusedCount != 1 || b1Replay.Results[0].TaskID != b1.Results[0].TaskID {
+				t.Fatalf("baidu batch 1 legacy replay (%s) should reuse b1: b1=%+v replay=%+v err=%v", act.name, b1, b1Replay, err)
+			}
+
+			// 115: same file_id & path with updated pick_code must also create a distinct batch & child.
+			b115Old, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp115.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_b2b",
+						PickCode: "pc_115_v1",
+						Path:     "/remote/b2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || b115Old.ParentTaskID == 0 {
+				t.Fatalf("submit 115 batch 1 (%s) failed: res=%+v err=%v", act.name, b115Old, err)
+			}
+			b115New, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp115.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "fid_115_b2b",
+						PickCode: "pc_115_v2",
+						Path:     "/remote/b2b",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit 115 replacement batch 2 (%s) failed: %v", act.name, err)
+			}
+			if b115New.ParentTaskID == b115Old.ParentTaskID || b115New.ReusedCount != 0 || b115New.Results[0].TaskID == b115Old.Results[0].TaskID {
+				t.Fatalf("115 replacement batch (%s) must create new task: old=%+v new=%+v", act.name, b115Old, b115New)
+			}
+			child115New, err := models.GetStrmGenerationTaskByID(b115New.Results[0].TaskID)
+			if err != nil || child115New.PickCode != "pc_115_v2" || child115New.TaskType != act.taskType {
+				t.Fatalf("unexpected 115 batch 2 child (%s): task=%+v err=%v", act.name, child115New, err)
+			}
+		})
+
+		t.Run("intra_batch_same_path_differing_pick_code_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceTypeBaiduPan]
+
+			// 1. Fresh intra-batch: two distinct pick_codes preserved, while exact duplicate of item[0] is still deduped.
+			batch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/intra/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/intra",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("intra-batch submit (%s) failed: %v", act.name, err)
+			}
+			if batch.ParentTaskID == 0 || batch.AcceptedCount != 3 || batch.ReusedCount != 1 {
+				t.Fatalf("intra-batch counts unexpected (%s): %+v", act.name, batch)
+			}
+			if batch.Results[0].Reused || batch.Results[1].Reused || !batch.Results[2].Reused {
+				t.Fatalf("intra-batch reused flags unexpected (%s): %+v", act.name, batch.Results)
+			}
+			if batch.Results[0].TaskID == batch.Results[1].TaskID || batch.Results[2].TaskID != batch.Results[0].TaskID {
+				t.Fatalf("intra-batch task IDs unexpected (%s): %+v", act.name, batch.Results)
+			}
+			parent, err := models.GetStrmGenerationTaskByID(batch.ParentTaskID)
+			if err != nil || parent.TotalItems != 2 {
+				t.Fatalf("intra-batch parent TotalItems should be 2 (%s): parent=%+v err=%v", act.name, parent, err)
+			}
+			c0, err := models.GetStrmGenerationTaskByID(batch.Results[0].TaskID)
+			if err != nil || c0.PickCode != "900100" {
+				t.Fatalf("intra-batch child 0 pick_code unexpected (%s): task=%+v err=%v", act.name, c0, err)
+			}
+			c1, err := models.GetStrmGenerationTaskByID(batch.Results[1].TaskID)
+			if err != nil || c1.PickCode != "900200" {
+				t.Fatalf("intra-batch child 1 pick_code unexpected (%s): task=%+v err=%v", act.name, c1, err)
+			}
+
+			// Reversed replay maps each item back to its own child ID.
+			reordered, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/intra/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/intra",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || reordered.ParentTaskID != batch.ParentTaskID || reordered.ReusedCount != 2 {
+				t.Fatalf("intra-batch reversed replay (%s) failed: batch=%+v reordered=%+v err=%v", act.name, batch, reordered, err)
+			}
+			if reordered.Results[0].TaskID != c1.ID || reordered.Results[1].TaskID != c0.ID {
+				t.Fatalf("intra-batch reversed replay mapping corrupted (%s): want=[%d,%d] got=%+v", act.name, c1.ID, c0.ID, reordered.Results)
+			}
+
+			// 2. Active standalone S1 matches item[0] (900100) and conflicts with item[1] (900200):
+			//    snapshotTaskIDByKey must preserve both S1.ID and new child C1.ID without overwriting.
+			standalone, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID: sp.ID,
+				WebhookFileItem: WebhookFileItem{
+					Action:   act.action,
+					FileID:   "/baidu_media/intra-snap/Movie.mkv",
+					PickCode: "900100",
+					Path:     "/baidu_media/intra-snap",
+					FileName: "Movie.mkv",
+				},
+			})
+			if err != nil || len(standalone.TaskIDs) != 1 {
+				t.Fatalf("submit standalone S1 (%s) failed: res=%+v err=%v", act.name, standalone, err)
+			}
+			s1ID := standalone.TaskIDs[0]
+
+			mixedBatch, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				Action:         act.action,
+				IdempotencyKey: "intra-snap-k-" + act.name,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("submit mixed intra-batch (%s) failed: %v", act.name, err)
+			}
+			if mixedBatch.ParentTaskID == 0 || mixedBatch.AcceptedCount != 2 || mixedBatch.ReusedCount != 1 {
+				t.Fatalf("mixed intra-batch counts unexpected (%s): %+v", act.name, mixedBatch)
+			}
+			if !mixedBatch.Results[0].Reused || mixedBatch.Results[0].TaskID != s1ID {
+				t.Fatalf("item[0] (%s) should reuse S1=%d: got=%+v", act.name, s1ID, mixedBatch.Results[0])
+			}
+			c1NewID := mixedBatch.Results[1].TaskID
+			if mixedBatch.Results[1].Reused || c1NewID == 0 || c1NewID == s1ID {
+				t.Fatalf("item[1] (%s) should create new child distinct from S1=%d: got=%+v", act.name, s1ID, mixedBatch.Results[1])
+			}
+			mixedParent, err := models.GetStrmGenerationTaskByID(mixedBatch.ParentTaskID)
+			if err != nil || mixedParent.TotalItems != 1 {
+				t.Fatalf("mixed parent TotalItems should be 1 (%s): parent=%+v err=%v", act.name, mixedParent, err)
+			}
+			c1New, err := models.GetStrmGenerationTaskByID(c1NewID)
+			if err != nil || c1New.PickCode != "900200" {
+				t.Fatalf("mixed child pick_code unexpected (%s): task=%+v err=%v", act.name, c1New, err)
+			}
+
+			// Complete standalone S1 so replay strictly exercises snapshotTaskIDByKey.
+			if err := db.Db.Model(&models.StrmGenerationTask{}).
+				Where("id = ?", s1ID).
+				Update("status", models.StrmGenerationStatusCompleted).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// Replay in reversed order both via Idempotency-Key receipt and via parent content-hash snapshot.
+			idemReplay, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				Action:         act.action,
+				IdempotencyKey: "intra-snap-k-" + act.name,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || idemReplay.ParentTaskID != mixedBatch.ParentTaskID || idemReplay.ReusedCount != 2 {
+				t.Fatalf("mixed idem replay (%s) failed: mixed=%+v replay=%+v err=%v", act.name, mixedBatch, idemReplay, err)
+			}
+			if idemReplay.Results[0].TaskID != c1NewID || idemReplay.Results[1].TaskID != s1ID {
+				t.Fatalf("mixed idem snapshot corrupted (%s): want=[%d,%d] got=%+v", act.name, c1NewID, s1ID, idemReplay.Results)
+			}
+
+			parentReplay, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp.ID,
+				Action:     act.action,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+					{
+						FileID:   "/baidu_media/intra-snap/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/intra-snap",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || parentReplay.ParentTaskID != mixedBatch.ParentTaskID || parentReplay.ReusedCount != 2 {
+				t.Fatalf("mixed parent snapshot replay (%s) failed: mixed=%+v replay=%+v err=%v", act.name, mixedBatch, parentReplay, err)
+			}
+			if parentReplay.Results[0].TaskID != c1NewID || parentReplay.Results[1].TaskID != s1ID {
+				t.Fatalf("mixed parent snapshot corrupted (%s): want=[%d,%d] got=%+v", act.name, c1NewID, s1ID, parentReplay.Results)
+			}
+		})
+
+		t.Run("same_idempotency_key_differing_pick_code_conflicts_"+act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp := paths[models.SourceTypeBaiduPan]
+			idemKey := "batch-pick-idem-conflict-" + act.name
+
+			b1, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				Action:         act.action,
+				IdempotencyKey: idemKey,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/idem-pick/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/idem-pick",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || b1.ParentTaskID == 0 {
+				t.Fatalf("submit initial batch (%s) failed: res=%+v err=%v", act.name, b1, err)
+			}
+
+			var countBefore int64
+			if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countBefore).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				Action:         act.action,
+				IdempotencyKey: idemKey,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/idem-pick/Movie.mkv",
+						PickCode: "900200",
+						Path:     "/baidu_media/idem-pick",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if !errors.Is(err, ErrIdempotencyKeyConflict) {
+				t.Fatalf("same Idempotency-Key with differing pick_code (%s) must return ErrIdempotencyKeyConflict, got=%v", act.name, err)
+			}
+
+			var countAfter int64
+			if err := db.Db.Model(&models.StrmGenerationTask{}).Count(&countAfter).Error; err != nil {
+				t.Fatal(err)
+			}
+			if countAfter != countBefore {
+				t.Fatalf("conflicting batch (%s) must not create orphan tasks: before=%d after=%d", act.name, countBefore, countAfter)
+			}
+
+			// Original pick_code still replays cleanly with the same Idempotency-Key.
+			b1Replay, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID:     sp.ID,
+				Action:         act.action,
+				IdempotencyKey: idemKey,
+				Items: []WebhookFileItem{
+					{
+						FileID:   "/baidu_media/idem-pick/Movie.mkv",
+						PickCode: "900100",
+						Path:     "/baidu_media/idem-pick",
+						FileName: "Movie.mkv",
+					},
+				},
+			})
+			if err != nil || b1Replay.ParentTaskID != b1.ParentTaskID || b1Replay.RequestID != b1.RequestID || b1Replay.Results[0].TaskID != b1.Results[0].TaskID {
+				t.Fatalf("original pick_code replay (%s) should still succeed: b1=%+v replay=%+v err=%v", act.name, b1, b1Replay, err)
+			}
+		})
+	}
+}
+
+func TestWebhookSingleFileBoundRuleDoesNotReuseRulelessBatchChild(t *testing.T) {
+	ctx := context.Background()
+
+	actions := []struct {
+		name     string
+		action   string
+		taskType models.StrmGenerationTaskType
+	}{
+		{name: "upsert", action: WebhookFileActionUpsert, taskType: models.StrmGenerationTaskTypeFile},
+		{name: "delete", action: WebhookFileActionDelete, taskType: models.StrmGenerationTaskTypeFileDelete},
+	}
+
+	for _, act := range actions {
+		t.Run(act.name, func(t *testing.T) {
+			paths, svc := setupWebhookServiceTestDB(t)
+			sp115 := paths[models.SourceType115]
+
+			minVideoSize := int64(1024 * 1024)
+			boundRule := &models.DirectoryUploadRule{
+				SyncPathId:        models.UintPtr(sp115.ID),
+				AccountId:         sp115.AccountId,
+				Name:              "bound-rule-override-" + act.name,
+				SourceType:        models.SourceType115,
+				Enabled:           true,
+				MonitorPath:       t.TempDir(),
+				RemoteRootPath:    sp115.RemotePath,
+				StrmEnabled:       true,
+				LocalStrmPath:     sp115.LocalPath,
+				MinVideoSizeBytes: &minVideoSize,
+			}
+			if err := db.Db.Create(boundRule).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			itemA := WebhookFileItem{
+				Action:   act.action,
+				FileID:   "fid_rule_iso_a",
+				PickCode: "pc_rule_iso_a",
+				Path:     "/remote/rule-iso",
+				FileName: "MovieA.mkv",
+			}
+			itemB := WebhookFileItem{
+				Action:   act.action,
+				FileID:   "fid_rule_iso_b",
+				PickCode: "pc_rule_iso_b",
+				Path:     "/remote/rule-iso",
+				FileName: "MovieB.mkv",
+			}
+
+			batchRes, err := svc.SubmitWebhookFileBatch(ctx, WebhookFileBatchRequest{
+				SyncPathID: sp115.ID,
+				Action:     act.action,
+				Items:      []WebhookFileItem{itemA, itemB},
+			})
+			if err != nil || len(batchRes.Results) != 2 {
+				t.Fatalf("submit rule-less batch (%s) failed: res=%+v err=%v", act.name, batchRes, err)
+			}
+			childAID := batchRes.Results[0].TaskID
+			childBID := batchRes.Results[1].TaskID
+
+			// 1. Direct helper guard: ruleID > 0 must never return a rule-less batch child; ruleID == 0 still matches.
+			if foundTask, ok, findErr := findActiveWebhookBatchChildByItem(db.Db, sp115.ID, boundRule.ID, sp115.SourceType, act.taskType, false, false, itemA); findErr != nil || ok || foundTask != nil {
+				t.Fatalf("findActiveWebhookBatchChildByItem with ruleID=%d must return nil/false: task=%+v ok=%v err=%v", boundRule.ID, foundTask, ok, findErr)
+			}
+			if foundTask, ok, findErr := findActiveWebhookBatchChildByItem(db.Db, sp115.ID, 0, sp115.SourceType, act.taskType, false, false, itemA); findErr != nil || !ok || foundTask == nil || foundTask.ID != childAID {
+				t.Fatalf("findActiveWebhookBatchChildByItem with ruleID=0 should match childA=%d: task=%+v ok=%v err=%v", childAID, foundTask, ok, findErr)
+			}
+
+			// 2. Single-file webhook with bound directory_upload_rule_id alone must create its own rule-scoped task.
+			boundOnlyRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				DirectoryUploadRuleID: models.UintPtr(boundRule.ID),
+				WebhookFileItem:       itemA,
+			})
+			if err != nil {
+				t.Fatalf("submit bound-rule single webhook (%s) failed: %v", act.name, err)
+			}
+			if boundOnlyRes.ReusedCount != 0 || boundOnlyRes.TaskIDs[0] == childAID {
+				t.Fatalf("bound-rule single webhook (%s) must not reuse rule-less batch child %d: res=%+v", act.name, childAID, boundOnlyRes)
+			}
+			boundTaskA, err := models.GetStrmGenerationTaskByID(boundOnlyRes.TaskIDs[0])
+			if err != nil || boundTaskA.ParentTaskId != 0 || boundTaskA.SyncPathId != sp115.ID ||
+				boundTaskA.DirectoryUploadRuleId == nil || *boundTaskA.DirectoryUploadRuleId != boundRule.ID || boundTaskA.TaskType != act.taskType {
+				t.Fatalf("bound-rule task A fields unexpected (%s): task=%+v err=%v", act.name, boundTaskA, err)
+			}
+
+			// Re-submitting with dual sync_path_id + directory_upload_rule_id reuses the bound-rule task (not batch child).
+			boundDualReplay, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID:            sp115.ID,
+				DirectoryUploadRuleID: models.UintPtr(boundRule.ID),
+				WebhookFileItem:       itemA,
+			})
+			if err != nil || boundDualReplay.ReusedCount != 1 || boundDualReplay.TaskIDs[0] != boundTaskA.ID {
+				t.Fatalf("bound-rule dual replay (%s) should reuse boundTaskA=%d: res=%+v err=%v", act.name, boundTaskA.ID, boundDualReplay, err)
+			}
+
+			// 3. Single-file webhook with dual sync_path_id + bound directory_upload_rule_id on itemB also creates its own rule-scoped task.
+			boundDualRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID:            sp115.ID,
+				DirectoryUploadRuleID: models.UintPtr(boundRule.ID),
+				WebhookFileItem:       itemB,
+			})
+			if err != nil {
+				t.Fatalf("submit dual bound-rule single webhook (%s) failed: %v", act.name, err)
+			}
+			if boundDualRes.ReusedCount != 0 || boundDualRes.TaskIDs[0] == childBID {
+				t.Fatalf("dual bound-rule single webhook (%s) must not reuse rule-less batch child %d: res=%+v", act.name, childBID, boundDualRes)
+			}
+			boundTaskB, err := models.GetStrmGenerationTaskByID(boundDualRes.TaskIDs[0])
+			if err != nil || boundTaskB.ParentTaskId != 0 || boundTaskB.SyncPathId != sp115.ID ||
+				boundTaskB.DirectoryUploadRuleId == nil || *boundTaskB.DirectoryUploadRuleId != boundRule.ID {
+				t.Fatalf("bound-rule task B fields unexpected (%s): task=%+v err=%v", act.name, boundTaskB, err)
+			}
+
+			// 4. Rule-less single-file webhook (ruleID == 0) must still reuse the matching active batch child.
+			rulelessRes, err := svc.SubmitWebhookFile(ctx, WebhookFileRequest{
+				SyncPathID:      sp115.ID,
+				WebhookFileItem: itemA,
+			})
+			if err != nil {
+				t.Fatalf("submit rule-less single webhook (%s) failed: %v", act.name, err)
+			}
+			if rulelessRes.ReusedCount != 1 || rulelessRes.TaskIDs[0] != childAID {
+				t.Fatalf("rule-less single webhook (%s) should still reuse active batch child %d: res=%+v", act.name, childAID, rulelessRes)
+			}
+		})
 	}
 }

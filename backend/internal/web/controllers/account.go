@@ -31,6 +31,14 @@ func friendlyAccountValidationMessage(err error) string {
 
 	switch validationErr.Field {
 	case "id":
+		if validationErr.Message == "当前账号不是 OpenList 账号" {
+			return validationErr.Message
+		}
+		return "请选择要操作的账号"
+	case "account_id":
+		if validationErr.Message == "当前账号不是 115 网盘账号" {
+			return validationErr.Message
+		}
 		return "请选择要操作的账号"
 	case "source_type":
 		return "请选择支持的网盘类型"
@@ -281,6 +289,8 @@ func CreateTmpAccount(c *gin.Context) {
 		appId = helpers.CurrentBaiduPanAppID()
 	}
 
+	authSourceType := v115auth.AuthSourceType("")
+	authProvider := v115auth.AuthProvider("")
 	if models.SourceType115 == tmpAccount.SourceType {
 		source, err := v115auth.SourceFromCreateRequest(tmpAccount.AuthSourceType, tmpAccount.AuthProvider, tmpAccount.AppID, tmpAccount.SelectedApp, tmpAccount.CustomAppName)
 		if err != nil {
@@ -289,17 +299,8 @@ func CreateTmpAccount(c *gin.Context) {
 		}
 		appId = source.StorageAppID()
 		appIdName = source.StorageAppName()
-	}
-	authSourceType := v115auth.AuthSourceType("")
-	authProvider := v115auth.AuthProvider("")
-	if models.SourceType115 == tmpAccount.SourceType {
-		source := v115auth.ResolveAccountSource(appId, appIdName)
 		authSourceType = source.SourceType
 		authProvider = source.Provider
-		if tmpAccount.AuthSourceType != "" {
-			authSourceType = tmpAccount.AuthSourceType
-			authProvider = tmpAccount.AuthProvider
-		}
 	}
 	account, err := models.CreateAccountWithAuthSource(
 		strings.TrimSpace(tmpAccount.Name),
@@ -483,6 +484,10 @@ func CreateOpenListAccount(c *gin.Context) {
 		account, err := models.ReadAccount(c.Request.Context(), req.ID)
 		if err != nil {
 			writeAccountLookupError(c, err)
+			return
+		}
+		if account.SourceType != models.SourceTypeOpenList {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "当前账号不是 OpenList 账号"})
 			return
 		}
 		if err := clients.UpdateOpenList(account, req.BaseURL, req.Username, req.Password, req.Token, req.AuthType); err != nil {

@@ -285,6 +285,7 @@ var ConfigDir string
 
 var SharePathes string
 var AccessiblePathes string
+var accessiblePathesSet bool
 var fnPathMu sync.RWMutex
 
 // SetAccessiblePathes 线程安全地设置飞牛有权限访问的目录列表。
@@ -292,6 +293,15 @@ func SetAccessiblePathes(paths string) {
 	fnPathMu.Lock()
 	defer fnPathMu.Unlock()
 	AccessiblePathes = paths
+	accessiblePathesSet = true
+}
+
+// ResetAccessiblePathesForTest 重置飞牛有权限访问的目录列表与显式设置标记，供测试清理使用。
+func ResetAccessiblePathesForTest() {
+	fnPathMu.Lock()
+	defer fnPathMu.Unlock()
+	AccessiblePathes = ""
+	accessiblePathesSet = false
 }
 
 // AccessiblePathesSnapshot 线程安全地获取飞牛有权限访问的目录列表。
@@ -319,7 +329,7 @@ func SharePathesSnapshot() string {
 func FNPathesSnapshot(defaultAccessible, share string) (string, string) {
 	fnPathMu.Lock()
 	defer fnPathMu.Unlock()
-	if AccessiblePathes == "" && defaultAccessible != "" {
+	if !accessiblePathesSet && AccessiblePathes == "" && defaultAccessible != "" {
 		AccessiblePathes = defaultAccessible
 	}
 	SharePathes = share

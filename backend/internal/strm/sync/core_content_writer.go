@@ -138,8 +138,15 @@ func ParseStrmContent(raw string) (*StrmData, error) {
 // CompareExisting 比对磁盘上已有 STRM 文件是否与当前期望内容一致。
 // 返回 unchanged=true 表示无需重写，reason 说明需要重写时的差异原因。
 func (b StrmContentBuilder) CompareExisting(localFilePath string, file *SyncFileCache) (unchanged bool, reason string) {
-	if localFilePath == "" || !helpers.PathExists(localFilePath) {
+	if localFilePath == "" {
 		return false, "目标 STRM 文件不存在"
+	}
+	data, err := os.ReadFile(localFilePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, "目标 STRM 文件不存在"
+		}
+		return false, fmt.Sprintf("读取 STRM 文件失败：%v", err)
 	}
 	if file == nil {
 		return false, "文件信息为空"
@@ -148,32 +155,25 @@ func (b StrmContentBuilder) CompareExisting(localFilePath string, file *SyncFile
 	if source == "" {
 		source = b.SourceType
 	}
-	if source == models.SourceTypeLocal {
-		return true, ""
-	}
-	data, err := os.ReadFile(localFilePath)
-	if err != nil {
-		return false, fmt.Sprintf("读取 STRM 文件失败：%v", err)
-	}
-	strmData, err := ParseStrmContent(string(data))
-	if err != nil {
-		return false, fmt.Sprintf("解析 STRM 文件失败：%v", err)
-	}
 	switch source {
-	case models.SourceTypeOpenList:
-		baseURL := b.StrmBaseURL
-		if baseURL == "" {
-			baseURL = b.AccountBaseURL
+	case models.SourceTypeOpenList, models.SourceTypeLocal:
+		builder := b
+		builder.SourceType = source
+		expected, buildErr := builder.Build(file)
+		if buildErr != nil {
+			return false, fmt.Sprintf("构建期望 STRM 内容失败：%s", helpers.SafeLogError(buildErr))
 		}
-		baseURL = strings.TrimSuffix(baseURL, "/")
-		if strmData.BaseUrl != baseURL {
-			return false, fmt.Sprintf("STRM 主机名不一致，期望=%s，实际=%s", baseURL, strmData.BaseUrl)
+		actual := strings.TrimSpace(string(data))
+		expected = strings.TrimSpace(expected)
+		if actual == expected {
+			return true, ""
 		}
-		if strmData.Sign != file.OpenlistSign {
-			return false, fmt.Sprintf("STRM 签名参数不一致，期望=%s，实际=%s", file.OpenlistSign, strmData.Sign)
-		}
-		return true, ""
+		return false, describeDirectStrmMismatch(source, actual, expected)
 	case models.SourceType115, models.SourceTypeBaiduPan:
+		strmData, parseErr := ParseStrmContent(string(data))
+		if parseErr != nil {
+			return false, fmt.Sprintf("解析 STRM 文件失败：%s", helpers.SafeLogError(parseErr))
+		}
 		expectedPath := StrmQueryPathValue(b.AddPathMode, file.GetFullRemotePath(), file.FileName)
 		if expectedPath != "" {
 			if strmData.Path != expectedPath {
@@ -207,6 +207,30 @@ func (b StrmContentBuilder) CompareExisting(localFilePath string, file *SyncFile
 	default:
 		return true, ""
 	}
+}
+
+func describeDirectStrmMismatch(source models.SourceType, actual, expected string) string {
+	if source == models.SourceTypeLocal {
+		return "本地 STRM 目标路径与当前源文件不一致"
+	}
+	if actual == "" {
+		return "OpenList STRM 内容为空"
+	}
+	actualData, actualErr := ParseStrmContent(actual)
+	expectedData, expectedErr := ParseStrmContent(expected)
+	if actualErr != nil || expectedErr != nil || actualData.BaseUrl == "://" || expectedData.BaseUrl == "://" {
+		return "OpenList STRM 内容格式不一致"
+	}
+	if actualData.BaseUrl != expectedData.BaseUrl {
+		return helpers.RedactSensitiveLog(fmt.Sprintf("OpenList STRM 主机地址不一致，期望=%s，实际=%s", expectedData.BaseUrl, actualData.BaseUrl))
+	}
+	if actualData.UrlPath != expectedData.UrlPath {
+		return helpers.RedactSensitiveLog(fmt.Sprintf("OpenList STRM 路径不一致，期望=%s，实际=%s", expectedData.UrlPath, actualData.UrlPath))
+	}
+	if actualData.Sign != expectedData.Sign {
+		return "OpenList STRM 签名参数已变更"
+	}
+	return "OpenList STRM 内容与期望不一致"
 }
 
 // StrmWriter 是全站唯一的原子 STRM 文件写入器，保持媒体/STRM 目录 0777 权限不变。

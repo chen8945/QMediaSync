@@ -438,8 +438,14 @@ func (service *Service) trackCandidatePath(ctx context.Context, rule *models.Dir
 		return false, nil
 	}
 	sourceFingerprint := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if service.trackRecentlyQueued(rule, rel, sourceFingerprint) {
 		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	service.queue.Track(rule.ID, path)
 	logDirectoryUploadCandidate(rule, "fsnotify", path, rel, sourceFingerprint, info.Size())
@@ -559,6 +565,9 @@ func (service *Service) scanRoot(ctx context.Context, rule *models.DirectoryUplo
 		service = NewService(ServiceOptions{})
 	}
 	result, err := service.scanRootWithSnapshotAndTrack(ctx, rule, root, func(rel string, path string, fingerprint string, size int64) {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
 		service.queue.Track(rule.ID, path)
 		logDirectoryUploadCandidate(rule, "scan", path, rel, fingerprint, size)
 	})
@@ -580,10 +589,45 @@ func (service *Service) scanPollingSnapshot(
 		service = NewService(ServiceOptions{})
 	}
 	startedAt := service.now()
+	if ctx != nil && ctx.Err() != nil {
+		err := ctx.Err()
+		runtime.recordScan(service.now(), startedAt, 0, 0, err)
+		return 0, err
+	}
 	result, err := service.scanRootWithSnapshot(ctx, rule, root)
-	tracked := service.applyPollingSnapshotResult(runtime, rule, result, mode, err == nil)
+	if ctx != nil && ctx.Err() != nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		runtime.recordScan(service.now(), startedAt, result.Accepted, result.Accepted, err)
+		return 0, err
+	}
+	if mode == pollingSnapshotDiff && runtime.isPollingBaselinePending() {
+		if err == nil {
+			runtime.establishPollingBaseline(sanitizePollingSnapshot(rule, result.Snapshot))
+		}
+		runtime.recordScan(service.now(), startedAt, result.Accepted, result.Accepted, err)
+		return 0, err
+	}
+	tracked := service.applyPollingSnapshotResultWithContext(ctx, runtime, rule, result, mode, err == nil)
 	runtime.recordScan(service.now(), startedAt, result.Accepted, result.Accepted-tracked, err)
 	return tracked, err
+}
+
+func sanitizePollingSnapshot(rule *models.DirectoryUploadRule, raw map[string]string) map[string]string {
+	snapshot := make(map[string]string, len(raw))
+	if rule == nil {
+		return snapshot
+	}
+	for rel, fingerprint := range raw {
+		cleanRel, _, ok := localPathFromSnapshotRel(rule.MonitorPath, rel)
+		if !ok {
+			helpers.AppLogger.Warnf("[目录上传] 规则 %d polling snapshot 跳过越界相对路径：%s", rule.ID, rel)
+			continue
+		}
+		snapshot[cleanRel] = fingerprint
+	}
+	return snapshot
 }
 
 func (service *Service) scanSubtreeWithRuntime(
@@ -624,16 +668,33 @@ func (service *Service) applyPollingSnapshotResult(
 	mode pollingSnapshotScanMode,
 	replaceSnapshot bool,
 ) int {
+	return service.applyPollingSnapshotResultWithContext(context.Background(), runtime, rule, result, mode, replaceSnapshot)
+}
+
+func (service *Service) applyPollingSnapshotResultWithContext(
+	ctx context.Context,
+	runtime *RuleRuntime,
+	rule *models.DirectoryUploadRule,
+	result scanResult,
+	mode pollingSnapshotScanMode,
+	replaceSnapshot bool,
+) int {
 	if service == nil {
 		service = NewService(ServiceOptions{})
 	}
 	if service.queue == nil || runtime == nil || rule == nil {
 		return 0
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0
+	}
 	previous := runtime.snapshot()
 	snapshot := make(map[string]string, len(result.Snapshot))
 	tracked := 0
 	for rel, fingerprint := range result.Snapshot {
+		if ctx != nil && ctx.Err() != nil {
+			return tracked
+		}
 		cleanRel, localPath, ok := localPathFromSnapshotRel(rule.MonitorPath, rel)
 		if !ok {
 			helpers.AppLogger.Warnf("[目录上传] 规则 %d polling snapshot 跳过越界相对路径：%s", rule.ID, rel)
@@ -645,11 +706,14 @@ func (service *Service) applyPollingSnapshotResult(
 				continue
 			}
 		}
+		if ctx != nil && ctx.Err() != nil {
+			return tracked
+		}
 		service.queue.Track(rule.ID, localPath)
 		logDirectoryUploadCandidate(rule, "polling", localPath, cleanRel, fingerprint, directoryUploadFingerprintSize(fingerprint))
 		tracked++
 	}
-	if replaceSnapshot {
+	if replaceSnapshot && (ctx == nil || ctx.Err() == nil) {
 		runtime.replaceSnapshot(snapshot)
 	}
 	return tracked
@@ -767,6 +831,9 @@ func (service *Service) scanRootWithSnapshotAndTrack(
 		}
 		if info.IsDir() {
 			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		fingerprint := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
 		result.Snapshot[rel] = fingerprint

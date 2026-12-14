@@ -4,16 +4,40 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
+	"github.com/gin-gonic/gin"
+
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/service/openlist"
 	"qmediasync/internal/proxy/emby302/util/bytess"
 	"qmediasync/internal/proxy/emby302/util/https"
 	"qmediasync/internal/proxy/emby302/util/logs"
 	"qmediasync/internal/proxy/emby302/util/strs"
-
-	"github.com/gin-gonic/gin"
 )
+
+func sanitizeURLForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		if before, _, found := strings.Cut(trimmed, "?"); found {
+			trimmed = before
+		}
+		if before, _, found := strings.Cut(trimmed, "#"); found {
+			trimmed = before
+		}
+		return helpers.SafeLogText(trimmed)
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return helpers.RedactSensitiveLog(parsed.String())
+}
 
 // baseCheck 对代理请求参数作基本校验
 func baseCheck(c *gin.Context) (ProxyParams, error) {
@@ -75,7 +99,7 @@ func (s *Store) ProxyTsLink(c *gin.Context) {
 	}
 
 	okRedirect := func(link string) {
-		logs.Success("重定向 TS: %s", link)
+		logs.Success("重定向 TS: %s", sanitizeURLForLog(link))
 		c.Redirect(http.StatusTemporaryRedirect, link)
 	}
 
@@ -104,10 +128,10 @@ func (s *Store) ProxySubtitle(c *gin.Context) {
 	}
 
 	proxySubtitle := func(link string) {
-		logs.Debug("代理字幕: %s", link)
+		logs.Debug("代理字幕: %s", sanitizeURLForLog(link))
 		resp, err := https.Get(link).Client(s.client).Context(c.Request.Context()).Do()
 		if err != nil {
-			logs.Error("代理字幕失败: %v", err)
+			logs.Error("代理字幕失败: %v", helpers.URLRequestErrorForLog(err))
 			c.String(http.StatusInternalServerError, "代理字幕失败, 请检查日志")
 			return
 		}
@@ -118,7 +142,7 @@ func (s *Store) ProxySubtitle(c *gin.Context) {
 		buf := bytess.CommonFixedBuffer()
 		defer buf.PutBack()
 		if _, err = io.CopyBuffer(c.Writer, resp.Body, buf.Bytes()); err != nil {
-			logs.Error("代理字幕失败: %v", err)
+			logs.Error("代理字幕失败: %v", helpers.URLRequestErrorForLog(err))
 			c.String(http.StatusInternalServerError, "代理字幕失败, 请检查日志")
 			return
 		}

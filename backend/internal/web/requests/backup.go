@@ -53,6 +53,9 @@ func (r BackupRestoreRequest) Validate() error {
 	if (r.RecordID > 0) == (r.FileName != "") {
 		return validation.New("", "请指定备份记录 ID 或备份文件名，且不能同时指定")
 	}
+	if err := validation.OptionalID("record_id", r.RecordID); err != nil {
+		return err
+	}
 	if r.FileName != "" && (!filepath.IsLocal(r.FileName) || strings.ContainsAny(r.FileName, "/\\:\x00") ||
 		!strings.EqualFold(filepath.Ext(r.FileName), ".zip")) {
 		return validation.New("file_name", "仅支持备份目录中的 ZIP 文件名")

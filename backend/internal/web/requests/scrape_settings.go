@@ -197,6 +197,9 @@ type MovieCategoryRequest struct {
 
 // Validate 校验电影分类请求。
 func (r MovieCategoryRequest) Validate() error {
+	if err := validation.OptionalID("id", r.ID); err != nil {
+		return err
+	}
 	if err := validation.Length("name", r.Name, 1, 64); err != nil {
 		return err
 	}
@@ -221,6 +224,9 @@ type TVShowCategoryRequest struct {
 
 // Validate 校验电视剧分类请求。
 func (r TVShowCategoryRequest) Validate() error {
+	if err := validation.OptionalID("id", r.ID); err != nil {
+		return err
+	}
 	if err := validation.Length("name", r.Name, 1, 64); err != nil {
 		return err
 	}

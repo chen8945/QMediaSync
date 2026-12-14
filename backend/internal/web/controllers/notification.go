@@ -220,6 +220,10 @@ func UpdateChannelStatus(c *gin.Context) {
 	if !bindNotificationJSON(c, &req) {
 		return
 	}
+	if err := req.Validate(); err != nil {
+		writeNotificationError(c, err, "更新失败")
+		return
+	}
 	result, err := notificationconfig.SetEnabled(c.Request.Context(), req.ChannelID, req.IsEnabled)
 	if err != nil {
 		writeNotificationError(c, err, "更新失败")
@@ -327,6 +331,10 @@ func GetNotificationRules(c *gin.Context) {
 func UpdateNotificationRule(c *gin.Context) {
 	var req requests.UpdateNotificationRuleRequest
 	if !bindNotificationJSON(c, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeNotificationError(c, err, "更新规则失败")
 		return
 	}
 	input := notification.NotificationRule{

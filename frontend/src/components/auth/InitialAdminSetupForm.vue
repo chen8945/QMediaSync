@@ -115,6 +115,7 @@ const handleSubmit = async () => {
         placeholder="管理员密码"
         :prefix-icon="Lock"
         show-password
+        maxlength="72"
         :disabled="loading"
       />
     </el-form-item>
@@ -130,6 +131,7 @@ const handleSubmit = async () => {
         placeholder="确认管理员密码"
         :prefix-icon="Lock"
         show-password
+        maxlength="72"
         :disabled="loading"
       />
     </el-form-item>

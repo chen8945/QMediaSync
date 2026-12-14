@@ -122,7 +122,7 @@ pageloop:
 			continue pageloop
 		}
 		retryCount = 0
-		parentPath = fsList.PathStr
+		parentPath = normalizeScanCloudPath(fsList.PathStr)
 		// 取完就跳出
 		if len(fsList.Data) == 0 {
 			break pageloop
@@ -132,7 +132,8 @@ pageloop:
 			if !s.CheckIsRunning() {
 				return false
 			}
-			if cloudtypes.IsV115PlaybackPath(filepath.Join(parentPath, file.FileName)) {
+			fullFilePathName := joinScanCloudPath(parentPath, file.FileName)
+			if cloudtypes.IsV115PlaybackPath(fullFilePathName) {
 				continue fileloop
 			}
 			if file.FileCategory == v115open.TypeDir {
@@ -163,7 +164,7 @@ pageloop:
 					PickCode: file.PickCode,
 					Name:     file.FileName,
 					Size:     file.FileSize,
-					Path:     filepath.Join(parentPath, file.FileName),
+					Path:     fullFilePathName,
 				})
 				continue fileloop
 			}
@@ -174,7 +175,7 @@ pageloop:
 					PickCode: file.PickCode,
 					Name:     file.FileName,
 					Size:     file.FileSize,
-					Path:     filepath.Join(parentPath, file.FileName),
+					Path:     fullFilePathName,
 				})
 				continue fileloop
 			}
@@ -185,7 +186,7 @@ pageloop:
 					PickCode: file.PickCode,
 					Name:     file.FileName,
 					Size:     file.FileSize,
-					Path:     filepath.Join(parentPath, file.FileName),
+					Path:     fullFilePathName,
 				})
 				continue fileloop
 			}
@@ -195,7 +196,7 @@ pageloop:
 					PickCode: file.PickCode,
 					Name:     file.FileName,
 					Size:     file.FileSize,
-					Path:     filepath.Join(parentPath, file.FileName),
+					Path:     fullFilePathName,
 				})
 				continue fileloop
 			}

@@ -598,3 +598,165 @@ func TestBackgroundLedgerDoesNotIgnoreStartFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestBackgroundLedgerProtects115SanitizedAndMappedFailedDirectories(t *testing.T) {
+	setup115BackslashSync := func(t *testing.T, excludeNames []string) (*SyncStrm, *models.SyncPath, string) {
+		t.Helper()
+		account, sp := setupStrmExclusionTestDB(t)
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: sp.BaseCid, Name: `Movies\2026`},
+		}
+		sp.RemotePath = models.Raw115RootPath(parts)
+		if err := sp.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Save(sp).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(sp, sp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := newSyncStrmWithConfig(sp, account, SyncStrmConfig{
+			VideoExt:              []string{".mkv"},
+			MetaExt:               []string{".nfo"},
+			StrmBaseUrl:           "http://qms.test",
+			EnableDownloadMeta:    1,
+			ExcludeNames:          excludeNames,
+			DelEmptyLocalDir:      true,
+			NetNotFoundFileAction: models.SyncTreeItemMetaActionDelete,
+		}, false)
+		t.Cleanup(s.Cancel)
+		base := s.GetLocalBaseDir()
+		wantBase := filepath.ToSlash(filepath.Join(sp.LocalPath, "Movies＼2026"))
+		if base != wantBase {
+			t.Fatalf("GetLocalBaseDir() = %q, want %q", base, wantBase)
+		}
+		return s, sp, base
+	}
+
+	t.Run("normalized_root_failure_protects_ledger_and_reports_skipped", func(t *testing.T) {
+		s, sp, base := setup115BackslashSync(t, nil)
+		localFile := filepath.Join(base, "Season 1", "ep1.strm")
+		writeScopeFile(t, localFile)
+		row := models.SyncFile{
+			SyncPathId:    sp.ID,
+			AccountId:     s.Account.ID,
+			SourceType:    models.SourceType115,
+			FileId:        "vid-root-fail",
+			RemoteDirPath: `Movies\2026/Season 1`,
+			FileName:      "ep1.mkv",
+			LocalFilePath: filepath.ToSlash(localFile),
+			IsVideo:       true,
+		}
+		if err := db.Db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		s.sync115 = &Sync115{}
+		s.recordScanFailure("/Movies/2026", errors.New("normalized 115 root failure"))
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, localFile, true)
+		if got := s.scanResultSnapshot().CleanupStatus; got != "skipped" {
+			t.Fatalf("CleanupStatus = %q, want skipped", got)
+		}
+
+		view := s.backgroundLedgerView(s.Sync)
+		s.releaseSync115ScanMaps()
+		view.Context = t.Context()
+		if err := view.handleTempTableDiff(); err != nil {
+			t.Fatalf("view.handleTempTableDiff() error = %v", err)
+		}
+		var remaining []models.SyncFile
+		if err := db.Db.Where("sync_path_id = ?", sp.ID).Find(&remaining).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(remaining) != 1 || remaining[0].ID != row.ID {
+			t.Fatalf("background ledger deleted row under failed 115 root: %+v", remaining)
+		}
+	})
+
+	t.Run("mapped_subfolder_failure_and_excluded_dir_preserved_after_releaseSync115ScanMaps", func(t *testing.T) {
+		s, sp, base := setup115BackslashSync(t, []string{"excluded"})
+		mappedDir := filepath.ToSlash(filepath.Join(base, "Show／A"))
+		failedFile := filepath.Join(mappedDir, "keep.strm")
+		excludedFile := filepath.Join(base, "Excluded", "skip.strm")
+		healthyFile := filepath.Join(base, "Healthy", "stale.strm")
+		for _, p := range []string{failedFile, excludedFile, healthyFile} {
+			writeScopeFile(t, p)
+		}
+		// 失败目录行故意省略 RemoteDirPath，验证后台视图依赖克隆的 mappedLocalPaths 经 cleanupProtected 保护账本。
+		failedRow := models.SyncFile{
+			SyncPathId:    sp.ID,
+			AccountId:     s.Account.ID,
+			SourceType:    models.SourceType115,
+			FileId:        "vid-mapped-fail",
+			RemoteDirPath: "",
+			FileName:      "keep.mkv",
+			LocalFilePath: filepath.ToSlash(failedFile),
+			IsVideo:       true,
+		}
+		excludedRow := models.SyncFile{
+			SyncPathId:    sp.ID,
+			AccountId:     s.Account.ID,
+			SourceType:    models.SourceType115,
+			FileId:        "vid-excluded",
+			RemoteDirPath: `Movies\2026/Excluded`,
+			FileName:      "skip.mkv",
+			LocalFilePath: filepath.ToSlash(excludedFile),
+			IsVideo:       true,
+		}
+		healthyRow := models.SyncFile{
+			SyncPathId:    sp.ID,
+			AccountId:     s.Account.ID,
+			SourceType:    models.SourceType115,
+			FileId:        "vid-healthy",
+			RemoteDirPath: `Movies\2026/Healthy`,
+			FileName:      "stale.mkv",
+			LocalFilePath: filepath.ToSlash(healthyFile),
+			IsVideo:       true,
+		}
+		for _, row := range []*models.SyncFile{&failedRow, &excludedRow, &healthyRow} {
+			if err := db.Db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := s.prepareSyncExclusions(); err != nil {
+			t.Fatalf("prepareSyncExclusions() error = %v", err)
+		}
+		s.sync115 = &Sync115{
+			hasMappedPaths: true,
+			mappedLocalPaths: map[string]string{
+				"/Movies/2026":        base,
+				"/Movies/2026/Show/A": mappedDir,
+			},
+		}
+		s.recordScanFailure("/Movies/2026/Show/A", errors.New("mapped subdir scan failed"))
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, failedFile, true)
+		requireScopeFile(t, excludedFile, true)
+		requireScopeFile(t, healthyFile, false)
+		if got := s.scanResultSnapshot().CleanupStatus; got != "partial" {
+			t.Fatalf("CleanupStatus = %q, want partial", got)
+		}
+
+		view := s.backgroundLedgerView(s.Sync)
+		s.releaseSync115ScanMaps()
+		view.Context = t.Context()
+		if err := view.handleTempTableDiff(); err != nil {
+			t.Fatalf("view.handleTempTableDiff() error = %v", err)
+		}
+		var remaining []models.SyncFile
+		if err := db.Db.Where("sync_path_id = ?", sp.ID).Order("id ASC").Find(&remaining).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(remaining) != 2 || remaining[0].ID != failedRow.ID || remaining[1].ID != excludedRow.ID {
+			t.Fatalf("background ledger must preserve failed mapped dir and excluded dir only: got=%+v", remaining)
+		}
+	})
+}

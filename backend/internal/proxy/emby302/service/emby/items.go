@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,22 @@ const (
 	RandomItemsMaxLimit = 500
 )
 
+var randomItemsPathSegmentPattern = regexp.MustCompile(`(?i)/items$`)
+
+func rewriteRandomItemsWithLimitURI(requestURL *url.URL) (string, bool) {
+	if requestURL == nil {
+		return "", false
+	}
+	rewrittenPath := randomItemsPathSegmentPattern.ReplaceAllString(requestURL.Path, "/Items/with_limit")
+	if rewrittenPath == requestURL.Path {
+		return "", false
+	}
+	cloned := *requestURL
+	cloned.Path = rewrittenPath
+	cloned.RawPath = ""
+	return cloned.RequestURI(), true
+}
+
 // ResortRandomItems 对随机 Items 列表进行重排序
 func (upstream *Session) ResortRandomItems(c *gin.Context) {
 	// 如果没有开启配置, 代理原请求并返回
@@ -54,8 +71,11 @@ func (upstream *Session) ResortRandomItems(c *gin.Context) {
 
 	// 缓存空间没有数据时, 默认使用 Emby 的原始随机结果
 	if !ok {
-		u := strings.ReplaceAll(c.Request.RequestURI, "/Items", "/Items/with_limit")
-		c.Redirect(http.StatusTemporaryRedirect, u)
+		if u, changed := rewriteRandomItemsWithLimitURI(c.Request.URL); changed {
+			c.Redirect(http.StatusTemporaryRedirect, u)
+			return
+		}
+		upstream.ProxyOrigin(c)
 		return
 	}
 

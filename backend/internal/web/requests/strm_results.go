@@ -37,6 +37,20 @@ func (r *StrmResultsRequest) Validate() error {
 	if r.PageSize < 1 || r.PageSize > 100 {
 		return validation.New("page_size", "必须在 1 到 100 之间")
 	}
+	for _, item := range []struct {
+		field string
+		value uint
+	}{
+		{field: "id", value: r.ID},
+		{field: "parent_task_id", value: r.ParentTaskID},
+		{field: "upload_task_id", value: r.UploadTaskID},
+		{field: "sync_path_id", value: r.SyncPathID},
+		{field: "directory_upload_rule_id", value: r.DirectoryUploadRuleID},
+	} {
+		if err := validation.OptionalID(item.field, item.value); err != nil {
+			return err
+		}
+	}
 	r.RequestID = strings.TrimSpace(r.RequestID)
 	if len(r.RequestID) > 128 {
 		return validation.New("request_id", "长度不能超过 128 个字符")

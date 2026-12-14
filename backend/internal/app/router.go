@@ -150,19 +150,19 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.GET("/announce", controllers.GetAnnounce)                              // 获取公告
 		sessionAPI.POST("/database/repair", controllers.RepairDB)                  // 修复数据库表结构和主键序列
 		sessionAPI.POST("/database/cleanup", controllers.CleanupDatabase)          // 清理过期历史数据并整理数据库空间
-		api.POST("/auth/115-qrcode-open", controllers.GetLoginQrCodeOpen)          // 获取 115 开放平台登录二维码
-		api.POST("/auth/115-qrcode-status", controllers.GetQrCodeStatus)           // 查询 115 二维码扫码状态
+		sessionAPI.POST("/auth/115-qrcode-open", controllers.GetLoginQrCodeOpen)   // 获取 115 开放平台登录二维码
+		sessionAPI.POST("/auth/115-qrcode-status", controllers.GetQrCodeStatus)    // 查询 115 二维码扫码状态
 		api.GET("/115/status", controllers.Get115Status)                           // 查询 115 状态
 		api.GET("/115/appids", controllers.GetV115AppIDSources)                    // 查询 115 开放平台 APP ID 目录
-		api.GET("/115/oauth-url", controllers.GetOAuthUrl)                         // 获取 115 OAuth 登录地址
+		sessionAPI.GET("/115/oauth-url", controllers.GetOAuthUrl)                  // 获取 115 OAuth 登录地址
 		sessionAPI.POST("/115/oauth-confirm", controllers.ConfirmOAuthCode)        // 确认 115 OAuth 登录
-		api.GET("/115/oauth-status", controllers.GetOAuthStatus)                   // 查询 115 OAuth 授权状态
+		sessionAPI.GET("/115/oauth-status", controllers.GetOAuthStatus)            // 查询 115 OAuth 授权状态
 		api.GET("/115/queue/stats", controllers.GetQueueStats)                     // 获取 115 开放平台请求队列统计数据
 		api.GET("/115/stats/daily", controllers.GetRequestStatsByDay)              // 获取 115 请求统计（按天）
 		api.GET("/115/stats/hourly", controllers.GetRequestStatsByHour)            // 获取 115 请求统计（按小时）
 		api.POST("/115/stats/clean", controllers.CleanOldRequestStats)             // 清理旧的请求统计数据
 		// 百度网盘相关路由
-		api.GET("/baidupan/oauth-url", controllers.GetBaiDuPanOAuthUrl)                  // 获取百度网盘 OAuth 登录地址
+		sessionAPI.GET("/baidupan/oauth-url", controllers.GetBaiDuPanOAuthUrl)           // 获取百度网盘 OAuth 登录地址
 		sessionAPI.POST("/baidupan/oauth-confirm", controllers.ConfirmBaiDuPanOAuthCode) // 确认百度网盘 OAuth 登录
 		api.GET("/baidupan/status", controllers.GetBaiDuPanStatus)                       // 查询百度网盘状态
 
@@ -282,10 +282,10 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/directory-upload/sync-paths/:sync_path_id/scan", controllers.ScanDirectoryUploadSyncPathRules) // 手动触发目录监控补偿扫描
 
 		api.GET("/account/list", controllers.GetAccountList)                                       // 获取开放平台账号列表
-		api.POST("/account/add", controllers.CreateTmpAccount)                                     // 创建开放平台账号
+		sessionAPI.POST("/account/add", controllers.CreateTmpAccount)                              // 创建开放平台账号
 		sessionAPI.POST("/account/authorization/prepare", controllers.PrepareAccountAuthorization) // 准备更换账号授权
-		api.POST("/account/authorization/cancel", controllers.CancelAccountAuthorization)          // 取消更换账号授权
-		api.POST("/account/update", controllers.UpdateAccountInfo)                                 // 更新开放平台账号资料
+		sessionAPI.POST("/account/authorization/cancel", controllers.CancelAccountAuthorization)   // 取消更换账号授权
+		sessionAPI.POST("/account/update", controllers.UpdateAccountInfo)                          // 更新开放平台账号资料
 		sessionAPI.POST("/account/delete", controllers.DeleteAccount)                              // 删除开放平台账号
 		sessionAPI.POST("/account/openlist", controllers.CreateOpenListAccount)                    // 创建 OpenList 账号
 

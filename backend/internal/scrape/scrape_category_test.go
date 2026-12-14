@@ -22,7 +22,7 @@ func (s stubCategoryImpl) DoCategory(*models.ScrapeMediaFile) (string, *models.S
 }
 
 // 二级分类名参与目标路径拼接，必须先收敛为安全的相对路径
-func TestGenrateCategory清理分类名中的路径穿越(t *testing.T) {
+func TestGenerateCategorySanitizesPathTraversal(t *testing.T) {
 	tests := []struct {
 		name         string
 		categoryName string
@@ -78,7 +78,7 @@ func TestGenrateCategory清理分类名中的路径穿越(t *testing.T) {
 }
 
 // 即使数据库里存有跨出目标目录的旧值，创建目录前也必须拦下
-func TestMakeParentPath拒绝跨出目标根目录(t *testing.T) {
+func TestMakeParentPathRejectsEscapingDestRoot(t *testing.T) {
 	tests := []struct {
 		name        string
 		pathName    string

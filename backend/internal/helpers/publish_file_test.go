@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestSyncAndPublishFileNoReplace(t *testing.T) {
@@ -95,9 +97,7 @@ func TestSyncAndPublishRejectsSymbolicLink(t *testing.T) {
 	if err := os.WriteFile(real, []byte("untouched"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, source); err != nil {
-		t.Skipf("符号链接不可用：%v", err)
-	}
+	testfs.Symlink(t, real, source)
 	if err := SyncAndPublishFileNoReplace(source, target); err == nil {
 		t.Fatal("不能发布符号链接源")
 	}

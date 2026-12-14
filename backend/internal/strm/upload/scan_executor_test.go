@@ -435,6 +435,94 @@ func TestScanExecutorWaitBlocksUntilRunningScanFinishes(t *testing.T) {
 	waitForSignal(t, waitReturned, "等待 Wait 返回")
 }
 
+func TestScanExecutorWaitRuleDrainsInflightAndPrunesCanceledQueued(t *testing.T) {
+	ruleA := &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 101}}
+	ruleB := &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 102}}
+
+	startedA := make(chan struct{})
+	releaseA := make(chan struct{})
+	finishedA := make(chan struct{})
+	startedB := make(chan struct{})
+	releaseB := make(chan struct{})
+	var queuedACalled atomic.Bool
+
+	executor := newScanExecutorWithScanFunc(2, func(ctx context.Context, rule *models.DirectoryUploadRule, _ string) (int, error) {
+		switch rule.ID {
+		case ruleA.ID:
+			close(startedA)
+			<-releaseA
+			close(finishedA)
+		case ruleB.ID:
+			close(startedB)
+			<-releaseB
+		}
+		return 0, nil
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseA:
+		default:
+			close(releaseA)
+		}
+		select {
+		case <-releaseB:
+		default:
+			close(releaseB)
+		}
+		executor.Wait()
+	})
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+
+	rootA1 := filepath.Join(t.TempDir(), "a1")
+	rootA2 := filepath.Join(t.TempDir(), "a2")
+	rootB1 := filepath.Join(t.TempDir(), "b1")
+	rootB2 := filepath.Join(t.TempDir(), "b2")
+
+	// Occupy both concurrency slots with ruleA and ruleB.
+	executor.Enqueue(ctxA, scanRequest{rule: ruleA, root: rootA1})
+	executor.Enqueue(ctxB, scanRequest{rule: ruleB, root: rootB1})
+	waitForSignal(t, startedA, "等待规则 A 扫描启动")
+	waitForSignal(t, startedB, "等待规则 B 扫描启动")
+
+	// Block run() on ruleB's second scan, then queue ruleA's second scan behind it.
+	executor.Enqueue(ctxB, scanRequest{rule: ruleB, root: rootB2, scan: func(context.Context, *models.DirectoryUploadRule, string) (int, error) {
+		return 0, nil
+	}})
+	waitForQueuedScanToLeaveQueue(t, executor, rootB2)
+	executor.Enqueue(ctxA, scanRequest{rule: ruleA, root: rootA2, scan: func(context.Context, *models.DirectoryUploadRule, string) (int, error) {
+		queuedACalled.Store(true)
+		return 0, nil
+	}})
+
+	cancelA()
+
+	waitDone := make(chan struct{})
+	go func() {
+		executor.WaitRule(ruleA.ID)
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+		t.Fatal("规则 A 在途扫描尚未结束时 WaitRule 不应返回")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	// Releasing ruleA alone must allow WaitRule(ruleA.ID) to return even though ruleB still holds a slot and blocks run().
+	close(releaseA)
+	waitForSignal(t, finishedA, "等待规则 A 扫描结束")
+	waitForSignal(t, waitDone, "WaitRule(ruleA) 不应受规则 B 阻塞")
+
+	close(releaseB)
+	executor.Wait()
+	if queuedACalled.Load() {
+		t.Fatal("规则 A 已取消的排队扫描不应被执行")
+	}
+}
+
 func waitForInflightToClear(t *testing.T, executor *scanExecutor, rule *models.DirectoryUploadRule, root string) {
 	t.Helper()
 	key, _, ok := (scanRequest{rule: rule, root: root}).scanKey()

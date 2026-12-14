@@ -665,3 +665,44 @@ func TestRefreshTokenCASDoesNotOverwriteNewerCredentials(t *testing.T) {
 		}
 	})
 }
+
+func TestRefreshTokenInvalidEventReasonRedactsSecrets(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	rec := subscribeInvalidEventRecorder(t)
+
+	const (
+		secretAccess  = "v115-secret-access-token-xyz123"
+		secretRefresh = "v115-secret-refresh-token-abc789"
+	)
+	transport := &refreshStubTransport{
+		response: fmt.Sprintf(
+			`{"state":false,"code":40140116,"message":"invalid refresh_token=%s access_token=%s raw=%s %s"}`,
+			secretRefresh, secretAccess, secretRefresh, secretAccess,
+		),
+	}
+	client := NewClient(7, "test-app-id", secretAccess, secretRefresh)
+	client.client.SetTransport(transport)
+
+	_, err := client.RefreshTokenContext(t.Context(), secretRefresh)
+	if !IsRefreshTokenDead(err) {
+		t.Fatalf("期望 40140116 判定为 refresh token 失效，实际 %v", err)
+	}
+	if got := rec.count(); got != 1 {
+		t.Fatalf("期望发布 1 次凭证失效事件，实际 %d 次", got)
+	}
+	rec.mu.Lock()
+	event := rec.events[0]
+	rec.mu.Unlock()
+
+	if event.Reason == "" {
+		t.Fatal("TokenInvalidEvent.Reason 不应为空")
+	}
+	for _, secret := range []string{secretAccess, secretRefresh} {
+		if strings.Contains(event.Reason, secret) {
+			t.Fatalf("TokenInvalidEvent.Reason 泄露了敏感凭据 %q：%s", secret, event.Reason)
+		}
+	}
+	if !strings.Contains(event.Reason, "40140116") {
+		t.Fatalf("TokenInvalidEvent.Reason 应保留诊断错误码 40140116：%s", event.Reason)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestBackupPrivateDirectoriesAndArchive(t *testing.T) {
@@ -44,9 +46,7 @@ func TestBackupPrivateDirectoriesAndArchive(t *testing.T) {
 func TestBackupPrivatePathsRejectSymlinks(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	link := filepath.Join(root, "backups")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testfs.Symlink(t, outside, link)
 	if err := EnsurePrivateDir(root, "backups"); err == nil {
 		t.Fatal("symlink directory accepted")
 	}

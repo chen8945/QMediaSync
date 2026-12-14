@@ -670,3 +670,330 @@ func TestBaiduIncrementalFailureClearsStatusAndSkipsSupersedeInLedger(t *testing
 		}
 	})
 }
+
+func TestScanResult115SanitizedRootAndSubfolderFailurePreservesLocalFiles(t *testing.T) {
+	newSanitized115Sync := func(t *testing.T) (*SyncStrm, *models.SyncPath) {
+		t.Helper()
+		account, sp := setupStrmExclusionTestDB(t)
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: sp.BaseCid, Name: "Library/Media"},
+		}
+		sp.RemotePath = models.Raw115RootPath(parts)
+		if err := sp.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Save(sp).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(sp, sp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := newSyncStrmWithConfig(sp, account, SyncStrmConfig{
+			VideoExt:              []string{".mkv"},
+			MetaExt:               []string{".nfo"},
+			StrmBaseUrl:           "http://qms.test",
+			EnableDownloadMeta:    1,
+			DelEmptyLocalDir:      true,
+			NetNotFoundFileAction: models.SyncTreeItemMetaActionDelete,
+		}, false)
+		t.Cleanup(s.Cancel)
+		return s, sp
+	}
+
+	t.Run("root_failure_before_has_mapped_paths_preserves_all_files", func(t *testing.T) {
+		s, sp := newSanitized115Sync(t)
+		base := s.GetLocalBaseDir()
+		wantBase := filepath.ToSlash(filepath.Join(sp.LocalPath, "Library／Media"))
+		if base != wantBase {
+			t.Fatalf("GetLocalBaseDir() = %q，期望 %q", base, wantBase)
+		}
+		files := []string{
+			filepath.Join(base, "movie.strm"),
+			filepath.Join(base, "movie.nfo"),
+			filepath.Join(base, "Season 1", "episode.strm"),
+			filepath.Join(base, "Season 1", "episode.nfo"),
+		}
+		for i, local := range files {
+			writeScopeFile(t, local)
+			row := models.SyncFile{
+				SyncPathId:    sp.ID,
+				AccountId:     s.Account.ID,
+				SourceType:    models.SourceType115,
+				FileId:        fmt.Sprintf("file-%d", i),
+				RemoteDirPath: sp.RemotePath,
+				FileName:      filepath.Base(local),
+				LocalFilePath: filepath.ToSlash(local),
+			}
+			if err := db.Db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 模拟 Start115Sync 在 apply115Paths 设置 hasMappedPaths=true 之前发生非致命根目录扫描失败。
+		s.sync115 = &Sync115{}
+		s.recordScanFailure(s.SourcePath, errors.New("115 根目录总数查询临时失败"))
+
+		if got := s.localDirectoryForRemote(s.SourcePath); got != normalizedScanPath(base) {
+			t.Fatalf("localDirectoryForRemote(%q) = %q，期望 %q", s.SourcePath, got, normalizedScanPath(base))
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		for _, local := range files {
+			requireScopeFile(t, local, true)
+		}
+		if err := s.handleTempTableDiff(); err != nil {
+			t.Fatalf("handleTempTableDiff() error = %v", err)
+		}
+		var count int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("sync_path_id = ?", sp.ID).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != int64(len(files)) {
+			t.Fatalf("根扫描失败后账本记录数 = %d，期望保留全部 %d 条", count, len(files))
+		}
+		result := s.scanResultSnapshot()
+		if result.CleanupStatus != "skipped" {
+			t.Fatalf("CleanupStatus = %q，期望 skipped（result=%+v）", result.CleanupStatus, result)
+		}
+		if status, err := s.scanOutcome(); status != models.SyncStatusIncomplete || err == nil {
+			t.Fatalf("scanOutcome() = (%d, %v)，期望 SyncStatusIncomplete", status, err)
+		}
+	})
+
+	t.Run("subfolder_failure_before_has_mapped_paths_protects_only_failed_subtree", func(t *testing.T) {
+		s, _ := newSanitized115Sync(t)
+		base := s.GetLocalBaseDir()
+		badFile := filepath.Join(base, "BadDir", "keep.strm")
+		badMeta := filepath.Join(base, "BadDir", "keep.nfo")
+		goodFile := filepath.Join(base, "GoodDir", "stale.strm")
+		for _, local := range []string{badFile, badMeta, goodFile} {
+			writeScopeFile(t, local)
+		}
+		s.sync115 = &Sync115{}
+		s.recordScanFailure(s.SourcePath+"/BadDir", errors.New("子目录读取失败"))
+
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, badFile, true)
+		requireScopeFile(t, badMeta, true)
+		requireScopeFile(t, goodFile, false)
+	})
+
+	t.Run("sanitized_subfolder_failure_under_has_mapped_paths_is_protected", func(t *testing.T) {
+		s, _ := newSanitized115Sync(t)
+		base := s.GetLocalBaseDir()
+		rawSubfolder := "Show:2026"
+		if helpers.Local115Name(rawSubfolder) == rawSubfolder {
+			rawSubfolder = `Show\2026`
+		}
+		sanitizedSubfolder := helpers.Local115Name(rawSubfolder)
+		if sanitizedSubfolder == rawSubfolder {
+			t.Fatalf("测试夹具子目录名 %q 在当前平台未触发 115 本地转义", rawSubfolder)
+		}
+
+		badFile := filepath.Join(base, sanitizedSubfolder, "keep.strm")
+		badMeta := filepath.Join(base, sanitizedSubfolder, "keep.nfo")
+		goodFile := filepath.Join(base, "Healthy", "stale.strm")
+		for _, local := range []string{badFile, badMeta, goodFile} {
+			writeScopeFile(t, local)
+		}
+		s.sync115 = &Sync115{
+			hasMappedPaths: true,
+			mappedLocalPaths: map[string]string{
+				normalizeStrmRemotePath(s.SourcePath): base,
+			},
+		}
+		s.recordScanFailure(s.SourcePath+"/"+rawSubfolder, errors.New("转义子目录读取失败"))
+
+		wantLocalDir := normalizedScanPath(filepath.Join(base, sanitizedSubfolder))
+		if got := s.localDirectoryForRemote(s.SourcePath + "/" + rawSubfolder); got != wantLocalDir {
+			t.Fatalf("localDirectoryForRemote() = %q，期望 %q", got, wantLocalDir)
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, badFile, true)
+		requireScopeFile(t, badMeta, true)
+		requireScopeFile(t, goodFile, false)
+	})
+}
+
+func TestCleanupProtectedMatchesCaseInsensitiveFailedDirectoryOnWindows(t *testing.T) {
+	if filepath.Separator != '\\' {
+		t.Skip("仅 Windows 需要大小写不敏感的目录保护校验")
+	}
+	s := newScanResultTestSync(t)
+	s.Account = &models.Account{SourceType: models.SourceTypeOpenList}
+	s.SourcePath = "/Media"
+	s.TargetPath = t.TempDir()
+	s.Config = SyncStrmConfig{
+		VideoExt:              []string{".mkv"},
+		MetaExt:               []string{".nfo"},
+		EnableDownloadMeta:    0,
+		NetNotFoundFileAction: models.SyncTreeItemMetaActionDelete,
+	}
+	s.memSyncCache = NewMemorySyncCache(0)
+	s.recordScanFailure("/Media/ShowDir", errors.New("subdir scan failed"))
+
+	lowerFile := filepath.Join(s.TargetPath, "media", "showdir", "ep1.strm")
+	upperAncestor := filepath.Join(s.TargetPath, "MEDIA")
+	siblingFile := filepath.Join(s.TargetPath, "media", "otherdir", "stale.strm")
+	if !s.cleanupProtected(lowerFile, false) {
+		t.Fatalf("大小写不同的失败目录内文件未被保护：%q", lowerFile)
+	}
+	if !s.cleanupProtected(upperAncestor, true) {
+		t.Fatalf("大小写不同的失败目录祖先未被保护：%q", upperAncestor)
+	}
+	if s.cleanupProtected(siblingFile, false) {
+		t.Fatalf("无关兄弟目录不应被误保护：%q", siblingFile)
+	}
+
+	writeScopeFile(t, lowerFile)
+	writeScopeFile(t, siblingFile)
+	if err := s.compareLocalFilesWithTempTable(); err != nil {
+		t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+	}
+	requireScopeFile(t, lowerFile, true)
+	requireScopeFile(t, siblingFile, false)
+}
+
+func TestScanResult115BackslashRootNormalizedFailureProtection(t *testing.T) {
+	newBackslash115Sync := func(t *testing.T) (*SyncStrm, string) {
+		t.Helper()
+		account, sp := setupStrmExclusionTestDB(t)
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: sp.BaseCid, Name: `Movies\2026`},
+		}
+		sp.RemotePath = models.Raw115RootPath(parts)
+		if err := sp.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Save(sp).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(sp, sp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := newSyncStrmWithConfig(sp, account, SyncStrmConfig{
+			VideoExt:              []string{".mkv"},
+			MetaExt:               []string{".nfo"},
+			StrmBaseUrl:           "http://qms.test",
+			EnableDownloadMeta:    1,
+			DelEmptyLocalDir:      true,
+			NetNotFoundFileAction: models.SyncTreeItemMetaActionDelete,
+		}, false)
+		t.Cleanup(s.Cancel)
+		s.sync115 = &Sync115{}
+		base := s.GetLocalBaseDir()
+		wantBase := filepath.ToSlash(filepath.Join(sp.LocalPath, "Movies＼2026"))
+		if base != wantBase {
+			t.Fatalf("GetLocalBaseDir() = %q，期望 %q", base, wantBase)
+		}
+		return s, base
+	}
+
+	t.Run("normalized_root_failure_protects_sanitized_root", func(t *testing.T) {
+		s, base := newBackslash115Sync(t)
+		rootFile := filepath.Join(base, "root.strm")
+		childFile := filepath.Join(base, "Season 1", "ep1.strm")
+		writeScopeFile(t, rootFile)
+		writeScopeFile(t, childFile)
+
+		s.recordScanFailure("/Movies/2026", errors.New("root scan failed"))
+
+		if !s.cleanupProtected(rootFile, false) || !s.cleanupProtected(childFile, false) || !s.cleanupProtected(base, true) {
+			t.Fatalf("归一化根失败未保护转义 115 根目录：%q", base)
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, rootFile, true)
+		requireScopeFile(t, childFile, true)
+	})
+
+	t.Run("normalized_subdir_failure_protects_only_failed_subtree", func(t *testing.T) {
+		s, base := newBackslash115Sync(t)
+		failedFile := filepath.Join(base, "Season 1", "keep.strm")
+		healthyFile := filepath.Join(base, "Season 2", "stale.strm")
+		writeScopeFile(t, failedFile)
+		writeScopeFile(t, healthyFile)
+
+		s.recordScanFailure("/Movies/2026/Season 1", errors.New("subdir scan failed"))
+
+		if !s.cleanupProtected(failedFile, false) {
+			t.Fatalf("归一化失败子目录内文件未被保护：%q", failedFile)
+		}
+		if !s.cleanupProtected(base, true) {
+			t.Fatalf("归一化失败子目录祖先未被保护：%q", base)
+		}
+		if s.cleanupProtected(healthyFile, false) {
+			t.Fatalf("独立健康子目录不应被误保护：%q", healthyFile)
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		requireScopeFile(t, failedFile, true)
+		requireScopeFile(t, healthyFile, false)
+	})
+
+	t.Run("non_matching_sibling_failure_does_not_protect_sanitized_root", func(t *testing.T) {
+		s, base := newBackslash115Sync(t)
+		targetFile := filepath.Join(base, "Season 1", "stale.strm")
+		s.recordScanFailure("/Movies/20260/a", errors.New("sibling scan failed"))
+
+		if s.cleanupProtected(targetFile, false) {
+			t.Fatalf("非匹配兄弟路径失败不应误保护转义根目录文件：%q", targetFile)
+		}
+	})
+
+	t.Run("literal_backslash_child_failure_protects_sanitized_subtree", func(t *testing.T) {
+		for _, mapped := range []bool{false, true} {
+			mode := "unmapped"
+			if mapped {
+				mode = "mapped"
+			}
+			t.Run(mode, func(t *testing.T) {
+				s, base := newBackslash115Sync(t)
+				if mapped {
+					s.sync115 = &Sync115{
+						hasMappedPaths: true,
+						mappedLocalPaths: map[string]string{
+							normalizeStrmRemotePath(s.SourcePath): base,
+						},
+					}
+				}
+				failedFile := filepath.Join(base, "Show＼A", "keep.strm")
+				healthyFile := filepath.Join(base, "Healthy", "stale.strm")
+				writeScopeFile(t, failedFile)
+				writeScopeFile(t, healthyFile)
+
+				rawFailedDir := `Movies\2026/Show\A`
+				s.recordScanFailure(rawFailedDir, errors.New("backslash child scan failed"))
+
+				snapshot := s.scanResultSnapshot()
+				if len(snapshot.Failures) != 1 || snapshot.Failures[0].Path != rawFailedDir {
+					t.Fatalf("recordScanFailure 破坏了 115 字面反斜杠目录路径：got=%+v want=%q", snapshot.Failures, rawFailedDir)
+				}
+				wantLocalDir := normalizedScanPath(filepath.Join(base, "Show＼A"))
+				if got := s.localDirectoryForRemote(snapshot.Failures[0].Path); got != wantLocalDir {
+					t.Fatalf("localDirectoryForRemote(%q) = %q，期望 %q", snapshot.Failures[0].Path, got, wantLocalDir)
+				}
+				if !s.cleanupProtected(failedFile, false) {
+					t.Fatalf("字面反斜杠失败子目录文件未被保护：%q", failedFile)
+				}
+				if s.cleanupProtected(healthyFile, false) {
+					t.Fatalf("独立健康子目录不应被误保护：%q", healthyFile)
+				}
+				if err := s.compareLocalFilesWithTempTable(); err != nil {
+					t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+				}
+				requireScopeFile(t, failedFile, true)
+				requireScopeFile(t, healthyFile, false)
+			})
+		}
+	})
+}

@@ -2,27 +2,35 @@ package directoryupload
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 type fakeClock struct {
+	mu  sync.Mutex
 	now time.Time
 }
 
 func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.now
 }
 
 func (c *fakeClock) Add(d time.Duration) {
+	c.mu.Lock()
 	c.now = c.now.Add(d)
+	c.mu.Unlock()
 }
 
 func TestStabilityQueueWaitsForStableFile(t *testing.T) {
@@ -150,9 +158,6 @@ func TestStabilityQueueUsesBuiltInWindowAndCount(t *testing.T) {
 }
 
 func TestStabilityQueueDropsSymlinkWhenTargetEscapesMonitor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 下 symlink 权限和路径分隔符语义不同")
-	}
 	clock := &fakeClock{now: time.Unix(400, 0)}
 	monitorPath := t.TempDir()
 	insideTarget := filepath.Join(monitorPath, "inside.mkv")
@@ -160,9 +165,7 @@ func TestStabilityQueueDropsSymlinkWhenTargetEscapesMonitor(t *testing.T) {
 	linkPath := filepath.Join(monitorPath, "linked.mkv")
 	writeFileWithMtime(t, insideTarget, []byte("inside"), clock.Now())
 	writeFileWithMtime(t, outsideTarget, []byte("outside"), clock.Now())
-	if err := os.Symlink(insideTarget, linkPath); err != nil {
-		t.Skipf("当前平台不支持创建 symlink: %v", err)
-	}
+	testfs.Symlink(t, insideTarget, linkPath)
 
 	queue := NewStabilityQueue(StabilityQueueOptions{Now: clock.Now})
 	rule := &models.DirectoryUploadRule{
@@ -177,9 +180,7 @@ func TestStabilityQueueDropsSymlinkWhenTargetEscapesMonitor(t *testing.T) {
 	if err := os.Remove(linkPath); err != nil {
 		t.Fatalf("删除内部 symlink 失败: %v", err)
 	}
-	if err := os.Symlink(outsideTarget, linkPath); err != nil {
-		t.Fatalf("创建越界 symlink 失败: %v", err)
-	}
+	testfs.Symlink(t, outsideTarget, linkPath)
 	clock.Add(15 * time.Second)
 
 	ready, err := queue.Check(rule)
@@ -369,6 +370,132 @@ func TestStabilitySchedulerUnregisterAndStopDoNotDeadlockOnPendingJobs(t *testin
 		case <-stopDone:
 		case <-time.After(2 * time.Second):
 			t.Fatal("Stop 在释放 worker 后未返回")
+		}
+	})
+}
+
+func TestStabilityQueueIsolatesProbeErrorsAndAdvancesHealthySiblings(t *testing.T) {
+	t.Run("stat_errors_evict_bad_candidates_without_starving_healthy_sibling", func(t *testing.T) {
+		clock := &fakeClock{now: time.Unix(1000, 0)}
+		dir := t.TempDir()
+		goodPath := filepath.Join(dir, "good.mkv")
+		permPath := filepath.Join(dir, "perm.mkv")
+		ioErrPath := filepath.Join(dir, "ioerr.mkv")
+		writeFileWithMtime(t, goodPath, []byte("healthy"), clock.Now())
+
+		ioErr := errors.New("injected stat i/o error")
+		queue := NewStabilityQueue(StabilityQueueOptions{
+			Now: clock.Now,
+			Stat: func(path string) (os.FileInfo, error) {
+				switch path {
+				case permPath:
+					return nil, os.ErrPermission
+				case ioErrPath:
+					return nil, ioErr
+				default:
+					return os.Stat(path)
+				}
+			},
+		})
+		rule := &models.DirectoryUploadRule{BaseModel: models.BaseModel{ID: 77}}
+		queue.Track(rule.ID, permPath)
+		queue.Track(rule.ID, ioErrPath)
+		queue.Track(rule.ID, goodPath)
+
+		// Tick 1: permPath is evicted immediately; ioErrPath records error #1; goodPath initializes signature.
+		ready, err := queue.Check(rule)
+		if !errors.Is(err, os.ErrPermission) || !errors.Is(err, ioErr) {
+			t.Fatalf("首次 Check 应聚合全部探测错误，got=%v", err)
+		}
+		if len(ready) != 0 {
+			t.Fatalf("首次 Check 健康文件不应提前 ready，got=%v", ready)
+		}
+		if pending := queue.PendingPaths(rule.ID); slices.Contains(pending, permPath) || !slices.Contains(pending, goodPath) {
+			t.Fatalf("权限错误候选应立即驱逐且保留健康文件，pending=%v", pending)
+		}
+
+		// Advance past stability window and run 3 more ticks: ioErrPath evicted on 3rd consecutive error, goodPath becomes ready on tick 4!
+		clock.Add(15 * time.Second)
+		if ready, err := queue.Check(rule); !errors.Is(err, ioErr) || len(ready) != 0 {
+			t.Fatalf("第 2 次 Check ready=%v err=%v", ready, err)
+		}
+		if ready, err := queue.Check(rule); !errors.Is(err, ioErr) || len(ready) != 0 {
+			t.Fatalf("第 3 次 Check ready=%v err=%v", ready, err)
+		}
+		// After 3 consecutive errors, ioErrPath must be evicted.
+		if pending := queue.PendingPaths(rule.ID); !slices.Equal(pending, []string{goodPath}) {
+			t.Fatalf("连续 3 次 stat 失败后应驱逐异常候选，pending=%v", pending)
+		}
+
+		// Tick 4: goodPath reaches required stableCount and emits cleanly with err == nil.
+		ready, err = queue.Check(rule)
+		if err != nil {
+			t.Fatalf("异常候选驱逐后 Check 不应再报错: %v", err)
+		}
+		if len(ready) != 1 || ready[0].Path != goodPath {
+			t.Fatalf("ready=%v，期望健康文件 %s 正常稳定出队", ready, goodPath)
+		}
+	})
+
+	t.Run("processStableFiles_records_LastError_and_still_handles_ready_siblings", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		clock := &fakeClock{now: time.Unix(2000, 0)}
+		monitorPath := t.TempDir()
+		outsideDir := t.TempDir()
+		goodPath := filepath.Join(monitorPath, "healthy.mkv")
+		escapingPath := filepath.Join(outsideDir, "outside.mkv")
+		writeFileWithMtime(t, goodPath, []byte("healthy-video"), clock.Now())
+		writeFileWithMtime(t, escapingPath, []byte("outside-video"), clock.Now())
+
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.WatchMode = models.DirectoryUploadWatchModePolling
+		rule.StartupScanEnabled = false
+
+		remote := &fakeRemoteClient{parentID: "remote-parent"}
+		service := NewService(ServiceOptions{
+			Now:                    clock.Now,
+			RemoteClient:           remote,
+			PollInterval:           time.Hour,
+			StabilityCheckInterval: time.Hour,
+		})
+		runtime, err := service.StartRule(context.Background(), rule)
+		if err != nil {
+			t.Fatalf("启动规则失败: %v", err)
+		}
+		t.Cleanup(runtime.Stop)
+		service.mutex.Lock()
+		service.runtimes = append(service.runtimes, runtime)
+		service.mutex.Unlock()
+
+		// Prime goodPath to 2/3 stability ticks, then introduce an escaping candidate right before the final tick.
+		service.TrackPath(rule.ID, goodPath)
+		if ready, err := service.CheckStableFiles(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("初始 Check 异常: ready=%v err=%v", ready, err)
+		}
+		clock.Add(15 * time.Second)
+		if ready, err := service.CheckStableFiles(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("第 2 次 Check 异常: ready=%v err=%v", ready, err)
+		}
+		if ready, err := service.CheckStableFiles(rule); err != nil || len(ready) != 0 {
+			t.Fatalf("第 3 次 Check 异常: ready=%v err=%v", ready, err)
+		}
+
+		// Track lexical outside path alongside ready healthy sibling.
+		service.TrackPath(rule.ID, escapingPath)
+		service.processStableFiles(context.Background(), rule)
+
+		if gotErr := runtime.status().LastError; gotErr == "" {
+			t.Fatal("边界异常候选应通过 recordRuleRuntimeError 记录到 runtime LastError")
+		}
+		if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("异常候选应已驱逐且健康文件应已消费，pending=%v", pending)
+		}
+		var taskCount int64
+		if err := db.Db.Model(&models.DbUploadTask{}).Where("local_full_path = ?", goodPath).Count(&taskCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if taskCount != 1 {
+			t.Fatalf("同规则健康文件上传任务数=%d，期望 1（不应被异常候选饿死）", taskCount)
 		}
 	})
 }

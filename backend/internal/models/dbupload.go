@@ -370,14 +370,18 @@ func (task *DbUploadTask) MarkRemoteCompletedPendingFinalize() error {
 	if task == nil || task.ID == 0 {
 		return errors.New("上传任务为空")
 	}
-	task.Status = UploadStatusRemoteCompletedPendingFinalize
-	task.EndTime = helpers.NowUnixMilli()
+	endTime := helpers.NowUnixMilli()
+	fields := task.executionUpdateFields()
+	fields["status"] = UploadStatusRemoteCompletedPendingFinalize
+	fields["ended_at"] = endTime
 	if err := db.Db.Model(&DbUploadTask{}).
 		Where("id = ?", task.ID).
-		Updates(task.executionUpdateFields()).Error; err != nil {
+		Updates(fields).Error; err != nil {
 		helpers.AppLogger.Warnf("[上传] 持久化远端完成待收尾状态失败：%s", err.Error())
 		return err
 	}
+	task.Status = UploadStatusRemoteCompletedPendingFinalize
+	task.EndTime = endTime
 	publishUploadQueueChanged(task, "status_changed")
 	return nil
 }

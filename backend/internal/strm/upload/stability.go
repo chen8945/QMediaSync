@@ -2,6 +2,8 @@ package directoryupload
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"sync"
@@ -10,7 +12,10 @@ import (
 	"qmediasync/internal/models"
 )
 
-const defaultStabilitySchedulerWorkers = 2
+const (
+	defaultStabilitySchedulerWorkers = 2
+	maxStabilityConsecutiveErrors    = 3
+)
 
 // StableFile 是已通过稳定性检查的文件。
 type StableFile struct {
@@ -21,17 +26,19 @@ type StableFile struct {
 }
 
 type stabilityCandidate struct {
-	path        string
-	signature   string
-	size        int64
-	modTime     time.Time
-	stableSince time.Time
-	stableCount int
+	path              string
+	signature         string
+	size              int64
+	modTime           time.Time
+	stableSince       time.Time
+	stableCount       int
+	consecutiveErrors int
 }
 
 type stabilityProbe struct {
 	path        string
 	info        os.FileInfo
+	drop        bool
 	statErr     error
 	boundaryErr error
 }
@@ -127,26 +134,29 @@ func (q *StabilityQueue) Check(rule *models.DirectoryUploadRule) ([]StableFile, 
 	for path := range ruleCandidates {
 		paths = append(paths, path)
 	}
+	sort.Strings(paths)
 	statFn := q.stat
 	nowFn := q.now
 	q.mutex.Unlock()
 
-	// Phase 2: 锁外执行全部文件系统 I/O（Stat 与 EvalSymlinks）。
+	// Phase 2: 锁外执行全部文件系统 I/O（Stat 与 EvalSymlinks），按路径记录错误以免单文件异常饿死同规则健康文件。
 	probes := make([]stabilityProbe, 0, len(paths))
 	for _, path := range paths {
 		info, err := statFn(path)
 		if err != nil {
 			if os.IsNotExist(err) {
-				probes = append(probes, stabilityProbe{path: path, statErr: err})
+				probes = append(probes, stabilityProbe{path: path, drop: true})
 				continue
 			}
-			return nil, err
+			probes = append(probes, stabilityProbe{path: path, statErr: err})
+			continue
 		}
 		var boundaryErr error
 		if rule.MonitorPath != "" {
 			if _, err := ensurePathResolvesWithinMonitor(rule.MonitorPath, path); err != nil {
-				if !shouldSkipMonitorBoundaryError(err) {
-					return nil, err
+				if shouldSkipMonitorBoundaryError(err) {
+					probes = append(probes, stabilityProbe{path: path, drop: true})
+					continue
 				}
 				boundaryErr = err
 			}
@@ -174,15 +184,35 @@ func (q *StabilityQueue) Check(rule *models.DirectoryUploadRule) ([]StableFile, 
 		minStableCount--
 	}
 	ready := make([]StableFile, 0)
+	var probeErrs []error
 	for _, probe := range probes {
 		candidate, exists := ruleCandidates[probe.path]
 		if !exists {
 			continue
 		}
-		if probe.statErr != nil || probe.boundaryErr != nil || probe.info == nil || probe.info.IsDir() {
+		if probe.drop {
 			delete(ruleCandidates, probe.path)
 			continue
 		}
+		if probe.boundaryErr != nil {
+			delete(ruleCandidates, probe.path)
+			probeErrs = append(probeErrs, fmt.Errorf("检查候选文件 %s 失败：%w", probe.path, probe.boundaryErr))
+			continue
+		}
+		if probe.statErr != nil {
+			candidate.stableCount = 0
+			candidate.consecutiveErrors++
+			if isPermanentStabilityProbeError(probe.statErr) || candidate.consecutiveErrors >= maxStabilityConsecutiveErrors {
+				delete(ruleCandidates, probe.path)
+			}
+			probeErrs = append(probeErrs, fmt.Errorf("检查候选文件 %s 失败：%w", probe.path, probe.statErr))
+			continue
+		}
+		if probe.info == nil || probe.info.IsDir() {
+			delete(ruleCandidates, probe.path)
+			continue
+		}
+		candidate.consecutiveErrors = 0
 		signature := fileSignature(probe.info)
 		if candidate.signature == "" || candidate.signature != signature {
 			candidate.signature = signature
@@ -210,7 +240,11 @@ func (q *StabilityQueue) Check(rule *models.DirectoryUploadRule) ([]StableFile, 
 	sort.Slice(ready, func(i, j int) bool {
 		return ready[i].Path < ready[j].Path
 	})
-	return ready, nil
+	return ready, errors.Join(probeErrs...)
+}
+
+func isPermanentStabilityProbeError(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrInvalid)
 }
 
 func fileSignature(info os.FileInfo) string {

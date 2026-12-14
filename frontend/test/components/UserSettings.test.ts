@@ -407,6 +407,57 @@ describe('用户凭据设置', () => {
     )
   })
 
+  it('新密码遵循 72 字节上限限制并本地化后端超长密码错误，同时保留当前密码长度兼容', async () => {
+    const { wrapper, request } = mountPage(AppUserSettings, (config) => {
+      if (config.url?.endsWith('/two-factor/status')) return ok({ enabled: false })
+      return {
+        status: 400,
+        data: {
+          status: 400,
+          data: null,
+          message: 'new_password：长度不能超过 72 字节',
+          error_code: 'INVALID_REQUEST',
+          instance: '/request-errors/UserPasswordLimitTest001',
+          field_errors: [{ field: 'new_password', message: '长度不能超过 72 字节' }],
+        },
+      }
+    })
+    await flushPromises()
+
+    const currentPasswordInput = wrapper.get('input[aria-label="当前密码"]')
+    const newPasswordInput = wrapper.get('input[aria-label="新密码"]')
+    const confirmPasswordInput = wrapper.get('input[aria-label="确认新密码"]')
+
+    expect(currentPasswordInput.attributes('maxlength')).toBe('100')
+    expect(newPasswordInput.attributes('maxlength')).toBe('72')
+    expect(confirmPasswordInput.attributes('maxlength')).toBe('72')
+    expect(wrapper.text()).toContain('不超过 72 字节')
+
+    // 多字节 UTF-8 超过 72 字节时由前端校验直接拦截，不发请求
+    const overByteLimitPassword = '密'.repeat(25) + '1'
+    await currentPasswordInput.setValue('CurrentPass1')
+    await newPasswordInput.setValue(overByteLimitPassword)
+    await confirmPasswordInput.setValue(overByteLimitPassword)
+    await click(wrapper, '保存设置')
+    expect(request.mock.calls.filter(([c]) => c.url?.endsWith('/user/change'))).toHaveLength(0)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('密码长度不能超过 72 字节'))
+
+    // 后端返回 new_password 超长错误时，通知和行内字段提示均本地化且不泄露英文字段名
+    await newPasswordInput.setValue('ValidPass123')
+    await confirmPasswordInput.setValue('ValidPass123')
+    await click(wrapper, '保存设置')
+    expect(ElNotification.error).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '保存用户设置失败',
+        message: '密码长度不能超过 72 字节',
+      }),
+    )
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('密码长度不能超过 72 字节')
+      expect(wrapper.text()).not.toContain('new_password')
+    })
+  })
+
   it.each(['cancel', 'handled'] as const)('%s 不重复通知', async (kind) => {
     const error =
       kind === 'cancel' ? new CanceledError() : new AxiosError('Unauthorized', 'ERR_BAD_RESPONSE')

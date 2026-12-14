@@ -206,7 +206,7 @@ func TestGet115UrlByPickCodeSkipsHEADWhenURLValidityCheckDisabled(t *testing.T) 
 	}
 }
 
-func TestGet115UrlByPickCode请求超时时返回错误响应(t *testing.T) {
+func TestGet115UrlByPickCodeReturnsErrorOnTimeout(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 
@@ -264,7 +264,7 @@ func TestGet115UrlByPickCode请求超时时返回错误响应(t *testing.T) {
 	}
 }
 
-func TestGet115UrlByPickCode关闭校验时按播放模式隔离缓存(t *testing.T) {
+func TestGet115UrlByPickCodeIsolatesCacheByPlaybackModeWhenCheckDisabled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	setupControllerTestDB(t, &models.Account{}, &models.Settings{})
 

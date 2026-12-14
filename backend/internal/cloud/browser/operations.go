@@ -123,6 +123,69 @@ func makeBaiduPanDir(ctx context.Context, parentID string, folderName string, ac
 	return newDir, nil
 }
 
+func isSupportedRemoteFileSystem(sourceType models.SourceType) bool {
+	switch sourceType {
+	case models.SourceType115, models.SourceTypeBaiduPan, models.SourceTypeOpenList:
+		return true
+	default:
+		return false
+	}
+}
+
+func isPositiveASCII115FileID(value string) bool {
+	if value == "" || strings.Trim(value, "0") == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validate115TargetParentID(targetParentID string) (string, error) {
+	trimmed := strings.TrimSpace(targetParentID)
+	if trimmed == "" {
+		return "", validation.New("target_parent_id", "目标目录不能为空")
+	}
+	if trimmed == "0" || isPositiveASCII115FileID(trimmed) {
+		return trimmed, nil
+	}
+	return "", validation.New("target_parent_id", "目标目录 ID 无效")
+}
+
+// isInvalidBrowserFileID 防御性拦截空白、非正整数 115 ID、"."/".." 路径段或规范化后的根路径 "/"，保留 "/ " 与带逗号的路径文件名。
+func isInvalidBrowserFileID(sourceType models.SourceType, fileID string) bool {
+	trimmed := strings.TrimSpace(fileID)
+	if trimmed == "" {
+		return true
+	}
+	if sourceType == models.SourceType115 {
+		return !isPositiveASCII115FileID(trimmed)
+	}
+	normalized := strings.ReplaceAll(fileID, "\\", "/")
+	if hasDotPathSegment(normalized) {
+		return true
+	}
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
+	}
+	return pathpkg.Clean(normalized) == "/"
+}
+
+func validateBrowserFileIDs(sourceType models.SourceType, fileIDs []string) error {
+	if len(fileIDs) == 0 {
+		return validation.New("file_ids", "不能为空")
+	}
+	for _, fileID := range fileIDs {
+		if isInvalidBrowserFileID(sourceType, fileID) {
+			return validation.New("file_ids", "包含无效的文件 ID")
+		}
+	}
+	return nil
+}
+
 // DeleteDir 删除单个网盘目录或文件，成功后清理受影响的目录与子树缓存。
 func DeleteDir(ctx context.Context, input DeleteDirInput) error {
 	if ctx == nil {
@@ -131,28 +194,36 @@ func DeleteDir(ctx context.Context, input DeleteDirInput) error {
 	if input.Account == nil {
 		return fmt.Errorf("账号不能为空")
 	}
+	if !isSupportedRemoteFileSystem(input.Account.SourceType) {
+		return ErrUnsupportedFileSystem
+	}
+	fileID := input.FileID
+	if input.Account.SourceType == models.SourceType115 {
+		fileID = strings.TrimSpace(fileID)
+	}
+	if isInvalidBrowserFileID(input.Account.SourceType, fileID) {
+		return validation.New("file_id", "文件 ID 无效")
+	}
 	invalidateParentID := input.ParentID
 	var err error
 	switch input.Account.SourceType {
 	case models.SourceType115:
 		client := clients.Get115Client(input.Account)
-		err = Check115FileOperationResult(client.Del(ctx, []string{input.FileID}, input.ParentID))
+		err = Check115FileOperationResult(client.Del(ctx, []string{fileID}, input.ParentID))
 	case models.SourceTypeBaiduPan:
 		client := clients.GetBaiDuPanClient(input.Account)
-		err = client.Del(ctx, []string{input.FileID})
+		err = client.Del(ctx, []string{fileID})
 	case models.SourceTypeOpenList:
 		client := clients.GetOpenListClient(input.Account)
 		var names []string
-		invalidateParentID, names, err = BuildOpenListRemoveTarget(input.ParentID, input.FileID)
+		invalidateParentID, names, err = BuildOpenListRemoveTarget(input.ParentID, fileID)
 		if err != nil {
 			return validation.New("file_id", err.Error())
 		}
 		err = client.DelNoRetryContext(ctx, invalidateParentID, names)
-	default:
-		return ErrUnsupportedFileSystem
 	}
 	// 上游可能已部分删除目标，即使返回错误也应失效受影响缓存。
-	InvalidateDeletedPath(input.Account.SourceType, input.Account.ID, invalidateParentID, input.FileID)
+	InvalidateDeletedPath(input.Account.SourceType, input.Account.ID, invalidateParentID, fileID)
 	return err
 }
 
@@ -163,6 +234,12 @@ func DeleteFiles(ctx context.Context, input BatchDeleteInput) error {
 	}
 	if input.Account == nil {
 		return fmt.Errorf("账号不能为空")
+	}
+	if !isSupportedRemoteFileSystem(input.Account.SourceType) {
+		return ErrUnsupportedFileSystem
+	}
+	if err := validateBrowserFileIDs(input.Account.SourceType, input.FileIDs); err != nil {
+		return err
 	}
 	fileIDs := NormalizeFileIDs(input.FileIDs, input.Account.SourceType)
 	invalidateParentID := input.ParentID
@@ -182,8 +259,6 @@ func DeleteFiles(ctx context.Context, input BatchDeleteInput) error {
 			return validation.New("file_ids", err.Error())
 		}
 		err = client.DelNoRetryContext(ctx, invalidateParentID, names)
-	default:
-		return ErrUnsupportedFileSystem
 	}
 	// 上游可能已删除部分条目，即使返回错误也不能继续使用旧列表。
 	for _, fileID := range fileIDs {
@@ -200,6 +275,12 @@ func MoveFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 	if input.Account == nil {
 		return TransferResult{}, fmt.Errorf("账号不能为空")
 	}
+	if !isSupportedRemoteFileSystem(input.Account.SourceType) {
+		return TransferResult{}, ErrUnsupportedFileSystem
+	}
+	if err := validateBrowserFileIDs(input.Account.SourceType, input.FileIDs); err != nil {
+		return TransferResult{}, err
+	}
 	fileIDs := NormalizeFileIDs(input.FileIDs, input.Account.SourceType)
 	var (
 		taskIDs []string
@@ -207,24 +288,34 @@ func MoveFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 	)
 	switch input.Account.SourceType {
 	case models.SourceType115:
+		targetParentID, targetErr := validate115TargetParentID(input.TargetParentID)
+		if targetErr != nil {
+			return TransferResult{}, targetErr
+		}
 		client := clients.Get115Client(input.Account)
-		err = Check115FileOperationResult(client.Move(ctx, fileIDs, strings.TrimSpace(input.TargetParentID)))
+		err = Check115FileOperationResult(client.Move(ctx, fileIDs, targetParentID))
 		cache := DefaultCache()
 		for _, fileID := range fileIDs {
 			cache.InvalidatePathTree(string(input.Account.SourceType), input.Account.ID, fileID)
 		}
 	case models.SourceTypeBaiduPan:
 		client := clients.GetBaiDuPanClient(input.Account)
-		err = client.MoveBatch(ctx, BuildBaiduTransferItems(fileIDs, input.TargetParentID))
+		items, buildErr := BuildBaiduTransferItems(fileIDs, input.TargetParentID)
+		if buildErr != nil {
+			return TransferResult{}, buildErr
+		}
+		err = client.MoveBatch(ctx, items)
 	case models.SourceTypeOpenList:
+		targetDir, targetErr := normalizeRemoteTargetDir(input.TargetParentID)
+		if targetErr != nil {
+			return TransferResult{}, targetErr
+		}
 		client := clients.GetOpenListClient(input.Account)
 		srcDir, names, splitErr := SplitOpenListFileIDs(input.ParentID, fileIDs)
 		if splitErr != nil {
 			return TransferResult{}, validation.New("file_ids", splitErr.Error())
 		}
-		taskIDs, err = client.MoveWithTasksContext(ctx, srcDir, NormalizeOpenListPath(input.TargetParentID), names)
-	default:
-		return TransferResult{}, ErrUnsupportedFileSystem
+		taskIDs, err = client.MoveWithTasksContext(ctx, srcDir, targetDir, names)
 	}
 	InvalidatePath(input.Account.SourceType, input.Account.ID, input.ParentID)
 	InvalidatePath(input.Account.SourceType, input.Account.ID, input.TargetParentID)
@@ -246,6 +337,12 @@ func CopyFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 	if input.Account == nil {
 		return TransferResult{}, fmt.Errorf("账号不能为空")
 	}
+	if !isSupportedRemoteFileSystem(input.Account.SourceType) {
+		return TransferResult{}, ErrUnsupportedFileSystem
+	}
+	if err := validateBrowserFileIDs(input.Account.SourceType, input.FileIDs); err != nil {
+		return TransferResult{}, err
+	}
 	fileIDs := NormalizeFileIDs(input.FileIDs, input.Account.SourceType)
 	var (
 		taskIDs []string
@@ -253,20 +350,30 @@ func CopyFiles(ctx context.Context, input BatchTransferInput) (TransferResult, e
 	)
 	switch input.Account.SourceType {
 	case models.SourceType115:
+		targetParentID, targetErr := validate115TargetParentID(input.TargetParentID)
+		if targetErr != nil {
+			return TransferResult{}, targetErr
+		}
 		client := clients.Get115Client(input.Account)
-		err = Check115FileOperationResult(client.Copy(ctx, fileIDs, strings.TrimSpace(input.TargetParentID), false))
+		err = Check115FileOperationResult(client.Copy(ctx, fileIDs, targetParentID, false))
 	case models.SourceTypeBaiduPan:
 		client := clients.GetBaiDuPanClient(input.Account)
-		err = client.CopyBatch(ctx, BuildBaiduTransferItems(fileIDs, input.TargetParentID))
+		items, buildErr := BuildBaiduTransferItems(fileIDs, input.TargetParentID)
+		if buildErr != nil {
+			return TransferResult{}, buildErr
+		}
+		err = client.CopyBatch(ctx, items)
 	case models.SourceTypeOpenList:
+		targetDir, targetErr := normalizeRemoteTargetDir(input.TargetParentID)
+		if targetErr != nil {
+			return TransferResult{}, targetErr
+		}
 		client := clients.GetOpenListClient(input.Account)
 		srcDir, names, splitErr := SplitOpenListFileIDs(input.ParentID, fileIDs)
 		if splitErr != nil {
 			return TransferResult{}, validation.New("file_ids", splitErr.Error())
 		}
-		taskIDs, err = client.CopyWithTasksContext(ctx, srcDir, NormalizeOpenListPath(input.TargetParentID), names)
-	default:
-		return TransferResult{}, ErrUnsupportedFileSystem
+		taskIDs, err = client.CopyWithTasksContext(ctx, srcDir, targetDir, names)
 	}
 	InvalidatePath(input.Account.SourceType, input.Account.ID, input.TargetParentID)
 	for _, fileID := range fileIDs {
@@ -287,9 +394,15 @@ func RenameFile(ctx context.Context, input RenameInput) error {
 	if input.Account == nil {
 		return fmt.Errorf("账号不能为空")
 	}
+	if !isSupportedRemoteFileSystem(input.Account.SourceType) {
+		return ErrUnsupportedFileSystem
+	}
 	fileID := input.FileID
 	if input.Account.SourceType == models.SourceType115 {
 		fileID = strings.TrimSpace(fileID)
+	}
+	if isInvalidBrowserFileID(input.Account.SourceType, fileID) {
+		return validation.New("file_id", "文件 ID 无效")
 	}
 	newName := strings.TrimSpace(input.NewName)
 	var err error
@@ -308,8 +421,6 @@ func RenameFile(ctx context.Context, input RenameInput) error {
 			return validation.New("file_id", splitErr.Error())
 		}
 		err = client.RenameNoReplaceContext(ctx, JoinOpenListPath(srcDir, names[0]), newName)
-	default:
-		return ErrUnsupportedFileSystem
 	}
 	InvalidatePath(input.Account.SourceType, input.Account.ID, input.ParentID)
 	newPath := JoinOpenListPath(pathpkg.Dir(NormalizeOpenListPath(fileID)), newName)

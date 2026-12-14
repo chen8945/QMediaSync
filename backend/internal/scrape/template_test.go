@@ -1,9 +1,11 @@
 package scrape
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"qmediasync/internal/mediautil"
@@ -613,7 +615,7 @@ func TestNewSyntaxPongoRegression(t *testing.T) {
 		want     string
 	}{
 		{"removetags_literal_metacharacter", `{{ title|removetags:"[" }}`, "星际穿越"},
-		{"ifchanged_without_else", `{% for x in "aa" %}{% ifchanged x %}{{ x }}{% endifchanged %}{% endfor %}`, "a"},
+		{"if_else_branch", `{% if missing_var %}fallback{% else %}{{ title }}{% endif %}`, "星际穿越"},
 		{"html_escaping", `{{ "A&B<>" }}`, "A&amp;B&lt;&gt;"},
 		{"explicit_safe", `{{ "A&B<>"|safe }}`, "A&B<>"},
 	} {
@@ -686,6 +688,146 @@ func TestRenderNewTemplateRejectsFileAccessTags(t *testing.T) {
 		t.Run("valid_"+tc.name, func(t *testing.T) {
 			if got := GenerateNameByTemplate(sm, tc.template); got != tc.want {
 				t.Fatalf("GenerateNameByTemplate(%q) = %q, want %q", tc.template, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderNewTemplateBlocksUnsafeTagsFiltersAndOversizedOutput(t *testing.T) {
+	sm := createTestMovieData()
+	cases := []struct {
+		name     string
+		template string
+	}{
+		{name: "truncatechars_negative", template: `{{ title|truncatechars:-1 }}`},
+		{name: "truncatechars_html_negative", template: `{{ title|truncatechars_html:-1 }}`},
+		{name: "truncatewords_negative", template: `{{ title|truncatewords:-1 }}`},
+		{name: "truncatewords_html_negative", template: `{{ title|truncatewords_html:-1 }}`},
+		{name: "ljust_int64_max", template: `{{ "a"|ljust:9223372036854775807 }}`},
+		{name: "rjust_huge", template: `{{ "a"|rjust:999999999 }}`},
+		{name: "center_huge", template: `{{ "a"|center:999999999 }}`},
+		{name: "stringformat_huge_width", template: `{{ title|stringformat:"%999999999s" }}`},
+		{name: "floatformat_huge_precision", template: `{{ vote_average|floatformat:999999999 }}`},
+		{name: "lorem_tag_direct", template: `{% lorem 999999999 %}`},
+		{name: "lorem_tag_with_var", template: `{{ title }}{% lorem 999999999 %}`},
+		{
+			name:     "for_set_exponential_doubling",
+			template: `{% set a="0123456789" %}{% for i in "012345678901234567890123456789" %}{% set a=a|add:a %}{% endfor %}{{ a }}`,
+		},
+		{
+			name: "nested_with_exponential_doubling",
+			template: `{% with a="0123456789" %}` +
+				strings.Repeat(`{% with a=a|add:a %}`, 30) +
+				`{{ a }}` +
+				strings.Repeat(`{% endwith %}`, 31),
+		},
+		{
+			name:     "nested_for_cpu_hang",
+			template: `{% for a in "0123456789" %}{% for b in "0123456789" %}{% for c in "0123456789" %}{{ title }}{% endfor %}{% endfor %}{% endfor %}`,
+		},
+		{name: "filter_tag_bypass", template: `{% filter upper %}{{ title }}{% endfilter %}`},
+		{name: "spaceless_tag_bypass", template: `{% spaceless %} {{ title }} {% endspaceless %}`},
+		{name: "ifchanged_tag_bypass", template: `{% ifchanged title %}{{ title }}{% endifchanged %}`},
+		{name: "cycle_tag_banned", template: `{% cycle "a" "b" %}{{ title }}`},
+		{name: "widthratio_tag_banned", template: `{% widthratio 1 2 100 %}{{ title }}`},
+		{name: "block_tag_banned", template: `{% block x %}{{ title }}{% endblock %}`},
+		{
+			name:     "oversized_raw_template",
+			template: strings.Repeat("a", maxRawTemplateBytes) + "{{title}}",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if value := recover(); value != nil {
+					t.Fatalf("template %s panicked: %v", tc.name, value)
+				}
+			}()
+			got, err := executeNewTemplate(sm, tc.template)
+			if err == nil {
+				t.Fatalf("executeNewTemplate(%s) returned nil error, got %q", tc.name, got)
+			}
+			if got != "" {
+				t.Fatalf("executeNewTemplate(%s) = %q (len=%d), want empty string", tc.name, got, len(got))
+			}
+			if rendered := renderNewTemplate(sm, tc.template); rendered != "" {
+				t.Fatalf("renderNewTemplate(%s) = %q (len=%d), want empty string", tc.name, rendered, len(rendered))
+			}
+		})
+	}
+
+	t.Run("oversized_raw_template_sentinel", func(t *testing.T) {
+		raw := strings.Repeat("x", maxRawTemplateBytes) + "{{title}}"
+		if _, err := executeNewTemplate(sm, raw); !errors.Is(err, errTemplateInputTooLong) {
+			t.Fatalf("executeNewTemplate(oversized raw) err = %v, want %v", err, errTemplateInputTooLong)
+		}
+	})
+
+	t.Run("oversized_output_aborts_immediately", func(t *testing.T) {
+		huge := createTestMovieData()
+		huge.Media.Overview = strings.Repeat("A", 3000)
+		got, err := executeNewTemplate(huge, `{{ overview }}{{ overview }}`)
+		if !errors.Is(err, errTemplateOutputTooLong) {
+			t.Fatalf("executeNewTemplate(oversized output) err = %v, want %v", err, errTemplateOutputTooLong)
+		}
+		if got != "" {
+			t.Fatalf("executeNewTemplate(oversized output) = %q, want empty string", got)
+		}
+		if rendered := renderNewTemplate(huge, `{{ overview }}{{ overview }}`); rendered != "" {
+			t.Fatalf("renderNewTemplate(oversized output) = %q, want empty string", rendered)
+		}
+	})
+
+	t.Run("limited_writer_panics_with_sentinel_on_overflow", func(t *testing.T) {
+		for _, op := range []string{"Write", "WriteString"} {
+			t.Run(op, func(t *testing.T) {
+				var recovered any
+				func() {
+					defer func() {
+						recovered = recover()
+					}()
+					w := limitedTemplateWriter{limit: 4}
+					if op == "Write" {
+						_, _ = w.Write([]byte("12345"))
+					} else {
+						_, _ = w.WriteString("12345")
+					}
+				}()
+				recErr, ok := recovered.(error)
+				if !ok || !errors.Is(recErr, errTemplateOutputTooLong) {
+					t.Fatalf("%s recovered = %v, want %v", op, recovered, errTemplateOutputTooLong)
+				}
+			})
+		}
+	})
+}
+
+func TestRenderNewTemplateRejectsAmplificationFiltersAtParseTime(t *testing.T) {
+	sm := createTestMovieData()
+	cases := []struct {
+		name     string
+		template string
+	}{
+		{name: "join", template: `{{ title|join:title }}`},
+		{name: "escapejs", template: `{{ title|escapejs }}`},
+		{name: "addslashes", template: `{{ title|addslashes }}`},
+		{name: "urlize", template: `{{ title|urlize }}`},
+		{name: "urlizetrunc", template: `{{ title|urlizetrunc:10 }}`},
+		{name: "wordwrap", template: `{{ title|wordwrap:5 }}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := scrapeTemplateSet.FromString(tc.template); err == nil {
+				t.Fatalf("scrapeTemplateSet.FromString(%q) = nil, want parse-time ban error", tc.template)
+			}
+			got, err := executeNewTemplate(sm, tc.template)
+			if err == nil || got != "" {
+				t.Fatalf("executeNewTemplate(%s) = (%q, %v), want error and empty output", tc.name, got, err)
+			}
+			if rendered := renderNewTemplate(sm, tc.template); rendered != "" {
+				t.Fatalf("renderNewTemplate(%s) = %q, want empty output", tc.name, rendered)
 			}
 		})
 	}

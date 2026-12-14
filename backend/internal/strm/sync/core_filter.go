@@ -147,15 +147,13 @@ func (f *FilterEvaluator) IsExcludedPath(remotePath string) bool {
 		return false
 	}
 	if len(f.Root115Parts) > 0 {
-		root, candidate := strings.TrimPrefix(f.SourcePath, "/"), strings.TrimPrefix(remotePath, "/")
-		tail, within := strings.CutPrefix(candidate, root+"/")
-		if candidate == root || within {
+		if tail, matched := match115RootPrefix(f.SourcePath, remotePath); matched {
 			for _, part := range f.Root115Parts {
 				if part.FileId != "0" && f.IsExcludedName(part.Name) {
 					return true
 				}
 			}
-			if candidate == root {
+			if tail == "" {
 				return false
 			}
 			remotePath = tail
@@ -169,7 +167,11 @@ func (f *FilterEvaluator) IsExcludedPathNames(pathValue string) bool {
 	if f == nil || (len(f.ExcludeNames) == 0 && len(f.ExcludeRegexes) == 0) {
 		return false
 	}
-	for part := range strings.SplitSeq(filepath.ToSlash(pathValue), "/") {
+	normalized := pathValue
+	if f.SourceType != models.SourceType115 {
+		normalized = filepath.ToSlash(pathValue)
+	}
+	for part := range strings.SplitSeq(normalized, "/") {
 		if part == "" || part == "." || part == ".." {
 			continue
 		}

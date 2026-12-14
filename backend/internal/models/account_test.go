@@ -1,12 +1,16 @@
 package models
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log"
+	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
@@ -188,5 +192,232 @@ func TestAccountDeleteChecksDirectoryUploadRules(t *testing.T) {
 	}
 	if len(*idCalls) != 1 || (*idCalls)[0] != account.ID {
 		t.Fatalf("删除成功后应触发一次账号变更回调: %v", *idCalls)
+	}
+}
+
+func TestClearTokenRedactsSecretsInDBAndMemory(t *testing.T) {
+	t.Run("ClearToken", func(t *testing.T) {
+		setupOpenListAccountTest(t)
+		const (
+			rawAccess   = "access-secret-token-12345"
+			rawRefresh  = "refresh-secret-token-67890"
+			rawPassword = "account-password-secret-99"
+			querySecret = "query-secret-value-55555"
+		)
+		account := &Account{
+			Name:         "redact-clear-token",
+			SourceType:   SourceType115,
+			Token:        rawAccess,
+			RefreshToken: rawRefresh,
+			Password:     rawPassword,
+			UserId:       "user-redact-1",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatalf("创建测试账号失败: %v", err)
+		}
+
+		rawReason := "刷新失败 https://passportapi.115.com/open/refreshToken?refresh_token=" + rawRefresh +
+			"&access_token=" + rawAccess + "&client_secret=" + querySecret +
+			" echoed " + rawAccess + " " + rawRefresh + " " + rawPassword
+		account.ClearToken(rawReason)
+
+		var saved Account
+		if err := db.Db.First(&saved, account.ID).Error; err != nil {
+			t.Fatalf("重新读取账号失败: %v", err)
+		}
+		for label, got := range map[string]string{
+			"memory": account.TokenFailedReason,
+			"db":     saved.TokenFailedReason,
+		} {
+			for _, forbidden := range []string{rawAccess, rawRefresh, rawPassword, querySecret, "client_secret="} {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("%s token_error 泄露敏感凭据 %q: %q", label, forbidden, got)
+				}
+			}
+			if !strings.Contains(got, "https://passportapi.115.com") || !strings.Contains(got, "******") {
+				t.Fatalf("%s token_error 未保留来源或脱敏标记: %q", label, got)
+			}
+		}
+		if account.Token != "" || account.RefreshToken != "" || account.TokenExpiriesTime != 0 {
+			t.Fatalf("内存凭据未清空: %+v", account)
+		}
+		if saved.Token != "" || saved.RefreshToken != "" || saved.TokenExpiriesTime != 0 {
+			t.Fatalf("数据库凭据未清空: %+v", saved)
+		}
+	})
+
+	t.Run("ClearTokenIfCredentialsMatch", func(t *testing.T) {
+		setupOpenListAccountTest(t)
+		const (
+			expectedAccess  = "expected-access-token-abcde"
+			expectedRefresh = "expected-refresh-token-fghij"
+			rawPassword     = "openlist-pass-secret-klmno"
+			querySecret     = "extra-query-secret-pqrst"
+		)
+		account := &Account{
+			Name:         "redact-clear-if-match",
+			SourceType:   SourceTypeBaiduPan,
+			Token:        expectedAccess,
+			RefreshToken: expectedRefresh,
+			Password:     rawPassword,
+			UserId:       "user-redact-2",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatalf("创建测试账号失败: %v", err)
+		}
+
+		// 模拟内存中凭据字段为空，仅通过 expected 参数传入请求开始时的凭据快照。
+		handle := &Account{
+			BaseModel:  BaseModel{ID: account.ID},
+			SourceType: account.SourceType,
+			Password:   rawPassword,
+		}
+		rawReason := "invalid_grant url=https://openapi.baidu.com/oauth/2.0/token?refresh_token=" + expectedRefresh +
+			"&secret=" + querySecret + " raw_access=" + expectedAccess + " raw_refresh=" + expectedRefresh + " pass=" + rawPassword
+		if !handle.ClearTokenIfCredentialsMatch(expectedAccess, expectedRefresh, rawReason) {
+			t.Fatal("ClearTokenIfCredentialsMatch 应匹配并清空凭据")
+		}
+
+		var saved Account
+		if err := db.Db.First(&saved, account.ID).Error; err != nil {
+			t.Fatalf("重新读取账号失败: %v", err)
+		}
+		for label, got := range map[string]string{
+			"memory": handle.TokenFailedReason,
+			"db":     saved.TokenFailedReason,
+		} {
+			for _, forbidden := range []string{expectedAccess, expectedRefresh, rawPassword, querySecret, "secret="} {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("%s token_error 泄露敏感凭据 %q: %q", label, forbidden, got)
+				}
+			}
+			if !strings.Contains(got, "https://openapi.baidu.com") || !strings.Contains(got, "******") {
+				t.Fatalf("%s token_error 未保留来源或脱敏标记: %q", label, got)
+			}
+		}
+		if handle.TokenFailedReason != saved.TokenFailedReason {
+			t.Fatalf("内存与数据库脱敏结果不一致: memory=%q db=%q", handle.TokenFailedReason, saved.TokenFailedReason)
+		}
+	})
+}
+
+func TestAccountTokenWritesDoNotLeakSecretsToGormLogger(t *testing.T) {
+	oldDB := db.Db
+	oldAppLogger := helpers.AppLogger
+	oldOpenListLog := helpers.OpenListLog
+	var sqlLog bytes.Buffer
+	var appLog bytes.Buffer
+
+	gormLogger := logger.New(log.New(&sqlLog, "", 0), logger.Config{
+		SlowThreshold:             time.Nanosecond,
+		LogLevel:                  logger.Info,
+		IgnoreRecordNotFoundError: false,
+		Colorful:                  false,
+	})
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormLogger})
+	if err != nil {
+		t.Fatalf("open test db failed: %v", err)
+	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("get sql db failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	db.Db = testDB
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&appLog, "", 0)}
+	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = oldDB
+		helpers.AppLogger = oldAppLogger
+		helpers.OpenListLog = oldOpenListLog
+	})
+
+	if err := db.Db.AutoMigrate(&Account{}); err != nil {
+		t.Fatalf("migrate Account failed: %v", err)
+	}
+
+	const (
+		existingAccess  = "existing-secret-access-aaa111"
+		existingRefresh = "existing-secret-refresh-bbb222"
+		dupAccess115    = "dup-v115-secret-access-ccc333"
+		dupRefresh115   = "dup-v115-secret-refresh-ddd444"
+		dupAccessBaidu  = "dup-baidu-secret-access-eee555"
+		dupRefreshBaidu = "dup-baidu-secret-refresh-fff666"
+		rotatedAccess   = "rotated-secret-access-ggg777"
+		rotatedRefresh  = "rotated-secret-refresh-hhh888"
+		fullAccess      = "full-create-secret-access-iii999"
+		fullRefresh     = "full-create-secret-refresh-jjj000"
+	)
+
+	// 先创建占位的已绑定账号，用于触发 duplicate provider_user_id 唯一索引错误。
+	owner := &Account{
+		Name:         "owner-account",
+		SourceType:   SourceType115,
+		Token:        existingAccess,
+		RefreshToken: existingRefresh,
+		UserId:       "dup-provider-user",
+	}
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Create(owner).Error; err != nil {
+		t.Fatalf("seed owner failed: %v", err)
+	}
+	pending115 := &Account{Name: "pending-115", SourceType: SourceType115}
+	pendingBaidu := &Account{Name: "pending-baidu", SourceType: SourceTypeBaiduPan}
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Create([]*Account{pending115, pendingBaidu}).Error; err != nil {
+		t.Fatalf("seed pending accounts failed: %v", err)
+	}
+
+	sqlLog.Reset()
+	appLog.Reset()
+
+	// 1. updateAccountWithIdentity (115 duplicate binding -> SQL unique error)
+	if err := pending115.PersistV115Authorization(V115AuthorizationUpdate{
+		AppID:          "100197849",
+		AppName:        "QMediaSync",
+		AuthSourceType: cloudtypes.SourceTypeBuiltInAppID,
+		AuthProvider:   cloudtypes.ProviderOfficialPKCE,
+		Token:          dupAccess115,
+		RefreshToken:   dupRefresh115,
+		ExpiresIn:      3600,
+		UserID:         "dup-provider-user",
+		Username:       "dup-user",
+	}); !errors.Is(err, ErrAccountUserIDTaken) {
+		t.Fatalf("PersistV115Authorization duplicate binding err = %v, want ErrAccountUserIDTaken", err)
+	}
+
+	// 2. updateAccountWithIdentity (BaiduPan duplicate binding -> SQL unique error)
+	if err := pendingBaidu.PersistBaiDuPanAuthorization(dupAccessBaidu, dupRefreshBaidu, 3600, "dup-provider-user", "dup-user"); !errors.Is(err, ErrAccountUserIDTaken) {
+		t.Fatalf("PersistBaiDuPanAuthorization duplicate binding err = %v, want ErrAccountUserIDTaken", err)
+	}
+
+	// 3. persistAccountTokenFields (UpdateTokenIfCurrent & ClearTokenIfCurrent)
+	if !owner.UpdateTokenIfCurrent(rotatedAccess, rotatedRefresh, 3600) {
+		t.Fatal("UpdateTokenIfCurrent should succeed")
+	}
+	if !owner.ClearTokenIfCurrent("expired") {
+		t.Fatal("ClearTokenIfCurrent should succeed")
+	}
+
+	// 4. CreateAccountFull
+	created := CreateAccountFull(SourceType115, "app-full", "full-account", fullAccess, fullRefresh, "full-user-id", "full-user", 3600)
+	if created == nil || created.ID == 0 {
+		t.Fatal("CreateAccountFull should create account")
+	}
+
+	capturedSQL := sqlLog.String()
+	capturedApp := appLog.String()
+	for _, secret := range []string{
+		existingAccess, existingRefresh,
+		dupAccess115, dupRefresh115,
+		dupAccessBaidu, dupRefreshBaidu,
+		rotatedAccess, rotatedRefresh,
+		fullAccess, fullRefresh,
+	} {
+		if strings.Contains(capturedSQL, secret) {
+			t.Fatalf("GORM SQL logger leaked plaintext token %q:\n%s", secret, capturedSQL)
+		}
+		if strings.Contains(capturedApp, secret) {
+			t.Fatalf("AppLogger leaked plaintext token %q:\n%s", secret, capturedApp)
+		}
 	}
 }

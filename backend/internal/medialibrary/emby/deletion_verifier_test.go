@@ -16,6 +16,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestVerifyEmbyDeletionHistoricalSourcesStayScopedToOwner(t *testing.T) {
@@ -143,10 +144,150 @@ func TestEmbyOriginalPathAbsentPreservesDanglingSymlink(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	link := filepath.Join(root, "dangling.strm")
-	if err := os.Symlink(filepath.Join(root, "missing-target"), link); err != nil {
-		t.Skip(err)
-	}
+	testfs.Symlink(t, filepath.Join(root, "missing-target"), link)
 	if err := embyOriginalPathAbsent(root, link, false); err == nil {
 		t.Fatal("dangling STRM link treated as deleted")
+	}
+}
+
+func TestVerifyEmbyDeletionProtectsCloudFileByPOSIXSourcePath(t *testing.T) {
+	tests := []struct {
+		name       string
+		sourceType models.SourceType
+		localDir   bool
+	}{
+		{name: "openlist", sourceType: models.SourceTypeOpenList},
+		{name: "115", sourceType: models.SourceType115},
+		{name: "baidupan", sourceType: models.SourceTypeBaiduPan},
+		{name: "local", sourceType: models.SourceTypeLocal, localDir: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := db.Db
+			conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, err := conn.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB.SetMaxOpenConns(1)
+			db.Db = conn
+			t.Cleanup(func() {
+				db.Db = previous
+				_ = sqlDB.Close()
+			})
+			if err := conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
+				t.Fatal(err)
+			}
+
+			root := t.TempDir()
+			original := filepath.Join(root, "Avatar.strm")
+			fileDir := "/Movies/Avatar"
+			fileName := "Avatar.mkv"
+			liveSourcePath := "/Movies/Avatar/Avatar.mkv"
+			if tt.localDir {
+				fileDir = filepath.Join(root, "local", "Avatar")
+				liveSourcePath = filepath.Join(fileDir, fileName)
+			}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/emby/System/Info/Public":
+					fmt.Fprint(w, `{"Id":"server-a"}`)
+				case "/emby/Items":
+					if r.URL.Query().Get("Ids") != "" {
+						fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
+						return
+					}
+					payload := map[string]any{
+						"Items": []map[string]any{
+							{
+								"Id":   "2",
+								"Type": "Movie",
+								"Path": "/other/Avatar.strm",
+								"MediaSources": []map[string]any{
+									{
+										"Id":   "new-source-id",
+										"Path": liveSourcePath,
+									},
+								},
+							},
+						},
+						"TotalRecordCount": 1,
+					}
+					if err := json.NewEncoder(w).Encode(payload); err != nil {
+						t.Error(err)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			config := models.MediaServerConfig{
+				MediaServerType:  models.MediaServerEmby,
+				ServerURL:        server.URL,
+				APIKey:           "fixture",
+				SyncEnabled:      true,
+				Enabled:          true,
+				SyncAllLibraries: true,
+			}
+			if err := conn.Create(&config).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			sources, err := json.Marshal([]models.EmbySnapshotSource{
+				{ID: "old-source-id", Path: "http://qms/stream?file=unrelated"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := models.EmbyDeletionOwner{
+				Item: models.EmbyMediaItem{
+					MediaServerType: models.MediaServerEmby,
+					ItemId:          "1",
+					Path:            original,
+				},
+				Evidence: models.EmbyItemEvidence{
+					BaseModel:   models.BaseModel{ID: 1},
+					Generation:  1,
+					SourcesJSON: string(sources),
+				},
+				Files: []models.EmbyFrozenFile{
+					{
+						SourceType:      tt.sourceType,
+						AccountID:       1,
+						AccountIdentity: "account-1",
+						LocalRoot:       root,
+						LocalFilePath:   original,
+						Path:            fileDir,
+						FileName:        fileName,
+						SourceID:        "old-source-id",
+					},
+				},
+			}
+			input := models.EmbyDeletionInput{
+				MediaServerType: models.MediaServerEmby,
+				ServerID:        "server-a",
+				ServerConfigKey: models.EmbyServerConfigIdentity(&config),
+				ItemID:          "1",
+				ItemType:        "Movie",
+				Owners:          []models.EmbyDeletionOwner{owner},
+			}
+			target := models.EmbyDeletionTarget{
+				Owners: []models.EmbyDeletionOwnerRef{
+					{ItemID: "1", SnapshotID: 1, Generation: 1},
+				},
+			}
+
+			err = verifyEmbyDeletion(t.Context(), input, target)
+			protected, ok := errors.AsType[*embyProtectedOwnersError](err)
+			if !ok || len(protected.IDs) != 1 || protected.IDs[0] != "1" {
+				t.Fatalf("expected surviving item %q to protect %s frozen file, got err=%v", liveSourcePath, tt.sourceType, err)
+			}
+		})
 	}
 }

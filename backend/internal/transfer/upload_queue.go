@@ -2,6 +2,8 @@ package transfer
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"time"
 
 	configsettings "qmediasync/internal/config/settings"
@@ -10,9 +12,30 @@ import (
 	"qmediasync/internal/realtime"
 )
 
+const (
+	defaultUploadFinalizeBackoffBase = 2 * time.Second
+	defaultUploadFinalizeBackoffMax  = 60 * time.Second
+)
+
+type uploadFinalizeBackoffState struct {
+	attempts       int
+	nextFinalizeAt time.Time
+}
+
 // UploadQueue 封装基于泛型 Queue[*models.DbUploadTask] 的持久化上传队列调度器。
 type UploadQueue struct {
 	*Queue[*models.DbUploadTask]
+
+	finalizeMu          sync.Mutex
+	finalizeBackoff     map[uint]uploadFinalizeBackoffState
+	finalizeWakeTimer   *time.Timer
+	finalizeWakeDone    chan struct{}
+	finalizeWakeTarget  time.Time
+	finalizeWakeGen     uint64
+	finalizeWakeStopped bool
+	finalizeBackoffBase time.Duration
+	finalizeBackoffMax  time.Duration
+	nowFn               func() time.Time
 }
 
 // DefaultUploadQueue 全局上传队列实例。
@@ -32,7 +55,13 @@ func NewUploadQueue(limit int) *UploadQueue {
 	if limit < models.DefaultUploadThreads || limit > models.MaxUploadThreads {
 		limit = models.DefaultUploadThreads
 	}
-	uq := &UploadQueue{}
+	uq := &UploadQueue{
+		finalizeBackoff:     make(map[uint]uploadFinalizeBackoffState),
+		finalizeWakeStopped: true,
+		finalizeBackoffBase: defaultUploadFinalizeBackoffBase,
+		finalizeBackoffMax:  defaultUploadFinalizeBackoffMax,
+		nowFn:               time.Now,
+	}
 	uq.Queue = NewQueue(QueueConfig[*models.DbUploadTask]{
 		Concurrency:  limit,
 		BaseInterval: time.Second,
@@ -46,12 +75,34 @@ func NewUploadQueue(limit int) *UploadQueue {
 			}
 			return matchesTransferSuspendScope(task.AccountId, task.SyncPathId, task.SourceType, scope)
 		},
-		Run: ExecuteUploadTask,
+		Run: uq.executeTask,
 		OnRunningChanged: func(running bool) {
+			if !running {
+				uq.stopFinalizeWakeTimer()
+			} else {
+				uq.armFinalizeWakeTimer()
+			}
 			realtime.BroadcastQueueStatusChanged(realtime.EventUploadQueueStatusChanged, running)
 		},
 	})
 	return uq
+}
+
+func (uq *UploadQueue) executeTask(ctx context.Context, task *models.DbUploadTask) {
+	if task == nil || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	res := executeUploadTask(ctx, task)
+	if !res.finalizeAttempted {
+		return
+	}
+	if res.finalizeErr != nil {
+		if ctx == nil || ctx.Err() == nil {
+			uq.recordFinalizeFailure(task.ID)
+		}
+		return
+	}
+	uq.clearFinalizeBackoff(task.ID)
 }
 
 func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []uint) ([]*models.DbUploadTask, error) {
@@ -61,7 +112,11 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		helpers.AppLogger.Errorf("查询待上传任务失败：%v", err)
 		return nil, err
 	}
+	queryTime := uq.now()
 	if total == 0 {
+		if exclusions.IsEmpty() {
+			uq.pruneMissingDueFinalizeBackoff(queryTime, excluded, nil)
+		}
 		uploading, err := models.GetUploadingCount(ctx)
 		if err != nil {
 			return nil, err
@@ -79,12 +134,315 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		return nil, nil
 	}
 	uq.ResetIdleRetry()
-	tasks, err := models.FindPendingUploadTasksExcluding(ctx, limit, excluded, exclusions)
+	cooledDown := uq.cooledDownFinalizeIDs(queryTime)
+	queryExcluded := mergeExcludedIDs(excluded, cooledDown)
+	tasks, err := models.FindPendingUploadTasksExcluding(ctx, limit, queryExcluded, exclusions)
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待上传任务失败：%v", err)
 		return nil, err
 	}
+	if len(tasks) < limit && exclusions.IsEmpty() {
+		uq.pruneMissingDueFinalizeBackoff(queryTime, excluded, tasks)
+	}
 	return tasks, nil
+}
+
+func (uq *UploadQueue) now() time.Time {
+	if uq != nil && uq.nowFn != nil {
+		return uq.nowFn()
+	}
+	return time.Now()
+}
+
+func (uq *UploadQueue) finalizeBackoffDelay(attempts int) time.Duration {
+	base := defaultUploadFinalizeBackoffBase
+	if uq != nil && uq.finalizeBackoffBase > 0 {
+		base = uq.finalizeBackoffBase
+	}
+	maxDelay := defaultUploadFinalizeBackoffMax
+	if uq != nil && uq.finalizeBackoffMax > 0 {
+		maxDelay = uq.finalizeBackoffMax
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	if attempts <= 1 {
+		return base
+	}
+	delay := base
+	for i := 1; i < attempts; i++ {
+		if delay >= maxDelay/2 {
+			return maxDelay
+		}
+		delay *= 2
+	}
+	return min(delay, maxDelay)
+}
+
+func (uq *UploadQueue) recordFinalizeFailure(taskID uint) {
+	if uq == nil || taskID == 0 {
+		return
+	}
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	if uq.finalizeBackoff == nil {
+		uq.finalizeBackoff = make(map[uint]uploadFinalizeBackoffState)
+	}
+	state := uq.finalizeBackoff[taskID]
+	state.attempts++
+	state.nextFinalizeAt = now.Add(uq.finalizeBackoffDelay(state.attempts))
+	uq.finalizeBackoff[taskID] = state
+	uq.rescheduleFinalizeWakeLocked(now)
+	uq.finalizeMu.Unlock()
+}
+
+func (uq *UploadQueue) clearFinalizeBackoff(taskID uint) {
+	if uq == nil || taskID == 0 {
+		return
+	}
+	uq.finalizeMu.Lock()
+	if _, exists := uq.finalizeBackoff[taskID]; !exists {
+		uq.finalizeMu.Unlock()
+		return
+	}
+	delete(uq.finalizeBackoff, taskID)
+	uq.rescheduleFinalizeWakeLocked(uq.now())
+	uq.finalizeMu.Unlock()
+}
+
+// ClearFinalizeBackoff 清除全部待收尾退避状态并停止退避唤醒定时器。
+func (uq *UploadQueue) ClearFinalizeBackoff() {
+	if uq == nil {
+		return
+	}
+	uq.finalizeMu.Lock()
+	clear(uq.finalizeBackoff)
+	done := uq.stopFinalizeWakeTimerLocked()
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (uq *UploadQueue) cooledDownFinalizeIDs(now time.Time) []uint {
+	if uq == nil {
+		return nil
+	}
+	uq.finalizeMu.Lock()
+	defer uq.finalizeMu.Unlock()
+	if len(uq.finalizeBackoff) == 0 {
+		return nil
+	}
+	var ids []uint
+	for id, state := range uq.finalizeBackoff {
+		if now.Before(state.nextFinalizeAt) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (uq *UploadQueue) pruneMissingDueFinalizeBackoff(queryTime time.Time, reserved []uint, returned []*models.DbUploadTask) {
+	if uq == nil {
+		return
+	}
+	uq.finalizeMu.Lock()
+	if len(uq.finalizeBackoff) == 0 {
+		uq.finalizeMu.Unlock()
+		return
+	}
+	changed := false
+	for id, state := range uq.finalizeBackoff {
+		if queryTime.Before(state.nextFinalizeAt) {
+			continue
+		}
+		if slices.Contains(reserved, id) {
+			continue
+		}
+		found := false
+		for _, task := range returned {
+			if task != nil && task.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			delete(uq.finalizeBackoff, id)
+			changed = true
+		}
+	}
+	if changed {
+		uq.rescheduleFinalizeWakeLocked(uq.now())
+	}
+	uq.finalizeMu.Unlock()
+}
+
+func (uq *UploadQueue) armFinalizeWakeTimer() {
+	if uq == nil {
+		return
+	}
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	uq.finalizeWakeStopped = false
+	hasDue := false
+	for _, state := range uq.finalizeBackoff {
+		if !now.Before(state.nextFinalizeAt) {
+			hasDue = true
+			break
+		}
+	}
+	uq.rescheduleFinalizeWakeLocked(now)
+	uq.finalizeMu.Unlock()
+	if hasDue {
+		uq.Signal()
+	}
+}
+
+func (uq *UploadQueue) stopFinalizeWakeTimer() {
+	if uq == nil {
+		return
+	}
+	uq.finalizeMu.Lock()
+	uq.finalizeWakeStopped = true
+	done := uq.stopFinalizeWakeTimerLocked()
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (uq *UploadQueue) rescheduleFinalizeWakeLocked(now time.Time) {
+	if uq.finalizeWakeStopped {
+		uq.stopFinalizeWakeTimerLocked()
+		return
+	}
+	var earliest time.Time
+	for _, state := range uq.finalizeBackoff {
+		if state.nextFinalizeAt.After(now) {
+			if earliest.IsZero() || state.nextFinalizeAt.Before(earliest) {
+				earliest = state.nextFinalizeAt
+			}
+		}
+	}
+	if earliest.IsZero() {
+		uq.stopFinalizeWakeTimerLocked()
+		return
+	}
+	if uq.finalizeWakeTimer != nil && uq.finalizeWakeTarget.Equal(earliest) {
+		return
+	}
+	uq.stopFinalizeWakeTimerLocked()
+	delay := earliest.Sub(now)
+	gen := uq.finalizeWakeGen
+	done := make(chan struct{})
+	uq.finalizeWakeTarget = earliest
+	uq.finalizeWakeDone = done
+	uq.finalizeWakeTimer = time.AfterFunc(delay, func() {
+		defer close(done)
+		uq.onFinalizeWakeTimer(gen)
+	})
+}
+
+func (uq *UploadQueue) stopFinalizeWakeTimerLocked() chan struct{} {
+	timer := uq.finalizeWakeTimer
+	done := uq.finalizeWakeDone
+	uq.finalizeWakeTimer = nil
+	uq.finalizeWakeDone = nil
+	uq.finalizeWakeTarget = time.Time{}
+	uq.finalizeWakeGen++
+	if timer == nil {
+		return nil
+	}
+	if timer.Stop() {
+		return nil
+	}
+	return done
+}
+
+func (uq *UploadQueue) onFinalizeWakeTimer(gen uint64) {
+	uq.finalizeMu.Lock()
+	if uq.finalizeWakeStopped || uq.finalizeWakeGen != gen {
+		uq.finalizeMu.Unlock()
+		return
+	}
+	uq.finalizeWakeTimer = nil
+	uq.finalizeWakeDone = nil
+	uq.finalizeWakeTarget = time.Time{}
+	uq.rescheduleFinalizeWakeLocked(uq.now())
+	uq.Signal()
+	uq.finalizeMu.Unlock()
+}
+
+func mergeExcludedIDs(excluded []uint, extra []uint) []uint {
+	if len(extra) == 0 {
+		return excluded
+	}
+	if len(excluded) == 0 {
+		return extra
+	}
+	merged := make([]uint, 0, len(excluded)+len(extra))
+	merged = append(merged, excluded...)
+	for _, id := range extra {
+		if !slices.Contains(excluded, id) {
+			merged = append(merged, id)
+		}
+	}
+	return merged
+}
+
+// Start 启动上传队列派发。
+func (uq *UploadQueue) Start() {
+	if uq == nil {
+		return
+	}
+	uq.Queue.Start()
+}
+
+// Stop 暂停新任务准入并停止待收尾退避唤醒定时器，同时清除内存退避记录以便重新启动后立即重试。
+func (uq *UploadQueue) Stop() {
+	if uq == nil {
+		return
+	}
+	uq.finalizeMu.Lock()
+	uq.finalizeWakeStopped = true
+	clear(uq.finalizeBackoff)
+	done := uq.stopFinalizeWakeTimerLocked()
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+	uq.Queue.Stop()
+}
+
+// Shutdown 停机排空上传队列并彻底清理退避唤醒定时器与内存退避状态。
+func (uq *UploadQueue) Shutdown(ctx context.Context) error {
+	if uq == nil {
+		return nil
+	}
+	uq.stopFinalizeWakeTimer()
+	err := uq.Queue.Shutdown(ctx)
+	uq.finalizeMu.Lock()
+	uq.finalizeWakeStopped = true
+	clear(uq.finalizeBackoff)
+	done := uq.stopFinalizeWakeTimerLocked()
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+	return err
+}
+
+// Reopen 在队列已排空后重新开放执行上下文，并重置待收尾退避状态。
+func (uq *UploadQueue) Reopen() error {
+	if uq == nil {
+		return nil
+	}
+	if err := uq.Queue.Reopen(); err != nil {
+		return err
+	}
+	uq.ClearFinalizeBackoff()
+	return nil
 }
 
 // UpdateConcurrency 热更新上传队列并发上限，不改变暂停状态。
@@ -95,11 +453,14 @@ func (uq *UploadQueue) UpdateConcurrency(limit int) {
 	uq.Queue.UpdateConcurrency(limit)
 }
 
-// Restart 恢复派发，保留已有在途预留。
+// Restart 恢复派发并清除待收尾退避，保留已有在途预留。
 func (uq *UploadQueue) Restart() {
-	if uq != nil {
-		uq.Start()
+	if uq == nil {
+		return
 	}
+	uq.ClearFinalizeBackoff()
+	uq.Queue.Start()
+	uq.Signal()
 }
 
 // SignalUploadQueue 立即唤醒全局上传队列。
@@ -126,7 +487,7 @@ func StopUploadQueue() {
 // RestartUploadQueue 恢复全局上传队列派发。
 func RestartUploadQueue() {
 	if uq := DefaultUploadQueue; uq != nil {
-		uq.Start()
+		uq.Restart()
 	}
 }
 

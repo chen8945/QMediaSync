@@ -25,13 +25,60 @@ func (noopTemplateLoader) Get(string) (io.Reader, error) {
 	return nil, errors.New("命名模板禁止加载外部文件")
 }
 
+const (
+	maxRawTemplateBytes      = 4096
+	maxRenderedTemplateBytes = 4096
+)
+
+var (
+	errTemplateInputTooLong  = errors.New("命名模板长度超过最大限制")
+	errTemplateOutputTooLong = errors.New("命名模板渲染结果超过最大长度限制")
+)
+
+type limitedTemplateWriter struct {
+	buf      strings.Builder
+	limit    int
+	exceeded bool
+}
+
+func (w *limitedTemplateWriter) Write(p []byte) (int, error) {
+	if w.exceeded || len(p) > w.limit-w.buf.Len() {
+		w.exceeded = true
+		panic(errTemplateOutputTooLong)
+	}
+	return w.buf.Write(p)
+}
+
+func (w *limitedTemplateWriter) WriteString(s string) (int, error) {
+	if w.exceeded || len(s) > w.limit-w.buf.Len() {
+		w.exceeded = true
+		panic(errTemplateOutputTooLong)
+	}
+	return w.buf.WriteString(s)
+}
+
 // scrapeTemplateSet 为刮削命名模板隔离专用 pongo2.TemplateSet：
-// 绑定始终拒绝读盘的 noopTemplateLoader 并禁用文件加载与宏标签，彻底阻断 SSTI 任意文件读取。
+// 绑定始终拒绝读盘的 noopTemplateLoader 并禁用文件加载、宏、循环、赋值、缓冲与随机文本标签及无界/易 panic 过滤器，阻断 SSTI 与 OOM/panic DoS。
 var scrapeTemplateSet = func() *pongo2.TemplateSet {
 	set := pongo2.NewSet("scrape-naming", noopTemplateLoader{})
-	for _, tag := range []string{"ssi", "include", "extends", "import", "macro"} {
+	for _, tag := range []string{
+		"ssi", "include", "extends", "import", "macro", "lorem",
+		"for", "set", "with", "filter", "spaceless", "ifchanged", "cycle", "widthratio", "block",
+	} {
 		if err := set.BanTag(tag); err != nil {
 			panic(fmt.Sprintf("禁用刮削模板标签 %s 失败：%v", tag, err))
+		}
+	}
+	for _, filter := range []string{
+		"center", "ljust", "rjust",
+		"stringformat", "floatformat",
+		"truncatechars", "truncatechars_html",
+		"truncatewords", "truncatewords_html",
+		"join", "escapejs", "addslashes",
+		"urlize", "urlizetrunc", "wordwrap",
+	} {
+		if err := set.BanFilter(filter); err != nil {
+			panic(fmt.Sprintf("禁用刮削模板过滤器 %s 失败：%v", filter, err))
 		}
 	}
 	return set
@@ -117,16 +164,38 @@ func buildTemplateContext(sm *models.ScrapeMediaFile) pongo2.Context {
 	return ctx
 }
 
-func renderNewTemplate(sm *models.ScrapeMediaFile, template string) string {
+func executeNewTemplate(sm *models.ScrapeMediaFile, template string) (out string, err error) {
+	if len(template) > maxRawTemplateBytes {
+		return "", errTemplateInputTooLong
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if recErr, ok := recovered.(error); ok && errors.Is(recErr, errTemplateOutputTooLong) {
+				out = ""
+				err = errTemplateOutputTooLong
+				return
+			}
+			out = ""
+			err = fmt.Errorf("新模板渲染触发异常：%v", recovered)
+		}
+	}()
 	ctx := buildTemplateContext(sm)
 	tpl, err := scrapeTemplateSet.FromString(template)
 	if err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("新模板解析失败：%v", err)
-		}
-		return ""
+		return "", fmt.Errorf("新模板解析失败：%w", err)
 	}
-	out, err := tpl.Execute(ctx)
+	writer := limitedTemplateWriter{limit: maxRenderedTemplateBytes}
+	if err := tpl.ExecuteWriterUnbuffered(ctx, &writer); err != nil {
+		return "", err
+	}
+	if writer.exceeded {
+		return "", errTemplateOutputTooLong
+	}
+	return writer.buf.String(), nil
+}
+
+func renderNewTemplate(sm *models.ScrapeMediaFile, template string) string {
+	out, err := executeNewTemplate(sm, template)
 	if err != nil {
 		if helpers.AppLogger != nil {
 			helpers.AppLogger.Errorf("新模板渲染失败：%v", err)

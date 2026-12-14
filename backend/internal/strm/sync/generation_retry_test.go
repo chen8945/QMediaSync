@@ -2,17 +2,21 @@ package syncstrm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
 
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/platform/testfs"
 )
@@ -473,5 +477,290 @@ func TestGenerationRetryConfirmedDetailWaits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGenerationTaskScopesWithPathPreserves115RootAndRemotePaths(t *testing.T) {
+	account, sp := setupStrmGenerationServiceTestDB(t)
+	ctx := t.Context()
+
+	t.Run("sanitized_root_parts", func(t *testing.T) {
+		rootSP := *sp
+		rootSP.ID = 101
+		rootSP.SourceType = models.SourceType115
+		rootSP.BaseCid = "root-115"
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: "root-115", Name: "Library/Media"},
+		}
+		rootSP.RemotePath = models.Raw115RootPath(parts)
+		if err := rootSP.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+		task := &models.StrmGenerationTask{
+			SyncPathId: rootSP.ID,
+			AccountId:  account.ID,
+			TaskType:   models.StrmGenerationTaskTypeFile,
+			FileId:     "file-root",
+			PickCode:   "pick-root",
+			ParentId:   "root-115",
+			Path:       rootSP.RemotePath,
+			FileName:   "movie.mkv",
+			FileSize:   1024,
+			Mtime:      1700000000000,
+			Sha1:       "sha-root",
+		}
+		scopes, err := generationTaskScopesWithPath(ctx, task, &rootSP)
+		if err != nil {
+			t.Fatalf("generationTaskScopesWithPath() error = %v", err)
+		}
+		wantRaw := filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Library／Media", "movie.mkv"))
+		wantStrm := filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Library／Media", "movie.strm"))
+		if len(scopes) < 2 || scopes[0].LocalPath != wantRaw || scopes[1].LocalPath != wantStrm {
+			t.Fatalf("scopes = %+v，期望包含转义根本地路径 %q 和 %q", scopes, wantRaw, wantStrm)
+		}
+	})
+
+	t.Run("backslash_root_normalized_paths", func(t *testing.T) {
+		rootSP := *sp
+		rootSP.ID = 104
+		rootSP.SourceType = models.SourceType115
+		rootSP.BaseCid = "root-115-bs"
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: "root-115-bs", Name: `Movies\2026`},
+		}
+		rootSP.RemotePath = models.Raw115RootPath(parts)
+		if err := rootSP.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name     string
+			path     string
+			wantRaw  string
+			wantStrm string
+		}{
+			{
+				name:     "normalized_root",
+				path:     "/Movies/2026",
+				wantRaw:  filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies＼2026", "movie.mkv")),
+				wantStrm: filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies＼2026", "movie.strm")),
+			},
+			{
+				name:     "normalized_subdir",
+				path:     "/Movies/2026/Season 1",
+				wantRaw:  filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies＼2026", "Season 1", "movie.mkv")),
+				wantStrm: filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies＼2026", "Season 1", "movie.strm")),
+			},
+			{
+				name:     "non_matching_sibling",
+				path:     "/Movies/20260/a",
+				wantRaw:  filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies", "20260", "a", "movie.mkv")),
+				wantStrm: filepath.ToSlash(filepath.Join(rootSP.LocalPath, "Movies", "20260", "a", "movie.strm")),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task := &models.StrmGenerationTask{
+					SyncPathId: rootSP.ID,
+					AccountId:  account.ID,
+					TaskType:   models.StrmGenerationTaskTypeFile,
+					FileId:     "file-bs-" + tc.name,
+					PickCode:   "pick-bs-" + tc.name,
+					ParentId:   "parent-bs",
+					Path:       tc.path,
+					FileName:   "movie.mkv",
+					FileSize:   1024,
+					Mtime:      1700000000000,
+					Sha1:       "sha-bs",
+				}
+				scopes, err := generationTaskScopesWithPath(ctx, task, &rootSP)
+				if err != nil {
+					t.Fatalf("generationTaskScopesWithPath(%q) error = %v", tc.path, err)
+				}
+				if len(scopes) < 2 || scopes[0].LocalPath != tc.wantRaw || scopes[1].LocalPath != tc.wantStrm {
+					t.Fatalf("scopes(%q) = %+v，期望 %q 和 %q", tc.path, scopes, tc.wantRaw, tc.wantStrm)
+				}
+			})
+		}
+	})
+
+	t.Run("task_remote_paths_json", func(t *testing.T) {
+		subSP := *sp
+		subSP.ID = 102
+		subSP.SourceType = models.SourceType115
+		subSP.BaseCid = "root-normal"
+		subSP.RemotePath = "Media"
+		subSP.RootPathParts = nil
+		parts := []cloudtypes.PathSegment{
+			{FileId: "0"},
+			{FileId: "root-normal", Name: "Media"},
+			{FileId: "sub-literal", Name: "A/B"},
+		}
+		rawParts, err := json.Marshal(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := &models.StrmGenerationTask{
+			SyncPathId:     subSP.ID,
+			AccountId:      account.ID,
+			TaskType:       models.StrmGenerationTaskTypeFile,
+			FileId:         "file-sub",
+			PickCode:       "pick-sub",
+			ParentId:       "sub-literal",
+			Path:           "Media/A/B",
+			FileName:       "movie.mkv",
+			FileSize:       1024,
+			Mtime:          1700000000000,
+			Sha1:           "sha-sub",
+			RemotePathsStr: string(rawParts),
+		}
+		scopes, err := generationTaskScopesWithPath(ctx, task, &subSP)
+		if err != nil {
+			t.Fatalf("generationTaskScopesWithPath() error = %v", err)
+		}
+		wantRaw := filepath.ToSlash(filepath.Join(subSP.LocalPath, "Media", "A／B", "movie.mkv"))
+		wantStrm := filepath.ToSlash(filepath.Join(subSP.LocalPath, "Media", "A／B", "movie.strm"))
+		if len(scopes) < 2 || scopes[0].LocalPath != wantRaw || scopes[1].LocalPath != wantStrm {
+			t.Fatalf("scopes = %+v，期望保留 RemotePathsStr 本地路径 %q 和 %q", scopes, wantRaw, wantStrm)
+		}
+	})
+
+	t.Run("batch_parent_remote_paths_object_stays_broad", func(t *testing.T) {
+		batchTask := &models.StrmGenerationTask{
+			SyncPathId:     sp.ID,
+			AccountId:      account.ID,
+			TaskType:       models.StrmGenerationTaskTypeBatchFiles,
+			RemotePathsStr: `{"items":[]}`,
+		}
+		scopes, err := generationTaskScopesWithPath(ctx, batchTask, sp)
+		if err != nil || len(scopes) == 0 {
+			t.Fatalf("batch_files 任务范围计算不应反序列化快照对象失败：scopes=%+v err=%v", scopes, err)
+		}
+	})
+
+	t.Run("invalid_remote_paths_json_falls_back_to_broad_scope", func(t *testing.T) {
+		badSP := *sp
+		badSP.ID = 103
+		badSP.SourceType = models.SourceType115
+		badSP.BaseCid = "root-invalid-json"
+		badSP.RemotePath = "Media"
+		badSP.RootPathParts = nil
+		task := &models.StrmGenerationTask{
+			SyncPathId:     badSP.ID,
+			AccountId:      account.ID,
+			TaskType:       models.StrmGenerationTaskTypeFile,
+			FileId:         "file-bad-json",
+			PickCode:       "pick-bad-json",
+			ParentId:       "root-invalid-json",
+			Path:           "Media",
+			FileName:       "movie.mkv",
+			FileSize:       1024,
+			Mtime:          1700000000000,
+			Sha1:           "sha-bad-json",
+			RemotePathsStr: `{malformed-json`,
+		}
+		scopes, err := generationTaskScopesWithPath(ctx, task, &badSP)
+		wantBroad := badSP.Scope()
+		wantBroad.SyncPathID = 0
+		if err != nil || len(scopes) != 1 || scopes[0] != wantBroad {
+			t.Fatalf("损坏 RemotePathsStr 应保守回退到宽范围而非报错：scopes=%+v want=%+v err=%v", scopes, wantBroad, err)
+		}
+
+		// 验证存在 finalizing blocker 时，损坏行不会阻塞整个队列选型。
+		blocker := retryFile(t, sp, "blocker-ok")
+		if err := db.Db.Model(blocker).Updates(map[string]any{
+			"status":          models.StrmGenerationStatusFinalizing,
+			"retry_count":     1,
+			"last_retried_at": time.Now().UTC().UnixMilli(),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		corruptPending := retryFile(t, sp, "corrupt-pending")
+		if err := db.Db.Model(corruptPending).Update("remote_paths_json", `{malformed-json`).Error; err != nil {
+			t.Fatal(err)
+		}
+		healthyOtherSP := *sp
+		healthyOtherSP.ID = 0
+		healthyOtherSP.BaseCid = "other-healthy-root"
+		healthyOtherSP.RemotePath = "/other-healthy"
+		healthyOtherSP.LocalPath = t.TempDir()
+		if err := db.Db.Create(&healthyOtherSP).Error; err != nil {
+			t.Fatal(err)
+		}
+		healthyPending := retryFile(t, &healthyOtherSP, "healthy-pending")
+		selected, err := selectGenerationTasks(ctx, 5, []*models.StrmGenerationTask{blocker})
+		if err != nil {
+			t.Fatalf("损坏 RemotePathsStr 阻塞了队列选型：%v", err)
+		}
+		if len(selected) != 1 || selected[0].ID != healthyPending.ID {
+			t.Fatalf("应跳过同同步根的损坏任务并选出独立健康任务：selected=%+v want=%d", selected, healthyPending.ID)
+		}
+	})
+}
+
+func TestStrmGenerationServiceRedactsAccessTokenInPersistedLastError(t *testing.T) {
+	account, sp := setupStrmGenerationServiceTestDB(t)
+	const secret = "baidu-secret-access-token-987654"
+	rawErr := helpers.WithLogSecrets(
+		fmt.Errorf("请求百度接口失败 https://pan.baidu.com/rest/2.0/xpan/file?method=list&access_token=%s 回显=%s", secret, secret),
+		secret,
+	)
+
+	standalone := retryFile(t, sp, "standalone-redact")
+	parent := &models.StrmGenerationTask{
+		Source:      models.StrmGenerationSourceWebhook,
+		TaskType:    models.StrmGenerationTaskTypeBatchFiles,
+		SyncPathId:  sp.ID,
+		AccountId:   account.ID,
+		TotalItems:  1,
+		Status:      models.StrmGenerationStatusWaitingChildren,
+		RequestHash: "redact-service:parent",
+	}
+	if err := db.Db.Create(parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	child := &models.StrmGenerationTask{
+		Source:       models.StrmGenerationSourceWebhook,
+		TaskType:     models.StrmGenerationTaskTypeFile,
+		ParentTaskId: parent.ID,
+		SyncPathId:   sp.ID,
+		AccountId:    account.ID,
+		FileId:       "child-redact",
+		PickCode:     "child-redact",
+		ParentId:     "root",
+		Path:         "/remote",
+		FileName:     "child-redact.mkv",
+		FileSize:     1,
+		Mtime:        1,
+		Sha1:         "sha",
+		Status:       models.StrmGenerationStatusPending,
+		RequestHash:  "redact-service:child",
+	}
+	if err := db.Db.Create(child).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewStrmGenerationService()
+	service.resolveStrmOwner = func(context.Context, *SyncStrm, *SyncFileCache, *generationDirectory) (bool, error) {
+		return false, rawErr
+	}
+
+	processed, err := ProcessPendingStrmGenerationTasks(t.Context(), service, 10)
+	if err != nil || processed != 2 {
+		t.Fatalf("ProcessPendingStrmGenerationTasks() processed=%d err=%v，期望 2, nil", processed, err)
+	}
+
+	for _, id := range []uint{standalone.ID, child.ID} {
+		saved, err := models.GetStrmGenerationTaskByID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Status != models.StrmGenerationStatusFailed || saved.LastError == "" {
+			t.Fatalf("任务 %d 状态异常：%+v", id, saved)
+		}
+		if strings.Contains(saved.LastError, secret) {
+			t.Fatalf("任务 %d 数据库 last_error 泄露明文 access_token：%q", id, saved.LastError)
+		}
 	}
 }

@@ -52,12 +52,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestSyncRecordRetentionDays(t *testing.T) {
-	if syncRecordRetentionDays != 7 {
-		t.Fatalf("syncRecordRetentionDays = %d, want 7", syncRecordRetentionDays)
-	}
-}
-
 func TestCleanup115PlaybackDirectoriesFiltersAccountsAndMergesRuns(t *testing.T) {
 	previousEnabled := configsettings.SettingsGlobal.MultiPlaybackEnabled
 	setEnabled := func(enabled int) {
@@ -902,7 +896,9 @@ func TestTokenCronAndRefreshSkipDuringMaintenance(t *testing.T) {
 	if err := maintDB.AutoMigrate(&models.Account{}); err != nil {
 		t.Fatal(err)
 	}
+	prevDB := db.Db
 	db.Db = maintDB
+	t.Cleanup(func() { db.Db = prevDB })
 	_ = createExpiredV115Account(t)
 
 	if _, err := db.BeginMaintenance(t.Context(), maintDB); err != nil {

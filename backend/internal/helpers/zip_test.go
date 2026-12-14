@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestZipDirCompressesAndRestoresFiles(t *testing.T) {
@@ -123,7 +125,7 @@ func writeTestTarGz(t *testing.T, entries ...testTarEntry) string {
 	return archivePath
 }
 
-func TestExtractTarGz_解压普通文件(t *testing.T) {
+func TestExtractTarGzExtractsRegularFiles(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "dst")
 	archivePath := writeTestTarGz(t,
 		testTarEntry{name: "qms", typeflag: tar.TypeDir},
@@ -143,7 +145,7 @@ func TestExtractTarGz_解压普通文件(t *testing.T) {
 	}
 }
 
-func TestExtractTarGz_拒绝路径逃逸(t *testing.T) {
+func TestExtractTarGzRejectsPathTraversal(t *testing.T) {
 	testCases := []struct {
 		name      string
 		entryName string
@@ -175,7 +177,7 @@ func TestExtractTarGz_拒绝路径逃逸(t *testing.T) {
 	}
 }
 
-func TestExtractTarGz_拒绝逃逸符号链接(t *testing.T) {
+func TestExtractTarGzRejectsEscapingSymlink(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "dst")
 	if err := os.MkdirAll(dst, 0755); err != nil {
 		t.Fatalf("创建解压目录失败: %v", err)
@@ -192,7 +194,7 @@ func TestExtractTarGz_拒绝逃逸符号链接(t *testing.T) {
 	}
 }
 
-func TestExtractTarGz_拒绝通过已有符号链接写出目标目录(t *testing.T) {
+func TestExtractTarGzRejectsWriteThroughExistingSymlink(t *testing.T) {
 	tempDir := t.TempDir()
 	dst := filepath.Join(tempDir, "dst")
 	outside := filepath.Join(tempDir, "outside")
@@ -202,9 +204,7 @@ func TestExtractTarGz_拒绝通过已有符号链接写出目标目录(t *testin
 	if err := os.MkdirAll(dst, 0755); err != nil {
 		t.Fatalf("创建解压目录失败: %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dst, "link")); err != nil {
-		t.Skipf("当前环境无法创建符号链接: %v", err)
-	}
+	testfs.Symlink(t, outside, filepath.Join(dst, "link"))
 
 	archivePath := writeTestTarGz(t, testTarEntry{
 		name:     "link/evil.txt",
@@ -256,7 +256,7 @@ func writeTestZip(t *testing.T, entries ...struct {
 	return archivePath
 }
 
-func TestExtractTarGz_拒绝所有符号链接和硬链接(t *testing.T) {
+func TestExtractTarGzRejectsAllSymlinksAndHardLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		typeflag byte
@@ -278,7 +278,7 @@ func TestExtractTarGz_拒绝所有符号链接和硬链接(t *testing.T) {
 	}
 }
 
-func TestExtractZip_拒绝符号链接(t *testing.T) {
+func TestExtractZipRejectsSymlinks(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "dst")
 	archivePath := writeTestZip(t, struct {
 		name string
@@ -295,7 +295,7 @@ func TestExtractZip_拒绝符号链接(t *testing.T) {
 	}
 }
 
-func TestExtractArchive_限制文件数量和总大小(t *testing.T) {
+func TestExtractArchiveEnforcesFileCountAndTotalSizeLimits(t *testing.T) {
 	t.Run("TarGz大小限制", func(t *testing.T) {
 		oldLimit := maxArchiveExtractBytes
 		maxArchiveExtractBytes = 10

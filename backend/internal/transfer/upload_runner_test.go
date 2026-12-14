@@ -1,12 +1,18 @@
 package transfer
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/db"
@@ -316,6 +322,204 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 		}
 		if len(hookCalled) != 1 || hookCalled[0] != task.ID || statusAtHook != models.UploadStatusCompleted {
 			t.Fatalf("OpenList 纯上传完成后应在持久化 completed 后调用清理钩子：calls=%v status=%s", hookCalled, statusAtHook.String())
+		}
+	})
+}
+
+func TestExecuteUploadTaskMarkRemoteCompletedPendingFinalizeFailure(t *testing.T) {
+	setupFixture := func(t *testing.T) *models.DbUploadTask {
+		t.Helper()
+		setupTransferTestDB(t)
+		account := &models.Account{Name: "115-pending-finalize-err", SourceType: models.SourceType115}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		srcFile := filepath.Join(t.TempDir(), "movie.mkv")
+		if err := os.WriteFile(srcFile, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(srcFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			Source:         models.UploadSourceStrm,
+			AccountId:      account.ID,
+			SyncPathId:     1,
+			SourceType:     models.SourceType115,
+			LocalFullPath:  srcFile,
+			RemoteFullPath: "/remote/movie.mkv",
+			FileName:       "movie.mkv",
+			FileSize:       info.Size(),
+			Status:         models.UploadStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		SetUpload115RunnerForTesting(t, staticUpload115Runner{result: Upload115TaskResult{
+			UploadResult:          models.UploadResultMultipartUploaded,
+			CompletedRemoteFileId: "file-pf-1",
+			CompletedPickCode:     "pick-pf-1",
+			CompletedSize:         info.Size(),
+			UploadedBytes:         info.Size(),
+		}})
+		return task
+	}
+
+	t.Run("mark_failure_preserves_in_memory_status_and_end_time", func(t *testing.T) {
+		task := setupFixture(t)
+		task.Status = models.UploadStatusUploading
+		task.EndTime = 0
+		if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Update("status", models.UploadStatusUploading).Error; err != nil {
+			t.Fatal(err)
+		}
+		const cbName = "test:fail_mark_pending_finalize_direct"
+		injectedErr := errors.New("simulated sqlite busy")
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusRemoteCompletedPendingFinalize {
+					tx.AddError(injectedErr)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		err := task.MarkRemoteCompletedPendingFinalize()
+		if !errors.Is(err, injectedErr) {
+			t.Fatalf("MarkRemoteCompletedPendingFinalize() err = %v，期望 %v", err, injectedErr)
+		}
+		if task.Status != models.UploadStatusUploading {
+			t.Fatalf("DB 写入失败后内存 task.Status = %s，期望保持 uploading", task.Status.String())
+		}
+		if task.EndTime != 0 {
+			t.Fatalf("DB 写入失败后内存 task.EndTime = %d，期望保持 0", task.EndTime)
+		}
+	})
+
+	t.Run("transient_db_failure_retries_and_completes", func(t *testing.T) {
+		task := setupFixture(t)
+		oldDelay := markPendingFinalizeRetryDelay
+		markPendingFinalizeRetryDelay = time.Millisecond
+		t.Cleanup(func() { markPendingFinalizeRetryDelay = oldDelay })
+
+		var attempts atomic.Int32
+		const cbName = "test:fail_mark_pending_finalize_once"
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusRemoteCompletedPendingFinalize {
+					if attempts.Add(1) == 1 {
+						tx.AddError(errors.New("transient sqlite busy"))
+					}
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		ExecuteUploadTask(t.Context(), task)
+
+		if attempts.Load() != 2 {
+			t.Fatalf("待收尾持久化尝试次数 = %d，期望重试至第 2 次成功", attempts.Load())
+		}
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != models.UploadStatusCompleted {
+			t.Fatalf("短暂失败重试后数据库状态 = %s，期望 completed", stored.Status.String())
+		}
+		uploadingCount, err := models.GetUploadingCount(t.Context())
+		if err != nil || uploadingCount != 0 {
+			t.Fatalf("uploadingCount=%d err=%v，期望 0", uploadingCount, err)
+		}
+	})
+
+	t.Run("persistent_db_failure_marks_task_failed_instead_of_wedging_uploading", func(t *testing.T) {
+		task := setupFixture(t)
+		oldDelay := markPendingFinalizeRetryDelay
+		markPendingFinalizeRetryDelay = time.Millisecond
+		t.Cleanup(func() { markPendingFinalizeRetryDelay = oldDelay })
+
+		var attempts atomic.Int32
+		const cbName = "test:fail_mark_pending_finalize_always"
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusRemoteCompletedPendingFinalize {
+					attempts.Add(1)
+					tx.AddError(errors.New("persistent pending finalize error"))
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		ExecuteUploadTask(t.Context(), task)
+
+		if attempts.Load() < 2 {
+			t.Fatalf("持续失败应至少重试，实际尝试=%d", attempts.Load())
+		}
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != models.UploadStatusFailed {
+			t.Fatalf("持续失败后数据库状态 = %s，期望 failed（绝不可滞留 uploading）", stored.Status.String())
+		}
+		uploadingCount, err := models.GetUploadingCount(t.Context())
+		if err != nil || uploadingCount != 0 {
+			t.Fatalf("uploadingCount=%d err=%v，期望 0", uploadingCount, err)
+		}
+	})
+
+	t.Run("cancelled_ctx_during_retry_reverts_to_pending", func(t *testing.T) {
+		task := setupFixture(t)
+		oldDelay := markPendingFinalizeRetryDelay
+		markPendingFinalizeRetryDelay = 5 * time.Second
+		t.Cleanup(func() { markPendingFinalizeRetryDelay = oldDelay })
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		const cbName = "test:fail_mark_pending_finalize_and_cancel"
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusRemoteCompletedPendingFinalize {
+					cancel()
+					tx.AddError(errors.New("db busy during shutdown"))
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		started := time.Now()
+		ExecuteUploadTask(ctx, task)
+		if elapsed := time.Since(started); elapsed >= time.Second {
+			t.Fatalf("取消上下文后不应等待退避休眠：%v", elapsed)
+		}
+		var stored models.DbUploadTask
+		if err := db.Db.First(&stored, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stored.Status != models.UploadStatusPending {
+			t.Fatalf("关闭取消后数据库状态 = %s，期望回退为 pending", stored.Status.String())
 		}
 	})
 }

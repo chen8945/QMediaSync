@@ -22,11 +22,21 @@ type ListDirectoryUploadsRequest struct {
 
 // Validate 校验目录监控列表筛选参数。
 func (r *ListDirectoryUploadsRequest) Validate() error {
-	if r.SyncPathID != nil && *r.SyncPathID == 0 {
-		return validation.New("sync_path_id", "必须是正整数")
+	if r.SyncPathID != nil {
+		if *r.SyncPathID == 0 {
+			return validation.New("sync_path_id", "必须是正整数")
+		}
+		if err := validation.PositiveID("sync_path_id", *r.SyncPathID); err != nil {
+			return err
+		}
 	}
-	if r.AccountID != nil && *r.AccountID == 0 {
-		return validation.New("account_id", "必须是正整数")
+	if r.AccountID != nil {
+		if *r.AccountID == 0 {
+			return validation.New("account_id", "必须是正整数")
+		}
+		if err := validation.PositiveID("account_id", *r.AccountID); err != nil {
+			return err
+		}
 	}
 	if r.SyncPathID != nil && r.Unbound != nil && *r.Unbound {
 		return validation.New("unbound", "不能同时筛选 sync_path_id 与 unbound=true")
@@ -90,8 +100,16 @@ type SaveDirectoryUploadRequest struct {
 
 // Validate 校验目录监控规则创建/更新请求体。
 func (r *SaveDirectoryUploadRequest) Validate() error {
-	if r.SyncPathID != nil && *r.SyncPathID == 0 {
-		return validation.New("sync_path_id", "绑定同步目录 ID 必须是正整数，独立规则请置空或省略")
+	if r.SyncPathID != nil {
+		if *r.SyncPathID == 0 {
+			return validation.New("sync_path_id", "绑定同步目录 ID 必须是正整数，独立规则请置空或省略")
+		}
+		if err := validation.PositiveID("sync_path_id", *r.SyncPathID); err != nil {
+			return err
+		}
+	}
+	if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
 	}
 	if strings.TrimSpace(r.MonitorPath) == "" {
 		return validation.New("monitor_path", "监控目录不能为空")
@@ -257,7 +275,7 @@ func (r *BindDirectoryUploadRequest) Validate() error {
 	if r.SyncPathID == 0 {
 		return validation.New("sync_path_id", "sync_path_id 必须是正整数")
 	}
-	return nil
+	return validation.PositiveID("sync_path_id", r.SyncPathID)
 }
 
 func validateOptionalJSONStringArray(field, raw string) error {

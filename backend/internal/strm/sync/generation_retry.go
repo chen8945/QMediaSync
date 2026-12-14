@@ -2,6 +2,7 @@ package syncstrm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -209,18 +210,25 @@ func generationTaskScopesWithPath(ctx context.Context, task *models.StrmGenerati
 		Sha1: task.Sha1, SourceType: sp.SourceType}
 	// 需要补详情、目录展开或会写同目录元数据时，不能只按一个 STRM 文件判断。
 	broad := task.TaskType != models.StrmGenerationTaskTypeFile || fileNeedsRemoteDetail(file) || task.DownloadMeta
+	if !broad && sp.SourceType == models.SourceType115 && task.RemotePathsStr != "" {
+		if err := json.Unmarshal([]byte(task.RemotePathsStr), &file.Paths); err != nil {
+			file.Paths = nil
+			broad = true
+		}
+	}
 	scopes := []syncscope.Scope{}
 	if broad {
 		root := sp.Scope()
 		root.SyncPathID = 0
 		scopes = append(scopes, root)
 	} else {
+		resolver := NewStrmPathResolver(sp.SourceType, sp.RemotePath, sp.LocalPath, sp.RootPathParts)
 		scope := syncscope.Scope{SourceType: string(sp.SourceType), AccountID: sp.AccountId, RemotePath: file.GetFullRemotePath()}
-		scope.LocalPath = file.GetLocalFilePath(sp.LocalPath, sp.RemotePath)
+		scope.LocalPath = resolver.ResolveFileLocalPath(file)
 		scopes = append(scopes, scope)
 		file.LocalFilePath = ""
 		file.IsVideo = true
-		scope.LocalPath = file.GetLocalFilePath(sp.LocalPath, sp.RemotePath)
+		scope.LocalPath = resolver.ResolveFileLocalPath(file)
 		scopes = append(scopes, scope)
 	}
 	if task.UploadTaskId != 0 {

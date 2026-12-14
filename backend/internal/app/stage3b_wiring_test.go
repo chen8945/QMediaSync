@@ -637,6 +637,7 @@ func TestStage3BBootstrapCrossLayerHooksAndTrustedOrigins(t *testing.T) {
 	}
 	task := &models.DbUploadTask{
 		Source:                models.UploadSourceDirectoryMonitor,
+		SourceType:            models.SourceType115,
 		DirectoryUploadRuleId: models.UintPtr(rule.ID),
 		AccountId:             env.account.ID,
 		LocalFullPath:         srcFile,

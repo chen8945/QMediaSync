@@ -98,3 +98,20 @@ func TestLocal115Name(t *testing.T) {
 		}
 	}
 }
+
+func TestLocal115PathPreservesLiteralBackslashSegments(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{input: `Show\A`, want: "Show＼A"},
+		{input: `Movies\2026/Show\A`, want: "Movies＼2026/Show＼A"},
+		{input: `/Movies\2026/Season 1/Sub\Dir`, want: "/Movies＼2026/Season 1/Sub＼Dir"},
+		{input: "Media/Season 1", want: "Media/Season 1"},
+		{input: `./Show\A/../Keep\B`, want: "./Show＼A/../Keep＼B"},
+	} {
+		if got := Local115Path(tc.input); got != tc.want {
+			t.Errorf("Local115Path(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

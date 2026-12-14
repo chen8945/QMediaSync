@@ -367,7 +367,7 @@ func TestOpenClient_FileMutationEndpointsUseOfficialPaths(t *testing.T) {
 			response: `{"state":true,"code":0,"data":{}}`,
 			wantPath: "/open/ufile/update",
 			action: func(ctx context.Context, client *OpenClient) error {
-				_, err := client.ReName(ctx, "file-id", "new-name")
+				_, err := client.ReName(ctx, "1001", "new-name")
 				return err
 			},
 		},
@@ -376,7 +376,7 @@ func TestOpenClient_FileMutationEndpointsUseOfficialPaths(t *testing.T) {
 			response: `{"state":true,"code":0,"data":[]}`,
 			wantPath: "/open/ufile/move",
 			action: func(ctx context.Context, client *OpenClient) error {
-				_, err := client.Move(ctx, []string{"file-id"}, "target-cid")
+				_, err := client.Move(ctx, []string{"1001"}, "2001")
 				return err
 			},
 		},
@@ -385,7 +385,7 @@ func TestOpenClient_FileMutationEndpointsUseOfficialPaths(t *testing.T) {
 			response: `{"state":true,"code":0,"data":[]}`,
 			wantPath: "/open/ufile/copy",
 			action: func(ctx context.Context, client *OpenClient) error {
-				_, err := client.Copy(ctx, []string{"file-id"}, "target-cid", false)
+				_, err := client.Copy(ctx, []string{"1001"}, "2001", false)
 				return err
 			},
 		},
@@ -394,7 +394,7 @@ func TestOpenClient_FileMutationEndpointsUseOfficialPaths(t *testing.T) {
 			response: `{"state":true,"code":0,"data":[]}`,
 			wantPath: "/open/ufile/delete",
 			action: func(ctx context.Context, client *OpenClient) error {
-				_, err := client.Del(ctx, []string{"file-id"}, "parent-cid")
+				_, err := client.Del(ctx, []string{"1001"}, "2001")
 				return err
 			},
 		},
@@ -630,7 +630,7 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 	for _, tc := range cases {
 		t.Run("ReName/"+tc.name, func(t *testing.T) {
 			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
-			ok, err := client.ReName(t.Context(), "file-1", "new-name")
+			ok, err := client.ReName(t.Context(), "1001", "new-name")
 			if ok || err == nil {
 				t.Fatalf("ReName 应返回错误：ok=%v err=%v", ok, err)
 			}
@@ -644,7 +644,7 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 
 		t.Run("Move/"+tc.name, func(t *testing.T) {
 			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
-			ok, err := client.Move(t.Context(), []string{"file-1"}, "target-1")
+			ok, err := client.Move(t.Context(), []string{"1001"}, "2001")
 			if ok || err == nil {
 				t.Fatalf("Move 应返回错误：ok=%v err=%v", ok, err)
 			}
@@ -658,7 +658,7 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 
 		t.Run("Copy/"+tc.name, func(t *testing.T) {
 			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
-			ok, err := client.Copy(t.Context(), []string{"file-1"}, "target-1", false)
+			ok, err := client.Copy(t.Context(), []string{"1001"}, "2001", false)
 			if ok || err == nil {
 				t.Fatalf("Copy 应返回错误：ok=%v err=%v", ok, err)
 			}
@@ -672,7 +672,7 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 
 		t.Run("CopyWithResult/"+tc.name, func(t *testing.T) {
 			client := newTestOpenClient(newCaptureOpenAPITransport(tc.response))
-			res, err := client.CopyWithResult(t.Context(), []string{"file-1"}, "target-1", true)
+			res, err := client.CopyWithResult(t.Context(), []string{"1001"}, "2001", true)
 			if res != nil || err == nil {
 				t.Fatalf("CopyWithResult 应返回错误：res=%+v err=%v", res, err)
 			}
@@ -716,4 +716,159 @@ func TestOpenClientFileMutationsReturnErrorOnFailurePayload(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenClientFileMutationsRejectRootAndBlankSourceIDsWithoutHTTP(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+
+	transport := newCaptureOpenAPITransport(`{"state":true,"code":0,"data":[]}`)
+	client := newTestOpenClient(transport)
+
+	invalidIDs := []struct {
+		name string
+		id   string
+	}{
+		{name: "empty", id: ""},
+		{name: "spaces_only", id: "   "},
+		{name: "root_zero", id: "0"},
+		{name: "untrimmed_root_zero", id: " 0 "},
+		{name: "tab_root_zero", id: "\t0\n"},
+		{name: "double_zero", id: "00"},
+		{name: "triple_zero", id: "000"},
+		{name: "plus_zero", id: "+0"},
+		{name: "minus_zero", id: "-0"},
+		{name: "signed_positive", id: "+123"},
+		{name: "signed_negative", id: "-123"},
+		{name: "comma_injection_root", id: "123,0"},
+		{name: "comma_injection_multi", id: "123,456"},
+		{name: "leading_comma", id: ",123"},
+		{name: "trailing_comma", id: "123,"},
+		{name: "internal_whitespace", id: "123 456"},
+		{name: "internal_tab", id: "123\t0"},
+		{name: "slash", id: "123/456"},
+		{name: "backslash", id: `123\456`},
+		{name: "non_digit_alpha", id: "file-id"},
+		{name: "decimal", id: "123.45"},
+		{name: "fullwidth_digits", id: "１２３"},
+	}
+
+	for _, tc := range invalidIDs {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if ok, err := client.Del(t.Context(), []string{tc.id}, "0"); ok || err == nil {
+				t.Fatalf("Del(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.Del(t.Context(), []string{"123", tc.id}, "0"); ok || err == nil {
+				t.Fatalf("Del(mixed %q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.DelOnce(t.Context(), []string{tc.id}, "0"); ok || err == nil {
+				t.Fatalf("DelOnce(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.DelOnceGuarded(t.Context(), []string{tc.id}, "0", func() error { return nil }); ok || err == nil {
+				t.Fatalf("DelOnceGuarded(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.ReName(t.Context(), tc.id, "renamed.mkv"); ok || err == nil {
+				t.Fatalf("ReName(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.Move(t.Context(), []string{tc.id}, "200"); ok || err == nil {
+				t.Fatalf("Move(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if ok, err := client.Copy(t.Context(), []string{tc.id}, "200", false); ok || err == nil {
+				t.Fatalf("Copy(%q) = (%v, %v), want error", tc.id, ok, err)
+			}
+			if res, err := client.CopyWithResult(t.Context(), []string{tc.id}, "200", false); res != nil || err == nil {
+				t.Fatalf("CopyWithResult(%q) = (%+v, %v), want error", tc.id, res, err)
+			}
+		})
+	}
+
+	if ok, err := client.Del(t.Context(), nil, "0"); ok || err == nil {
+		t.Fatalf("Del(nil) = (%v, %v), want error", ok, err)
+	}
+	if ok, err := client.Move(t.Context(), nil, "0"); ok || err == nil {
+		t.Fatalf("Move(nil) = (%v, %v), want error", ok, err)
+	}
+	if ok, err := client.Copy(t.Context(), nil, "0", false); ok || err == nil {
+		t.Fatalf("Copy(nil) = (%v, %v), want error", ok, err)
+	}
+
+	if got := len(transport.requests); got != 0 {
+		t.Fatalf("invalid source IDs triggered %d upstream HTTP requests, want 0", got)
+	}
+
+	t.Run("allow_root_destination_and_trimmed_source_id", func(t *testing.T) {
+		if ok, err := client.Move(t.Context(), []string{" 100 "}, "0"); !ok || err != nil {
+			t.Fatalf("Move into root failed: ok=%v err=%v", ok, err)
+		}
+		moveReq := receiveCapturedRequest(t, transport)
+		moveForm, err := url.ParseQuery(moveReq.Body)
+		if err != nil || moveForm.Get("file_ids") != "100" || moveForm.Get("to_cid") != "0" {
+			t.Fatalf("Move form = %v, err = %v", moveForm, err)
+		}
+
+		if ok, err := client.Copy(t.Context(), []string{" 101 "}, "0", false); !ok || err != nil {
+			t.Fatalf("Copy into root failed: ok=%v err=%v", ok, err)
+		}
+		copyReq := receiveCapturedRequest(t, transport)
+		copyForm, err := url.ParseQuery(copyReq.Body)
+		if err != nil || copyForm.Get("file_id") != "101" || copyForm.Get("pid") != "0" {
+			t.Fatalf("Copy form = %v, err = %v", copyForm, err)
+		}
+
+		if ok, err := client.Del(t.Context(), []string{" 102 "}, "0"); !ok || err != nil {
+			t.Fatalf("Del from root parent failed: ok=%v err=%v", ok, err)
+		}
+		delReq := receiveCapturedRequest(t, transport)
+		delForm, err := url.ParseQuery(delReq.Body)
+		if err != nil || delForm.Get("file_ids") != "102" || delForm.Get("parent_id") != "0" {
+			t.Fatalf("Del form = %v, err = %v", delForm, err)
+		}
+	})
+}
+
+func TestGetFsDetailByPathRejectsRootAndBackslashPaths(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+
+	rootInputs := []struct {
+		name string
+		path string
+	}{
+		{name: "single_backslash", path: `\`},
+		{name: "double_backslash", path: `\\`},
+		{name: "root_slash", path: "/"},
+		{name: "double_slash", path: "//"},
+		{name: "empty", path: ""},
+		{name: "dot", path: "."},
+		{name: "slash_dot", path: "/."},
+		{name: "dot_backslash", path: `.\`},
+	}
+
+	for _, tc := range rootInputs {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			transport := newCaptureOpenAPITransport(`{"state":true,"code":0,"data":{"file_id":"9001"}}`)
+			client := newTestOpenClient(transport)
+
+			detail, err := client.GetFsDetailByPath(t.Context(), tc.path)
+			if detail != nil || err == nil {
+				t.Fatalf("GetFsDetailByPath(%q) = (%+v, %v), want error", tc.path, detail, err)
+			}
+			if got := len(transport.requests); got != 0 {
+				t.Fatalf("GetFsDetailByPath(%q) sent %d HTTP requests, want 0", tc.path, got)
+			}
+		})
+	}
+
+	t.Run("normalizes_backslash_subpath", func(t *testing.T) {
+		transport := newCaptureOpenAPITransport(`{"state":true,"code":0,"data":{"file_id":"9001","file_name":"movie"}}`)
+		client := newTestOpenClient(transport)
+
+		detail, err := client.GetFsDetailByPath(t.Context(), `\media\\movie\`)
+		if err != nil || detail == nil || detail.FileId != "9001" {
+			t.Fatalf("GetFsDetailByPath normalized path failed: detail=%+v err=%v", detail, err)
+		}
+		req := receiveCapturedRequest(t, transport)
+		form, parseErr := url.ParseQuery(req.Body)
+		if parseErr != nil || form.Get("path") != "/media/movie" {
+			t.Fatalf("normalized form path = %q, err = %v", form.Get("path"), parseErr)
+		}
+	})
 }

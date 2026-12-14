@@ -229,6 +229,12 @@ func redactBaiduLocationForLog(raw string) string {
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
+		if before, _, found := strings.Cut(trimmed, "?"); found {
+			trimmed = before
+		}
+		if before, _, found := strings.Cut(trimmed, "#"); found {
+			trimmed = before
+		}
 		return helpers.SafeLogText(trimmed)
 	}
 	parsed.User = nil

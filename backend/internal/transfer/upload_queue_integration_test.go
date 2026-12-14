@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -405,4 +407,227 @@ func TestUploadQueueShutdownPreserves115ResumeCheckpoint(t *testing.T) {
 		stored.RetryCount != 1 || stored.Error != "" || stored.StartTime != 0 || stored.EndTime != 0 {
 		t.Fatalf("取消上传应保留进度和重试预算回到 pending：%+v", stored)
 	}
+}
+
+func TestUploadQueueFinalizeFailureBacksOffAndAvoidsHeadOfLineStarvation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupTransferTestDB(t)
+		account := &models.Account{SourceType: models.SourceType115, Name: "finalize-backoff-test"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		localPath := filepath.Join(t.TempDir(), "second.nfo")
+		if err := os.WriteFile(localPath, []byte("second-payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Task 1: lowest ID, already remote-completed pending finalize (status 5).
+		task1 := &models.DbUploadTask{
+			AccountId:      account.ID,
+			SyncPathId:     1,
+			Source:         models.UploadSourceStrm,
+			SourceType:     models.SourceType115,
+			Status:         models.UploadStatusRemoteCompletedPendingFinalize,
+			LocalFullPath:  "/missing/must-not-reupload.mkv",
+			RemoteFullPath: "/remote/first.mkv",
+			RemotePathId:   "parent-1",
+			RemoteFileId:   "remote-file-1",
+			RemotePickCode: "remote-pick-1",
+			FileName:       "first.mkv",
+			FileSize:       1024,
+			UploadResult:   models.UploadResultMultipartUploaded,
+		}
+		if err := db.Db.Create(task1).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// Task 2: higher ID, ordinary pending upload behind Task 1.
+		task2 := &models.DbUploadTask{
+			AccountId:      account.ID,
+			SyncPathId:     1,
+			Source:         models.UploadSourceStrm,
+			SourceType:     models.SourceType115,
+			Status:         models.UploadStatusPending,
+			LocalFullPath:  localPath,
+			RemoteFullPath: "/remote/second.nfo",
+			RemotePathId:   "parent-1",
+			FileName:       "second.nfo",
+			FileSize:       14,
+		}
+		if err := db.Db.Create(task2).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &controlledUpload115Runner{
+			started: make(chan uint, 4),
+			release: map[uint]chan struct{}{
+				task1.ID: make(chan struct{}),
+				task2.ID: make(chan struct{}),
+			},
+			stopped: make(chan struct{}),
+		}
+		SetUpload115RunnerForTesting(t, runner)
+
+		var failTask1Finalize atomic.Bool
+		failTask1Finalize.Store(true)
+		var task1FinalizeAttempts atomic.Int32
+		const failStrmCB = "test:fail_task1_strm_enqueue"
+		if err := db.Db.Callback().Create().Before("gorm:create").Register(failStrmCB, func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Table != "strm_generation_tasks" {
+				return
+			}
+			if strmTask, ok := tx.Statement.Dest.(*models.StrmGenerationTask); ok && strmTask.UploadTaskId == task1.ID {
+				task1FinalizeAttempts.Add(1)
+				if failTask1Finalize.Load() {
+					tx.AddError(errors.New("persistent finalize failure for task1"))
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		queue := NewUploadQueue(1)
+		t.Cleanup(func() {
+			runner.unblockAll()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := queue.Shutdown(ctx); err != nil {
+				t.Error(err)
+			}
+			_ = db.Db.Callback().Create().Remove(failStrmCB)
+		})
+
+		queue.Start()
+		queue.Signal()
+		synctest.Wait()
+
+		// (a) Under UploadThreads = 1, Task 1 fails finalize #1 -> enters 2s backoff -> Task 2 dispatches immediately!
+		if got := task1FinalizeAttempts.Load(); got != 1 {
+			t.Fatalf("Task 1 首次收尾尝试次数 = %d，期望 1", got)
+		}
+		expectStartedUploads(t, runner, task2.ID)
+		close(runner.release[task2.ID])
+		synctest.Wait()
+
+		var storedTask2 models.DbUploadTask
+		if err := db.Db.First(&storedTask2, task2.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if storedTask2.Status != models.UploadStatusCompleted {
+			t.Fatalf("队列后续待上传任务 Task 2 状态 = %s，期望立即完成而不被 status-5 队头饿死", storedTask2.Status.String())
+		}
+
+		// During Task 1's 2s cooldown window, Task 1 must NOT busy-loop.
+		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
+		if got := task1FinalizeAttempts.Load(); got != 1 {
+			t.Fatalf("2s 退避窗口内 Task 1 收尾尝试次数 = %d，期望保持 1（不得忙循环）", got)
+		}
+
+		// Once 2s expires, coalesced wakeup timer fires -> attempt #2 fails -> enters 4s backoff.
+		time.Sleep(600 * time.Millisecond)
+		synctest.Wait()
+		if got := task1FinalizeAttempts.Load(); got != 2 {
+			t.Fatalf("2s 退避到期后 Task 1 收尾尝试次数 = %d，期望 2", got)
+		}
+
+		// During the 4s cooldown window, Task 1 must NOT retry early.
+		time.Sleep(3500 * time.Millisecond)
+		synctest.Wait()
+		if got := task1FinalizeAttempts.Load(); got != 2 {
+			t.Fatalf("4s 退避窗口内 Task 1 收尾尝试次数 = %d，期望保持 2", got)
+		}
+
+		// (b) Clear the underlying error; once 4s expires, Task 1 finalizes cleanly without re-uploading.
+		failTask1Finalize.Store(false)
+		time.Sleep(600 * time.Millisecond)
+		synctest.Wait()
+
+		if got := task1FinalizeAttempts.Load(); got != 3 {
+			t.Fatalf("错误恢复且退避到期后 Task 1 收尾尝试次数 = %d，期望 3", got)
+		}
+		expectStartedUploads(t, runner)
+
+		var storedTask1 models.DbUploadTask
+		if err := db.Db.First(&storedTask1, task1.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if storedTask1.Status != models.UploadStatusCompleted {
+			t.Fatalf("Task 1 恢复后状态 = %s，期望 completed", storedTask1.Status.String())
+		}
+		var strmCount int64
+		if err := db.Db.Model(&models.StrmGenerationTask{}).Where("upload_task_id = ?", task1.ID).Count(&strmCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if strmCount != 1 {
+			t.Fatalf("Task 1 收尾后 STRM 任务数 = %d，期望 1", strmCount)
+		}
+		queue.finalizeMu.Lock()
+		remainingBackoff := len(queue.finalizeBackoff)
+		queue.finalizeMu.Unlock()
+		if remainingBackoff != 0 {
+			t.Fatalf("Task 1 完成后应清除内存退避状态，实际残留 %d 项", remainingBackoff)
+		}
+	})
+}
+
+func TestUploadQueueFinalizeBackoffScheduleAndLifecycleCleanup(t *testing.T) {
+	uq := NewUploadQueue(1)
+	want := []struct {
+		attempt int
+		delay   time.Duration
+	}{
+		{1, 2 * time.Second},
+		{2, 4 * time.Second},
+		{3, 8 * time.Second},
+		{4, 16 * time.Second},
+		{5, 32 * time.Second},
+		{6, 60 * time.Second},
+		{7, 60 * time.Second},
+		{100, 60 * time.Second},
+	}
+	for _, tc := range want {
+		if got := uq.finalizeBackoffDelay(tc.attempt); got != tc.delay {
+			t.Fatalf("attempt=%d backoff=%s，期望 %s", tc.attempt, got, tc.delay)
+		}
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		setupTransferTestDB(t)
+		queue := NewUploadQueue(1)
+		queue.Start()
+		synctest.Wait()
+
+		// Record two tasks with staggered deadlines; single coalesced timer targets earliest.
+		queue.recordFinalizeFailure(10)
+		time.Sleep(500 * time.Millisecond)
+		queue.recordFinalizeFailure(20)
+		queue.finalizeMu.Lock()
+		hasTimer := queue.finalizeWakeTimer != nil
+		target := queue.finalizeWakeTarget
+		firstDeadline := queue.finalizeBackoff[10].nextFinalizeAt
+		queue.finalizeMu.Unlock()
+		if !hasTimer || !target.Equal(firstDeadline) {
+			t.Fatalf("单一定时器应合并指向最早到期任务：hasTimer=%v target=%v want=%v", hasTimer, target, firstDeadline)
+		}
+
+		// Stop must clear backoff and stop timer cleanly without leaks.
+		queue.Stop()
+		queue.finalizeMu.Lock()
+		stoppedTimer := queue.finalizeWakeTimer
+		backoffCount := len(queue.finalizeBackoff)
+		queue.finalizeMu.Unlock()
+		if stoppedTimer != nil || backoffCount != 0 {
+			t.Fatalf("Stop 后应停止唤醒定时器并清理退避状态：timer=%v backoff=%d", stoppedTimer, backoffCount)
+		}
+
+		// Shutdown after Restart must also exit cleanly without timer or goroutine leaks.
+		queue.Restart()
+		queue.recordFinalizeFailure(30)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := queue.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown 失败: %v", err)
+		}
+	})
 }

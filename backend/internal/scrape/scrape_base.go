@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -93,14 +94,49 @@ func (s *ScrapeBase) newRefreshCollector() *syncstrm.RefreshCollector {
 	return syncstrm.NewRefreshCollector()
 }
 
+func scrapeLogSecrets(settings models.ScrapeSettings, httpProxy string) []string {
+	secrets := []string{
+		settings.GetTmdbApiKey(),
+		settings.GetTmdbAccessToken(),
+		settings.GetFanartApiKey(),
+		configsettings.GetAIApiKey(&settings),
+	}
+	if httpProxy != "" {
+		if parsed, err := url.Parse(httpProxy); err == nil && parsed.User != nil {
+			if pass, ok := parsed.User.Password(); ok && pass != "" {
+				secrets = append(secrets, pass)
+				if userinfo := parsed.User.String(); userinfo != "" {
+					secrets = append(secrets, userinfo)
+				}
+			}
+		}
+	}
+	return secrets
+}
+
+func (s *ScrapeBase) safeErrorReason(err error) string {
+	if s == nil {
+		return helpers.SafeLogError(err)
+	}
+	return helpers.SafeLogError(err, scrapeLogSecrets(s.settings, s.httpProxy)...)
+}
+
+func (s *ScrapeBase) safeTextReason(reason string) string {
+	if s == nil {
+		return helpers.SafeLogText(reason)
+	}
+	return helpers.SafeLogText(reason, scrapeLogSecrets(s.settings, s.httpProxy)...)
+}
+
 func newScrapeBase(scrapePath *models.ScrapePath, categoryState *CategoryState, ctx context.Context, v115Client *v115open.OpenClient, openlistClient *openlist.Client, baiduPanClient *baidupan.Client) (ScrapeBase, error) {
 	settings := configsettings.GetScrapeSettingsSnapshot()
 	httpProxy := configsettings.GetHTTPProxy()
+	tmdbProxy := settings.GetProxyUrl(httpProxy)
 	tmdbClient, err := settings.GetTmdbClient(httpProxy)
 	if err != nil {
 		return ScrapeBase{}, err
 	}
-	fanartClient, err := fanart.NewClient(settings.GetFanartApiKey(), settings.GetProxyUrl(httpProxy))
+	fanartClient, err := fanart.NewClient(settings.GetFanartApiKey(), tmdbProxy)
 	if err != nil {
 		_ = tmdbClient.Close()
 		return ScrapeBase{}, err
@@ -122,7 +158,7 @@ func newScrapeBase(scrapePath *models.ScrapePath, categoryState *CategoryState, 
 	}
 	return ScrapeBase{
 		scrapePath: scrapePath, categoryState: categoryState, ctx: ctx,
-		settings: settings, httpProxy: httpProxy, tmdbClient: tmdbClient,
+		settings: settings, httpProxy: tmdbProxy, tmdbClient: tmdbClient,
 		aiClient: aiClient, fanartClient: fanartClient,
 		v115Client: v115Client, openlistClient: openlistClient, baiduPanClient: baiduPanClient,
 	}, nil

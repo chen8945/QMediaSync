@@ -1168,7 +1168,7 @@ func (s *DirectLinkService) warmPreload(
 				rawURL = rawURL + sep + "access_token=" + url.QueryEscape(account.Token)
 			}
 		} else {
-			client := baidupan.NewBaiDuPanClientWithToken(account.Token)
+			client := baidupan.NewPreloadClient(account.Token)
 			rawURL, err = client.GetPreloadDownloadURL(ctx, req.FileKey)
 		}
 	}

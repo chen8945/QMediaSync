@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestNewHTTPClient默认启用证书校验并复用连接(t *testing.T) {
+func TestNewHTTPClientEnablesTLSVerificationAndConnectionReuseByDefault(t *testing.T) {
 	got := NewClient(ClientOptions{})
 	transport, ok := got.Transport.(*http.Transport)
 	if !ok {
@@ -25,7 +25,7 @@ func TestNewHTTPClient默认启用证书校验并复用连接(t *testing.T) {
 	}
 }
 
-func TestNewHTTPClient显式开启时才跳过证书校验(t *testing.T) {
+func TestNewHTTPClientSkipsTLSVerificationOnlyWhenExplicitlyEnabled(t *testing.T) {
 	got := NewClient(ClientOptions{InsecureSkipVerify: true})
 	transport, ok := got.Transport.(*http.Transport)
 	if !ok {

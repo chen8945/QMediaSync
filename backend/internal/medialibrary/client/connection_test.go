@@ -278,3 +278,50 @@ func TestEmbyBusinessErrorsDoNotExposeCredentialURL(t *testing.T) {
 		})
 	}
 }
+
+func TestNewClientForProductDefaultsToDirectTransportIgnoringEnvProxy(t *testing.T) {
+	var proxyHits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	var originHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		if r.URL.Path == "/System/Ping" {
+			fmt.Fprint(w, "Emby Server")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer origin.Close()
+
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+
+	client := NewClientForProduct(origin.URL, "emby-secret-key", ProductEmby)
+	tr, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("默认 Transport 应为直连 *http.Transport，实际为 %T", client.httpClient.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatalf("默认直连 Transport 不得配置环境代理，实际 Proxy 非空")
+	}
+
+	info, err := client.CheckConnection(t.Context())
+	if err != nil {
+		t.Fatalf("CheckConnection failed: %v", err)
+	}
+	if info.Product != ProductEmby {
+		t.Fatalf("Product = %q, want %q", info.Product, ProductEmby)
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("媒体服务器直连请求被 HTTP_PROXY 劫持了 %d 次", proxyHits.Load())
+	}
+	if originHits.Load() == 0 {
+		t.Fatal("期望直接请求源媒体服务器")
+	}
+}

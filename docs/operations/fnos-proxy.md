@@ -54,3 +54,15 @@ video.example.com {
 - **内部转交与外链透传**：已核实属于本实例的 STRM URL（支持一层成对双引号／单引号／反引号）内部直接转交现有取链入口（保留对应 UA、缓存、多端播放与流代理）；外部 OpenList `/d/...` 等其他 HTTP URL 按原地址跳转（须确保 CDN 对客户端可达）。兼容详情与列表在包含唯一已探测 STRM 源时对齐时长，外挂字幕地址补齐但内容仍经飞牛鉴权；原生网页仅在文件与 STRM 路径均核对时替换直接播放地址并保留飞牛 UA。
 - **来源缓存与预加载**：进程内来源缓存固定 **24 小时过期、上限 256 条**（每次接管仍实时核对飞牛账号权限与文件状态；停机／重建清空）。开启全局 [STRM 预加载](configuration.md#strm-预加载) 后，兼容详情在停留约 `2s` 后准备链接（优先复用已认证设备映射 UA，首次或重连用当次合法 UA，本地代理用固定 UA；原生裸播放因缺可靠会话不触发下一项预加载，详情见 [预加载观察与限制](../reference/fnos-proxy-api.md#预加载观察与限制)）。
 - **备份与迁移**：数据库逻辑备份包含 `fnos_proxy_configs`（开关、上游与映射），**不包含**内存来源缓存、TLS 证书、STRM 文件或平台目录授权；旧 schema 备份无飞牛配置，恢复后保持默认关闭。
+
+## 不变量
+
+- 默认关闭并独立存库，不修改既有 Emby 302、同步、刮削或主站生命周期；固定 HTTP `9005` / HTTPS `9006` 端口冲突与配置校验在停止旧实例前完成，缺少 TLS 证书仅关闭 HTTPS 并保持 HTTP `9005` 继续运行。
+- 上游 HTTPS 默认强制校验证书、不继承系统代理；QMediaSync 会话与 CSRF Cookie 绝不发往飞牛上游，飞牛响应也不得覆盖保留 Cookie；管理员配置与播放鉴权各自独立且禁止下载策略不可绕过。
+- 路径映射与来源缓存仅在本地核实身份并转发 STRM 取链，绝不修改或删除远端文件、不缓存明文凭据或权限结果；协议与接管细则见 [飞牛影视反代 API](../reference/fnos-proxy-api.md#不变量)。
+
+## 验证方式
+
+- 按 [验证说明](../engineering/verification.md) 与 [飞牛影视反代 API](../reference/fnos-proxy-api.md#验证方式) 运行后端回归与前端检查：
+  `(cd backend && go test -race ./internal/proxy/fnos ./internal/proxy/playback ./internal/proxy/http ./internal/app ./internal/web/controllers ./internal/web/requests ./internal/models ./internal/backup)`。
+- 变更端口、反代配置或接管路径后，须按 [飞牛影视反代 API](../reference/fnos-proxy-api.md#验证方式) 实机复核飞牛登录、兼容／原生 STRM 播放、WebSocket、Range 拖动、外挂字幕与禁止下载边界。

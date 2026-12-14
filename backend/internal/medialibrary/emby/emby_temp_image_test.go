@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestCreateEmbyTempImagePath使用受控随机文件名(t *testing.T) {
+func TestCreateEmbyTempImagePathUsesControlledRandomFilename(t *testing.T) {
 	cases := []struct {
 		name   string
 		itemID string
@@ -59,7 +59,7 @@ func TestCreateEmbyTempImagePath使用受控随机文件名(t *testing.T) {
 	}
 }
 
-func TestRemoveEmbyTempImage只删除受控临时图片(t *testing.T) {
+func TestRemoveEmbyTempImageOnlyDeletesControlledTempImage(t *testing.T) {
 	allowed, err := createEmbyTempImagePath("safe-item")
 	if err != nil {
 		t.Fatalf("createEmbyTempImagePath() error = %v", err)

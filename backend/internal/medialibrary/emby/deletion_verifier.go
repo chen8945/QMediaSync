@@ -439,7 +439,7 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 				for _, file := range filesByOwner[owner.Item.ItemId] {
 					if source.ID != "" && source.ID == file.SourceID ||
 						sameEmbySource(source.PickCode, file.PickCode) ||
-						sameEmbySource(source.Path, filepath.Join(file.Path, file.FileName)) {
+						sameEmbySource(source.Path, embyFrozenFileSourcePath(file)) {
 						different, err := embyLiveSourceDifferentAccount(ctx, source, file.SourceType, file.AccountID, file.AccountIdentity, resolvedSources)
 						if err != nil {
 							return err
@@ -902,6 +902,20 @@ func embyOriginalPathAbsent(root, original string, automatic bool) error {
 		}
 	}
 	return fmt.Errorf("%w: 原 STRM 路径仍存在", models.ErrEmbyDeleteUnverified)
+}
+
+func embyFrozenFileSourcePath(file models.EmbyFrozenFile) string {
+	switch file.SourceType {
+	case models.SourceType115, models.SourceTypeBaiduPan, models.SourceTypeOpenList:
+		return path.Join(file.Path, file.FileName)
+	case models.SourceTypeLocal:
+		return filepath.Join(file.Path, file.FileName)
+	default:
+		if strings.HasPrefix(file.Path, "/") {
+			return path.Join(file.Path, file.FileName)
+		}
+		return filepath.Join(file.Path, file.FileName)
+	}
 }
 
 func sameEmbySource(left, right string) bool {

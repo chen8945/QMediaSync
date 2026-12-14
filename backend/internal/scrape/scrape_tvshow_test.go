@@ -530,6 +530,10 @@ func (r *recordingRollbackRenamer) Rename(fileID, newName string) error {
 	return nil
 }
 
+func (r *recordingRollbackRenamer) InspectDir(string, string) (bool, bool, error) {
+	return false, false, nil
+}
+
 func (r *recordingRollbackRenamer) DeleteDir(string, string) error {
 	return nil
 }
@@ -552,19 +556,19 @@ func TestRollbackEpisode115UsesActualFilenameForFileFullPath(t *testing.T) {
 			name:             "优先使用MediaEpisode.VideoFileName",
 			epVideoFileName:  "新剧集 - S01E01.mkv",
 			newVideoBaseName: "备用名 - S01E01",
-			wantVideoFull:    filepath.Join(targetDir, "新剧集 - S01E01.mkv"),
+			wantVideoFull:    targetDir + "/新剧集 - S01E01.mkv",
 		},
 		{
 			name:             "回退至NewVideoBaseName加扩展名",
 			epVideoFileName:  "",
 			newVideoBaseName: "备用名 - S01E01",
-			wantVideoFull:    filepath.Join(targetDir, "备用名 - S01E01.mkv"),
+			wantVideoFull:    targetDir + "/备用名 - S01E01.mkv",
 		},
 		{
 			name:             "两者均为空时兜底destVideoID",
 			epVideoFileName:  "",
 			newVideoBaseName: "",
-			wantVideoFull:    filepath.Join(targetDir, "115999001"),
+			wantVideoFull:    targetDir + "/115999001",
 		},
 	}
 
@@ -618,7 +622,7 @@ func TestRollbackEpisode115UsesActualFilenameForFileFullPath(t *testing.T) {
 			if len(recorder.moved) != 2 {
 				t.Fatalf("期望移动 1 个字幕 + 1 个视频，实际 %d：%+v", len(recorder.moved), recorder.moved)
 			}
-			if wantSub := filepath.Join(targetDir, "新剧集 - S01E01.zh.srt"); recorder.moved[0].FileFullPath != wantSub {
+			if wantSub := targetDir + "/新剧集 - S01E01.zh.srt"; recorder.moved[0].FileFullPath != wantSub {
 				t.Fatalf("115 字幕回滚 FileFullPath = %q，期望 %q", recorder.moved[0].FileFullPath, wantSub)
 			}
 			if recorder.moved[1].FileId != "115999001" || recorder.moved[1].FileFullPath != tc.wantVideoFull {

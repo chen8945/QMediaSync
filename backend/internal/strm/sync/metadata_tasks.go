@@ -13,7 +13,7 @@ func (s *SyncStrm) hasActiveMetadataReplacement(path string) (bool, error) {
 	}
 	var count int64
 	err := db.Db.WithContext(s.Context).Model(&models.DbDownloadTask{}).
-		Where("source = ? AND source_type = ? AND account_id = ? AND sync_path_id = ? AND local_full_path = ?", source, s.Account.SourceType, s.Account.ID, s.SyncPathId, path).
+		Where("source = ? AND source_type = ? AND account_id = ? AND sync_path_id = ? AND local_full_path = ?", source, s.Account.SourceType, s.Account.ID, s.persistedSyncPathID(), path).
 		Where("status IN ? AND replace_baseline <> ?", []models.DownloadStatus{models.DownloadStatusPending, models.DownloadStatusDownloading}, "").
 		Limit(1).Count(&count).Error
 	return count > 0, err

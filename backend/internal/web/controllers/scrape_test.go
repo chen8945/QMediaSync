@@ -468,7 +468,7 @@ func TestScrapeTmpImagePreservesBytesAndClassifiesReadFailures(t *testing.T) {
 	helpers.ConfigDir = t.TempDir()
 	t.Cleanup(func() { helpers.ConfigDir = previousConfigDir })
 	root := filepath.Join(helpers.ConfigDir, "tmp", "刮削临时文件", "电影或其他")
-	if err := os.MkdirAll(filepath.Join(root, "directory"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "directory", "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	payload := []byte{0xff, 0xd8, 0xff, 0x00, 0xd9}
@@ -487,19 +487,22 @@ func TestScrapeTmpImagePreservesBytesAndClassifiesReadFailures(t *testing.T) {
 		t.Fatalf("image response changed: status=%d type=%s bytes=%x", image.Code, image.Header().Get("Content-Type"), image.Body.Bytes())
 	}
 	assertScrapeFailure(t, perform("missing.jpg"), http.StatusNotFound, "SCRAPE_IMAGE_NOT_FOUND")
-	assertScrapeFailure(t, perform("directory"), http.StatusInternalServerError, "INTERNAL_ERROR")
+	assertScrapeFailure(t, perform("directory"), http.StatusBadRequest, "INVALID_REQUEST")
+	assertScrapeFailure(t, perform("directory/nested"), http.StatusBadRequest, "INVALID_REQUEST")
 
-	symlinkPath := filepath.Join(root, "link.jpg")
-	testfs.Symlink(t, filepath.Join(root, "poster.jpg"), symlinkPath)
-	assertScrapeFailure(t, perform("link.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+	t.Run("symlinks_rejected", func(t *testing.T) {
+		symlinkPath := filepath.Join(root, "link.jpg")
+		testfs.Symlink(t, filepath.Join(root, "poster.jpg"), symlinkPath)
+		assertScrapeFailure(t, perform("link.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
 
-	outsideDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outsideDir, "secret.jpg"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	symlinkDir := filepath.Join(root, "nested-link")
-	testfs.Symlink(t, outsideDir, symlinkDir)
-	assertScrapeFailure(t, perform("nested-link/secret.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+		outsideDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outsideDir, "secret.jpg"), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symlinkDir := filepath.Join(root, "nested-link")
+		testfs.Symlink(t, outsideDir, symlinkDir)
+		assertScrapeFailure(t, perform("nested-link/secret.jpg"), http.StatusBadRequest, "INVALID_REQUEST")
+	})
 }
 
 func TestScrapeExportPreservesDownloadJSON(t *testing.T) {
@@ -1014,4 +1017,36 @@ func TestScrapePathEnableAiFollowGlobalRoundTrip(t *testing.T) {
 
 	save(basePayload(id, models.AiActionOff))
 	assertDetailAndListEnableAi(id, models.AiActionOff)
+}
+
+func TestSaveScrapeStrmPathDeduplicatesDuplicateIDs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	conn := setupControllerTestDB(t, &models.ScrapePath{}, &models.ScrapeStrmPath{})
+	sp := &models.ScrapePath{
+		BaseModel:  models.BaseModel{ID: 1},
+		SourceType: models.SourceTypeLocal,
+		SourcePath: t.TempDir(),
+	}
+	if err := conn.Create(sp).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.POST("/api/scrape/sync-paths", SaveScrapeStrmPath)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/scrape/sync-paths", strings.NewReader(`{"scrape_path_id":1,"sync_path_ids":[2,2]}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/scrape/sync-paths duplicate IDs status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var links []models.ScrapeStrmPath
+	if err := conn.Where("scrape_path_id = ?", sp.ID).Find(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 1 || links[0].StrmPathID != 2 {
+		t.Fatalf("expected single unique link to sync_path_id=2, got %+v", links)
+	}
 }

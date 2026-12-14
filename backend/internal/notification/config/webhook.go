@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/notification"
+	"qmediasync/internal/validation"
 )
 
 // CreateWebhook 校验并保存渠道、配置和默认规则，提交后应用。
@@ -40,6 +41,9 @@ func CreateWebhook(ctx context.Context, input notification.WebhookInput) (Result
 func UpdateWebhook(ctx context.Context, input notification.WebhookInput) (Result, error) {
 	if input.Edit.ChannelID == 0 {
 		return Result{}, notification.ValidateWebhookUpdate(&input, "", "")
+	}
+	if err := validation.PositiveID("channel_id", input.Edit.ChannelID); err != nil {
+		return Result{}, err
 	}
 	var cfg notification.CustomWebhookChannelConfig
 	channel, err := loadChannel(ctx, input.Edit.ChannelID, "webhook", &cfg)

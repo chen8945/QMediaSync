@@ -11,7 +11,7 @@ import (
 	"qmediasync/internal/proxy/emby302/util/logs/colors"
 )
 
-func TestTip和Progress通过QLogger输出并脱敏请求头(t *testing.T) {
+func TestTipAndProgressLogViaQLoggerAndRedactHeaders(t *testing.T) {
 	oldAppLogger := helpers.AppLogger
 	oldLogLevel := helpers.ConfiguredLogLevel()
 	t.Cleanup(func() {

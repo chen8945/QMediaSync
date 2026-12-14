@@ -124,13 +124,14 @@ func newAPILimiter(qps int) *rate.Limiter {
 
 // Client 按请求读取 Token 快照；首次使用后不得复制。
 type Client struct {
-	mu             sync.RWMutex
-	httpClient     *cloudkit.Client
-	ownedTransport *http.Transport
-	panBaseURL     string
-	pcsBaseURL     string
-	limiter        *rate.Limiter
-	accessToken    atomic.Value // 仅存 string；每次请求读取快照，不持锁执行网络请求。
+	mu              sync.RWMutex
+	httpClient      *cloudkit.Client
+	ownedTransport  *http.Transport
+	sharedTransport bool
+	panBaseURL      string
+	pcsBaseURL      string
+	limiter         *rate.Limiter
+	accessToken     atomic.Value // 仅存 string；每次请求读取快照，不持锁执行网络请求。
 }
 
 // ErrFileAbsent 表示成功的文件详情响应明确返回空数组。
@@ -231,17 +232,17 @@ func doRefreshTokenAttempt(ctx context.Context, oauthURL string) (body []byte, r
 
 	req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, oauthURL, nil)
 	if reqErr != nil {
-		return nil, false, reqErr
+		return nil, false, helpers.URLRequestErrorForLog(reqErr)
 	}
 	resp, err := refreshTokenHTTPClient.Do(req)
 	if err != nil {
-		return nil, true, err
+		return nil, true, helpers.URLRequestErrorForLog(err)
 	}
 	defer resp.Body.Close()
 
 	body, ioErr := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRefreshResponseBytes+1))
 	if ioErr != nil {
-		return nil, true, ioErr
+		return nil, true, helpers.URLRequestErrorForLog(ioErr)
 	}
 	if int64(len(body)) > maxOAuthRefreshResponseBytes {
 		return nil, false, fmt.Errorf("百度刷新访问凭证响应体超过最大限制")
@@ -293,6 +294,7 @@ func RefreshTokenContext(ctx context.Context, accountId uint, refreshToken strin
 		// 发送 GET 请求并读取完整响应，单次尝试在函数返回时立即清理宽限资源。
 		body, retryable, err := doRefreshTokenAttempt(ctx, oauthUrl)
 		if err != nil {
+			err = helpers.WithLogSecrets(err, stateEncoded)
 			if !retryable {
 				return nil, err
 			}
@@ -364,6 +366,73 @@ func EvictClient(accountID uint) {
 	}
 }
 
+var (
+	preloadHTTPClient *cloudkit.Client
+	preloadPool       *http.Transport
+	preloadProxyURL   string
+)
+
+func newPreloadHTTPClient(rt http.RoundTripper) *cloudkit.Client {
+	hc, _ := cloudkit.NewClient(cloudkit.ClientConfig{
+		UserAgent: defaultUserAgent,
+		Timeout:   defaultAPITimeout,
+		Transport: rt,
+		DefaultHeaders: map[string]string{
+			"Accept": "application/json; charset=UTF-8",
+		},
+	})
+	return hc
+}
+
+func sharedPreloadHTTPClient() *cloudkit.Client {
+	defaultConfigMu.RLock()
+	if preloadHTTPClient != nil && preloadProxyURL == defaultProxyURL {
+		hc := preloadHTTPClient
+		defaultConfigMu.RUnlock()
+		return hc
+	}
+	defaultConfigMu.RUnlock()
+
+	defaultConfigMu.Lock()
+	if preloadHTTPClient != nil && preloadProxyURL == defaultProxyURL {
+		hc := preloadHTTPClient
+		defaultConfigMu.Unlock()
+		return hc
+	}
+	proxyURL := defaultProxyURL
+	rt, pool, err := newDefaultRoundTripper(proxyURL)
+	if err != nil {
+		// 默认代理配置已在 SetHTTPProxy 校验，此处仅作防御兜底。
+		pool = newDirectPooledTransport()
+		rt = defaultFallbackRoundTripper{base: pool}
+		proxyURL = ""
+	}
+	oldPool := preloadPool
+	hc := newPreloadHTTPClient(rt)
+	preloadHTTPClient = hc
+	preloadPool = pool
+	preloadProxyURL = proxyURL
+	defaultConfigMu.Unlock()
+
+	if oldPool != nil && oldPool != pool {
+		oldPool.CloseIdleConnections()
+	}
+	return hc
+}
+
+// NewPreloadClient 创建专用于播放预加载的轻量客户端，复用共享连接池（默认直连且不走环境代理）且不进入账号缓存。
+// Close() 不会关闭共享连接池，避免单次预加载结束误伤并发连接。
+func NewPreloadClient(accessToken string) *Client {
+	client := &Client{
+		httpClient:      sharedPreloadHTTPClient(),
+		sharedTransport: true,
+		panBaseURL:      defaultPanBaseURL,
+		pcsBaseURL:      defaultPCSBaseURL,
+	}
+	client.SetAuthToken(accessToken)
+	return client
+}
+
 // NewBaiDuPanClientWithToken 创建不进入共享缓存的客户端，用于在授权凭据写入账号前验证新授权。
 func NewBaiDuPanClientWithToken(accessToken string) *Client {
 	return newBaiDuPanClient(accessToken)
@@ -400,19 +469,45 @@ func newBaiDuPanClient(accessToken string) *Client {
 	return client
 }
 
-// SetHTTPProxy 更新全局默认出站代理并热更新所有已缓存客户端；代理无效时返回错误且不回退直连。
+// SetHTTPProxy 更新全局默认出站代理并热更新所有已缓存客户端与共享预加载客户端；代理无效时返回错误且不回退直连。
 func SetHTTPProxy(proxyURL string) error {
 	trimmed := strings.TrimSpace(proxyURL)
+	var (
+		nextPreloadRT   http.RoundTripper
+		nextPreloadPool *http.Transport
+	)
 	if trimmed != "" {
-		probe, err := helpers.GetProxyTransport(trimmed)
+		var err error
+		nextPreloadRT, nextPreloadPool, err = newDefaultRoundTripper(trimmed)
 		if err != nil {
 			return err
 		}
-		probe.CloseIdleConnections()
 	}
+
+	var oldPreloadPool *http.Transport
 	defaultConfigMu.Lock()
+	proxyChanged := defaultProxyURL != trimmed
 	defaultProxyURL = trimmed
+	if preloadHTTPClient != nil && proxyChanged {
+		if trimmed == "" {
+			direct := newDirectPooledTransport()
+			nextPreloadRT = defaultFallbackRoundTripper{base: direct}
+			nextPreloadPool = direct
+		}
+		oldPreloadPool = preloadPool
+		preloadHTTPClient = newPreloadHTTPClient(nextPreloadRT)
+		preloadPool = nextPreloadPool
+		preloadProxyURL = trimmed
+		nextPreloadPool = nil
+	}
 	defaultConfigMu.Unlock()
+
+	if oldPreloadPool != nil {
+		oldPreloadPool.CloseIdleConnections()
+	}
+	if nextPreloadPool != nil {
+		nextPreloadPool.CloseIdleConnections()
+	}
 
 	var firstErr error
 	cachedClients.ForEach(func(_ uint, client *Client) {
@@ -477,9 +572,29 @@ func (c *Client) getAccessToken() string {
 	return accessToken
 }
 
+// AuthenticateDlink 为百度网盘文件直链补齐当前 access_token 查询参数（若已包含则原样返回）。
+func (c *Client) AuthenticateDlink(dlink string) string {
+	dlink = strings.TrimSpace(dlink)
+	if dlink == "" {
+		return ""
+	}
+	token := c.getAccessToken()
+	if token == "" {
+		return dlink
+	}
+	if parsed, err := url.Parse(dlink); err == nil && parsed.Query().Get("access_token") != "" {
+		return dlink
+	}
+	separator := "?"
+	if strings.Contains(dlink, "?") {
+		separator = "&"
+	}
+	return dlink + separator + "access_token=" + url.QueryEscape(token)
+}
+
 func (c *Client) swapTransport(rt http.RoundTripper, nextOwned *http.Transport) {
 	c.mu.Lock()
-	if c.httpClient == nil {
+	if c.httpClient == nil || c.sharedTransport {
 		c.httpClient, _ = cloudkit.NewClient(cloudkit.ClientConfig{
 			UserAgent: defaultUserAgent,
 			Timeout:   defaultAPITimeout,
@@ -490,6 +605,7 @@ func (c *Client) swapTransport(rt http.RoundTripper, nextOwned *http.Transport) 
 		})
 		old := c.ownedTransport
 		c.ownedTransport = nextOwned
+		c.sharedTransport = false
 		c.mu.Unlock()
 		if old != nil && old != nextOwned && http.RoundTripper(old) != rt {
 			old.CloseIdleConnections()
@@ -546,11 +662,15 @@ func (c *Client) SetBaseURLs(panBaseURL, pcsBaseURL string) {
 	c.mu.Unlock()
 }
 
-// Close 释放客户端持有的空闲连接资源。
+// Close 释放客户端持有的空闲连接资源；共享预加载连接池不由单个客户端实例关闭。
 func (c *Client) Close() error {
 	c.mu.RLock()
 	hc := c.httpClient
+	shared := c.sharedTransport
 	c.mu.RUnlock()
+	if shared {
+		return nil
+	}
 	if hc != nil {
 		return hc.Close()
 	}
@@ -866,6 +986,53 @@ func normalizeBaiduPath(raw string) string {
 		normalized = "/" + normalized
 	}
 	return posixpath.Clean(normalized)
+}
+
+func hasBaiduDotSegment(normalized string) bool {
+	for segment := range strings.SplitSeq(normalized, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeBaiduMutablePath 校验并规范化文件变更操作的源/目标条目路径，拒绝空路径、"."/".." 路径段与根目录 "/"，同时保留 "/ " 等合法空格名称。
+func normalizeBaiduMutablePath(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("百度网盘操作路径不能为空")
+	}
+	slashed := strings.ReplaceAll(raw, "\\", "/")
+	if hasBaiduDotSegment(slashed) {
+		return "", fmt.Errorf("百度网盘操作路径包含无效路径段")
+	}
+	normPath := normalizeBaiduPath(slashed)
+	if normPath == "/" {
+		return "", fmt.Errorf("禁止对百度网盘根目录执行文件变更操作")
+	}
+	return normPath, nil
+}
+
+// normalizeBaiduDestDir 校验并规范化移动或复制的目标目录路径，允许根目录 "/" 与 "/ " 等合法空格目录名，拒绝空路径及 "."/".." 路径段。
+func normalizeBaiduDestDir(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("新路径不能为空")
+	}
+	slashed := strings.ReplaceAll(raw, "\\", "/")
+	if hasBaiduDotSegment(slashed) {
+		return "", fmt.Errorf("百度网盘目标目录包含无效路径段")
+	}
+	return normalizeBaiduPath(slashed), nil
+}
+
+func validateBaiduNewName(newName string) error {
+	if newName == "" {
+		return fmt.Errorf("新文件名不能为空")
+	}
+	if newName == "." || newName == ".." || strings.ContainsAny(newName, "/\\") {
+		return fmt.Errorf("新文件名无效")
+	}
+	return nil
 }
 
 type uinfoResponse struct {
@@ -1289,9 +1456,16 @@ func (c *Client) Mkdir(ctx context.Context, path string) error {
 }
 
 func (c *Client) Del(ctx context.Context, pathes []string) error {
+	if len(pathes) == 0 {
+		return fmt.Errorf("文件列表不能为空")
+	}
 	newPathes := make([]string, 0, len(pathes))
 	for _, path := range pathes {
-		newPathes = append(newPathes, normalizeBaiduPath(path))
+		normPath, err := normalizeBaiduMutablePath(path)
+		if err != nil {
+			return err
+		}
+		newPathes = append(newPathes, normPath)
 	}
 	fileList, err := json.Marshal(newPathes)
 	if err != nil {
@@ -1492,6 +1666,11 @@ func (c *Client) createFileRequest(ctx context.Context, remotePath string, size 
 
 // Upload 流式分片上传本地文件到百度网盘，支持 return_type == 2 秒传短路与 >= 2 GiB int64 文件大小。
 func (c *Client) Upload(ctx context.Context, localPath string, remotePath string) (*UploadResult, error) {
+	normRemotePath, err := normalizeBaiduMutablePath(remotePath)
+	if err != nil {
+		return nil, err
+	}
+	remotePath = normRemotePath
 	preResp, chunkMD5, err := c.preCreate(ctx, localPath, remotePath)
 	if err != nil {
 		return nil, fmt.Errorf("预上传失败：%w", err)
@@ -1640,13 +1819,13 @@ func (c *Client) fileManagerRequest(ctx context.Context, opera string, fileListJ
 // Rename 重命名单个文件或目录。
 // path：包含文件名的完整路径；newName：新文件名。
 func (c *Client) Rename(ctx context.Context, path string, newName string) error {
-	if path == "" {
-		return fmt.Errorf("路径不能为空")
+	normPath, err := normalizeBaiduMutablePath(path)
+	if err != nil {
+		return err
 	}
-	if newName == "" {
-		return fmt.Errorf("新文件名不能为空")
+	if err := validateBaiduNewName(newName); err != nil {
+		return err
 	}
-	normPath := normalizeBaiduPath(path)
 	oldName := posixpath.Base(normPath)
 	if oldName == newName {
 		return nil
@@ -1671,7 +1850,14 @@ func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 	}
 	normalized := make([]ReNameItem, 0, len(fileList))
 	for _, item := range fileList {
-		item.Path = normalizeBaiduPath(item.Path)
+		normPath, err := normalizeBaiduMutablePath(item.Path)
+		if err != nil {
+			return err
+		}
+		if err := validateBaiduNewName(item.NewName); err != nil {
+			return err
+		}
+		item.Path = normPath
 		normalized = append(normalized, item)
 	}
 	fileListStr, err := json.Marshal(normalized)
@@ -1684,17 +1870,17 @@ func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 // Move 移动单个文件或目录；若 newName 不等于旧文件名则同时改名。
 // path：包含文件名的完整路径；newPath：新路径，不包含文件名。
 func (c *Client) Move(ctx context.Context, path string, newPath string, newName string) error {
-	if path == "" {
-		return fmt.Errorf("路径不能为空")
+	normPath, err := normalizeBaiduMutablePath(path)
+	if err != nil {
+		return err
 	}
-	if newPath == "" {
-		return fmt.Errorf("新路径不能为空")
+	normDestDir, err := normalizeBaiduDestDir(newPath)
+	if err != nil {
+		return err
 	}
-	if newName == "" {
-		return fmt.Errorf("新文件名不能为空")
+	if err := validateBaiduNewName(newName); err != nil {
+		return err
 	}
-	normPath := normalizeBaiduPath(path)
-	normDestDir := normalizeBaiduPath(newPath)
 	normSrcDir := posixpath.Dir(normPath)
 	oldName := posixpath.Base(normPath)
 	if normSrcDir == normDestDir && oldName == newName {
@@ -1721,8 +1907,19 @@ func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	}
 	newFileList := make([]MoveOrCopyItem, 0, len(fileList))
 	for _, item := range fileList {
-		item.Path = normalizeBaiduPath(item.Path)
-		item.Dest = normalizeBaiduPath(item.Dest)
+		normPath, err := normalizeBaiduMutablePath(item.Path)
+		if err != nil {
+			return err
+		}
+		normDestDir, err := normalizeBaiduDestDir(item.Dest)
+		if err != nil {
+			return err
+		}
+		if err := validateBaiduNewName(item.NewName); err != nil {
+			return err
+		}
+		item.Path = normPath
+		item.Dest = normDestDir
 		newFileList = append(newFileList, item)
 	}
 	fileListStr, err := json.Marshal(newFileList)
@@ -1738,15 +1935,18 @@ func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 // Copy 复制单个文件或目录。
 // path：包含文件名的完整路径；newPath：新路径，不包含文件名。
 func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
-	if path == "" {
-		return fmt.Errorf("路径不能为空")
+	normPath, err := normalizeBaiduMutablePath(path)
+	if err != nil {
+		return err
 	}
-	if newPath == "" {
-		return fmt.Errorf("新路径不能为空")
+	normDestDir, err := normalizeBaiduDestDir(newPath)
+	if err != nil {
+		return err
 	}
-	normPath := normalizeBaiduPath(path)
-	normDestDir := normalizeBaiduPath(newPath)
 	oldName := posixpath.Base(normPath)
+	if err := validateBaiduNewName(oldName); err != nil {
+		return err
+	}
 	fileList := []MoveOrCopyItem{
 		{
 			Path:    normPath,
@@ -1768,8 +1968,19 @@ func (c *Client) CopyBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	}
 	newFileList := make([]MoveOrCopyItem, 0, len(fileList))
 	for _, item := range fileList {
-		item.Path = normalizeBaiduPath(item.Path)
-		item.Dest = normalizeBaiduPath(item.Dest)
+		normPath, err := normalizeBaiduMutablePath(item.Path)
+		if err != nil {
+			return err
+		}
+		normDestDir, err := normalizeBaiduDestDir(item.Dest)
+		if err != nil {
+			return err
+		}
+		if err := validateBaiduNewName(item.NewName); err != nil {
+			return err
+		}
+		item.Path = normPath
+		item.Dest = normDestDir
 		newFileList = append(newFileList, item)
 	}
 	fileListStr, err := json.Marshal(newFileList)

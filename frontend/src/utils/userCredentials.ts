@@ -5,6 +5,7 @@ export const userCredentialLimits = {
   },
   password: {
     min: 6,
+    maxBytes: 72,
   },
 } as const
 
@@ -17,8 +18,11 @@ type ElementRuleCallback = (error?: Error) => void
 const pureNumberPattern = /^\p{N}+$/u
 const pureLetterPattern = /^\p{L}+$/u
 const usernamePattern = /^[A-Za-z0-9]+$/
+const utf8Encoder = new TextEncoder()
 
 export const getTextLength = (value: string): number => Array.from(value).length
+
+export const getUtf8ByteLength = (value: string): number => utf8Encoder.encode(value).length
 
 export const createUsernameRule = (label: string): CredentialTextRule => ({
   validator(value: string): string | undefined {
@@ -44,6 +48,9 @@ export const createPasswordRule = (label: string): CredentialTextRule => ({
     }
     if (getTextLength(value) < userCredentialLimits.password.min) {
       return `${label}长度至少 ${userCredentialLimits.password.min} 个字符`
+    }
+    if (getUtf8ByteLength(value) > userCredentialLimits.password.maxBytes) {
+      return `${label}长度不能超过 ${userCredentialLimits.password.maxBytes} 字节`
     }
     if (pureNumberPattern.test(value) || pureLetterPattern.test(value)) {
       return `${label}不能是纯数字或纯字母`

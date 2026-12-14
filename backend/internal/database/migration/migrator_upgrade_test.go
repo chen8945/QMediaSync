@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -4300,4 +4301,105 @@ func TestMigratorV74ToV75UploadSubsecondMtimeRecoverySQLite(t *testing.T) {
 	setupIsolatedUpgradeEnv(t)
 	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "upload_subsec_recovery.db"))
 	testV74ToV75UploadSubsecondMtimeRecovery(t, conn)
+}
+
+func TestMigratorV74ToV75DoesNotLeakSecretsToGormLoggerSQLite(t *testing.T) {
+	setupIsolatedUpgradeEnv(t)
+	dbPath := filepath.Join(t.TempDir(), "v74_secret_log_guard.db")
+
+	seedConn := openUpgradeSQLiteDB(t, dbPath)
+	seedFullV74UpgradeFixture(t, seedConn)
+
+	const (
+		userPwdHash     = "$2a$12$v75MigUserHashSentinel0000000000000000000000000000000"
+		user2FASecret   = "v75-mig-2fa-secret-sentinel-111"
+		user2FAPending  = "v75-mig-2fa-pending-sentinel-222"
+		accToken        = "v75-mig-account-access-token-sentinel-333"
+		accRefreshToken = "v75-mig-account-refresh-token-sentinel-444"
+		accPassword     = "v75-mig-account-password-sentinel-555"
+		proxySecret     = "http://miguser:migpass-sentinel-666@127.0.0.1:7890"
+		tmdbKey         = "v75-mig-tmdb-api-key-sentinel-777"
+		tmdbToken       = "v75-mig-tmdb-access-token-sentinel-888"
+		aiKey           = "v75-mig-ai-api-key-sentinel-999"
+		fanartKey       = "v75-mig-fanart-api-key-sentinel-aaa"
+		embyAPIKey      = "v75-mig-emby-api-key-sentinel-bbb"
+		jellyfinAPIKey  = "v75-mig-jellyfin-api-key-sentinel-ccc"
+		tgBotToken      = "v75-mig-tg-bot-token-sentinel-ddd"
+		barkDeviceKey   = "v75-mig-bark-device-key-sentinel-eee"
+		scKey           = "v75-mig-serverchan-sckey-sentinel-fff"
+		whAuthToken     = "v75-mig-webhook-auth-token-sentinel-ggg"
+		whAuthPass      = "v75-mig-webhook-auth-pass-sentinel-hhh"
+		whHeaderSecret  = "v75-mig-webhook-header-sentinel-iii"
+		whQuerySecret   = "v75-mig-webhook-query-sentinel-jjj"
+	)
+
+	// 向既有 v74 种子表写入唯一哨兵密钥，覆盖全部含敏感字段的表。
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{"UPDATE users SET password = ?, two_factor_secret = ?, two_factor_pending_secret = ? WHERE id = 1", []any{userPwdHash, user2FASecret, user2FAPending}},
+		{"UPDATE account SET token = ?, refresh_token = ? WHERE id = 1", []any{accToken, accRefreshToken}},
+		{"UPDATE account SET password = ? WHERE id = 3", []any{accPassword}},
+		{"UPDATE settings SET http_proxy = ? WHERE id = 1", []any{proxySecret}},
+		{"UPDATE scrape_settings SET tmdb_api_key = ?, tmdb_access_token = ?, ai_api_key = ?, fanart_api_key = ? WHERE id = 1", []any{tmdbKey, tmdbToken, aiKey, fanartKey}},
+		{"UPDATE emby_config SET emby_api_key = ? WHERE id = 1", []any{embyAPIKey}},
+		{"UPDATE jellyfin_config SET jellyfin_api_key = ? WHERE id = 1", []any{jellyfinAPIKey}},
+		{"UPDATE telegram_channel_configs SET bot_token = ? WHERE id = 1", []any{tgBotToken}},
+		{"UPDATE bark_channel_configs SET device_key = ? WHERE id = 1", []any{barkDeviceKey}},
+		{"UPDATE server_chan_channel_configs SET sckey = ? WHERE id = 1", []any{scKey}},
+		{"UPDATE custom_webhook_channel_configs SET auth_token = ?, auth_pass = ?, headers = ?, query_param = ? WHERE id = 1", []any{whAuthToken, whAuthPass, `{"Authorization":"` + whHeaderSecret + `"}`, whQuerySecret}},
+	} {
+		if err := seedConn.Exec(stmt.query, stmt.args...).Error; err != nil {
+			t.Fatalf("seed secret (%s) failed: %v", stmt.query, err)
+		}
+	}
+
+	seedSQLDB, err := seedConn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedSQLDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var sqlLog bytes.Buffer
+	activeLogger := logger.New(log.New(&sqlLog, "", 0), logger.Config{
+		SlowThreshold:             time.Nanosecond,
+		LogLevel:                  logger.Warn,
+		IgnoreRecordNotFoundError: true,
+		ParameterizedQueries:      false,
+		Colorful:                  false,
+	})
+	conn, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=foreign_keys(1)"), &gorm.Config{
+		Logger: activeLogger,
+	})
+	if err != nil {
+		t.Fatalf("open active-logger sqlite failed: %v", err)
+	}
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	sqlLog.Reset()
+	if err := migrateV74ToV75(conn); err != nil {
+		t.Fatalf("migrateV74ToV75 failed: %v", err)
+	}
+
+	capturedSQL := sqlLog.String()
+	for _, secret := range []string{
+		userPwdHash, user2FASecret, user2FAPending,
+		accToken, accRefreshToken, accPassword,
+		proxySecret, tmdbKey, tmdbToken, aiKey, fanartKey,
+		embyAPIKey, jellyfinAPIKey,
+		tgBotToken, barkDeviceKey, scKey,
+		whAuthToken, whAuthPass, whHeaderSecret, whQuerySecret,
+	} {
+		if strings.Contains(capturedSQL, secret) {
+			t.Fatalf("v74->v75 migration leaked secret %q to GORM SQL logger:\n%s", secret, capturedSQL)
+		}
+	}
 }

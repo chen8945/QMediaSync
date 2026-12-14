@@ -115,6 +115,9 @@ func SetEnabled(ctx context.Context, id uint, enabled bool) (Result, error) {
 	if id == 0 {
 		return Result{}, validation.New("channel_id", "不能为空")
 	}
+	if err := validation.PositiveID("channel_id", id); err != nil {
+		return Result{}, err
+	}
 	update := db.Db.WithContext(ctx).
 		Model(&notification.NotificationChannel{}).
 		Where("id = ?", id).
@@ -133,6 +136,9 @@ func Delete(ctx context.Context, id uint) (Result, error) {
 	if id == 0 {
 		return Result{}, validation.New("channel_id", "不能为空")
 	}
+	if err := validation.PositiveID("channel_id", id); err != nil {
+		return Result{}, err
+	}
 	if err := DeleteNotificationChannel(ctx, id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Result{}, fmt.Errorf("%w: %w", ErrChannelNotFound, err)
@@ -149,6 +155,9 @@ func Delete(ctx context.Context, id uint) (Result, error) {
 func UpdateRule(ctx context.Context, input notification.NotificationRule) (Result, error) {
 	if input.ChannelID == 0 {
 		return Result{}, validation.New("channel_id", "不能为空")
+	}
+	if err := validation.PositiveID("channel_id", input.ChannelID); err != nil {
+		return Result{}, err
 	}
 	if input.EventType == "" {
 		return Result{}, validation.New("event_type", "不能为空")

@@ -99,6 +99,23 @@ func TestReadLinesFromFilePreservesPartialEOFAndLeavesHandleOpen(t *testing.T) {
 	}
 }
 
+func TestReadLinesBackwardClampsNegativeStartPos(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	content := "line1\nline2\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, startPos := range []int64{-1, -2, -100} {
+		lines, pos, err := ReadLines(path, startPos, 10, "backward")
+		if err != nil {
+			t.Fatalf("ReadLines(startPos=%d) error = %v", startPos, err)
+		}
+		if !slices.Equal(lines, []string{"line1", "line2"}) || pos != int64(len(content)) {
+			t.Fatalf("ReadLines(startPos=%d) = (%v, %d), want ([line1 line2], %d)", startPos, lines, pos, len(content))
+		}
+	}
+}
+
 func TestCalculateFilePartialMD5Deterministic(t *testing.T) {
 	tmp := t.TempDir()
 

@@ -11,6 +11,7 @@ import (
 	"qmediasync/internal/models"
 	synccron "qmediasync/internal/scheduler/cron"
 	"qmediasync/internal/scheduler/taskcontrol"
+	"qmediasync/internal/validation"
 	"qmediasync/internal/web/requests"
 )
 
@@ -51,6 +52,14 @@ func SaveScrapePath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
+	if err := validation.OptionalID("id", req.ID); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := validation.OptionalID("account_id", req.AccountID); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
 	var oldScrapePath *models.ScrapePath
 	if req.ID > 0 {
 		var err error
@@ -66,6 +75,17 @@ func SaveScrapePath(c *gin.Context) {
 	} else if err := req.ValidateCreate(); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
+	}
+	if req.SourceType != models.SourceTypeLocal {
+		account, err := models.ReadAccount(c.Request.Context(), req.AccountID)
+		if err != nil {
+			writeAccountLookupError(c, err)
+			return
+		}
+		if account.SourceType != req.SourceType {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(validation.New("account_id", "账号类型与刮削源类型不一致")))
+			return
+		}
 	}
 	submitDirectoryOperation(c, "scrape_save", req.ID, req)
 }

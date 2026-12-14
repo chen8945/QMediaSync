@@ -212,3 +212,11 @@ func (s *SyncStrm) prepare115SyncRoot() error {
 func (s *SyncStrm) local115ParentForRemote(remote string) string {
 	return s.pathResolver().Local115ParentForRemote(remote)
 }
+
+func (s *SyncStrm) has115MappedLocalRoot() bool {
+	return s.local115Root != "" || normalizedScanPath(s.GetLocalBaseDir()) != normalizedScanPath(filepath.Join(s.TargetPath, s.SourcePath))
+}
+
+func (s *SyncStrm) has115MappedLocalPaths() bool {
+	return s.sync115 != nil && (s.sync115.hasMappedPaths || s.has115MappedLocalRoot())
+}

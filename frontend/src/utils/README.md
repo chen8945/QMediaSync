@@ -366,6 +366,7 @@ STRM 正则输入的语法预检：
 - `userCredentialLimits`
 - `CredentialTextRule`
 - `getTextLength(value)`
+- `getUtf8ByteLength(value)`
 - `createUsernameRule(label)`
 - `createPasswordRule(label)`
 - `createLoginUsernameRule(label)`
@@ -374,4 +375,4 @@ STRM 正则输入的语法预检：
 - `validatePassword(password, label)`
 - `createElementCredentialRule(rule)`
 
-创建 / 修改用户名要求 3–20 个字符且只含英文和数字；密码至少 6 个字符，不能是纯数字或纯字母。登录表单只执行非空和用户名最大长度检查，不能用它替代创建或修改时的规则。服务端绑定和校验边界见 [请求校验约定](../../../docs/engineering/request-validation.md)。
+创建 / 修改用户名要求 3–20 个字符且只含英文和数字；密码至少 6 个字符且 UTF-8 长度不超过 72 字节，不能是纯数字或纯字母。登录表单只执行非空和用户名最大长度检查，不能用它替代创建或修改时的规则。服务端绑定和校验边界见 [请求校验约定](../../../docs/engineering/request-validation.md)。

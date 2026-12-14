@@ -911,6 +911,44 @@ func TestLoginActionUpgradesLowCostPasswordAndWritesOutsideLock(t *testing.T) {
 	}
 }
 
+func TestChangePasswordRejectsNewPasswordExceeding72BytesAndLoginReturns401(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		password string
+	}{
+		{name: "73_ascii_bytes", password: strings.Repeat("a", 72) + "1"},
+		{name: "76_utf8_bytes_cjk_plus_digit", password: strings.Repeat("密", 25) + "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := setupCredentialChangeRouter(t)
+
+			w := httptest.NewRecorder()
+			fixture.router.ServeHTTP(w, newCredentialChangeRequestWithAuth(t, fixture.current, fixture.currentCSRF, "admin", "old-password", tc.password, ""))
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || resp.Status != http.StatusBadRequest || resp.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("超长新密码应返回 400 INVALID_REQUEST，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+			if len(resp.FieldErrors) != 1 || resp.FieldErrors[0].Field != "new_password" {
+				t.Fatalf("期望 field_errors 指向 new_password，实际 body=%s", w.Body.String())
+			}
+
+			// 登录接口保留 401 语义，不对超长错误密码返回 400 或 500。
+			loginW := httptest.NewRecorder()
+			fixture.router.ServeHTTP(loginW, newLoginRequest(t, "admin", tc.password))
+			var loginResp httpapi.APIResponse[any]
+			if err := json.Unmarshal(loginW.Body.Bytes(), &loginResp); err != nil {
+				t.Fatal(err)
+			}
+			if loginW.Code != http.StatusUnauthorized || loginResp.Status != http.StatusUnauthorized {
+				t.Fatalf("超长错误密码登录应返回 401，实际 HTTP=%d body=%s", loginW.Code, loginW.Body.String())
+			}
+		})
+	}
+}
+
 func newLoginRequest(t *testing.T, username, password string) *http.Request {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"username": username, "password": password})

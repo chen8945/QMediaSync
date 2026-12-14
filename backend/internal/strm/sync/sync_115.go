@@ -28,7 +28,8 @@ type Sync115 struct {
 	hasMappedPaths   bool
 	hasMappedNames   bool
 	mappedLocalPaths map[string]string
-	ambiguousPaths   map[string]bool // 拼平路径相同，但真实组件和父 ID 不同。
+	mappedDirFacts   map[string]verified115Path // 映射目录已求值的排除状态，供后台账本沿用真实组件语义
+	ambiguousPaths   map[string]bool            // 拼平路径相同，但真实组件和父 ID 不同。
 	pathConflict     bool
 	expectedTotal    int64 // 文件 worker 启动前固定，按原始响应校验，不使用过滤后的缓存数
 	firstFileID      string
@@ -137,6 +138,7 @@ func (s *SyncStrm) releaseSync115ScanMaps() {
 	s.sync115.absentDirs = nil
 	s.sync115.historicalPaths = nil
 	s.sync115.mappedLocalPaths = nil
+	s.sync115.mappedDirFacts = nil
 	s.sync115.ambiguousPaths = nil
 	s.sync115.firstFile = nil
 	s.sync115.pathMu.Unlock()

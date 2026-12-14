@@ -406,6 +406,10 @@ func GetOAuthStatus(c *gin.Context) {
 		writeAccountLookupError(c, err)
 		return
 	}
+	if account.SourceType != models.SourceType115 {
+		writeAccountValidationError(c, validation.New("account_id", "当前账号不是 115 网盘账号"))
+		return
+	}
 	oauthState, ok := v115auth.GetOAuthStateForAccount(req.State, account.ID)
 	if !ok {
 		httpapi.Failure(c, http.StatusNotFound, httpapi.Error{Code: "AUTHORIZATION_STATE_NOT_FOUND", Message: "授权状态不存在或已过期"})
@@ -466,6 +470,9 @@ func GetOAuthStatus(c *gin.Context) {
 }
 
 func getV115AuthorizationTarget(account *models.Account, authorizationID string) (v115auth.Source, *v115open.OpenClient, error) {
+	if account == nil || account.SourceType != models.SourceType115 {
+		return v115auth.Source{}, nil, validation.New("account_id", "当前账号不是 115 网盘账号")
+	}
 	source := clients.V115AuthSource(account)
 	authorizationID = strings.TrimSpace(authorizationID)
 	if authorizationID != "" {

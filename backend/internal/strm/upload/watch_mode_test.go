@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -374,11 +375,14 @@ func writeProcFDInfoForTest(t *testing.T, procRoot string, fd string, content st
 
 func writeProcFDSymlinkForTest(t *testing.T, procRoot string, fd string, target string) {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux /proc/self/fd 冒号目标符号链接测试仅在 Linux 运行")
+	}
 	fdDir := filepath.Join(procRoot, "self", "fd")
 	if err := os.MkdirAll(fdDir, 0o755); err != nil {
 		t.Fatalf("创建 fd 目录失败: %v", err)
 	}
 	if err := os.Symlink(target, filepath.Join(fdDir, fd)); err != nil {
-		t.Skipf("当前平台不支持创建 fd symlink: %v", err)
+		t.Fatalf("创建 fd symlink 失败: %v", err)
 	}
 }

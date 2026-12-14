@@ -273,3 +273,52 @@ func TestScrapeConcurrentStartAndStopNoRace(t *testing.T) {
 		}
 	})
 }
+
+func TestInitOpenClientRejectsMismatchedAccountSourceType(t *testing.T) {
+	setupRenameTemplateTestDB(t)
+	if sqlDB, err := db.Db.DB(); err == nil {
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.Db.AutoMigrate(&models.Account{}); err != nil {
+		t.Fatalf("迁移账号表失败: %v", err)
+	}
+
+	cases := []struct {
+		name        string
+		accountType models.SourceType
+		pathType    models.SourceType
+	}{
+		{name: "115_path_with_baidupan_account", accountType: models.SourceTypeBaiduPan, pathType: models.SourceType115},
+		{name: "baidupan_path_with_115_account", accountType: models.SourceType115, pathType: models.SourceTypeBaiduPan},
+		{name: "openlist_path_with_115_account", accountType: models.SourceType115, pathType: models.SourceTypeOpenList},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &models.Account{
+				Name:       tc.name,
+				SourceType: tc.accountType,
+				Token:      "secret-token-" + tc.name,
+			}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatalf("创建测试账号失败: %v", err)
+			}
+			sp := &models.ScrapePath{
+				AccountId:  account.ID,
+				SourceType: tc.pathType,
+				SourcePath: "/source",
+			}
+			scraper := NewScrape(sp)
+			defer scraper.ctxCancel()
+
+			err := scraper.initOpenClient()
+			if err == nil {
+				t.Fatalf("initOpenClient() succeeded for mismatched account=%s path=%s, want error", tc.accountType, tc.pathType)
+			}
+			if scraper.V115Client != nil || scraper.OpenlistClient != nil || scraper.BaiduPanClient != nil {
+				t.Fatalf("initOpenClient() initialized client despite mismatch: 115=%v openlist=%v baidupan=%v",
+					scraper.V115Client != nil, scraper.OpenlistClient != nil, scraper.BaiduPanClient != nil)
+			}
+		})
+	}
+}

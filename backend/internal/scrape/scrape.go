@@ -57,6 +57,7 @@ type renameImpl interface {
 	ReadFileContent(fileId string) ([]byte, error)
 	CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files []models.WillDeleteFile) error
 	MoveFiles(f models.MoveNewFileToSourceFile) error
+	InspectDir(dirPath, dirID string) (hasVideo bool, hasSubdir bool, err error)
 	DeleteDir(path, pathId string) error
 	Rename(fileId, newName string) error
 	ExistsAndRename(fileId, newName string) (string, error)
@@ -145,7 +146,20 @@ func (s *Scrape) initOpenClient() error {
 	}
 	account, err := s.scrapePath.GetAccount()
 	if err != nil {
-		helpers.AppLogger.Errorf("获取刮削目录 %s 账号失败：%v", s.scrapePath.SourcePath, err)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("获取刮削目录 %s 账号失败：%v", s.scrapePath.SourcePath, err)
+		}
+		return err
+	}
+	if account == nil || account.SourceType != s.scrapePath.SourceType {
+		var actualType models.SourceType
+		if account != nil {
+			actualType = account.SourceType
+		}
+		err := fmt.Errorf("刮削目录 %s 绑定账号类型 %s 与来源类型 %s 不匹配", s.scrapePath.SourcePath, actualType, s.scrapePath.SourceType)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("%v", err)
+		}
 		return err
 	}
 	switch s.scrapePath.SourceType {
@@ -155,6 +169,8 @@ func (s *Scrape) initOpenClient() error {
 		s.OpenlistClient = clients.GetOpenListClient(account)
 	case models.SourceTypeBaiduPan:
 		s.BaiduPanClient = clients.GetBaiDuPanClient(account)
+	default:
+		return fmt.Errorf("不支持的刮削来源类型：%s", s.scrapePath.SourceType)
 	}
 	return nil
 }

@@ -70,11 +70,11 @@
 
 - **内容哈希与请求映射分层**：`strm_generation_tasks.request_hash` 始终只存储**内容哈希**（仅在活跃期 `pending`/`running`/`finalizing`/`waiting_children` 去重，终态后同请求会归档旧哈希并新建）；`Idempotency-Key` 绑定关系与全复用批次映射独立持久化在 [`strm_webhook_requests`](database-schema.md#strm_webhook_requests)（通过部分唯一索引 `idx_strm_webhook_requests_idem_hash` 保证并发原子性，不改写原任务的 `request_hash`）。
 - **顺序无关批量哈希**：去重并按规范化条目键排序后生成 `webhook:batch:v2:<sha256>`，不同提交顺序命中同一活跃父任务；批次内重复条目复用到同一新建子任务 ID 并标 `reused: true`。
-- **分字段条目标识**：规范化条目键采用分字段长度前缀摘要编码（`action`/`file_id`/`path`/`file_name`），避免路径或文件名含 `|` 等分隔字符时发生子任务碰撞。
+- **分字段条目标识**：规范化条目键采用分字段长度前缀摘要编码（`action`/`file_id`/`pick_code`/`path`/`file_name`），避免路径或文件名含 `|` 等分隔字符时发生子任务碰撞；同一 `(path, file_name)` 或 `file_id` 下 `pick_code` 不同时视为不同替换条目（既不在批次内折叠去重，也不从既有活跃批次/快照中静默回放旧版本），且在批次内容哈希 `webhook:batch:v2:<sha256>` 中保持可区分，复用同一活跃 `Idempotency-Key` 时触发 `409 / IDEMPOTENCY_KEY_CONFLICT`。
 - **内容复用与 `Idempotency-Key` 原子绑定**：
-  - 单文件请求先校验 `Idempotency-Key` 活跃绑定，未命中时优先复用已有活跃批量子任务，否则按内容哈希入队或复用活跃单任务；
+  - 单文件请求先校验 `Idempotency-Key` 活跃绑定；未命中时仅无规则请求（未传 `directory_upload_rule_id`）优先复用已有活跃无规则批量子任务，携带已绑定 `directory_upload_rule_id` 的单文件请求不复用无规则批量子任务，而是按规则作用域内容哈希入队或复用对应规则任务（保留规则级自定义 STRM 覆写与过滤规则）；
   - 批量请求先校验 `Idempotency-Key` 活跃绑定，再查活跃批量父任务，最后以单次 SQL 查询既有活跃独立单文件任务（零 DB N+1）；
-  - 单文件（含复用活跃批量子任务）、批量（含复用父任务与全复用既有单任务）与目录接口在内容复用时，若请求携带新的 `Idempotency-Key`，事务内均原子向 `strm_webhook_requests` 绑定该键与规范内容摘要；活跃期同键异参（目标/动作/路径或目录定位/`download_meta`/`refresh_media_servers`/条目集合）必返 **`409 / IDEMPOTENCY_KEY_CONFLICT`**，关联任务全部进入终态后下次请求自动释放旧键绑定并允许重新绑定。
+  - 单文件（含无规则请求复用活跃批量子任务）、批量（含复用父任务与全复用既有单任务）与目录接口在内容复用时，若请求携带新的 `Idempotency-Key`，事务内均原子向 `strm_webhook_requests` 绑定该键与规范内容摘要；活跃期同键异参（目标/动作/路径或目录定位/`download_meta`/`refresh_media_servers`/条目集合含 `pick_code`）必返 **`409 / IDEMPOTENCY_KEY_CONFLICT`**，关联任务全部进入终态后下次请求自动释放旧键绑定并允许重新绑定。
 - **全复用既有单任务批次（无空父任务）**：当批量提交的所有条目都命中既有活跃独立单文件任务时，**不向 `strm_generation_tasks` 创建空 `batch_files` 父任务**（响应省略 `parent_task_id`）。仅当全复用批次实际只关联单一带非空 `request_id` 的既有任务时沿用该 `request_id`（无新 `Idempotency-Key` 时不写额外记录，带 `Idempotency-Key` 时同步写入 `strm_webhook_requests` 绑定记录）；若复用到多条独立任务或包含 `request_id` 为空的非 Webhook 任务，则在 `strm_webhook_requests` 持久化虚拟批次映射（`scope="batch"`、`parent_task_id = 0`、`task_ids_json` 存去重关联任务 ID、`snapshot_json` 存规范条目快照），后续相同活跃集合的无键重复提交复用同一虚拟 `request_id`。
 
 ## 响应
@@ -141,7 +141,7 @@ curl -X POST -H "X-API-Key: qms_xxxxxxxxxxxxxxxxxxxxxxxx" "http://127.0.0.1:1233
 
 ## 不变量与验证
 
-- 禁止请求控制服务端 `local_path`（含批量 `items[].local_path` 整批 `400`）；入口零同步外部 I/O；未绑定独立规则拒绝 `download_meta=true` 及仅凭 115 `file_id` 删除（均返 `400`），且校验显式 `source_type`/`account_id` 与双传 `sync_path_id`/`directory_upload_rule_id` 归属；批量硬上限 `200` 且全拒必回 `422`；幂等哈希顺序无关；详情不泄 `pick_code`/`request_hash`/未脱敏内部错误；`refresh_media_servers=false`（含未绑定规则）或任一批量/目录子任务失败时不触发媒体刷新；列表传 `request_id` 豁免仅查顶层任务限制。
+- 禁止请求控制服务端 `local_path`（含批量 `items[].local_path` 整批 `400`）；入口零同步外部 I/O；未绑定独立规则拒绝 `download_meta=true` 及仅凭 115 `file_id` 删除（均返 `400`），且校验显式 `source_type`/`account_id` 与双传 `sync_path_id`/`directory_upload_rule_id` 归属；批量硬上限 `200` 且全拒必回 `422`；幂等哈希顺序无关且批量条目标识计入 `pick_code`（同路径或同 `file_id` 不同 `pick_code` 不折叠、不跨批回放且复用同一活跃 `Idempotency-Key` 返 `409`）；携带已绑定 `directory_upload_rule_id` 的单文件请求不复用无规则批量子任务；详情不泄 `pick_code`/`request_hash`/未脱敏内部错误；`refresh_media_servers=false`（含未绑定规则）或任一批量/目录子任务失败时不触发媒体刷新；列表传 `request_id` 豁免仅查顶层任务限制。
 - **验证**（命令边界见 [验证说明](../engineering/verification.md)）：
 
 ```bash

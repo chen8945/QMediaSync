@@ -315,13 +315,18 @@ func (s *WebhookService) SubmitWebhookFile(ctx context.Context, req WebhookFileR
 			}
 
 			var created *models.StrmGenerationTask
-			// 先检查是否存在同一文件的活跃批量子任务。
-			if existing, ok, findErr := findActiveWebhookBatchChildByItem(tx, target.syncPathID, taskType, req.DownloadMeta, req.RefreshMediaServers, item); findErr != nil {
-				return findErr
-			} else if ok {
-				created = existing
-				reused = true
-			} else {
+			// 仅无绑定目录监控规则时检查同一文件的活跃批量子任务（批量子任务不携带规则覆盖配置）。
+			if target.ruleID == 0 {
+				existing, ok, findErr := findActiveWebhookBatchChildByItem(tx, target.syncPathID, target.ruleIDValue(), target.sourceType, taskType, req.DownloadMeta, req.RefreshMediaServers, item)
+				if findErr != nil {
+					return findErr
+				}
+				if ok {
+					created = existing
+					reused = true
+				}
+			}
+			if created == nil {
 				task := &models.StrmGenerationTask{
 					Source:                models.StrmGenerationSourceWebhook,
 					TaskType:              taskType,
@@ -922,6 +927,7 @@ func (s *WebhookService) SubmitWebhookDirectory(ctx context.Context, req Webhook
 			}
 			taskID = created.ID
 			reused = taskReused
+			createdByThisTx := !taskReused
 			if reused && created.RequestId != "" {
 				responseRequestID = created.RequestId
 			}
@@ -951,6 +957,11 @@ func (s *WebhookService) SubmitWebhookDirectory(ctx context.Context, req Webhook
 						taskID = ids[0]
 					} else {
 						taskID = bound.ParentTaskId
+					}
+					if createdByThisTx && taskID != created.ID {
+						if delErr := tx.Delete(&models.StrmGenerationTask{}, created.ID).Error; delErr != nil {
+							return delErr
+						}
 					}
 					if bound.RequestId != "" {
 						responseRequestID = bound.RequestId
@@ -1813,7 +1824,7 @@ func canonicalWebhookItemKey(sourceType models.SourceType, action string, item W
 	if item.Path != "" {
 		normPath = NormalizeRemotePathForSource(sourceType, item.Path)
 	}
-	return models.BuildStrmRequestHash("webhook:item", action, item.FileID, normPath, item.FileName)
+	return models.BuildStrmRequestHash("webhook:item", action, item.FileID, item.PickCode, normPath, item.FileName)
 }
 
 func encodeWebhookBatchSnapshot(contentHash string, taskIDByKey map[string]uint) (string, error) {
@@ -1989,6 +2000,7 @@ func canonicalKeyFromTask(sourceType models.SourceType, task *models.StrmGenerat
 	}
 	return canonicalWebhookItemKey(sourceType, action, WebhookFileItem{
 		FileID:   task.FileId,
+		PickCode: task.PickCode,
 		Path:     task.Path,
 		FileName: task.FileName,
 	})
@@ -2154,47 +2166,124 @@ func findActiveStandaloneTasksForBatchItems(
 		return matched, nil
 	}
 
-	byFileID := make(map[string]models.StrmGenerationTask, len(rows))
-	byPathName := make(map[string]models.StrmGenerationTask, len(rows))
+	byFileID := make(map[string][]models.StrmGenerationTask, len(rows))
+	byPathName := make(map[string][]models.StrmGenerationTask, len(rows))
 	for _, row := range rows {
-		if row.FileId != "" {
-			key := string(row.TaskType) + "\x00" + row.FileId
-			if _, exists := byFileID[key]; !exists {
-				byFileID[key] = row
-			}
+		if rowFileID := strings.TrimSpace(row.FileId); rowFileID != "" {
+			key := string(row.TaskType) + "\x00" + rowFileID
+			byFileID[key] = append(byFileID[key], row)
 		}
 		if row.Path != "" && row.FileName != "" {
 			normPath := NormalizeRemotePathForSource(sourceType, row.Path)
 			key := string(row.TaskType) + "\x00" + normPath + "\x00" + row.FileName
-			if _, exists := byPathName[key]; !exists {
-				byPathName[key] = row
-			}
+			byPathName[key] = append(byPathName[key], row)
 		}
 	}
 	for _, p := range items {
+		found := false
 		if p.item.FileID != "" {
-			if row, ok := byFileID[string(p.taskType)+"\x00"+p.item.FileID]; ok {
+			for _, row := range byFileID[string(p.taskType)+"\x00"+p.item.FileID] {
+				if webhookTaskConflictsWithItem(sourceType, row, p.item) {
+					continue
+				}
 				matched[p.index] = row
+				found = true
+				break
+			}
+			if found {
 				continue
 			}
 		}
 		if p.item.Path != "" && p.item.FileName != "" {
 			normPath := NormalizeRemotePathForSource(sourceType, p.item.Path)
-			if row, ok := byPathName[string(p.taskType)+"\x00"+normPath+"\x00"+p.item.FileName]; ok {
+			for _, row := range byPathName[string(p.taskType)+"\x00"+normPath+"\x00"+p.item.FileName] {
+				if webhookTaskConflictsWithItem(sourceType, row, p.item) {
+					continue
+				}
 				matched[p.index] = row
+				break
 			}
 		}
 	}
 	return matched, nil
 }
 
-func findActiveWebhookBatchChildByItem(tx *gorm.DB, syncPathID uint, taskType models.StrmGenerationTaskType, downloadMeta, refreshMedia bool, item WebhookFileItem) (*models.StrmGenerationTask, bool, error) {
-	if syncPathID == 0 {
+func baiduWebhookIdentity(fileID, pickCode, fileName string) (objectID, pathID string) {
+	objectID = pickCode
+	if fileID == "" {
+		return objectID, ""
+	}
+	if isBaiduObjectIDCandidate(fileID, fileName) {
+		if objectID == "" {
+			objectID = fileID
+		}
+		return objectID, ""
+	}
+	return objectID, NormalizeRemotePathForSource(models.SourceTypeBaiduPan, fileID)
+}
+
+// webhookTaskConflictsWithItem 按存储来源判断既有活跃任务与新 Webhook 条目是否存在明确身份冲突，
+// 防止同路径文件被替换后，跨模式去重误复用旧版本任务而静默丢弃新版本的 upsert 或 file_delete。
+func webhookTaskConflictsWithItem(sourceType models.SourceType, row models.StrmGenerationTask, item WebhookFileItem) bool {
+	rowFileID := strings.TrimSpace(row.FileId)
+	rowPickCode := strings.TrimSpace(row.PickCode)
+	itemFileID := strings.TrimSpace(item.FileID)
+	itemPickCode := strings.TrimSpace(item.PickCode)
+
+	switch sourceType {
+	case models.SourceTypeBaiduPan:
+		if rowPickCode != "" && itemPickCode != "" && rowPickCode != itemPickCode {
+			return true
+		}
+		rowObjID, rowPathID := baiduWebhookIdentity(rowFileID, rowPickCode, row.FileName)
+		itemObjID, itemPathID := baiduWebhookIdentity(itemFileID, itemPickCode, item.FileName)
+		if rowObjID != "" && itemObjID != "" && rowObjID != itemObjID {
+			return true
+		}
+		if rowPathID != "" && itemPathID != "" && rowPathID != itemPathID {
+			return true
+		}
+		return false
+	case models.SourceTypeOpenList:
+		if rowPickCode != "" && itemPickCode != "" && rowPickCode != itemPickCode {
+			return true
+		}
+		if rowFileID != "" && itemFileID != "" &&
+			NormalizeRemotePathForSource(models.SourceTypeOpenList, rowFileID) != NormalizeRemotePathForSource(models.SourceTypeOpenList, itemFileID) {
+			return true
+		}
+		return false
+	case models.SourceTypeLocal:
+		if rowPickCode != "" && itemPickCode != "" && rowPickCode != itemPickCode {
+			return true
+		}
+		if rowFileID != "" && itemFileID != "" {
+			normRow := NormalizeRemotePathForSource(models.SourceTypeLocal, rowFileID)
+			normItem := NormalizeRemotePathForSource(models.SourceTypeLocal, itemFileID)
+			if !models.SameSyncFileLocalPath(normRow, normItem) {
+				return true
+			}
+		}
+		return false
+	default:
+		if rowFileID != "" && itemFileID != "" && rowFileID != itemFileID {
+			return true
+		}
+		if rowPickCode != "" && itemPickCode != "" && rowPickCode != itemPickCode {
+			return true
+		}
+		return false
+	}
+}
+
+func findActiveWebhookBatchChildByItem(tx *gorm.DB, syncPathID uint, ruleID uint, sourceType models.SourceType, taskType models.StrmGenerationTaskType, downloadMeta, refreshMedia bool, item WebhookFileItem) (*models.StrmGenerationTask, bool, error) {
+	if syncPathID == 0 || ruleID > 0 {
 		return nil, false, nil
 	}
 	q := tx.Model(&models.StrmGenerationTask{}).
 		Where("sync_path_id = ? AND task_type = ? AND parent_task_id > 0 AND download_meta = ? AND refresh_media_servers = ?",
 			syncPathID, taskType, downloadMeta, refreshMedia).
+		Where("directory_upload_rule_id IS NULL OR directory_upload_rule_id = 0").
 		Where("status IN ?", []models.StrmGenerationStatus{
 			models.StrmGenerationStatusPending,
 			models.StrmGenerationStatusRunning,
@@ -2210,15 +2299,26 @@ func findActiveWebhookBatchChildByItem(tx *gorm.DB, syncPathID uint, taskType mo
 	default:
 		return nil, false, nil
 	}
-	var existing models.StrmGenerationTask
-	err := q.Order("id ASC").First(&existing).Error
-	if err == nil {
-		return &existing, true, nil
+	var rows []models.StrmGenerationTask
+	if err := q.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, false, err
 	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, false, nil
+	if item.FileID != "" {
+		for i := range rows {
+			if strings.TrimSpace(rows[i].FileId) == item.FileID && !webhookTaskConflictsWithItem(sourceType, rows[i], item) {
+				matched := rows[i]
+				return &matched, true, nil
+			}
+		}
 	}
-	return nil, false, err
+	for i := range rows {
+		if webhookTaskConflictsWithItem(sourceType, rows[i], item) {
+			continue
+		}
+		matched := rows[i]
+		return &matched, true, nil
+	}
+	return nil, false, nil
 }
 
 func getWebhookChildrenWithDB(tx *gorm.DB, parentID uint) ([]models.StrmGenerationTask, error) {

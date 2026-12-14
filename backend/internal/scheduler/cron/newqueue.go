@@ -336,6 +336,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 		q.mutex.Lock()
 		if queued := q.waitingQueue[task.Key()]; queued != task || task.isCancelled() {
 			delete(q.channelQueued, task)
+			q.pumpWaitingTasksUnsafe()
 			q.mutex.Unlock()
 			logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 			return
@@ -353,6 +354,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 			case <-task.cancelSignal():
 				q.mutex.Lock()
 				delete(q.channelQueued, task)
+				q.pumpWaitingTasksUnsafe()
 				q.mutex.Unlock()
 				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 				return
@@ -369,6 +371,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 			case <-task.cancelSignal():
 				q.mutex.Lock()
 				delete(q.channelQueued, task)
+				q.pumpWaitingTasksUnsafe()
 				q.mutex.Unlock()
 				logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 				return
@@ -380,6 +383,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 		q.mutex.Lock()
 		if queued := q.waitingQueue[task.Key()]; queued != task || task.isCancelled() {
 			delete(q.channelQueued, task)
+			q.pumpWaitingTasksUnsafe()
 			q.mutex.Unlock()
 			logInfo("任务已被取消，跳过处理：类型=%s，ID=%d", task.TaskType.DisplayName(), task.ID)
 			return
@@ -398,6 +402,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 		q.currentTask = task
 		delete(q.waitingQueue, task.Key())
 		delete(q.channelQueued, task)
+		q.pumpWaitingTasksUnsafe()
 		q.mutex.Unlock()
 		break
 	}
@@ -415,6 +420,7 @@ func (q *NewSyncQueuePerType) runQueuedTask(task *NewSyncTask) {
 
 	q.mutex.Lock()
 	q.currentTask = nil
+	q.pumpWaitingTasksUnsafe()
 	q.mutex.Unlock()
 	if semAcquired {
 		<-q.execSem
@@ -828,29 +834,40 @@ func (q *NewSyncQueuePerType) Resume() {
 		close(q.resumeCh)
 		q.resumeCh = nil
 	}
-	if q.channelQueued == nil {
-		q.channelQueued = make(map[*NewSyncTask]struct{})
-	}
-	taskCount := 0
-	for _, task := range q.waitingQueue {
-		if _, alreadyQueued := q.channelQueued[task]; alreadyQueued {
-			continue
-		}
-		select {
-		case q.taskChan <- task:
-			q.channelQueued[task] = struct{}{}
-			taskCount++
-		default:
-			goto done
-		}
-	}
-done:
+	taskCount := q.pumpWaitingTasksUnsafe()
 	if len(q.waitingQueue) > 0 {
 		q.startProcessorIfNotRunningUnsafe()
 	}
 	q.mutex.Unlock()
 	q.processorStartMu.Unlock()
 	logInfo("恢复队列：SourceType=%s，已重新交付 %d 个任务", q.sourceType, taskCount)
+}
+
+// pumpWaitingTasksUnsafe 将 waitingQueue 中尚未投递到 taskChan 的任务补投到通道；调用方必须持有 q.mutex 写锁。
+func (q *NewSyncQueuePerType) pumpWaitingTasksUnsafe() int {
+	if q.status != QueueStatusRunning || len(q.waitingQueue) == 0 {
+		return 0
+	}
+	if q.channelQueued == nil {
+		q.channelQueued = make(map[*NewSyncTask]struct{})
+	}
+	pumped := 0
+	for _, task := range q.waitingQueue {
+		if task == nil || task.isCancelled() {
+			continue
+		}
+		if _, alreadyQueued := q.channelQueued[task]; alreadyQueued {
+			continue
+		}
+		select {
+		case q.taskChan <- task:
+			q.channelQueued[task] = struct{}{}
+			pumped++
+		default:
+			return pumped
+		}
+	}
+	return pumped
 }
 
 func (q *NewSyncQueuePerType) GetStatus() map[string]any {

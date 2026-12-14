@@ -34,7 +34,7 @@
 
 ## 架构契约
 
-- [认证与浏览器会话](architecture/authentication-sessions.md)：首次管理员、本地管理员恢复、TOTP 两步验证、浏览器 Cookie/CSRF、API Key 与 72 条高危路由分层、可信来源与可信代理（`trusted_proxies`）、`/proxy-115` 不透明票据、Emby 302 fail-closed 鉴权及下载权限边界。
+- [认证与浏览器会话](architecture/authentication-sessions.md)：首次管理员、本地管理员恢复、TOTP 两步验证、浏览器 Cookie/CSRF、API Key 与 80 条高危路由分层、可信来源与可信代理（`trusted_proxies`）、`/proxy-115` 不透明票据、Emby 302 fail-closed 鉴权及下载权限边界。
 - [实时事件（SSE）](architecture/realtime-events.md)：`/api/events/stream`、通用日志（`file_id + cursor`）与同步任务详情流（`stream_epoch:sequence`）的 SSE 协议、快照回放、`2s` 落盘窗口、5s 降级边界及 `fsnotify` 日志 tailer。
 - [上传和 STRM 后处理流程](architecture/upload-and-strm-processing.md)：泛型有界上传／下载队列（`transfer.Queue[T]`）、115 秒传等待与 OSS 分片双层断点续传、目录监控上传（`115`/`baidupan`/`openlist` 绑定与独立模式）、STRM 纯核心双管道生成及源文件安全清理。
 - [播放直链、预加载与多端隔离](architecture/playback-and-preload.md)：进程内 `DirectLinkService` 直链解析、Emby 302 播放缓存与 HEAD 检查、统一 STRM 播放链接预加载（触发信号、60s 关联、预算冷却与 72h UA 映射）及 115 `/多端播放` 副本隔离与回收站维护。

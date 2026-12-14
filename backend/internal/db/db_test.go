@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"qmediasync/internal/db/database"
+	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -40,7 +41,7 @@ func runReadThenWriteTx(db *gorm.DB) error {
 // TestInitSqlite3限制连接池为单连接 验证 SQLite 连接池被限制为一个连接。
 // SQLite 同一时间只允许一个写事务；多连接时事务的写升级可能直接失败，
 // busy_timeout 不会重试快照冲突这种错误。
-func TestInitSqlite3限制连接池为单连接(t *testing.T) {
+func TestInitSqlite3LimitsConnectionPoolToSingleConnection(t *testing.T) {
 	sqliteDb := InitSqlite3(filepath.Join(t.TempDir(), "pool.db"))
 
 	sqlDB, err := sqliteDb.DB()
@@ -59,7 +60,7 @@ func TestInitSqlite3限制连接池为单连接(t *testing.T) {
 // TestInitSqlite3先读后写事务在并发写入下不返回锁错误 覆盖账号授权落库的访问形态：
 // 事务内先查询唯一性再更新，同时另有 goroutine 持续写入其他表（如请求统计）。
 // 单连接会把这些写入排到事务前后，事务不会在写升级时遇到快照冲突。
-func TestInitSqlite3先读后写事务在并发写入下不返回锁错误(t *testing.T) {
+func TestInitSqlite3ReadThenWriteTransactionsAvoidLockErrorsUnderConcurrency(t *testing.T) {
 	sqliteDb := InitSqlite3(filepath.Join(t.TempDir(), "snapshot.db"))
 
 	sqlDB, err := sqliteDb.DB()
@@ -117,7 +118,7 @@ func TestInitSqlite3先读后写事务在并发写入下不返回锁错误(t *te
 }
 
 // TestInitSqlite3单连接下先读后写事务不会自我死锁 保证单连接配置不会因为事务内等待新连接而卡死。
-func TestInitSqlite3单连接下先读后写事务不会自我死锁(t *testing.T) {
+func TestInitSqlite3SingleConnectionReadThenWriteTransactionDoesNotDeadlock(t *testing.T) {
 	sqliteDb := InitSqlite3(filepath.Join(t.TempDir(), "deadlock.db"))
 
 	sqlDB, err := sqliteDb.DB()
@@ -190,6 +191,78 @@ func TestSQLiteQueryLogging(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "no such table: missing_logging_probe") {
 		t.Fatalf("真实 SQL 错误未记录：%s", data)
+	}
+}
+
+type slowExecConnPool struct {
+	gorm.ConnPool
+	delay time.Duration
+}
+
+func (p *slowExecConnPool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	time.Sleep(p.delay)
+	return p.ConnPool.ExecContext(ctx, query, args...)
+}
+
+func TestDatabaseLoggerParameterizedQueriesDropsBoundSecrets(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "sql-param-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = output
+	t.Cleanup(func() { os.Stdout = previous; _ = output.Close() })
+
+	conn := InitSqlite3(filepath.Join(t.TempDir(), "param-logging.db"))
+	pool, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+
+	if err := conn.Exec("CREATE TABLE secret_probe (id INTEGER PRIMARY KEY, secret TEXT NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	const (
+		errSecret  = "err-plaintext-token-secret-xyz987"
+		slowSecret = "slow-plaintext-token-secret-abc654"
+	)
+	if err := conn.Exec("INSERT INTO secret_probe (id, secret) VALUES (?, ?)", 1, "initial").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. SQL 错误路径（主键冲突）：必须记录 SQL 模板，但绝不能输出绑定参数明文。
+	if err := conn.Exec("INSERT INTO secret_probe (id, secret) VALUES (?, ?)", 1, errSecret).Error; err == nil {
+		t.Fatal("duplicate primary key insert should fail")
+	}
+
+	// 2. 慢 SQL 路径（>= 200ms）：通过包装连接池触发真实慢查询日志，验证保留模板且隐藏绑定参数。
+	slowDB, err := gorm.Open(sqlite.Dialector{Conn: &slowExecConnPool{ConnPool: pool, delay: 220 * time.Millisecond}}, &gorm.Config{
+		SkipDefaultTransaction: true,
+		Logger:                 newDatabaseLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := slowDB.Exec("UPDATE secret_probe SET secret = ? WHERE id = ?", slowSecret, 1).Error; err != nil {
+		t.Fatalf("slow update failed: %v", err)
+	}
+
+	data, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := string(data)
+	if !strings.Contains(logged, "INSERT INTO secret_probe") {
+		t.Fatalf("SQL error log missing query template:\n%s", logged)
+	}
+	if !strings.Contains(logged, "SLOW SQL") || !strings.Contains(logged, "UPDATE secret_probe") {
+		t.Fatalf("slow SQL log missing SLOW SQL marker or query template:\n%s", logged)
+	}
+	for _, secret := range []string{errSecret, slowSecret} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("newDatabaseLogger() leaked bound secret %q:\n%s", secret, logged)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package rename
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,10 +23,6 @@ func NewRenameLocal(ctx context.Context, scrapePath *models.ScrapePath) *RenameL
 }
 
 func (r *RenameLocal) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPath, destPathId, newName string) error {
-	if helpers.PathExists(filepath.Join(destPathId, newName)) {
-		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", newName)
-		return nil
-	}
 	switch mediaFile.RenameType {
 	case models.RenameTypeCopy:
 		return r.copy(mediaFile, destPathId, newName)
@@ -59,21 +56,27 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		mediaFile.Media.VideoFileId = destFullPath
-		mediaFile.Media.VideoPickCode = destFullPath
+		if mediaFile.Media != nil {
+			mediaFile.Media.VideoFileId = destFullPath
+			mediaFile.Media.VideoPickCode = destFullPath
+		}
 	} else {
-		mediaFile.MediaEpisode.VideoFileId = destFullPath
-		mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.VideoFileId = destFullPath
+			mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		}
 	}
 	oldBaseName := strings.TrimSuffix(mediaFile.VideoFilename, mediaFile.VideoExt)
 	// 移动字幕文件到新目录
-	if mediaFile.SubtitleFileJson != "" {
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		} else {
-			mediaFile.MediaEpisode.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		}
+	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
+		mediaFile.DecodeJson()
+	}
+	if len(mediaFile.SubtitleFiles) > 0 {
+		movedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
+			if sub == nil {
+				continue
+			}
 			// 重命名并移动
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			newSubFullPath := filepath.Join(destPathId, newSubName)
@@ -82,25 +85,31 @@ func (r *RenameLocal) move(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 				helpers.AppLogger.Errorf("移动字幕文件 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
 				helpers.AppLogger.Debugf("字幕文件 %s 成功移动到 %s", sub.FileId, destPathId+"/"+newSubName)
-				newSub := &models.MediaMetaFiles{
+				movedSubs = append(movedSubs, &models.MediaMetaFiles{
 					FileName: newSubName,
 					FileId:   newSubFullPath,
 					PickCode: newSubFullPath,
-				}
-				if mediaFile.MediaType != models.MediaTypeTvShow {
-					mediaFile.Media.SubtitleFiles = append(mediaFile.Media.SubtitleFiles, newSub)
-				} else {
-					mediaFile.MediaEpisode.SubtitleFiles = append(mediaFile.MediaEpisode.SubtitleFiles, newSub)
-				}
+				})
+			}
+		}
+		if mediaFile.MediaType != models.MediaTypeTvShow {
+			if mediaFile.Media != nil {
+				mediaFile.Media.SubtitleFiles = movedSubs
+			}
+		} else {
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.SubtitleFiles = movedSubs
 			}
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		// 保存
-		mediaFile.Media.Save()
+		if mediaFile.Media != nil {
+			mediaFile.Media.Save()
+		}
 	} else {
-		// 保存
-		mediaFile.MediaEpisode.Save()
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.Save()
+		}
 	}
 	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
 		// 其他类型仅整理时，也需要把图片和 NFO 一起转移过去
@@ -150,21 +159,27 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		mediaFile.Media.VideoFileId = destFullPath
-		mediaFile.Media.VideoPickCode = destFullPath
+		if mediaFile.Media != nil {
+			mediaFile.Media.VideoFileId = destFullPath
+			mediaFile.Media.VideoPickCode = destFullPath
+		}
 	} else {
-		mediaFile.MediaEpisode.VideoFileId = destFullPath
-		mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.VideoFileId = destFullPath
+			mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		}
 	}
 	oldBaseName := strings.TrimSuffix(mediaFile.VideoFilename, mediaFile.VideoExt)
 	// 复制字幕文件到新目录
-	if mediaFile.SubtitleFileJson != "" {
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		} else {
-			mediaFile.MediaEpisode.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		}
+	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
+		mediaFile.DecodeJson()
+	}
+	if len(mediaFile.SubtitleFiles) > 0 {
+		copiedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
+			if sub == nil {
+				continue
+			}
 			// 重命名并复制
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 			newSubFullPath := filepath.Join(destPathId, newSubName)
@@ -173,25 +188,31 @@ func (r *RenameLocal) copy(mediaFile *models.ScrapeMediaFile, destPathId, newNam
 				helpers.AppLogger.Errorf("复制字幕文件 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
 				helpers.AppLogger.Debugf("字幕文件 %s 成功复制到 %s", sub.FileId, destPathId+"/"+newSubName)
-				newSub := &models.MediaMetaFiles{
+				copiedSubs = append(copiedSubs, &models.MediaMetaFiles{
 					FileName: newSubName,
 					FileId:   newSubFullPath,
 					PickCode: newSubFullPath,
-				}
-				if mediaFile.MediaType != models.MediaTypeTvShow {
-					mediaFile.Media.SubtitleFiles = append(mediaFile.Media.SubtitleFiles, newSub)
-				} else {
-					mediaFile.MediaEpisode.SubtitleFiles = append(mediaFile.MediaEpisode.SubtitleFiles, newSub)
-				}
+				})
+			}
+		}
+		if mediaFile.MediaType != models.MediaTypeTvShow {
+			if mediaFile.Media != nil {
+				mediaFile.Media.SubtitleFiles = copiedSubs
+			}
+		} else {
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.SubtitleFiles = copiedSubs
 			}
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		// 保存
-		mediaFile.Media.Save()
+		if mediaFile.Media != nil {
+			mediaFile.Media.Save()
+		}
 	} else {
-		// 保存
-		mediaFile.MediaEpisode.Save()
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.Save()
+		}
 	}
 
 	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
@@ -247,52 +268,67 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		mediaFile.Media.VideoFileId = destFullPath
-		mediaFile.Media.VideoPickCode = destFullPath
+		if mediaFile.Media != nil {
+			mediaFile.Media.VideoFileId = destFullPath
+			mediaFile.Media.VideoPickCode = destFullPath
+		}
 	} else {
-		mediaFile.MediaEpisode.VideoFileId = destFullPath
-		mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.VideoFileId = destFullPath
+			mediaFile.MediaEpisode.VideoPickCode = destFullPath
+		}
 	}
 	oldBaseName := strings.TrimSuffix(mediaFile.VideoFilename, mediaFile.VideoExt)
 	// 创建字幕文件链接到新目录
-	if mediaFile.SubtitleFileJson != "" {
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		} else {
-			mediaFile.MediaEpisode.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		}
+	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
+		mediaFile.DecodeJson()
+	}
+	if len(mediaFile.SubtitleFiles) > 0 {
+		linkedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
+			if sub == nil {
+				continue
+			}
 			// 重命名并创建链接
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+			newSubFullPath := filepath.Join(destPathId, newSubName)
 			var err error
-			if isHard {
-				err = os.Link(sub.FileId, filepath.Join(destPathId, newSubName))
-			} else {
-				err = os.Symlink(sub.FileId, filepath.Join(destPathId, newSubName))
+			if !helpers.PathExists(newSubFullPath) {
+				if isHard {
+					err = os.Link(sub.FileId, newSubFullPath)
+				} else {
+					err = os.Symlink(sub.FileId, newSubFullPath)
+				}
 			}
 			if err != nil {
 				helpers.AppLogger.Errorf("创建字幕文件链接 %s 到 %s 失败：%v", sub.FileName, destPathId+"/"+newSubName, err)
 			} else {
 				helpers.AppLogger.Debugf("字幕文件 %s 成功链接到 %s", sub.FileId, destPathId+"/"+newSubName)
-				newSub := &models.MediaMetaFiles{
+				linkedSubs = append(linkedSubs, &models.MediaMetaFiles{
 					FileName: newSubName,
-					FileId:   filepath.Join(destPathId, newSubName),
-					PickCode: filepath.Join(destPathId, newSubName),
-				}
-				if mediaFile.MediaType != models.MediaTypeTvShow {
-					mediaFile.Media.SubtitleFiles = append(mediaFile.Media.SubtitleFiles, newSub)
-				} else {
-					mediaFile.MediaEpisode.SubtitleFiles = append(mediaFile.MediaEpisode.SubtitleFiles, newSub)
-				}
+					FileId:   newSubFullPath,
+					PickCode: newSubFullPath,
+				})
+			}
+		}
+		if mediaFile.MediaType != models.MediaTypeTvShow {
+			if mediaFile.Media != nil {
+				mediaFile.Media.SubtitleFiles = linkedSubs
+			}
+		} else {
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.SubtitleFiles = linkedSubs
 			}
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
-		// 保存
-		mediaFile.Media.Save()
+		if mediaFile.Media != nil {
+			mediaFile.Media.Save()
+		}
 	} else {
-		// 保存
-		mediaFile.MediaEpisode.Save()
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.Save()
+		}
 	}
 	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
 		// 其他类型仅整理时，也需要把图片和 NFO 一起链接过去
@@ -300,11 +336,14 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 			for _, imageFile := range mediaFile.ImageFiles {
 				// 重命名并创建链接
 				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+				targetImagePath := filepath.Join(destPathId, newImageName)
 				var err error
-				if isHard {
-					err = os.Link(imageFile.FileId, filepath.Join(destPathId, newImageName))
-				} else {
-					err = os.Symlink(imageFile.FileId, filepath.Join(destPathId, newImageName))
+				if !helpers.PathExists(targetImagePath) {
+					if isHard {
+						err = os.Link(imageFile.FileId, targetImagePath)
+					} else {
+						err = os.Symlink(imageFile.FileId, targetImagePath)
+					}
 				}
 				if err != nil {
 					helpers.AppLogger.Errorf("创建图片文件链接 %s 到 %s 失败：%v", imageFile.FileName, destPathId+"/"+newImageName, err)
@@ -316,12 +355,15 @@ func (r *RenameLocal) symlink(mediaFile *models.ScrapeMediaFile, destPathId, new
 		// 创建 NFO 文件链接
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+			targetNfoPath := filepath.Join(destPathId, newNfoName)
 			// 创建 NFO 文件链接到新目录
 			var err error
-			if isHard {
-				err = os.Link(mediaFile.NfoFileId, filepath.Join(destPathId, newNfoName))
-			} else {
-				err = os.Symlink(mediaFile.NfoFileId, filepath.Join(destPathId, newNfoName))
+			if !helpers.PathExists(targetNfoPath) {
+				if isHard {
+					err = os.Link(mediaFile.NfoFileId, targetNfoPath)
+				} else {
+					err = os.Symlink(mediaFile.NfoFileId, targetNfoPath)
+				}
 			}
 			if err != nil {
 				helpers.AppLogger.Errorf("创建 NFO 文件链接 %s 到 %s 失败：%v", mediaFile.NfoFileName, destPathId+"/"+newNfoName, err)
@@ -442,13 +484,17 @@ func (r *RenameLocal) ReadFileContent(fileId string) ([]byte, error) {
 
 func (r *RenameLocal) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files []models.WillDeleteFile) error {
 	for _, f := range files {
-		// 检查是否存在
-		if !helpers.PathExists(f.FullFilePath) {
+		// 使用 os.Lstat 检查条目本身而非跟随符号链接目标，避免悬空软链接被误判为不存在而残留。
+		if _, statErr := os.Lstat(f.FullFilePath); errors.Is(statErr, os.ErrNotExist) {
 			helpers.AppLogger.Debugf("本地文件不存在，无需删除：路径：%s", f.FullFilePath)
 			continue
 		}
 		err := os.Remove(f.FullFilePath)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				helpers.AppLogger.Debugf("本地文件不存在，无需删除：路径：%s", f.FullFilePath)
+				continue
+			}
 			helpers.AppLogger.Errorf("删除本地文件失败：路径：%s，%v", f.FullFilePath, err)
 			continue
 		}
@@ -473,8 +519,43 @@ func (r *RenameLocal) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	return nil
 }
 
+func (r *RenameLocal) InspectDir(dirPath, dirID string) (bool, bool, error) {
+	if r == nil {
+		return false, false, errors.New("本地重命名驱动未初始化")
+	}
+	target := strings.TrimSpace(dirID)
+	if target == "" {
+		target = strings.TrimSpace(dirPath)
+	}
+	if target == "" {
+		return false, false, os.ErrInvalid
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return false, false, err
+	}
+	var hasVideo, hasSubdir bool
+	for _, entry := range entries {
+		if entry.IsDir() {
+			hasSubdir = true
+			continue
+		}
+		if isRollbackVideoFile(r.scrapePath, entry.Name()) {
+			hasVideo = true
+		}
+	}
+	return hasVideo, hasSubdir, nil
+}
+
 func (r *RenameLocal) DeleteDir(path, pathId string) error {
-	return os.RemoveAll(pathId)
+	target := strings.TrimSpace(pathId)
+	if target == "" {
+		target = strings.TrimSpace(path)
+	}
+	if target == "" {
+		return nil
+	}
+	return os.RemoveAll(target)
 }
 
 func (r *RenameLocal) Rename(fileId, newName string) error {

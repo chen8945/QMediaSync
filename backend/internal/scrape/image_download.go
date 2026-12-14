@@ -14,10 +14,11 @@ func (s *ScrapeBase) DownloadImages(parentPath, ua string, fileList map[string]s
 	var proxyURL string
 	if s != nil {
 		tmdbImageBaseURL = s.settings.GetTmdbImageUrl()
-		proxyURL = s.httpProxy
-	}
-	if proxyURL == "" {
-		proxyURL = configsettings.GetHTTPProxy()
+		proxyURL = s.settings.GetProxyUrl(s.httpProxy)
+	} else {
+		settings := configsettings.GetScrapeSettingsSnapshot()
+		tmdbImageBaseURL = settings.GetTmdbImageUrl()
+		proxyURL = settings.GetProxyUrl(configsettings.GetHTTPProxy())
 	}
 	downloadScrapeImages(s.context(), proxyURL, parentPath, ua, tmdbImageBaseURL, fileList)
 }

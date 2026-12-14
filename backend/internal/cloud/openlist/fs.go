@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	posixpath "path"
 	"strconv"
 	"strings"
 
@@ -91,6 +92,59 @@ func normalizeOpenListPath(path string) string {
 		path = "/" + path
 	}
 	return path
+}
+
+func hasOpenListDotSegment(normalized string) bool {
+	for segment := range strings.SplitSeq(normalized, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func validateOpenListDirPath(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("OpenList 目录路径不能为空")
+	}
+	normalized := normalizeOpenListPath(raw)
+	if hasOpenListDotSegment(normalized) {
+		return "", fmt.Errorf("OpenList 路径包含无效路径段")
+	}
+	return posixpath.Clean(normalized), nil
+}
+
+func validateOpenListTargetPath(raw string) (string, error) {
+	cleaned, err := validateOpenListDirPath(raw)
+	if err != nil {
+		return "", err
+	}
+	if cleaned == "/" {
+		return "", fmt.Errorf("禁止对 OpenList 根目录执行文件变更操作")
+	}
+	return cleaned, nil
+}
+
+func validateOpenListEntryName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+		return fmt.Errorf("OpenList 操作目标名称无效")
+	}
+	return nil
+}
+
+func validateOpenListEntryNames(dir string, names []string) error {
+	if len(names) == 0 {
+		return fmt.Errorf("OpenList 操作目标名称列表不能为空")
+	}
+	for _, name := range names {
+		if err := validateOpenListEntryName(name); err != nil {
+			return err
+		}
+		if posixpath.Clean(posixpath.Join(dir, name)) == "/" {
+			return fmt.Errorf("禁止对 OpenList 根目录执行文件变更操作")
+		}
+	}
+	return nil
 }
 
 // DirList 获取目录列表（POST /api/fs/dirs）。
@@ -350,8 +404,18 @@ func (c *Client) MoveWithTasksContext(ctx context.Context, oldPath, newPath stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	oldPath = normalizeOpenListPath(oldPath)
-	newPath = normalizeOpenListPath(newPath)
+	var err error
+	oldPath, err = validateOpenListDirPath(oldPath)
+	if err != nil {
+		return nil, err
+	}
+	newPath, err = validateOpenListDirPath(newPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateOpenListEntryNames(oldPath, names); err != nil {
+		return nil, err
+	}
 	type fileListReq struct {
 		OldPath string   `json:"src_dir"`
 		NewPath string   `json:"dst_dir"`
@@ -374,7 +438,7 @@ func (c *Client) MoveWithTasksContext(ctx context.Context, oldPath, newPath stri
 		result:   result,
 	}
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
-	_, err := c.doRequest("/api/fs/move", req, MakeRequestConfig(0, 0, 0))
+	_, err = c.doRequest("/api/fs/move", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -409,8 +473,18 @@ func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	oldPath = normalizeOpenListPath(oldPath)
-	newPath = normalizeOpenListPath(newPath)
+	var err error
+	oldPath, err = validateOpenListDirPath(oldPath)
+	if err != nil {
+		return nil, err
+	}
+	newPath, err = validateOpenListDirPath(newPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateOpenListEntryNames(oldPath, names); err != nil {
+		return nil, err
+	}
 	type fileListReq struct {
 		OldPath string   `json:"src_dir"`
 		NewPath string   `json:"dst_dir"`
@@ -433,7 +507,7 @@ func (c *Client) CopyWithTasksContext(ctx context.Context, oldPath, newPath stri
 		result:   result,
 	}
 	// 响应丢失时操作可能已生效，不自动重发写入；认证恢复沿用客户端逻辑。
-	_, err := c.doRequest("/api/fs/copy", req, MakeRequestConfig(0, 0, 0))
+	_, err = c.doRequest("/api/fs/copy", req, MakeRequestConfig(0, 0, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +531,14 @@ func (c *Client) RenameNoReplaceContext(ctx context.Context, path, newName strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = normalizeOpenListPath(path)
+	var err error
+	path, err = validateOpenListTargetPath(path)
+	if err != nil {
+		return err
+	}
+	if err := validateOpenListEntryName(newName); err != nil {
+		return err
+	}
 	data := struct {
 		Path      string `json:"path"`
 		Name      string `json:"name"`
@@ -489,7 +570,20 @@ func (c *Client) RenameContext(ctx context.Context, path, oldName, newName strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = normalizeOpenListPath(path)
+	var err error
+	path, err = validateOpenListDirPath(path)
+	if err != nil {
+		return err
+	}
+	if err := validateOpenListEntryName(oldName); err != nil {
+		return err
+	}
+	if err := validateOpenListEntryName(newName); err != nil {
+		return err
+	}
+	if posixpath.Clean(posixpath.Join(path, oldName)) == "/" {
+		return fmt.Errorf("禁止对 OpenList 根目录执行文件变更操作")
+	}
 	type fileListReq struct {
 		SrcDir        string `json:"src_dir"`
 		RenameObjects []struct {
@@ -516,7 +610,7 @@ func (c *Client) RenameContext(ctx context.Context, path, oldName, newName strin
 		jsonBody: reqData,
 		result:   result,
 	}
-	_, err := c.doRequest("/api/fs/batch_rename", req, nil)
+	_, err = c.doRequest("/api/fs/batch_rename", req, nil)
 	if err != nil {
 		return err
 	}
@@ -546,7 +640,14 @@ func (c *Client) deleteFiles(ctx context.Context, path string, names []string, o
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path = normalizeOpenListPath(path)
+	var err error
+	path, err = validateOpenListDirPath(path)
+	if err != nil {
+		return err
+	}
+	if err := validateOpenListEntryNames(path, names); err != nil {
+		return err
+	}
 	type fileListReq struct {
 		Dir   string   `json:"dir"`
 		Names []string `json:"names"`
@@ -562,7 +663,7 @@ func (c *Client) deleteFiles(ctx context.Context, path string, names []string, o
 		jsonBody: reqData,
 		result:   result,
 	}
-	_, err := c.doRequest("/api/fs/remove", req, options)
+	_, err = c.doRequest("/api/fs/remove", req, options)
 	if err != nil {
 		return err
 	}

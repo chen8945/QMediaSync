@@ -183,7 +183,8 @@ func cancelAccountPreload(sourceType SourceType, accountID uint) {
 func updateAccountWithIdentity(account *Account, updateData map[string]any) error {
 	// 账号授权字段在一条 UPDATE 中提交，唯一索引负责并发冲突判定。
 	// 不再先读后写，避免 SQLite 读快照升级为写事务时出现 SQLITE_BUSY_SNAPSHOT。
-	result := db.Db.Model(&Account{}).Where("id = ?", account.ID).Updates(updateData)
+	// UPDATE 含明文访问凭证，禁用 GORM SQL 日志避免唯一冲突或慢查询回显 Token。
+	result := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&Account{}).Where("id = ?", account.ID).Updates(updateData)
 	if result.Error != nil {
 		return mapAccountIdentityError(result.Error, updateData)
 	}
@@ -200,7 +201,8 @@ type accountTokenSnapshot struct {
 }
 
 func persistAccountTokenFields(account *Account, updateData map[string]any, expected *accountTokenSnapshot) error {
-	query := db.Db.Model(&Account{}).Where("id = ?", account.ID)
+	// SET 与 WHERE 均绑定明文 Token，禁用 GORM SQL 日志避免错误或慢查询泄露凭据。
+	query := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&Account{}).Where("id = ?", account.ID)
 	if expected != nil {
 		query = query.Where("access_token = ? AND refresh_token = ?", expected.token, expected.refreshToken)
 	}
@@ -404,6 +406,21 @@ func (account *Account) Delete() error {
 }
 
 func (account *Account) clearToken(reason string, expected *accountTokenSnapshot) bool {
+	secrets := make([]string, 0, 5)
+	for _, secret := range []string{account.Token, account.RefreshToken, account.Password} {
+		if secret != "" {
+			secrets = append(secrets, secret)
+		}
+	}
+	if expected != nil {
+		if expected.token != "" {
+			secrets = append(secrets, expected.token)
+		}
+		if expected.refreshToken != "" {
+			secrets = append(secrets, expected.refreshToken)
+		}
+	}
+	reason = helpers.SafeLogText(reason, secrets...)
 	if err := persistAccountTokenFields(account, map[string]any{
 		"access_token":     "",
 		"refresh_token":    "",
@@ -571,7 +588,7 @@ func CreateAccountFull(sourceType SourceType, AppId string, name string, token s
 		helpers.AppLogger.Errorf("保存开放平台账号失败：%v", err)
 		return nil
 	}
-	if err := db.Db.Save(account).Error; err != nil {
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Save(account).Error; err != nil {
 		helpers.AppLogger.Errorf("保存开放平台账号失败：%v", err)
 		return nil
 	}

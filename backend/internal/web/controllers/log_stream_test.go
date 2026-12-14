@@ -471,3 +471,36 @@ func TestDownloadLogFileSetsPrivateNoStoreAndRFC6266Disposition(t *testing.T) {
 		t.Fatalf("Content-Disposition = %q, want %q", got, wantDisp)
 	}
 }
+
+func TestGetOldLogsRejectsPosBelowMinusOne(t *testing.T) {
+	oldConfigDir := helpers.ConfigDir
+	helpers.ConfigDir = t.TempDir()
+	t.Cleanup(func() { helpers.ConfigDir = oldConfigDir })
+
+	logsDir := filepath.Join(helpers.ConfigDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "app.log"), []byte("2026/07/18 10:00:00.000000 [INFO] ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	router := gin.New()
+	router.GET("/logs/old", GetOldLogs)
+
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "/logs/old?path=app.log&direction=backward&pos=-2", nil))
+	var badResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(badRec.Body.Bytes(), &badResp); err != nil {
+		t.Fatal(err)
+	}
+	if badRec.Code != http.StatusBadRequest || badResp.ErrorCode != "INVALID_REQUEST" || len(badResp.FieldErrors) != 1 || badResp.FieldErrors[0].Field != "pos" {
+		t.Fatalf("pos=-2 expected 400 INVALID_REQUEST on pos, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/logs/old?path=app.log&direction=backward&pos=-1", nil))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("pos=-1 expected 200 OK, got %d %s", okRec.Code, okRec.Body.String())
+	}
+}

@@ -116,7 +116,7 @@ func writeDirectoryOperationResult(c *gin.Context, operation *models.DirectoryOp
 	if operation.Status == "failed" {
 		status := http.StatusBadRequest
 		switch result.ErrorCode {
-		case "SYNC_PATH_NOT_FOUND", "SCRAPE_PATH_NOT_FOUND", "RESOURCE_NOT_FOUND":
+		case "SYNC_PATH_NOT_FOUND", "SCRAPE_PATH_NOT_FOUND", "ACCOUNT_NOT_FOUND", "RESOURCE_NOT_FOUND":
 			status = http.StatusNotFound
 		case "IDEMPOTENCY_CONFLICT":
 			status = http.StatusConflict

@@ -116,3 +116,134 @@ func TestPreloadDownloadURLNetworkAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+func TestNewPreloadClientSharesDirectPooledTransport(t *testing.T) {
+	defaultConfigMu.RLock()
+	previousProxy := defaultProxyURL
+	defaultConfigMu.RUnlock()
+	t.Cleanup(func() {
+		_ = SetHTTPProxy(previousProxy)
+	})
+	if err := SetHTTPProxy(""); err != nil {
+		t.Fatalf("SetHTTPProxy(\"\") error = %v", err)
+	}
+
+	c1 := NewPreloadClient("token-a")
+	c2 := NewPreloadClient("token-b")
+
+	if c1.getAccessToken() != "token-a" || c2.getAccessToken() != "token-b" {
+		t.Fatalf("preload clients should retain isolated tokens: c1=%q c2=%q", c1.getAccessToken(), c2.getAccessToken())
+	}
+
+	hc1 := c1.ensureHTTPClient()
+	hc2 := c2.ensureHTTPClient()
+	if hc1 != hc2 {
+		t.Fatal("NewPreloadClient should reuse the same shared cloudkit.Client")
+	}
+
+	fb1, ok1 := hc1.HTTPClient().Transport.(defaultFallbackRoundTripper)
+	fb2, ok2 := hc2.HTTPClient().Transport.(defaultFallbackRoundTripper)
+	if !ok1 || !ok2 {
+		t.Fatalf("NewPreloadClient should wrap shared direct pool in defaultFallbackRoundTripper: tr1=%T tr2=%T", hc1.HTTPClient().Transport, hc2.HTTPClient().Transport)
+	}
+	tr1, ok1 := fb1.base.(*http.Transport)
+	tr2, ok2 := fb2.base.(*http.Transport)
+	if !ok1 || !ok2 || tr1 == nil || tr1 != tr2 {
+		t.Fatalf("NewPreloadClient should share a single *http.Transport base: tr1=%T(%p) tr2=%T(%p)", fb1.base, tr1, fb2.base, tr2)
+	}
+	if tr1.Proxy != nil {
+		t.Fatal("shared preload transport must set Proxy = nil (no env proxy)")
+	}
+	if err := c1.Close(); err != nil {
+		t.Fatalf("Close() on preload client returned error: %v", err)
+	}
+	if got, ok := c2.ensureHTTPClient().HTTPClient().Transport.(defaultFallbackRoundTripper); !ok || got.base != tr1 {
+		t.Fatal("Close() on one preload client must not affect shared transport")
+	}
+
+	// SetTransport 仅影响当前实例，不得污染共享预加载客户端。
+	custom := preloadTransportFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("custom")
+	})
+	c1.SetTransport(custom)
+	if got, ok := c2.ensureHTTPClient().HTTPClient().Transport.(defaultFallbackRoundTripper); !ok || got.base != tr1 {
+		t.Fatal("SetTransport on a preload client must not mutate shared transport")
+	}
+}
+
+func TestNewPreloadClientHonorsDefaultTransportAndSetHTTPProxy(t *testing.T) {
+	defaultConfigMu.RLock()
+	previousProxy := defaultProxyURL
+	defaultConfigMu.RUnlock()
+	t.Cleanup(func() {
+		_ = SetHTTPProxy(previousProxy)
+	})
+	if err := SetHTTPProxy(""); err != nil {
+		t.Fatalf("SetHTTPProxy(\"\") error = %v", err)
+	}
+
+	t.Run("honors_default_transport_override_when_direct", func(t *testing.T) {
+		previousTransport := http.DefaultTransport
+		var calls atomic.Int32
+		http.DefaultTransport = preloadTransportFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"errno":0,"list":[{"fs_id":123,"dlink":"https://d.pcs.baidu.com/file?k=1"}]}`)),
+				Request:    r,
+			}, nil
+		})
+		t.Cleanup(func() { http.DefaultTransport = previousTransport })
+
+		client := NewPreloadClient("tok-default-rt")
+		got, err := client.GetPreloadDownloadURL(t.Context(), "123")
+		if err != nil || !strings.Contains(got, "access_token=tok-default-rt") || calls.Load() != 1 {
+			t.Fatalf("GetPreloadDownloadURL via http.DefaultTransport override = (%q, %v), calls=%d", got, err, calls.Load())
+		}
+	})
+
+	t.Run("rebuilds_shared_client_on_SetHTTPProxy_and_restores_direct_pool", func(t *testing.T) {
+		directClient := NewPreloadClient("tok-1").ensureHTTPClient()
+
+		// 无效代理必须报错且不破坏现有共享直连客户端。
+		if err := SetHTTPProxy("ftp://invalid-proxy:21"); err == nil {
+			t.Fatal("SetHTTPProxy(invalid) = nil, want error")
+		}
+		if got := NewPreloadClient("tok-still-direct").ensureHTTPClient(); got != directClient {
+			t.Fatal("failed SetHTTPProxy must not replace shared preload client")
+		}
+
+		// 切换到有效代理后，新预加载客户端应共享带代理的 *http.Transport。
+		if err := SetHTTPProxy("http://127.0.0.1:8080"); err != nil {
+			t.Fatalf("SetHTTPProxy(valid) error = %v", err)
+		}
+		p1 := NewPreloadClient("tok-p1").ensureHTTPClient()
+		p2 := NewPreloadClient("tok-p2").ensureHTTPClient()
+		if p1 == directClient || p1 != p2 {
+			t.Fatal("SetHTTPProxy should swap shared preload client to a new shared proxy client")
+		}
+		proxyTr, ok := p1.HTTPClient().Transport.(*http.Transport)
+		if !ok || proxyTr == nil || proxyTr.Proxy == nil {
+			t.Fatalf("proxied preload transport = %T (Proxy=%v), want *http.Transport with non-nil Proxy", p1.HTTPClient().Transport, proxyTr)
+		}
+
+		// 清空代理后恢复 defaultFallbackRoundTripper 包裹的直连连接池（Proxy == nil）。
+		if err := SetHTTPProxy(""); err != nil {
+			t.Fatalf("SetHTTPProxy(\"\") error = %v", err)
+		}
+		d1 := NewPreloadClient("tok-d1").ensureHTTPClient()
+		d2 := NewPreloadClient("tok-d2").ensureHTTPClient()
+		if d1 == p1 || d1 != d2 {
+			t.Fatal("clearing SetHTTPProxy should swap back to a shared direct preload client")
+		}
+		fb, ok := d1.HTTPClient().Transport.(defaultFallbackRoundTripper)
+		if !ok {
+			t.Fatalf("restored preload transport = %T, want defaultFallbackRoundTripper", d1.HTTPClient().Transport)
+		}
+		directTr, ok := fb.base.(*http.Transport)
+		if !ok || directTr == nil || directTr.Proxy != nil {
+			t.Fatalf("restored preload base transport = %T (Proxy=%v), want *http.Transport with Proxy == nil", fb.base, directTr)
+		}
+	})
+}

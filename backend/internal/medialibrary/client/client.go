@@ -58,6 +58,22 @@ type productCall struct {
 	err  error
 }
 
+var defaultDirectTransport = func() *http.Transport {
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+		cloned := dt.Clone()
+		cloned.Proxy = nil
+		return cloned
+	}
+	return &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}()
+
 // NewClient 创建不限定预期产品的媒体服务器客户端。
 func NewClient(serverURL, apiKey string) *Client {
 	return NewClientForProduct(serverURL, apiKey, ProductUnknown)
@@ -65,11 +81,16 @@ func NewClient(serverURL, apiKey string) *Client {
 
 // NewClientForProduct 将固定业务入口的预期产品绑定到连接检查。
 func NewClientForProduct(serverURL, apiKey string, expected Product, transport ...http.RoundTripper) *Client {
-	client := &Client{embyURL: serverURL, apiKey: apiKey, expectedProduct: expected, httpClient: &http.Client{Timeout: 30 * time.Second}}
-	if len(transport) != 0 {
-		client.httpClient.Transport = transport[0]
+	rt := http.RoundTripper(defaultDirectTransport)
+	if len(transport) != 0 && transport[0] != nil {
+		rt = transport[0]
 	}
-	return client
+	return &Client{
+		embyURL:         serverURL,
+		apiKey:          apiKey,
+		expectedProduct: expected,
+		httpClient:      &http.Client{Timeout: 30 * time.Second, Transport: rt},
+	}
 }
 
 func identifyProduct(name string) Product {

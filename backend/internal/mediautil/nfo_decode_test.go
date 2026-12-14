@@ -17,7 +17,7 @@ func newNfoTestLogger(t *testing.T) {
 	SetLogger(&logging.QLogger{Logger: log.New(io.Discard, "", 0)})
 }
 
-func TestReadNfoAsMovie根节点分派(t *testing.T) {
+func TestReadNfoAsMovieRootElementDispatch(t *testing.T) {
 	tests := []struct {
 		name          string
 		content       string
@@ -89,7 +89,7 @@ func TestReadNfoAsMovie根节点分派(t *testing.T) {
 	}
 }
 
-func TestReadNfoAsMovie数值标签格式异常(t *testing.T) {
+func TestReadNfoAsMovieMalformedNumericTags(t *testing.T) {
 	tests := []struct {
 		name            string
 		content         string
@@ -145,7 +145,7 @@ func TestReadNfoAsMovie数值标签格式异常(t *testing.T) {
 }
 
 // 数值异常触发重试时使用新对象解析，切片字段不能重复累加
-func TestReadNfoAsMovie重试不重复累加切片(t *testing.T) {
+func TestReadNfoAsMovieRetryDoesNotDuplicateSlices(t *testing.T) {
 	newNfoTestLogger(t)
 	content := `<movie>
   <title>某部影片</title>
@@ -166,7 +166,7 @@ func TestReadNfoAsMovie重试不重复累加切片(t *testing.T) {
 	}
 }
 
-func TestReadNfoAsMovieGBK编码(t *testing.T) {
+func TestReadNfoAsMovieGBKEncoding(t *testing.T) {
 	newNfoTestLogger(t)
 	// 声明 GBK 编码，标题使用 GBK 字节序列（某部影片）
 	content := []byte(`<?xml version="1.0" encoding="GBK"?><movie><title>`)

@@ -814,11 +814,17 @@ func TestSlowLogSaveDoesNotBlockReadersOrLosePatch(t *testing.T) {
 }
 
 func TestConfigFNPathesConcurrentAccess(t *testing.T) {
-	oldAccessible := AccessiblePathesSnapshot()
-	oldShare := SharePathesSnapshot()
+	fnPathMu.RLock()
+	oldAccessible := AccessiblePathes
+	oldAccessibleSet := accessiblePathesSet
+	oldShare := SharePathes
+	fnPathMu.RUnlock()
 	t.Cleanup(func() {
-		SetAccessiblePathes(oldAccessible)
-		SetSharePathes(oldShare)
+		fnPathMu.Lock()
+		AccessiblePathes = oldAccessible
+		accessiblePathesSet = oldAccessibleSet
+		SharePathes = oldShare
+		fnPathMu.Unlock()
 	})
 
 	SetAccessiblePathes("/vol1")
@@ -840,6 +846,61 @@ func TestConfigFNPathesConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestFNPathesSnapshotFallbackAndExplicitClear(t *testing.T) {
+	fnPathMu.RLock()
+	oldAccessible := AccessiblePathes
+	oldAccessibleSet := accessiblePathesSet
+	oldShare := SharePathes
+	fnPathMu.RUnlock()
+	t.Cleanup(func() {
+		fnPathMu.Lock()
+		AccessiblePathes = oldAccessible
+		accessiblePathesSet = oldAccessibleSet
+		SharePathes = oldShare
+		fnPathMu.Unlock()
+	})
+
+	ResetAccessiblePathesForTest()
+
+	// 未显式设置时应按需回退到启动环境变量 defaultAccessible。
+	gotAccessible, gotShare := FNPathesSnapshot("/vol1/startup", "/vol1/share")
+	if gotAccessible != "/vol1/startup" || gotShare != "/vol1/share" {
+		t.Fatalf("FNPathesSnapshot() = (%q, %q), want (%q, %q)", gotAccessible, gotShare, "/vol1/startup", "/vol1/share")
+	}
+
+	// 显式清空后不得被陈旧的 defaultAccessible 重新复活。
+	SetAccessiblePathes("")
+	gotAccessible, gotShare = FNPathesSnapshot("/vol1/startup", "")
+	if gotAccessible != "" || gotShare != "" {
+		t.Fatalf("after explicit clear FNPathesSnapshot() = (%q, %q), want empty", gotAccessible, gotShare)
+	}
+	if snap := AccessiblePathesSnapshot(); snap != "" {
+		t.Fatalf("AccessiblePathesSnapshot() = %q, want empty", snap)
+	}
+
+	// 从初始状态直接显式清空也不得回退到 defaultAccessible。
+	ResetAccessiblePathesForTest()
+	SetAccessiblePathes("")
+	gotAccessible, _ = FNPathesSnapshot("/vol1/startup", "")
+	if gotAccessible != "" {
+		t.Fatalf("after initial explicit clear FNPathesSnapshot() = %q, want empty", gotAccessible)
+	}
+
+	// 再次显式设置非空值后应返回新值，而非 defaultAccessible。
+	SetAccessiblePathes("/vol2/media")
+	gotAccessible, _ = FNPathesSnapshot("/vol1/startup", "")
+	if gotAccessible != "/vol2/media" {
+		t.Fatalf("after explicit set FNPathesSnapshot() = %q, want %q", gotAccessible, "/vol2/media")
+	}
+
+	// ResetAccessiblePathesForTest 应干净恢复未设置状态，使回退行为可重新生效。
+	ResetAccessiblePathesForTest()
+	gotAccessible, _ = FNPathesSnapshot("/vol1/startup", "")
+	if gotAccessible != "/vol1/startup" {
+		t.Fatalf("after ResetAccessiblePathesForTest FNPathesSnapshot() = %q, want %q", gotAccessible, "/vol1/startup")
+	}
 }
 
 func TestSaveConfigAtomic0600WritesMinimalBootstrapOnly(t *testing.T) {

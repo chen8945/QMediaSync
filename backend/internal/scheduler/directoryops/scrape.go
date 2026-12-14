@@ -14,6 +14,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	scrapeconfig "qmediasync/internal/scrape/config"
+	"qmediasync/internal/validation"
 )
 
 func (service *Service) executeScrapeSave(ctx context.Context, operation *models.DirectoryOperation) (Result, error) {
@@ -62,15 +63,21 @@ func (service *Service) executeScrapeSave(ctx context.Context, operation *models
 	return result, nil
 }
 
-// prepareScrapePath 解析刮削配置，115 目录保留实际网盘查询。
+// prepareScrapePath 解析刮削配置，非本地源校验账号存在性与网盘类型，115 目录保留实际网盘查询。
 func prepareScrapePath(ctx context.Context, req scrapeconfig.SaveCommand) (*models.ScrapePath, *models.Account, error) {
 	path := req.ToModel()
-	if path.SourceType != models.SourceType115 {
+	if path.SourceType == models.SourceTypeLocal {
 		return &path, nil, nil
 	}
 	account, err := models.ReadAccount(ctx, path.AccountId)
 	if err != nil {
 		return nil, nil, err
+	}
+	if account.SourceType != path.SourceType {
+		return nil, nil, validation.New("account_id", "账号类型与刮削源类型不一致")
+	}
+	if path.SourceType != models.SourceType115 {
+		return &path, account, nil
 	}
 	path.SourcePath, err = clients.GetPathByPathFileIDContext(ctx, account, path.SourcePathId)
 	if err != nil {
@@ -111,6 +118,13 @@ func (service *Service) executeScrapeDelete(ctx context.Context, operation *mode
 }
 
 func scrapeLookupFailure(err error, upstream bool) Result {
+	if fieldErr, ok := errors.AsType[validation.Error](err); ok {
+		result := Result{Message: fieldErr.Error(), ErrorCode: "INVALID_REQUEST"}
+		if fieldErr.Field != "" {
+			result.FieldErrors = []map[string]string{{"field": fieldErr.Field, "message": fieldErr.Message}}
+		}
+		return result
+	}
 	result := Result{Message: "保存刮削目录失败，请查看运行日志", ErrorCode: "INTERNAL_ERROR"}
 	if upstream {
 		result.Message, result.ErrorCode = "查询网盘目录失败，请检查账号和运行日志", "UPSTREAM_ERROR"
@@ -133,7 +147,11 @@ func scrapeLookupFailure(err error, upstream bool) Result {
 		}
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		result.Message, result.ErrorCode = "账号、来源或目标目录不存在", "RESOURCE_NOT_FOUND"
+		if upstream {
+			result.Message, result.ErrorCode = "来源或目标目录不存在", "RESOURCE_NOT_FOUND"
+		} else {
+			result.Message, result.ErrorCode = "账号不存在", "ACCOUNT_NOT_FOUND"
+		}
 	}
 	return result
 }

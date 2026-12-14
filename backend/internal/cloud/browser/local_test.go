@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestLocalDirectoryBrowseIncludesModificationTime(t *testing.T) {
@@ -174,16 +175,17 @@ func TestFnOSLocalAllowlistEnforcement(t *testing.T) {
 			t.Fatalf("新建目录未落盘：%v", statErr)
 		}
 
-		// 若环境允许创建符号链接，验证指向根外的符号链接被拦截。
-		linkPath := filepath.Join(allowedRoot, "link-outside")
-		if err := os.Symlink(outsideDir, linkPath); err == nil {
+		// 验证指向根外的符号链接被拦截。
+		t.Run("symlink_escape_blocked", func(t *testing.T) {
+			linkPath := filepath.Join(allowedRoot, "link-outside")
+			testfs.Symlink(t, outsideDir, linkPath)
 			if _, err := ListLocalDirs(t.Context(), linkPath); !errors.Is(err, ErrFnOSPathNotAllowed) {
 				t.Fatalf("飞牛环境下未拦截软链逃逸浏览：err=%v", err)
 			}
 			if _, err := makeLocalDir(linkPath, "inside-link"); !errors.Is(err, ErrFnOSPathNotAllowed) {
 				t.Fatalf("飞牛环境下未拦截软链逃逸创建：err=%v", err)
 			}
-		}
+		})
 	})
 
 	t.Run("non_fnos_host_not_restricted", func(t *testing.T) {
@@ -194,6 +196,52 @@ func TestFnOSLocalAllowlistEnforcement(t *testing.T) {
 		}
 		if _, err := makeLocalDir(outsideDir, "unrestricted"); err != nil {
 			t.Fatalf("非飞牛宿主创建目录不应受白名单限制：%v", err)
+		}
+	})
+}
+
+func TestFnOSEmptyAllowlistFailsClosed(t *testing.T) {
+	oldFnOS := helpers.IsFnOS
+	oldFnPaths := fnOSLocalPaths
+	oldAccessible := helpers.AccessiblePathesSnapshot()
+	oldShare := helpers.SharePathesSnapshot()
+	t.Cleanup(func() {
+		helpers.IsFnOS = oldFnOS
+		fnOSLocalPaths = oldFnPaths
+		helpers.ResetAccessiblePathesForTest()
+		if oldAccessible != "" {
+			helpers.SetAccessiblePathes(oldAccessible)
+		}
+		helpers.SetSharePathes(oldShare)
+	})
+
+	targetDir := t.TempDir()
+	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "")
+	t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+	helpers.ResetAccessiblePathesForTest()
+	helpers.SetSharePathes("")
+
+	t.Run("fnos_empty_allowlist_denies_list_and_mkdir", func(t *testing.T) {
+		helpers.IsFnOS = true
+		fnOSLocalPaths = FnOSLocalPaths
+
+		if _, err := ListLocalDirs(t.Context(), targetDir); !errors.Is(err, ErrFnOSPathNotAllowed) {
+			t.Fatalf("飞牛白名单为空时 ListLocalDirs 应返回 ErrFnOSPathNotAllowed，实际 %v", err)
+		}
+		if _, err := makeLocalDir(targetDir, "should-block"); !errors.Is(err, ErrFnOSPathNotAllowed) {
+			t.Fatalf("飞牛白名单为空时 makeLocalDir 应返回 ErrFnOSPathNotAllowed，实际 %v", err)
+		}
+	})
+
+	t.Run("non_fnos_empty_allowlist_remains_unrestricted", func(t *testing.T) {
+		helpers.IsFnOS = false
+		fnOSLocalPaths = func() []DirEntry { return nil }
+
+		if _, err := ListLocalDirs(t.Context(), targetDir); err != nil {
+			t.Fatalf("非飞牛宿主白名单为空不应受限：%v", err)
+		}
+		if _, err := makeLocalDir(targetDir, "allowed-non-fnos"); err != nil {
+			t.Fatalf("非飞牛宿主白名单为空创建目录不应受限：%v", err)
 		}
 	})
 }

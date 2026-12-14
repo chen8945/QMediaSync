@@ -59,7 +59,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 |场景|状态 / `error_code`|处理与边界约束|
 |---|---|---|
 |默认 API 请求体超限|413 / `REQUEST_TOO_LARGE`|主站与首次配置向导 `/api/*` 默认限制请求体不超过 `16 MiB`（`/api/backup/upload-restore` 豁免并沿用备份归档专用上限）；`httpapi` 自动将 `*http.MaxBytesError` 提升为 `413 / REQUEST_TOO_LARGE`|
-|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 72 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
+|高风险浏览器会话独占路由|403 / `FORBIDDEN`|共 80 条浏览器独占路由拒绝 API Key（[认证分层](../architecture/authentication-sessions.md#api-key-与浏览器会话路由分层)）|
 |文件浏览来源排序校验|`400 / INVALID_REQUEST`|保留原 `field_errors`，不因后续访问网盘改判上游失败（[输入校验](../engineering/request-validation.md#业务域校验入口)）|
 |日志 cursor / `file_id` 失效|`409 / LOG_CURSOR_INVALID`|补读/订阅缺 `file_id` 或身份不符返回 `409`，前端重拉文件快照（[实时事件](../architecture/realtime-events.md#通用日志)）|
 |在线更新查询与触发|`400 / UPDATE_TARGET_UNAVAILABLE`、`400 / UPDATE_SIGNING_KEY_MISSING`、`400 / UPDATE_CHECKSUM_MISSING`、`400 / UPDATE_SIGNATURE_MISSING`、`500 / UPDATE_RELEASE_LOOKUP_FAILED`|目标版本缺包、缺内置签名公钥或缺校验/签名文件均返回 `400`；拉取发布失败返回 `500`；不支持方式与源不可达返回 `503`（[部署说明](../operations/deployment.md#在线更新运行态唯一权威契约)）|
@@ -75,13 +75,13 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 
 ## 规范接口域与契约收口
 
-1. **6 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，外加 `GET/POST /api/setting/log`（写仅会话）与 `/api/setting/notification/*`，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
-   - `GET/POST /api/setting/strm-defaults`：STRM 默认生成规则（含 `min_video_size_bytes`）。
-   - `GET/POST /api/setting/playback`：全局播放、本地代理、多端播放、预加载与直链校验策略。
-   - `GET/POST /api/setting/transfer-providers`：传输并发、115／百度（`baidupan_api_qps`）／OpenList（含 `openlist_retry_delay_seconds`）QPS 与秒传等待（已移除旧 `POST /api/115/queue/rate-limit` 及旧 `/api/setting/{threads,strm-config}`）。
-   - `GET/POST /api/setting/access-security`（仅会话）：`trusted_origins` 与 `trusted_proxies`。
-   - `GET/POST /api/setting/network`、`POST /api/setting/network/test`（读写与测试均仅会话；已移除旧 `/api/setting/{http-proxy,test-http-proxy}`）：`outbound_proxy_url` 与自定义 `github_mirror_url`。
-   - `GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`（读写均仅会话）、`GET/POST /api/setting/fnos-proxy`（写仅会话）：媒体库与反代配置；`emby-config` 内嵌 `proxy_options`/`custom_assets` 即时热应用至 Emby 302。
+1. **6 组 `/api/setting/*` 分域设置接口**（写入均实时落库热生效，外加通知渠道 `/api/setting/notification/*`，见 [数据库热生效配置汇总](../operations/configuration.md#数据库热生效配置汇总)）：
+   - **日志设置**：`GET/POST /api/setting/log`（写仅会话）：日志级别、单文件大小、保留份数与天数。
+   - **访问与代理**：`GET/POST /api/setting/access-security`（仅会话）：`trusted_origins` 与 `trusted_proxies`。
+   - **网络代理与更新镜像**：`GET/POST /api/setting/network`、`POST /api/setting/network/test`（读写与测试均仅会话；已移除旧 `/api/setting/{http-proxy,test-http-proxy}`）：`outbound_proxy_url` 与自定义 `github_mirror_url`。
+   - **媒体服务器与代理**：`GET/POST /api/setting/emby-config`、`GET/POST /api/setting/jellyfin-config`（读写均仅会话）、`GET/POST /api/setting/fnos-proxy`（写仅会话）：媒体库与反代配置；`emby-config` 内嵌 `proxy_options`/`custom_assets` 即时热应用至 Emby 302。
+   - **传输并发与网盘速率**：`GET/POST /api/setting/transfer-providers`：传输并发、115／百度（`baidupan_api_qps`）／OpenList（含 `openlist_retry_delay_seconds`）QPS 与秒传等待（已移除旧 `POST /api/115/queue/rate-limit` 及旧 `/api/setting/{threads,strm-config}`）。
+   - **STRM 默认与播放加速**：`GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback`：STRM 默认生成规则（含 `min_video_size_bytes`）与全局播放、本地代理、多端播放、预加载及直链校验策略。
 2. **目录监控与同步／刮削规范**：独立目录监控使用 8 个 `/api/directory-uploads*` 规范路由与按同步目录批量扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`，删除同步目录使用 `DELETE /api/sync/path/:id?directory_upload_action=detach|delete`（见 [同步目录与目录监控 API](sync-path-api.md)）；刮削路径规范路由 `/api/scrape/paths`、`/api/scrape/paths/:id`、`/api/scrape/paths/{start,stop,toggle-cron}` 与 `/api/scrape/sync-paths`；分页及批量参数统一 snake_case（`page_size`、`scrape_path_ids`）。
 3. **时间戳与更新通道**：全局持久化及接口时间戳（含 `NotificationRule` 的 `created_at`/`updated_at`、`/api/version` 的 `build_time` 等）统一采用 **UTC Unix 毫秒 `int64`**（外部协议边界如 JWT `exp` 秒、Cookie `MaxAge` 秒、OAuth `expires_in` 秒、Emby `MinDateLastSaved` RFC3339 与 `RealtimeEvent.timestamp` 等按各自协议保留）；`GET /api/update/channel`（仅会话）返回 `{mode, label, mirror_url, proxy_configured}`（`mode` 为 `custom_mirror`/`proxy`/`direct`/`builtin_mirror`）。
 
@@ -90,7 +90,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 - **任务与应用反馈**：异步操作 `202` 仅表持久受理（见 [后台目录操作](sync-path-api.md#后台目录操作)）；查询失败任务仍返回 HTTP `200`（失败保留于 `data.status`/`data.error_code`）；提交后本地应用失败返回成功 + 顶层 `warnings`（不自动回滚/重提）；部分受理/部分失败在错误包络保留 `data.accepted/items` 或 `data.deleted_ids/failures`（不透传内部对象）；STRM `request_id`/`task_ids`/`results` 不被 `instance` 替代。
 - **集中写出与响应流安全**：`internal/httpapi` 在写头前序列化 JSON，编码失败且可写时返回安全 `500`；已发送部分内容或原生流/下载出错不追加第二段 JSON（仍可补写诊断日志）；`HEAD` 仅提交状态与响应头；`OPTIONS` 经 CORS 握手后终止链条。
 - **诊断关联（`/request-errors/<24 位随机标识>`）**：不提供公开查询接口、不接收客户端自定义 `instance`；仅记录方法、安全路径、状态、`error_code` 与脱敏内部原因，绝不转储 Query/Request/Response/Cookie/Token（日志脱敏规则见 [日志行为与脱敏](../operations/configuration.md#日志行为与脱敏)）。
-- **Panic 恢复与跨端脱敏**：普通 JSON API 恢复器将 panic 类型、描述与 goroutine 调用栈放入内部 Cause 记一次 `ERROR` 关联同一 `instance`（不进公开正文；原生流/`HEAD` 沿用既有行为）。115 QR/OAuth 失败诊断同时使用账号旧凭据与本次新 Token 脱敏；OpenList 验证失败通过 `OpenListVerificationError` 附带候选及刷新过程中出现的 `Secrets` 交由公共诊断脱敏（不猜旧缓存）。诊断沿用 QLogger 等级过滤（拒绝 `Info`、故障 `Error`、`Debug` 补充细节）；首次建库向导早于 AppLogger 时回退标准启动日志。
+- **Panic 恢复与跨端脱敏**：普通 JSON API 恢复器将 panic 类型、描述与 goroutine 调用栈放入内部 Cause 记一次 `ERROR` 关联同一 `instance`（不进公开正文）；非 JSON 请求（非 `/api/*`、原生流或 `HEAD`）同样由恢复器捕获并调用 `c.Abort()`，经 `AppLogger` 记录脱敏 Cause（未初始化时回退标准日志），并在响应尚未写出时返回 `500`。115 QR/OAuth 失败诊断同时使用账号旧凭据与本次新 Token 脱敏；OpenList 验证失败通过 `OpenListVerificationError` 附带候选及刷新过程中出现的 `Secrets` 交由公共诊断脱敏（不猜旧缓存）。诊断沿用 QLogger 等级过滤（拒绝 `Info`、故障 `Error`、`Debug` 补充细节）；首次建库向导早于 AppLogger 时回退标准启动日志。
 
 ## 前端消费、不变量与验证
 

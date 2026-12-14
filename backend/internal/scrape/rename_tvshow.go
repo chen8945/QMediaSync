@@ -74,6 +74,10 @@ func (r *renameTvShowImpl) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	return r.renameImpl.MoveFiles(f)
 }
 
+func (r *renameTvShowImpl) InspectDir(dirPath, dirID string) (bool, bool, error) {
+	return r.renameImpl.InspectDir(dirPath, dirID)
+}
+
 func (r *renameTvShowImpl) DeleteDir(path, pathId string) error {
 	return r.renameImpl.DeleteDir(path, pathId)
 }

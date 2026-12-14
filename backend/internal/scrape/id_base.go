@@ -20,6 +20,7 @@ type IdBase struct {
 	ctx           context.Context
 	aiClient      *ai.Client
 	aiPrompt      string
+	settings      models.ScrapeSettings
 	defaultAIMode models.AiAction
 }
 
@@ -31,6 +32,27 @@ func (b *IdBase) effectiveAIMode() models.AiAction {
 		return b.defaultAIMode
 	}
 	return models.AiActionOff
+}
+
+func resolveSettingsFromTmdb(tmdbImpl TmdbImpl) models.ScrapeSettings {
+	switch impl := tmdbImpl.(type) {
+	case *TmdbMovieImpl:
+		if impl != nil {
+			return impl.settings
+		}
+	case *TmdbTvShowImpl:
+		if impl != nil {
+			return impl.settings
+		}
+	}
+	return configsettings.GetScrapeSettingsSnapshot()
+}
+
+func (b *IdBase) safeErrorReason(err error) string {
+	if b == nil {
+		return helpers.SafeLogError(err)
+	}
+	return helpers.SafeLogError(err, scrapeLogSecrets(b.settings, configsettings.GetHTTPProxy())...)
 }
 
 func resolveEffectiveAIMode(scrapePath *models.ScrapePath, settings models.ScrapeSettings) models.AiAction {

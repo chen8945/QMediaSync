@@ -629,6 +629,7 @@ describe('AI 识别设置', () => {
     const timeoutInput = formField(wrapper, '请求超时时间').getComponent(ElInputNumber)
     expect(timeoutInput.props('min')).toBe(5)
     expect(timeoutInput.props('max')).toBe(300)
+    expect(timeoutInput.props('precision')).toBe(0)
     expect(timeoutInput.props('modelValue')).toBe(60)
 
     timeoutInput.vm.$emit('update:modelValue', 300)

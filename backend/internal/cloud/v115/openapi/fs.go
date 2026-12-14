@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	stdpath "path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -236,14 +237,13 @@ func (c *OpenClient) GetFsListWithOptions(
 // 根据路径查询详情
 // POST 域名 + /open/folder/get_info
 func (c *OpenClient) GetFsDetailByPath(ctx context.Context, path string) (*FileDetail, error) {
-	if path == "." || path == "/" || path == "" {
+	// 先将路径中的反斜杠替换为正斜杠并规整路径，拦截根目录查询。
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	cleaned := stdpath.Clean("/" + normalized)
+	if cleaned == "/" {
 		return nil, fmt.Errorf("不能查询根目录的详情")
 	}
-	// 将路径中的反斜杠替换为正斜杠
-	path = strings.ReplaceAll(path, "\\", "/")
-	if !strings.HasPrefix(path, "/") && path != "." && path != "" {
-		path = "/" + path
-	}
+	path = cleaned
 	data := make(map[string]string)
 	data["path"] = path
 	helpers.V115Log.Infof("调用文件详情接口，path：%s", path)
@@ -394,11 +394,50 @@ func deletionDetailAbsenceError(body []byte, err error) error {
 	return err
 }
 
+func isPositive115NumericID(value string) bool {
+	if value == "" || strings.Trim(value, "0") == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeMutable115FileID(fileID string) (string, error) {
+	trimmed := strings.TrimSpace(fileID)
+	if !isPositive115NumericID(trimmed) {
+		return "", fmt.Errorf("115 操作文件 ID 无效或指向根目录")
+	}
+	return trimmed, nil
+}
+
+func normalizeMutable115FileIDs(fileIDs []string) ([]string, error) {
+	if len(fileIDs) == 0 {
+		return nil, fmt.Errorf("115 操作文件 ID 列表不能为空")
+	}
+	normalized := make([]string, 0, len(fileIDs))
+	for _, id := range fileIDs {
+		trimmed, err := normalizeMutable115FileID(id)
+		if err != nil {
+			return nil, err
+		}
+		normalized = append(normalized, trimmed)
+	}
+	return normalized, nil
+}
+
 // 重命名
 // Path：POST 域名 + /open/ufile/update
 func (c *OpenClient) ReName(ctx context.Context, fileId string, newName string) (bool, error) {
+	normalizedID, err := normalizeMutable115FileID(fileId)
+	if err != nil {
+		return false, err
+	}
 	data := make(map[string]string)
-	data["file_id"] = fileId
+	data["file_id"] = normalizedID
 	data["file_name"] = newName
 	url := fmt.Sprintf("%s/open/ufile/update", OPEN_BASE_URL)
 	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
@@ -410,11 +449,11 @@ func (c *OpenClient) ReName(ctx context.Context, fileId string, newName string) 
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
 	if jsonErr != nil {
-		helpers.V115Log.Errorf("重命名 %s => %s 失败，原因=%q", fileId, newName, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
+		helpers.V115Log.Errorf("重命名 %s => %s 失败，原因=%q", normalizedID, newName, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
 		return false, helpers.WithLogSecrets(jsonErr, requestLogSecrets(req)...)
 	}
 	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
-		helpers.V115Log.Errorf("重命名 %s => %s 失败", fileId, newName)
+		helpers.V115Log.Errorf("重命名 %s => %s 失败", normalizedID, newName)
 		return false, helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 重命名文件失败"), requestLogSecrets(req)...)
 	}
 
@@ -425,8 +464,16 @@ func (c *OpenClient) ReName(ctx context.Context, fileId string, newName string) 
 // POST 域名 + /open/ufile/move
 // 多个文件用半角逗号分隔
 func (c *OpenClient) Move(ctx context.Context, fileIds []string, toFileId string) (bool, error) {
+	normalizedIDs, err := normalizeMutable115FileIDs(fileIds)
+	if err != nil {
+		return false, err
+	}
+	toFileId = strings.TrimSpace(toFileId)
+	if toFileId == "" {
+		return false, fmt.Errorf("115 目标目录 ID 不能为空")
+	}
 	data := make(map[string]string)
-	data["file_ids"] = strings.Join(fileIds, ",")
+	data["file_ids"] = strings.Join(normalizedIDs, ",")
 	data["to_cid"] = toFileId
 	url := fmt.Sprintf("%s/open/ufile/move", OPEN_BASE_URL)
 	req := newOpenAPIRequest(http.MethodPost).setFormData(data)
@@ -438,11 +485,11 @@ func (c *OpenClient) Move(ctx context.Context, fileIds []string, toFileId string
 	}
 	jsonErr := json.Unmarshal(respBytes, &respData)
 	if jsonErr != nil {
-		helpers.V115Log.Errorf("移动文件失败：%+v => %s，原因=%q", fileIds, toFileId, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
+		helpers.V115Log.Errorf("移动文件失败：%+v => %s，原因=%q", normalizedIDs, toFileId, helpers.SafeLogError(jsonErr, requestLogSecrets(req)...))
 		return false, helpers.WithLogSecrets(jsonErr, requestLogSecrets(req)...)
 	}
 	if !respData.State || respData.Code != 0 || respData.Errno != 0 {
-		helpers.V115Log.Errorf("移动文件失败：%+v => %s", fileIds, toFileId)
+		helpers.V115Log.Errorf("移动文件失败：%+v => %s", normalizedIDs, toFileId)
 		return false, helpers.WithLogSecrets(NewOpenAPIResponseError(respData.Code, respData.Errno, respData.Message, respData.Error, "115 移动文件失败"), requestLogSecrets(req)...)
 	}
 	return respData.State, nil
@@ -461,14 +508,6 @@ func (c *OpenClient) Copy(ctx context.Context, fileIds []string, toFileId string
 
 // CopyWithResult 复制文件并保留候选新文件身份，allowDuplicates 为 true 时发送 nodupli=0。
 func (c *OpenClient) CopyWithResult(ctx context.Context, fileIDs []string, targetID string, allowDuplicates bool) (*CopyResult, error) {
-	if len(fileIDs) == 0 || strings.TrimSpace(targetID) == "" {
-		return nil, fmt.Errorf("复制文件 ID 和目标目录 ID 不能为空")
-	}
-	for _, id := range fileIDs {
-		if strings.TrimSpace(id) == "" {
-			return nil, fmt.Errorf("复制文件 ID 不能为空")
-		}
-	}
 	resp, err := c.copyFiles(ctx, fileIDs, targetID, allowDuplicates)
 	if err != nil {
 		return nil, err
@@ -503,20 +542,23 @@ func copyFileID(raw json.RawMessage) string {
 		return ""
 	}
 	value := id.String()
-	if value == "" || strings.Trim(value, "0") == "" {
+	if !isPositive115NumericID(value) {
 		return ""
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return ""
-		}
 	}
 	return value
 }
 
 func (c *OpenClient) copyFiles(ctx context.Context, fileIDs []string, targetID string, allowDuplicates bool) (*RespBaseBool[json.RawMessage], error) {
+	normalizedIDs, err := normalizeMutable115FileIDs(fileIDs)
+	if err != nil {
+		return nil, err
+	}
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return nil, fmt.Errorf("复制目标目录 ID 不能为空")
+	}
 	data := make(map[string]string)
-	data["file_id"] = strings.Join(fileIDs, ",")
+	data["file_id"] = strings.Join(normalizedIDs, ",")
 	data["pid"] = targetID
 	if allowDuplicates {
 		data["nodupli"] = "0"
@@ -567,9 +609,13 @@ func (c *OpenClient) DelOnceGuarded(ctx context.Context, fileIDs []string, paren
 }
 
 func (c *OpenClient) deleteFiles(ctx context.Context, fileIds []string, parentFileId string, options *RequestConfig) (ok bool, err error) {
+	normalizedIDs, err := normalizeMutable115FileIDs(fileIds)
+	if err != nil {
+		return false, err
+	}
 	started := time.Now()
 	data := make(map[string]string)
-	data["file_ids"] = strings.Join(fileIds, ",")
+	data["file_ids"] = strings.Join(normalizedIDs, ",")
 	if parentFileId != "" {
 		data["parent_id"] = parentFileId
 	}

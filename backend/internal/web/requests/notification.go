@@ -11,11 +11,33 @@ type UpdateNotificationChannelStatusRequest struct {
 	IsEnabled bool `json:"is_enabled"`
 }
 
+// Validate 校验启用/禁用通知渠道请求。
+func (r UpdateNotificationChannelStatusRequest) Validate() error {
+	if r.ChannelID == 0 {
+		return validation.New("channel_id", "不能为空")
+	}
+	return validation.PositiveID("channel_id", r.ChannelID)
+}
+
 // UpdateNotificationRuleRequest 更新通知规则请求。
 type UpdateNotificationRuleRequest struct {
 	ChannelID uint   `json:"channel_id"`
 	EventType string `json:"event_type"`
 	IsEnabled bool   `json:"is_enabled"`
+}
+
+// Validate 校验更新通知规则请求。
+func (r UpdateNotificationRuleRequest) Validate() error {
+	if r.ChannelID == 0 {
+		return validation.New("channel_id", "不能为空")
+	}
+	if err := validation.PositiveID("channel_id", r.ChannelID); err != nil {
+		return err
+	}
+	if r.EventType == "" {
+		return validation.New("event_type", "不能为空")
+	}
+	return nil
 }
 
 // TestNotificationChannelRequest 测试通知渠道连接请求。
@@ -63,7 +85,10 @@ func (r UpdateTelegramChannelRequest) Input() (notification.ChannelEdit, notific
 
 // Validate 复用通知模块的更新校验。
 func (r UpdateTelegramChannelRequest) Validate() error {
-	return notification.ValidateTelegramUpdate(r.Input())
+	if err := notification.ValidateTelegramUpdate(r.Input()); err != nil {
+		return err
+	}
+	return validation.PositiveID("channel_id", r.ChannelID)
 }
 
 type CreateMeoWChannelRequest struct {
@@ -101,7 +126,10 @@ func (r UpdateMeoWChannelRequest) Input() (notification.ChannelEdit, notificatio
 
 // Validate 复用通知模块的更新校验。
 func (r UpdateMeoWChannelRequest) Validate() error {
-	return notification.ValidateMeoWUpdate(r.Input())
+	if err := notification.ValidateMeoWUpdate(r.Input()); err != nil {
+		return err
+	}
+	return validation.PositiveID("channel_id", r.ChannelID)
 }
 
 type CreateBarkChannelRequest struct {
@@ -150,7 +178,10 @@ func (r UpdateBarkChannelRequest) Input() (notification.ChannelEdit, notificatio
 
 // Validate 复用通知模块的更新校验。
 func (r UpdateBarkChannelRequest) Validate() error {
-	return notification.ValidateBarkUpdate(r.Input())
+	if err := notification.ValidateBarkUpdate(r.Input()); err != nil {
+		return err
+	}
+	return validation.PositiveID("channel_id", r.ChannelID)
 }
 
 type CreateServerChanChannelRequest struct {
@@ -188,7 +219,10 @@ func (r UpdateServerChanChannelRequest) Input() (notification.ChannelEdit, notif
 
 // Validate 复用通知模块的更新校验。
 func (r UpdateServerChanChannelRequest) Validate() error {
-	return notification.ValidateServerChanUpdate(r.Input())
+	if err := notification.ValidateServerChanUpdate(r.Input()); err != nil {
+		return err
+	}
+	return validation.PositiveID("channel_id", r.ChannelID)
 }
 
 type CustomWebhookChannelRequest struct {
@@ -232,6 +266,9 @@ func (r CustomWebhookChannelRequest) Input() notification.WebhookInput {
 
 // ValidateCreate 复用通知模块的创建校验。
 func (r *CustomWebhookChannelRequest) ValidateCreate() error {
+	if err := validation.OptionalID("channel_id", r.ChannelID); err != nil {
+		return err
+	}
 	input := r.Input()
 	err := notification.ValidateWebhookCreate(&input)
 	r.normalized(input)
@@ -240,6 +277,9 @@ func (r *CustomWebhookChannelRequest) ValidateCreate() error {
 
 // ValidateUpdate 复用通知模块的存量相关校验。
 func (r *CustomWebhookChannelRequest) ValidateUpdate(method, format string) error {
+	if err := validation.OptionalID("channel_id", r.ChannelID); err != nil {
+		return err
+	}
 	input := r.Input()
 	err := notification.ValidateWebhookUpdate(&input, method, format)
 	r.normalized(input)

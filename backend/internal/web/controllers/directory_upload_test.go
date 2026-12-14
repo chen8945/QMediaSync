@@ -33,6 +33,8 @@ func setupDirectoryUploadControllerTest(t *testing.T) (*gin.Engine, *models.Sync
 		&models.DirectoryUploadRule{},
 		&models.DirectoryUploadProcessedFile{},
 	)
+	oldSettings := configsettings.SettingsGlobal
+	t.Cleanup(func() { configsettings.SettingsGlobal = oldSettings })
 	configsettings.SettingsGlobal = &models.Settings{
 		SettingStrm: models.SettingStrm{
 			VideoExtArr:       []string{".mkv", ".mp4"},

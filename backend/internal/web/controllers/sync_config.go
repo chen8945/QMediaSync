@@ -3,7 +3,6 @@ package controllers
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"qmediasync/internal/httpapi"
@@ -36,9 +35,8 @@ func UpdateSyncPathAggregate(c *gin.Context) {
 }
 
 func parseSyncPathAggregateIDParam(c *gin.Context, name string) (uint, bool) {
-	raw := strings.TrimSpace(c.Param(name))
-	value, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || value == 0 {
+	idReq, err := requests.ParsePositiveIDRequest(c.Param(name))
+	if err != nil {
 		writeSyncPathSaveError(
 			c,
 			http.StatusBadRequest,
@@ -49,7 +47,7 @@ func parseSyncPathAggregateIDParam(c *gin.Context, name string) (uint, bool) {
 		)
 		return 0, false
 	}
-	return uint(value), true
+	return idReq.ID, true
 }
 
 func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
@@ -64,7 +62,7 @@ func saveSyncPathAggregate(c *gin.Context, syncPathID uint) {
 	}
 	directoryInput, err := buildDirectoryUploadCommandInput(req.DirectoryUpload)
 	if err != nil {
-		writeSyncPathSaveError(c, http.StatusBadRequest, syncconfig.ErrorCodeInvalidRequest, err.Error(), nil, err)
+		writeSyncPathSaveError(c, http.StatusBadRequest, syncconfig.ErrorCodeInvalidRequest, err.Error(), syncPathRequestFieldErrors(err), err)
 		return
 	}
 	command := syncconfig.SaveSyncPathCommand{
@@ -126,6 +124,15 @@ func buildDirectoryUploadCommandInput(req *directoryUploadRulesSaveRequest) (*sy
 	}
 	result := &syncconfig.DirectoryUploadInput{Enabled: *req.Enabled, Rules: make([]syncconfig.DirectoryUploadRuleInput, 0, len(*req.Rules))}
 	for _, item := range *req.Rules {
+		if err := validation.OptionalID("id", item.ID); err != nil {
+			return nil, err
+		}
+		if err := validation.OptionalID("sync_path_id", item.SyncPathID); err != nil {
+			return nil, err
+		}
+		if err := validation.OptionalID("account_id", item.AccountID); err != nil {
+			return nil, err
+		}
 		enabled := true
 		if item.Enabled != nil {
 			enabled = *item.Enabled

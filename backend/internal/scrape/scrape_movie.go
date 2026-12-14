@@ -102,7 +102,7 @@ func (m *movieScrapeImpl) scrapeWorker(taskIndex int, wg *sync.WaitGroup) {
 		wg.Done() // 处理完成后，计数-1
 		if err != nil {
 			helpers.AppLogger.Errorf("任务队列 %d 刮削文件 %s 失败：原因=%q，错误类型=%T", taskIndex, mediaFile.VideoFilename,
-				helpers.SafeLogError(err, m.settings.GetTmdbApiKey(), m.settings.GetTmdbAccessToken(), m.settings.GetFanartApiKey(), configsettings.GetAIApiKey(&m.settings)), err)
+				m.safeErrorReason(err), err)
 		}
 		// 触发单个刮削项完成事件
 		realtime.BroadcastEvent(realtime.EventScraperItemComplete, map[string]any{
@@ -135,7 +135,7 @@ func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 		// 待刮削，启动刮削流程
 		err := m.Scrape(mediaFile)
 		if err != nil {
-			mediaFile.Failed(err.Error())
+			mediaFile.Failed(m.safeErrorReason(err))
 			return err
 		}
 	}
@@ -143,14 +143,14 @@ func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	mediaFile.Renaming()
 	if err := m.MakeParentPath(mediaFile, m.categoryMap()); err != nil {
 		// 目标目录创建失败或目标路径不合法时不继续整理
-		mediaFile.RenameFailed(err.Error())
+		mediaFile.RenameFailed(m.safeErrorReason(err))
 		return err
 	}
 	// 非仅刮削时，先移动视频文件到新目录；如果是其他类型仅整理，也移动图片和 NFO 到新目录
 	if mediaFile.ScrapeType != models.ScrapeTypeOnly {
 		if err := m.renameImpl.RenameAndMove(mediaFile, "", "", ""); err != nil {
 			// 整理失败
-			mediaFile.RenameFailed(err.Error())
+			mediaFile.RenameFailed(m.safeErrorReason(err))
 			return err
 		}
 		mediaFile.Media.Status = models.MediaStatusRenamed
@@ -160,13 +160,13 @@ func (m *movieScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	if mediaFile.ScrapeType != models.ScrapeTypeOnlyRename {
 		if uerr := m.UploadMovieScrapeFile(mediaFile); uerr != nil {
 			// 标记为整理失败
-			mediaFile.RenameFailed(uerr.Error())
+			mediaFile.RenameFailed(m.safeErrorReason(uerr))
 			return uerr
 		}
 	} else {
 		// 将文件同步到 STRM 同步目录内
 		if err := m.SyncFilesToSTRMPath(mediaFile, nil); err != nil {
-			mediaFile.RenameFailed(err.Error())
+			mediaFile.RenameFailed(m.safeErrorReason(err))
 			return err
 		}
 	}
@@ -789,7 +789,7 @@ func (m *movieScrapeImpl) UploadMovieScrapeFile(mediaFile *models.ScrapeMediaFil
 		return err
 	}
 	for _, file := range files {
-		err := models.AddUploadTaskFromMediaFile(mediaFile, m.scrapePath, file.FileName, file.SourcePath, filepath.Join(file.DestPath, file.FileName), file.DestPathId, false)
+		err := models.AddUploadTaskFromMediaFile(mediaFile, m.scrapePath, file.FileName, file.SourcePath, joinRollbackPath(mediaFile.SourceType, file.DestPath, file.FileName), file.DestPathId, false)
 		if err != nil {
 			helpers.AppLogger.Errorf("添加上传任务 %s 失败，失败原因：%v", file.FileName, err)
 		}
@@ -1177,18 +1177,24 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 	if mediaFile.MediaType == models.MediaTypeOther {
 		return nil
 	}
+	mediaFile.DecodeJson()
 	mediaFile.QueryRelation()
+	videoExt := mediaFile.VideoExt
+	if videoExt == "" {
+		videoExt = filepath.Ext(mediaFile.VideoFilename)
+	}
+	oldVideoBaseName := strings.TrimSuffix(scrapePathBase(mediaFile.SourceType, mediaFile.VideoFilename), videoExt)
 	newBaseName := helpers.SanitizePathSegments(fmt.Sprintf("%s (%d) {tmdbid-%d}", mediaFile.Name, mediaFile.Year, mediaFile.TmdbId))
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
 		files := make([]models.WillDeleteFile, 0)
 		// 删除所有上传的元数据
 		destPath := mediaFile.GetDestFullMoviePath()
 		nfoName := m.GetMovieRealName(mediaFile, "", "nfo")
-		files = append(files, models.WillDeleteFile{FullFilePath: filepath.Join(destPath, nfoName)})
+		files = append(files, models.WillDeleteFile{FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, nfoName)})
 		imageList := []string{"poster.jpg", "clearlogo.jpg", "clearart.jpg", "square.jpg", "logo.jpg", "fanart.jpg", "backdrop.jpg", "background.jpg", "4kbackground.jpg", "thumb.jpg", "banner.jpg", "disc.jpg"}
 		for _, im := range imageList {
 			imageName := m.GetMovieRealName(mediaFile, im, "image")
-			files = append(files, models.WillDeleteFile{FullFilePath: filepath.Join(destPath, imageName)})
+			files = append(files, models.WillDeleteFile{FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, imageName)})
 		}
 		// 删除这些文件
 		err := m.renameImpl.CheckAndDeleteFiles(mediaFile, files)
@@ -1204,38 +1210,49 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 					if sub == nil {
 						continue
 					}
-					if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, sub.FileId, sub.FileName, newBaseName+filepath.Ext(sub.FileName)); err != nil {
+					targetSubName := rollbackSubtitleTargetName(sub.FileName, oldVideoBaseName, mediaFile.NewVideoBaseName, newBaseName)
+					if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, sub.FileId, sub.FileName, targetSubName); err != nil {
 						helpers.AppLogger.Errorf("回滚重命名字幕文件 %s 失败：错误类型=%T", sub.FileId, err)
 						return err
 					}
 				}
 			}
 			// 视频文件改名
-			if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, mediaFile.Media.VideoFileId, mediaFile.Media.VideoFileName, newBaseName+mediaFile.VideoExt); err != nil {
+			if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, mediaFile.Media.VideoFileId, mediaFile.Media.VideoFileName, newBaseName+videoExt); err != nil {
 				helpers.AppLogger.Errorf("回滚重命名视频文件 %s 失败：错误类型=%T", mediaFile.Media.VideoFileId, err)
 				return err
 			}
 		}
 		// 文件夹改名
-		if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, mediaFile.PathId, filepath.Base(mediaFile.Path), newBaseName); err != nil {
+		if isRollbackProtectedDirForSource(
+			mediaFile.SourceType,
+			mediaFile.Path,
+			mediaFile.PathId,
+			rollbackProtectedDir{path: mediaFile.SourcePath, id: mediaFile.SourcePathId},
+			rollbackProtectedDir{path: mediaFile.DestPath, id: mediaFile.DestPathId},
+		) {
+			helpers.AppLogger.Warnf("跳过重命名受保护目录：path=%s，pathId=%s", mediaFile.Path, mediaFile.PathId)
+		} else if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, mediaFile.PathId, scrapePathBase(mediaFile.SourceType, mediaFile.Path), newBaseName); err != nil {
 			helpers.AppLogger.Errorf("回滚重命名文件夹 %s 失败：错误类型=%T", mediaFile.PathId, err)
 			return err
 		}
 	}
 	// 如果是移动则使用现在的处理方式
 	if mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename {
-		// 检查目录是否存在，如果存在则改名字，如果不存在则创建
-		parentPath := filepath.Dir(mediaFile.Path)
+		// 检查目录是否存在，如果存在则改名字，如果不存在则创建（云盘来源统一使用 POSIX 规范化，避免 Windows 反斜杠绕过保护判断）
+		normSourcePath := normalizeScrapePath(mediaFile.SourceType, mediaFile.SourcePath)
+		normMediaPath := normalizeScrapePath(mediaFile.SourceType, mediaFile.Path)
+		parentPath := scrapePathDir(mediaFile.SourceType, normMediaPath)
 		var newPath string
 		var pathId string
 		var existsPathId string = ""
-		if mediaFile.Path == mediaFile.SourcePath {
-			parentPath = mediaFile.SourcePath
-			newPath = mediaFile.SourcePath
+		if normMediaPath == "" || normMediaPath == normSourcePath {
+			parentPath = normSourcePath
+			newPath = normSourcePath
 		} else {
-			newPath = filepath.Join(parentPath, newBaseName)
+			newPath = joinScrapePath(mediaFile.SourceType, parentPath, newBaseName)
 		}
-		if mediaFile.RenameType != models.RenameTypeMove && parentPath != mediaFile.SourcePath {
+		if mediaFile.RenameType != models.RenameTypeMove && parentPath != normSourcePath {
 			// 先检查旧文件夹是否存在
 			var eerr error
 			existsPathId, eerr = m.renameImpl.ExistsAndRename(mediaFile.PathId, newBaseName)
@@ -1245,50 +1262,80 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 			}
 		}
 		if existsPathId == "" {
-			if parentPath != mediaFile.SourcePath {
+			if parentPath != normSourcePath {
 				var err error
-				pathId, err = m.renameImpl.CheckAndMkDir(newPath, mediaFile.SourcePath, mediaFile.SourcePathId)
+				pathId, err = m.renameImpl.CheckAndMkDir(newPath, normSourcePath, mediaFile.SourcePathId)
 				if err != nil {
 					helpers.AppLogger.Errorf("创建父文件夹 %s 失败：错误类型=%T", newPath, err)
 					return err
 				}
 			} else {
 				pathId = mediaFile.SourcePathId
-				newPath = mediaFile.SourcePath
+				newPath = normSourcePath
 			}
 		} else {
 			pathId = existsPathId
 		}
+
+		destMovieDir := ""
+		destMovieDirID := ""
+		if mediaFile.Media != nil {
+			destMovieDir = mediaFile.Media.Path
+			destMovieDirID = mediaFile.Media.PathId
+			if destMovieDir == "" && isRollbackPathLike(destMovieDirID) {
+				destMovieDir = destMovieDirID
+			}
+		}
+		ownDestFiles := make([]models.WillDeleteFile, 0)
+
 		// 将文件移动回 pathId
 		// 先移动字幕文件
-		if mediaFile.Media != nil && mediaFile.Media.SubtitleFiles != nil {
-			for _, sub := range mediaFile.Media.SubtitleFiles {
-				if sub == nil || sub.FileId == "" {
+		if mediaFile.Media != nil && len(mediaFile.Media.SubtitleFiles) == 0 && mediaFile.Media.SubtitleFileJson != "" {
+			if subs, subErr := helpers.StringJson[[]*models.MediaMetaFiles](mediaFile.Media.SubtitleFileJson); subErr == nil {
+				mediaFile.Media.SubtitleFiles = subs
+			}
+		}
+		if mediaFile.Media != nil && len(mediaFile.Media.SubtitleFiles) > 0 {
+			for idx, sub := range mediaFile.Media.SubtitleFiles {
+				if sub == nil {
 					continue
 				}
-				targetSubName := newBaseName + filepath.Ext(sub.FileName)
+				subFileName := scrapePathBase(mediaFile.SourceType, sub.FileName)
+				if sub.FileName == "" {
+					subFileName = scrapePathBase(mediaFile.SourceType, sub.FileId)
+				}
 				exists := false
-				checkSubID := sub.FileId
-				if mediaFile.SourceType != models.SourceType115 && mediaFile.Media.PathId != "" {
-					checkSubID = strings.Replace(sub.FileId, mediaFile.Media.PathId, pathId, 1)
-				}
 				if mediaFile.RenameType != models.RenameTypeMove {
-					// 检查文件是否存在，存在就改名，不存在就移动
-					newSubId, err := m.renameImpl.ExistsAndRename(checkSubID, targetSubName)
-					if err != nil {
-						helpers.AppLogger.Errorf("回滚重命名原字幕文件 %s 失败：错误类型=%T", checkSubID, err)
-						return err
-					}
-					if newSubId != "" {
-						exists = true
+					origSubID := resolveRollbackOrigSubtitleID(mediaFile.SourceType, pathId, mediaFile.SubtitleFiles, idx, sub)
+					if origSubID != "" {
+						origSubName := subFileName
+						if idx >= 0 && idx < len(mediaFile.SubtitleFiles) && mediaFile.SubtitleFiles[idx] != nil && mediaFile.SubtitleFiles[idx].FileName != "" {
+							origSubName = mediaFile.SubtitleFiles[idx].FileName
+						}
+						origTargetSubName := rollbackSubtitleTargetName(origSubName, oldVideoBaseName, mediaFile.NewVideoBaseName, newBaseName)
+						// 检查文件是否存在，存在就改名，不存在就移动
+						newSubId, err := m.renameImpl.ExistsAndRename(origSubID, origTargetSubName)
+						if err != nil {
+							helpers.AppLogger.Errorf("回滚重命名原字幕文件 %s 失败：错误类型=%T", origSubID, err)
+							return err
+						}
+						if newSubId != "" {
+							exists = true
+							destSubPath := resolveRollbackDestFilePath(mediaFile.SourceType, destMovieDir, sub.FileId, subFileName)
+							restoredSubPath := joinRollbackPath(mediaFile.SourceType, newPath, origTargetSubName)
+							if destSubPath != "" && !isSameRollbackFile(mediaFile.SourceType, destSubPath, sub.FileId, restoredSubPath, origSubID) {
+								ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: destSubPath})
+							}
+						}
 					}
 				}
-				if exists {
+				if exists || sub.FileId == "" {
 					continue
 				}
+				targetSubName := rollbackSubtitleTargetName(subFileName, oldVideoBaseName, mediaFile.NewVideoBaseName, newBaseName)
 				moveFile := models.MoveNewFileToSourceFile{
 					FileId:       sub.FileId,
-					FileFullPath: filepath.Join(newPath, filepath.Base(sub.FileName)),
+					FileFullPath: joinRollbackPath(mediaFile.SourceType, newPath, subFileName),
 					PathId:       pathId,
 				}
 				merr := m.renameImpl.MoveFiles(moveFile)
@@ -1298,39 +1345,70 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 				}
 				movedSubID := moveFile.FileId
 				if mediaFile.SourceType != models.SourceType115 && pathId != "" {
-					movedSubID = filepath.Join(pathId, filepath.Base(moveFile.FileId))
+					movedSubID = joinRollbackPath(mediaFile.SourceType, pathId, scrapePathBase(mediaFile.SourceType, moveFile.FileId))
 				}
 				// 改名
-				if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, movedSubID, sub.FileName, targetSubName); err != nil {
+				if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, movedSubID, subFileName, targetSubName); err != nil {
 					helpers.AppLogger.Errorf("回滚重命名字幕文件 %s 失败：错误类型=%T", movedSubID, err)
 					return err
 				}
 			}
 		}
+		targetVideoName := newBaseName + videoExt
 		exists := false
 		if mediaFile.RenameType != models.RenameTypeMove {
 			videoFileId := mediaFile.VideoFileId
-			if mediaFile.SourceType != models.SourceType115 && mediaFile.PathId != "" {
-				videoFileId = strings.Replace(videoFileId, mediaFile.PathId, pathId, 1)
+			if mediaFile.SourceType != models.SourceType115 {
+				videoFileId = normalizeScrapePath(mediaFile.SourceType, videoFileId)
+				if mediaFile.PathId != "" {
+					normOldPathID := normalizeScrapePath(mediaFile.SourceType, mediaFile.PathId)
+					normNewPathID := normalizeScrapePath(mediaFile.SourceType, pathId)
+					if normOldPathID != "" && normNewPathID != "" && strings.HasPrefix(videoFileId, normOldPathID) {
+						videoFileId = strings.Replace(videoFileId, normOldPathID, normNewPathID, 1)
+					} else if pathId != "" && mediaFile.VideoFilename != "" {
+						videoFileId = joinRollbackPath(mediaFile.SourceType, pathId, mediaFile.VideoFilename)
+					}
+				}
 			}
 			// 检查文件是否存在，存在就改名，不存在就移动
-			newVideoId, err := m.renameImpl.ExistsAndRename(videoFileId, newBaseName+mediaFile.VideoExt)
+			newVideoId, err := m.renameImpl.ExistsAndRename(videoFileId, targetVideoName)
 			if err != nil {
 				helpers.AppLogger.Errorf("回滚重命名原视频文件 %s 失败：错误类型=%T", videoFileId, err)
 				return err
 			}
 			if newVideoId != "" {
 				exists = true
+				if mediaFile.Media != nil {
+					destVideoName := mediaFile.Media.VideoFileName
+					if destVideoName == "" && mediaFile.NewVideoBaseName != "" {
+						destVideoName = mediaFile.NewVideoBaseName + videoExt
+					}
+					destVideoPath := resolveRollbackDestFilePath(mediaFile.SourceType, destMovieDir, mediaFile.Media.VideoFileId, destVideoName)
+					restoredVideoPath := joinRollbackPath(mediaFile.SourceType, newPath, targetVideoName)
+					if destVideoPath != "" && !isSameRollbackFile(mediaFile.SourceType, destVideoPath, mediaFile.Media.VideoFileId, restoredVideoPath, videoFileId) {
+						ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: destVideoPath})
+					}
+				}
 			}
 		}
 		if !exists {
 			if mediaFile.Media == nil || mediaFile.Media.VideoFileId == "" {
 				return fmt.Errorf("缺少已整理的视频文件标识，无法回滚电影 %s", mediaFile.Name)
 			}
+			videoFileName := scrapePathBase(mediaFile.SourceType, mediaFile.Media.VideoFileId)
+			if mediaFile.SourceType == models.SourceType115 {
+				switch {
+				case mediaFile.Media.VideoFileName != "":
+					videoFileName = scrapePathBase(mediaFile.SourceType, mediaFile.Media.VideoFileName)
+				case mediaFile.NewVideoBaseName != "":
+					videoFileName = scrapePathBase(mediaFile.SourceType, mediaFile.NewVideoBaseName+videoExt)
+				}
+			}
 			// 再移动视频文件
 			moveFile := models.MoveNewFileToSourceFile{
-				FileId: mediaFile.Media.VideoFileId,
-				PathId: pathId,
+				FileId:       mediaFile.Media.VideoFileId,
+				FileFullPath: joinRollbackPath(mediaFile.SourceType, newPath, videoFileName),
+				PathId:       pathId,
 			}
 			merr := m.renameImpl.MoveFiles(moveFile)
 			if merr != nil {
@@ -1339,27 +1417,47 @@ func (m *movieScrapeImpl) Rollback(mediaFile *models.ScrapeMediaFile) error {
 			}
 			movedVideoID := moveFile.FileId
 			if mediaFile.SourceType != models.SourceType115 && pathId != "" {
-				movedVideoID = filepath.Join(pathId, filepath.Base(moveFile.FileId))
+				movedVideoID = joinRollbackPath(mediaFile.SourceType, pathId, scrapePathBase(mediaFile.SourceType, moveFile.FileId))
 			}
 			// 改名
-			if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, movedVideoID, mediaFile.Media.VideoFileName, newBaseName+mediaFile.VideoExt); err != nil {
+			if err := rollbackRenameIfNeeded(m.renameImpl, mediaFile.SourceType, movedVideoID, videoFileName, targetVideoName); err != nil {
 				helpers.AppLogger.Errorf("回滚重命名视频文件 %s 失败：错误类型=%T", movedVideoID, err)
 				return err
 			}
 		}
-		// 删除目标目录
-		if mediaFile.Media != nil && (mediaFile.Media.Path != "" || mediaFile.Media.PathId != "") {
-			if isRollbackProtectedDir(
-				mediaFile.Media.Path,
-				mediaFile.Media.PathId,
+
+		// 复制/链接模式下先仅删除当前条目自身的目标视频/字幕/独享 NFO，再检查目标目录安全性，避免误删共享目录中的其他版本或影片
+		if mediaFile.RenameType != models.RenameTypeMove && mediaFile.ScrapeType != models.ScrapeTypeOnlyRename && mediaFile.NewVideoBaseName != "" && destMovieDir != "" {
+			if !isRollbackProtectedDirForSource(
+				mediaFile.SourceType,
+				destMovieDir,
+				destMovieDirID,
 				rollbackProtectedDir{path: newPath, id: pathId},
 				rollbackProtectedDir{path: mediaFile.Path, id: mediaFile.PathId},
 				rollbackProtectedDir{path: mediaFile.SourcePath, id: mediaFile.SourcePathId},
-				rollbackProtectedDir{path: mediaFile.DestPath, id: mediaFile.DestPathId},
 			) {
-				helpers.AppLogger.Warnf("跳过删除受保护目录：path=%s，pathId=%s", mediaFile.Media.Path, mediaFile.Media.PathId)
-			} else if derr := m.renameImpl.DeleteDir(mediaFile.Media.Path, mediaFile.Media.PathId); derr != nil && !errors.Is(derr, os.ErrNotExist) {
-				helpers.AppLogger.Errorf("删除目标目录失败：错误类型=%T", derr)
+				nfoName := m.GetMovieRealName(mediaFile, "", "nfo")
+				if nfoPath := joinRollbackPath(mediaFile.SourceType, destMovieDir, nfoName); nfoPath != "" {
+					ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: nfoPath})
+				}
+			}
+		}
+		if len(ownDestFiles) > 0 {
+			if err := m.renameImpl.CheckAndDeleteFiles(mediaFile, ownDestFiles); err != nil {
+				helpers.AppLogger.Errorf("清理当前电影目标副本文件失败：错误类型=%T", err)
+				return err
+			}
+		}
+
+		// 三层防护后安全删除目标目录
+		if mediaFile.Media != nil && (mediaFile.Media.Path != "" || mediaFile.Media.PathId != "") {
+			protectedDirs := appendCategoryProtectedDir([]rollbackProtectedDir{
+				{path: newPath, id: pathId},
+				{path: mediaFile.Path, id: mediaFile.PathId},
+				{path: mediaFile.SourcePath, id: mediaFile.SourcePathId},
+				{path: mediaFile.DestPath, id: mediaFile.DestPathId},
+			}, mediaFile, m.categoryMap())
+			if derr := safeDeleteRollbackDir(m.renameImpl, mediaFile, "目标电影目录", mediaFile.Media.Path, mediaFile.Media.PathId, protectedDirs...); derr != nil {
 				return derr
 			}
 		}

@@ -20,7 +20,9 @@ import (
 )
 
 func TestFileListRefreshDefaults(t *testing.T) {
+	previousLogger := helpers.OpenListLog
 	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
 
 	tests := []struct {
 		name        string
@@ -450,7 +452,9 @@ func TestDirListPropagatesCancellation(t *testing.T) {
 }
 
 func TestFileListRejectsIncompleteResponse(t *testing.T) {
+	previousLogger := helpers.OpenListLog
 	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
 	for _, tc := range []struct {
 		name, body string
 		wantErr    bool
@@ -478,7 +482,9 @@ func TestFileListRejectsIncompleteResponse(t *testing.T) {
 }
 
 func TestDelContextDoesNotAuthenticateAndReplay(t *testing.T) {
+	previousLogger := helpers.OpenListLog
 	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
 	removes, logins := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -616,6 +622,135 @@ func TestDelNoRetryContextDoesNotRetry500ButAllowsSingle401Recovery(t *testing.T
 		}
 		if loginCalls != 1 || removeCalls != 2 {
 			t.Fatalf("loginCalls=%d removeCalls=%d, want 1 and 2", loginCalls, removeCalls)
+		}
+	})
+}
+
+func TestOpenListMutatingOperationsValidatePathsAndNamesWithoutHTTP(t *testing.T) {
+	previousLogger := helpers.OpenListLog
+	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previousLogger })
+
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"tasks":[]}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	c := NewTemporaryClient(server.URL, "", "", "tok")
+	t.Cleanup(func() { _ = c.Close() })
+
+	invalidNames := []struct {
+		name  string
+		value string
+	}{
+		{name: "empty", value: ""},
+		{name: "dot", value: "."},
+		{name: "dotdot", value: ".."},
+		{name: "slash_only", value: "/"},
+		{name: "backslash_only", value: `\`},
+		{name: "nested_slash", value: "a/b"},
+		{name: "nested_backslash", value: `a\b`},
+		{name: "traversal_slash", value: "../evil"},
+	}
+
+	for _, tc := range invalidNames {
+		t.Run("reject_entry_name_"+tc.name, func(t *testing.T) {
+			if _, err := c.MoveWithTasksContext(t.Context(), "/src", "/dst", []string{tc.value}); err == nil {
+				t.Fatalf("MoveWithTasksContext(name=%q) = nil, want error", tc.value)
+			}
+			if _, err := c.CopyWithTasksContext(t.Context(), "/src", "/dst", []string{tc.value}); err == nil {
+				t.Fatalf("CopyWithTasksContext(name=%q) = nil, want error", tc.value)
+			}
+			if err := c.RenameNoReplaceContext(t.Context(), "/src/ok.mkv", tc.value); err == nil {
+				t.Fatalf("RenameNoReplaceContext(newName=%q) = nil, want error", tc.value)
+			}
+			if err := c.RenameContext(t.Context(), "/src", tc.value, "ok.mkv"); err == nil {
+				t.Fatalf("RenameContext(oldName=%q) = nil, want error", tc.value)
+			}
+			if err := c.RenameContext(t.Context(), "/src", "ok.mkv", tc.value); err == nil {
+				t.Fatalf("RenameContext(newName=%q) = nil, want error", tc.value)
+			}
+			if err := c.DelNoRetryContext(t.Context(), "/src", []string{tc.value}); err == nil {
+				t.Fatalf("DelNoRetryContext(name=%q) = nil, want error", tc.value)
+			}
+			if err := c.DelContext(t.Context(), "/src", []string{tc.value}); err == nil {
+				t.Fatalf("DelContext(name=%q) = nil, want error", tc.value)
+			}
+		})
+	}
+
+	t.Run("reject_empty_names_slice", func(t *testing.T) {
+		if _, err := c.MoveWithTasksContext(t.Context(), "/src", "/dst", nil); err == nil {
+			t.Fatal("MoveWithTasksContext(nil) = nil, want error")
+		}
+		if _, err := c.CopyWithTasksContext(t.Context(), "/src", "/dst", []string{}); err == nil {
+			t.Fatal("CopyWithTasksContext([]) = nil, want error")
+		}
+		if err := c.DelContext(t.Context(), "/src", nil); err == nil {
+			t.Fatal("DelContext(nil) = nil, want error")
+		}
+		if err := c.DelNoRetryContext(t.Context(), "/src", []string{}); err == nil {
+			t.Fatal("DelNoRetryContext([]) = nil, want error")
+		}
+	})
+
+	invalidDirs := []string{"", "   ", ".", "..", "/.", "/..", "/a/..", "/a/../b", "/a/./b", `\a\..\b`}
+	for _, badDir := range invalidDirs {
+		t.Run("reject_dir_"+badDir, func(t *testing.T) {
+			if _, err := c.MoveWithTasksContext(t.Context(), badDir, "/dst", []string{"a.mkv"}); err == nil {
+				t.Fatalf("MoveWithTasksContext(oldPath=%q) = nil, want error", badDir)
+			}
+			if _, err := c.MoveWithTasksContext(t.Context(), "/src", badDir, []string{"a.mkv"}); err == nil {
+				t.Fatalf("MoveWithTasksContext(newPath=%q) = nil, want error", badDir)
+			}
+			if _, err := c.CopyWithTasksContext(t.Context(), badDir, "/dst", []string{"a.mkv"}); err == nil {
+				t.Fatalf("CopyWithTasksContext(oldPath=%q) = nil, want error", badDir)
+			}
+			if _, err := c.CopyWithTasksContext(t.Context(), "/src", badDir, []string{"a.mkv"}); err == nil {
+				t.Fatalf("CopyWithTasksContext(newPath=%q) = nil, want error", badDir)
+			}
+			if err := c.RenameContext(t.Context(), badDir, "a.mkv", "b.mkv"); err == nil {
+				t.Fatalf("RenameContext(path=%q) = nil, want error", badDir)
+			}
+			if err := c.DelContext(t.Context(), badDir, []string{"a.mkv"}); err == nil {
+				t.Fatalf("DelContext(path=%q) = nil, want error", badDir)
+			}
+		})
+	}
+
+	for _, rootTarget := range []string{"", "   ", "/", "//", `\`, "/.", "/..", "/a/..", "/a/../b"} {
+		t.Run("reject_rename_no_replace_target_"+rootTarget, func(t *testing.T) {
+			if err := c.RenameNoReplaceContext(t.Context(), rootTarget, "new.mkv"); err == nil {
+				t.Fatalf("RenameNoReplaceContext(%q) = nil, want error", rootTarget)
+			}
+		})
+	}
+
+	if calls != 0 {
+		t.Fatalf("invalid OpenList mutations triggered %d upstream HTTP requests, want 0", calls)
+	}
+
+	t.Run("allow_root_parent_dest_and_literal_space_entries", func(t *testing.T) {
+		if _, err := c.MoveWithTasksContext(t.Context(), "/", "/", []string{" "}); err != nil {
+			t.Fatalf("MoveWithTasksContext root literal space error = %v", err)
+		}
+		if _, err := c.CopyWithTasksContext(t.Context(), "/src", "/", []string{"Good, Bad.mkv"}); err != nil {
+			t.Fatalf("CopyWithTasksContext into root error = %v", err)
+		}
+		if err := c.RenameNoReplaceContext(t.Context(), "/ ", " "); err != nil {
+			t.Fatalf("RenameNoReplaceContext literal space error = %v", err)
+		}
+		if err := c.RenameContext(t.Context(), "/", " ", "new.mkv "); err != nil {
+			t.Fatalf("RenameContext root literal space error = %v", err)
+		}
+		if err := c.DelContext(t.Context(), "/", []string{" "}); err != nil {
+			t.Fatalf("DelContext root literal space error = %v", err)
+		}
+		if calls != 5 {
+			t.Fatalf("valid OpenList mutations triggered %d requests, want 5", calls)
 		}
 	})
 }

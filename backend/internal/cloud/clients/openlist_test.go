@@ -16,6 +16,7 @@ import (
 	"qmediasync/internal/cloud/openlist"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/validation"
 )
 
 func setupOpenListAuthorizationTest(t *testing.T) {
@@ -490,5 +491,49 @@ func TestCreateOpenListAccountsKeepCandidateClientsIsolated(t *testing.T) {
 	}
 	if saves.Load() != 0 {
 		t.Error("并发新建账号发布了提前保存 Token 的事件")
+	}
+}
+
+func TestUpdateOpenListRejectsNonOpenListAccountWithoutOutboundRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sourceType models.SourceType
+		token      string
+	}{
+		{name: "115", sourceType: models.SourceType115, token: "secret-115-oauth-token"},
+		{name: "baidupan", sourceType: models.SourceTypeBaiduPan, token: "secret-baidupan-oauth-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupOpenListAuthorizationTest(t)
+			var outboundHits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				outboundHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			account := &models.Account{
+				BaseModel:  models.BaseModel{ID: nextOpenListAuthorizationTestAccountID()},
+				SourceType: tc.sourceType,
+				Name:       "non-openlist-" + tc.name,
+				Token:      tc.token,
+				UserId:     "uid-" + tc.name,
+			}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			err := UpdateOpenList(account, server.URL, "", "", "", "")
+			if err == nil {
+				t.Fatalf("期望拒绝 %s 账号，却返回 nil", tc.sourceType)
+			}
+			valErr, ok := errors.AsType[validation.Error](err)
+			if !ok || valErr.Field != "id" || valErr.Message != "当前账号不是 OpenList 账号" {
+				t.Fatalf("错误类型或文案不匹配：got %T (%v)", err, err)
+			}
+			if outboundHits.Load() != 0 {
+				t.Fatalf("拒绝非 OpenList 账号前不应向目标 base_url 发送任何请求，实际收到 %d 次", outboundHits.Load())
+			}
+		})
 	}
 }

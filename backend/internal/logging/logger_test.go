@@ -68,7 +68,7 @@ func TestRedactSensitiveLog(t *testing.T) {
 	}
 }
 
-func TestRedactSensitiveLog保留非敏感请求头(t *testing.T) {
+func TestRedactSensitiveLogPreservesNonSensitiveHeaders(t *testing.T) {
 	input := "Authorization=Bearer auth-secret; X-Emby-Token=emby-token; Cookie=session-secret; User-Agent=QMediaSync/1.0"
 
 	got := RedactSensitiveLog(input)
@@ -82,7 +82,7 @@ func TestRedactSensitiveLog保留非敏感请求头(t *testing.T) {
 	}
 }
 
-func TestRedactSensitiveLog已知密钥回显(t *testing.T) {
+func TestRedactSensitiveLogRedactsKnownSecretEcho(t *testing.T) {
 	got := RedactSensitiveLog(`Post "https://example.test/secret-key.send": invalid key secret-key`, "", "secret-key")
 	if strings.Contains(got, "secret-key") || !strings.Contains(got, "example.test/") || !strings.Contains(got, "invalid key") {
 		t.Fatalf("应清理已知密钥并保留诊断原因：%s", got)
@@ -346,7 +346,7 @@ func TestRotationWriterReportsRejectedRecordWithoutDumpingBody(t *testing.T) {
 	}
 }
 
-func TestQLogger默认脱敏日志(t *testing.T) {
+func TestQLoggerRedactsSensitiveLogsByDefault(t *testing.T) {
 	useTestLogLevel(t, LogLevelInfo)
 
 	var buf bytes.Buffer
@@ -410,7 +410,7 @@ func TestRedactSensitiveLogPostgresPasswordWithAmpersand(t *testing.T) {
 	}
 }
 
-func TestQLoggerSensitiveDebugf需要显式开关(t *testing.T) {
+func TestQLoggerSensitiveDebugfRequiresExplicitOptIn(t *testing.T) {
 	tests := []struct {
 		name       string
 		envValue   string
@@ -438,7 +438,7 @@ func TestQLoggerSensitiveDebugf需要显式开关(t *testing.T) {
 	}
 }
 
-func TestQLogger按日志等级过滤(t *testing.T) {
+func TestQLoggerFiltersByLogLevel(t *testing.T) {
 	tests := []struct {
 		name      string
 		level     LogLevel
@@ -498,7 +498,7 @@ func TestQLogger按日志等级过滤(t *testing.T) {
 	}
 }
 
-func TestQLogger默认日志等级为Info(t *testing.T) {
+func TestQLoggerDefaultsLogLevelToInfo(t *testing.T) {
 	useTestLogLevel(t, LogLevelInfo)
 
 	var buf bytes.Buffer
@@ -516,7 +516,7 @@ func TestQLogger默认日志等级为Info(t *testing.T) {
 	}
 }
 
-func TestSetGlobalLogLevel影响已创建的非全局Logger(t *testing.T) {
+func TestSetGlobalLogLevelAffectsExistingNonGlobalLoggers(t *testing.T) {
 	useTestLogLevel(t, LogLevelInfo)
 
 	var buf bytes.Buffer
@@ -535,7 +535,7 @@ func TestSetGlobalLogLevel影响已创建的非全局Logger(t *testing.T) {
 	}
 }
 
-func TestQLoggerSensitiveDebugf遵循日志等级过滤(t *testing.T) {
+func TestQLoggerSensitiveDebugfRespectsLogLevelFilter(t *testing.T) {
 	t.Setenv("QMS_UNSAFE_SENSITIVE_LOG", "1")
 	useTestLogLevel(t, LogLevelInfo)
 
@@ -557,7 +557,7 @@ func TestQLoggerSensitiveDebugf遵循日志等级过滤(t *testing.T) {
 	}
 }
 
-func TestQLoggerPanicf始终输出(t *testing.T) {
+func TestQLoggerPanicfAlwaysOutputs(t *testing.T) {
 	useTestLogLevel(t, LogLevelError)
 
 	var buf bytes.Buffer

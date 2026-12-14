@@ -146,29 +146,35 @@ func (sp *SyncPath) GetScrapePathIds() []uint {
 }
 
 func (sp *SyncPath) SaveScrapePaths(scrapePathIds []uint) error {
-	tx := db.Db.Begin()
-	// 删除旧关联
-	if err := tx.Where("sync_path_id = ?", sp.ID).Delete(&SyncPathScrapePath{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	if len(scrapePathIds) == 0 {
-		tx.Commit()
-		return nil
-	}
-	// 保存关联的刮削路径
-	var syncPathScrapePaths []*SyncPathScrapePath
-	for _, id := range scrapePathIds {
-		syncPathScrapePaths = append(syncPathScrapePaths, &SyncPathScrapePath{
-			SyncPathId:   sp.ID,
-			ScrapePathId: id,
-		})
-	}
-	if err := tx.Save(&syncPathScrapePaths).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	return tx.Commit().Error
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		// 删除旧关联
+		if err := tx.Where("sync_path_id = ?", sp.ID).Delete(&SyncPathScrapePath{}).Error; err != nil {
+			return err
+		}
+		if len(scrapePathIds) == 0 {
+			return nil
+		}
+		// 保存关联的刮削路径（按原顺序去重并过滤零值 ID，避免违反唯一索引）
+		seen := make(map[uint]struct{}, len(scrapePathIds))
+		syncPathScrapePaths := make([]*SyncPathScrapePath, 0, len(scrapePathIds))
+		for _, id := range scrapePathIds {
+			if id == 0 {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			syncPathScrapePaths = append(syncPathScrapePaths, &SyncPathScrapePath{
+				SyncPathId:   sp.ID,
+				ScrapePathId: id,
+			})
+		}
+		if len(syncPathScrapePaths) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(syncPathScrapePaths, 500).Error
+	})
 }
 
 func (sp *SyncPath) GetUploadMeta() int {

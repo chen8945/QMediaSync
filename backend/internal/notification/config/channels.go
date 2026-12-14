@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/notification"
+	"qmediasync/internal/validation"
 )
 
 // CreateTelegram 校验并创建 Telegram 渠道，提交后应用现有通知管理器。
@@ -36,6 +37,9 @@ func UpdateTelegram(
 	input notification.TelegramChannelConfig,
 ) (Result, error) {
 	if err := notification.ValidateTelegramUpdate(edit, input); err != nil {
+		return Result{}, err
+	}
+	if err := validation.PositiveID("channel_id", edit.ChannelID); err != nil {
 		return Result{}, err
 	}
 	var cfg notification.TelegramChannelConfig
@@ -92,6 +96,9 @@ func UpdateMeoW(
 	input notification.MeoWChannelConfig,
 ) (Result, error) {
 	if err := notification.ValidateMeoWUpdate(edit, input); err != nil {
+		return Result{}, err
+	}
+	if err := validation.PositiveID("channel_id", edit.ChannelID); err != nil {
 		return Result{}, err
 	}
 	var cfg notification.MeoWChannelConfig
@@ -151,6 +158,9 @@ func UpdateBark(
 	input notification.BarkChannelConfig,
 ) (Result, error) {
 	if err := notification.ValidateBarkUpdate(edit, input); err != nil {
+		return Result{}, err
+	}
+	if err := validation.PositiveID("channel_id", edit.ChannelID); err != nil {
 		return Result{}, err
 	}
 	var cfg notification.BarkChannelConfig
@@ -213,6 +223,9 @@ func UpdateServerChan(
 	input notification.ServerChanChannelConfig,
 ) (Result, error) {
 	if err := notification.ValidateServerChanUpdate(edit, input); err != nil {
+		return Result{}, err
+	}
+	if err := validation.PositiveID("channel_id", edit.ChannelID); err != nil {
 		return Result{}, err
 	}
 	var cfg notification.ServerChanChannelConfig

@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func setupAutomaticExternalDeletionTest(t *testing.T) (*externalDeletionFixture, models.SyncPath, string) {
@@ -63,9 +64,7 @@ func TestWebhookCleanupAutomaticSTRMReferenceUsesFrozenPath(t *testing.T) {
 				if err := os.Rename(root.GetFullLocalPath(), root.GetFullLocalPath()+"-original"); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(t.TempDir(), root.GetFullLocalPath()); err != nil {
-					t.Skip(err)
-				}
+				testfs.Symlink(t, t.TempDir(), root.GetFullLocalPath())
 			case "root_changed":
 				if err := db.Db.Model(&root).Update("local_path", t.TempDir()).Error; err != nil {
 					t.Fatal(err)
@@ -146,9 +145,7 @@ func TestEmbyLegacyReferenceRejectsNewExplicitMapping(t *testing.T) {
 func TestEmbyAutomaticReferenceRejectsSymlinkRootAtDeletion(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "root")
-	if err := os.Symlink(t.TempDir(), root); err != nil {
-		t.Skip(err)
-	}
+	testfs.Symlink(t, t.TempDir(), root)
 	original := filepath.Join(root, "missing.strm")
 	if err := embyOriginalPathAbsent(root, original, true); err == nil {
 		t.Fatal("automatic root symlink became proof that the original file disappeared")

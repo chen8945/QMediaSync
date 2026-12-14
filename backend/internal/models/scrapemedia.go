@@ -1,6 +1,7 @@
 package models
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -370,7 +371,7 @@ func (sm *ScrapeMediaFile) queryRelation() error {
 // 状态改为失败
 func (sm *ScrapeMediaFile) Failed(reason string) {
 	sm.Status = ScrapeMediaStatusScrapeFailed
-	sm.FailedReason = reason
+	sm.FailedReason = helpers.SafeLogText(reason)
 	sm.ScrapeTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
@@ -476,7 +477,7 @@ func (sm *ScrapeMediaFile) StatusFinish() {
 
 func (sm *ScrapeMediaFile) RenameFailed(reason string) {
 	sm.Status = ScrapeMediaStatusRenameFailed
-	sm.FailedReason = reason
+	sm.FailedReason = helpers.SafeLogText(reason)
 	sm.RenameTime = helpers.NowUnixMilli()
 	// 保存到数据库
 	updateData := make(map[string]any)
@@ -1201,11 +1202,40 @@ func GetScrapeMediaFileIdBySeasonId(seasonMediaId uint) []uint {
 	return episodeIds
 }
 
-func GetScrapeMediaFilesByIds(ctx context.Context, ids []uint) ([]*ScrapeMediaFile, error) {
-	var scrapeMediaFiles []*ScrapeMediaFile
-	if err := db.Db.WithContext(ctx).Where("id IN ?", ids).Order("id desc").Find(&scrapeMediaFiles).Error; err != nil {
-		return nil, err
+const scrapeMediaBatchSize = 500
+
+func dedupeUintIDs(ids []uint) []uint {
+	if len(ids) == 0 {
+		return nil
 	}
+	seen := make(map[uint]struct{}, len(ids))
+	result := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		result = append(result, id)
+	}
+	return result
+}
+
+func GetScrapeMediaFilesByIds(ctx context.Context, ids []uint) ([]*ScrapeMediaFile, error) {
+	uniqueIDs := dedupeUintIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return []*ScrapeMediaFile{}, nil
+	}
+	scrapeMediaFiles := make([]*ScrapeMediaFile, 0, len(uniqueIDs))
+	for batch := range slices.Chunk(uniqueIDs, scrapeMediaBatchSize) {
+		var batchFiles []*ScrapeMediaFile
+		if err := db.Db.WithContext(ctx).Where("id IN ?", batch).Find(&batchFiles).Error; err != nil {
+			return nil, err
+		}
+		scrapeMediaFiles = append(scrapeMediaFiles, batchFiles...)
+	}
+	slices.SortFunc(scrapeMediaFiles, func(a, b *ScrapeMediaFile) int {
+		return cmp.Compare(b.ID, a.ID)
+	})
 	return decodeScrapeMediaFiles(ctx, scrapeMediaFiles)
 }
 
@@ -1250,24 +1280,33 @@ func decodeScrapeMediaFiles(ctx context.Context, scrapeMediaFiles []*ScrapeMedia
 			}
 		}
 	}
-	// 根据 ID 列表查询数据，然后赋值给 mediaFiles
+	// 根据 ID 列表分批查询数据，避免超过 SQLite 32,766 参数上限，然后赋值给 mediaFiles
 	var medias []*Media
 	var mediaSeasons []*MediaSeason
 	var mediaEpisodes []*MediaEpisode
-	if len(mediaIdList) > 0 {
-		if err := db.Db.WithContext(ctx).Where("id IN ?", mediaIdList).Find(&medias).Error; err != nil {
+	for batch := range slices.Chunk(mediaIdList, scrapeMediaBatchSize) {
+		var batchMedias []*Media
+		if err := db.Db.WithContext(ctx).Where("id IN ?", batch).Find(&batchMedias).Error; err != nil {
 			relationErr = errors.Join(relationErr, err)
+			break
 		}
+		medias = append(medias, batchMedias...)
 	}
-	if len(mediaSeasonIdList) > 0 {
-		if err := db.Db.WithContext(ctx).Where("id IN ?", mediaSeasonIdList).Find(&mediaSeasons).Error; err != nil {
+	for batch := range slices.Chunk(mediaSeasonIdList, scrapeMediaBatchSize) {
+		var batchSeasons []*MediaSeason
+		if err := db.Db.WithContext(ctx).Where("id IN ?", batch).Find(&batchSeasons).Error; err != nil {
 			relationErr = errors.Join(relationErr, err)
+			break
 		}
+		mediaSeasons = append(mediaSeasons, batchSeasons...)
 	}
-	if len(mediaEpisodeIdList) > 0 {
-		if err := db.Db.WithContext(ctx).Where("id IN ?", mediaEpisodeIdList).Find(&mediaEpisodes).Error; err != nil {
+	for batch := range slices.Chunk(mediaEpisodeIdList, scrapeMediaBatchSize) {
+		var batchEpisodes []*MediaEpisode
+		if err := db.Db.WithContext(ctx).Where("id IN ?", batch).Find(&batchEpisodes).Error; err != nil {
 			relationErr = errors.Join(relationErr, err)
+			break
 		}
+		mediaEpisodes = append(mediaEpisodes, batchEpisodes...)
 	}
 	mediaMap := make(map[uint]*Media, len(medias))
 	for _, m := range medias {
@@ -1472,14 +1511,22 @@ func ClearFailedScrapeRecords(ids []uint) error {
 	}
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
 		var failedScrapeMediaFiles []ScrapeMediaFile
-		query := tx.Select("id", "media_id", "media_season_id", "media_episode_id")
 		if len(ids) == 0 {
-			query = query.Where("status = ?", ScrapeMediaStatusScrapeFailed)
+			if err := tx.Select("id", "media_id", "media_season_id", "media_episode_id").
+				Where("status = ?", ScrapeMediaStatusScrapeFailed).
+				Find(&failedScrapeMediaFiles).Error; err != nil {
+				return err
+			}
 		} else {
-			query = query.Where("id IN ?", ids)
-		}
-		if err := query.Find(&failedScrapeMediaFiles).Error; err != nil {
-			return err
+			for batch := range slices.Chunk(dedupeUintIDs(ids), scrapeMediaBatchSize) {
+				var batchFiles []ScrapeMediaFile
+				if err := tx.Select("id", "media_id", "media_season_id", "media_episode_id").
+					Where("id IN ?", batch).
+					Find(&batchFiles).Error; err != nil {
+					return err
+				}
+				failedScrapeMediaFiles = append(failedScrapeMediaFiles, batchFiles...)
+			}
 		}
 		if len(failedScrapeMediaFiles) == 0 {
 			return nil
@@ -1521,33 +1568,63 @@ func ClearFailedScrapeRecords(ids []uint) error {
 }
 
 func RenameFailedScrapeRecords(ids []uint) error {
-	updateData := make(map[string]any, 0)
-	updateData["status"] = ScrapeMediaStatusScanned
-	updateData["failure_reason"] = ""
-	err := db.Db.Model(&ScrapeMediaFile{}).Where("id IN ?", ids).Updates(updateData).Error
+	if db.Db == nil {
+		return errors.New("数据库连接为空")
+	}
+	uniqueIDs := dedupeUintIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+	updateData := map[string]any{
+		"status":         ScrapeMediaStatusScanned,
+		"failure_reason": "",
+	}
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		for batch := range slices.Chunk(uniqueIDs, scrapeMediaBatchSize) {
+			if err := tx.Model(&ScrapeMediaFile{}).Where("id IN ?", batch).Updates(updateData).Error; err != nil {
+				return err
+			}
+		}
+		var scrapeMediaFiles []*ScrapeMediaFile
+		for batch := range slices.Chunk(uniqueIDs, scrapeMediaBatchSize) {
+			var batchFiles []*ScrapeMediaFile
+			if err := tx.Select("id", "media_id", "media_episode_id", "media_type").Where("id IN ?", batch).Find(&batchFiles).Error; err != nil {
+				return err
+			}
+			scrapeMediaFiles = append(scrapeMediaFiles, batchFiles...)
+		}
+		// 将所选记录对应的 Media 或 MediaEpisode 标记为待整理
+		episodeIDs := make([]uint, 0, len(scrapeMediaFiles))
+		mediaIDs := make([]uint, 0, len(scrapeMediaFiles))
+		seenEpisode := make(map[uint]struct{}, len(scrapeMediaFiles))
+		seenMedia := make(map[uint]struct{}, len(scrapeMediaFiles))
+		for _, sm := range scrapeMediaFiles {
+			if sm.MediaEpisodeId > 0 {
+				collectPositiveUint(&episodeIDs, seenEpisode, sm.MediaEpisodeId)
+				continue
+			}
+			if sm.MediaId > 0 && sm.MediaType != MediaTypeTvShow {
+				collectPositiveUint(&mediaIDs, seenMedia, sm.MediaId)
+			}
+		}
+		for batch := range slices.Chunk(episodeIDs, scrapeMediaBatchSize) {
+			if err := tx.Model(&MediaEpisode{}).Where("id IN ?", batch).Update("status", MediaStatusUnScraped).Error; err != nil {
+				return err
+			}
+		}
+		for batch := range slices.Chunk(mediaIDs, scrapeMediaBatchSize) {
+			if err := tx.Model(&Media{}).Where("id IN ?", batch).Update("status", MediaStatusUnScraped).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	// 查询所有 scrape_media_file
-	var scrapeMediaFiles []*ScrapeMediaFile
-	if err := db.Db.Where("id IN ?", ids).Find(&scrapeMediaFiles).Error; err != nil {
-		return err
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Debugf("将所有失败的记录标记为待整理状态成功")
 	}
-	// 将所选记录对应的 Media 或 MediaEpisode 标记为待整理
-	for _, sm := range scrapeMediaFiles {
-		if sm.MediaEpisodeId > 0 {
-			if err := db.Db.Model(&MediaEpisode{}).Where("id = ?", sm.MediaEpisodeId).Update("status", MediaStatusUnScraped).Error; err != nil {
-				return err
-			}
-			continue
-		}
-		if sm.MediaId > 0 && sm.MediaType != MediaTypeTvShow {
-			if err := db.Db.Model(&Media{}).Where("id = ?", sm.MediaId).Update("status", MediaStatusUnScraped).Error; err != nil {
-				return err
-			}
-		}
-	}
-	helpers.AppLogger.Debugf("将所有失败的记录标记为待整理状态成功")
 	return nil
 }
 

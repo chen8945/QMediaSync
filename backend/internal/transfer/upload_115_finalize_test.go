@@ -1550,3 +1550,172 @@ func TestUpload115UnboundStrmEnqueuesTaskWithZeroSyncPathID(t *testing.T) {
 		t.Fatalf("STRM 入队后 processed.result=%s，期望 %s", gotProcessed.Result, models.DirectoryUploadProcessedResultUploaded)
 	}
 }
+
+func TestFinalizeStrmUploadDefersNotifyAndInvokesUnifiedCleanupAfterComplete(t *testing.T) {
+	newStrmUploadFixture := func(t *testing.T) (*models.DbUploadTask, string) {
+		t.Helper()
+		setupUpload115ProcessedTestDB(t)
+		if err := db.Db.AutoMigrate(&models.Account{}, &models.DirectoryUploadRule{}, &models.StrmGenerationTask{}); err != nil {
+			t.Fatalf("迁移测试表失败: %v", err)
+		}
+		account := &models.Account{Name: "115-strm-race", SourceType: models.SourceType115}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		watchRoot := t.TempDir()
+		localStrm := t.TempDir()
+		sourceFile := filepath.Join(watchRoot, "ep01.mkv")
+		if err := os.WriteFile(sourceFile, []byte("strm-race-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(sourceFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			Enabled:                  true,
+			MonitorPath:              watchRoot,
+			RemoteRootPath:           "/remote/strm",
+			RemoteRootId:             "cid-strm",
+			StrmEnabled:              true,
+			LocalStrmPath:            localStrm,
+			StrmBaseURL:              "http://127.0.0.1:12333",
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		fp := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+		task := &models.DbUploadTask{
+			Source:                models.UploadSourceDirectoryMonitor,
+			AccountId:             account.ID,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			SourceType:            models.SourceType115,
+			LocalFullPath:         sourceFile,
+			RelativePath:          "ep01.mkv",
+			SourceFingerprint:     fp,
+			RemoteFullPath:        "/remote/strm/ep01.mkv",
+			RemotePathId:          "cid-strm",
+			RemoteFileId:          "fid-strm",
+			RemotePickCode:        "pick-strm",
+			FileName:              "ep01.mkv",
+			FileSize:              info.Size(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
+			LocalMtimeNs:          info.ModTime().UnixNano(),
+			Status:                models.UploadStatusRemoteCompletedPendingFinalize,
+			UploadResult:          models.UploadResultMultipartUploaded,
+			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		return task, sourceFile
+	}
+
+	t.Run("notify_fires_only_after_complete_upload_persists_completed", func(t *testing.T) {
+		task, _ := newStrmUploadFixture(t)
+		var notifyCalls int
+		var statusAtNotify models.UploadStatus
+		models.SetStrmGenerationEnqueueHook(func() {
+			notifyCalls++
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, task.ID).Error; err == nil {
+				statusAtNotify = stored.Status
+			}
+		})
+		t.Cleanup(func() { models.SetStrmGenerationEnqueueHook(nil) })
+
+		var cleanupHookCalls int
+		var statusAtCleanup models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			cleanupHookCalls++
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtCleanup = stored.Status
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); err != nil {
+			t.Fatalf("收尾失败: %v", err)
+		}
+		if notifyCalls != 1 {
+			t.Fatalf("STRM 唤醒回调次数 = %d，期望 1", notifyCalls)
+		}
+		if statusAtNotify != models.UploadStatusCompleted {
+			t.Fatalf("STRM 唤醒时上传任务数据库状态 = %s，期望 completed（避免早醒竞态）", statusAtNotify.String())
+		}
+		if cleanupHookCalls != 1 || statusAtCleanup != models.UploadStatusCompleted {
+			t.Fatalf("统一清理钩子应在 CompleteUpload 完成后触发：calls=%d status=%s", cleanupHookCalls, statusAtCleanup.String())
+		}
+	})
+
+	t.Run("complete_upload_failure_defers_notify_and_retry_triggers_cleanup_when_strm_already_done", func(t *testing.T) {
+		task, _ := newStrmUploadFixture(t)
+		var notifyCalls int
+		models.SetStrmGenerationEnqueueHook(func() { notifyCalls++ })
+		t.Cleanup(func() { models.SetStrmGenerationEnqueueHook(nil) })
+
+		var cleanupCalls []uint
+		var statusAtCleanup models.UploadStatus
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			cleanupCalls = append(cleanupCalls, uploadTaskID)
+			var stored models.DbUploadTask
+			if err := db.Db.First(&stored, uploadTaskID).Error; err != nil {
+				return err
+			}
+			statusAtCleanup = stored.Status
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+
+		const cbName = "test:fail_strm_complete_upload"
+		completeErr := errors.New("simulated transient complete upload failure")
+		if err := db.Db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement.Table != "upload_tasks" {
+				return
+			}
+			if vals, ok := tx.Statement.Dest.(map[string]any); ok {
+				if st, exists := vals["status"]; exists && st == models.UploadStatusCompleted {
+					tx.AddError(completeErr)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Db.Callback().Update().Remove(cbName) })
+
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), task); !errors.Is(err, completeErr) {
+			t.Fatalf("首次 CompleteUpload 失败期望返回模拟错误，实际: %v", err)
+		}
+		if notifyCalls != 0 {
+			t.Fatalf("CompleteUpload 失败时不应触发 STRM 唤醒，实际次数=%d", notifyCalls)
+		}
+		if len(cleanupCalls) != 0 {
+			t.Fatalf("CompleteUpload 失败时不应触发清理钩子，实际=%v", cleanupCalls)
+		}
+
+		// 模拟 STRM 任务已被其他轮询提前执行完成，此时恢复 DB 并重试收尾。
+		if err := db.Db.Model(&models.StrmGenerationTask{}).
+			Where("upload_task_id = ?", task.ID).
+			Update("status", models.StrmGenerationStatusCompleted).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Db.Callback().Update().Remove(cbName)
+
+		var retrying models.DbUploadTask
+		if err := db.Db.First(&retrying, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := FinalizeRemoteCompletedUploadWithClaim(t.Context(), &retrying); err != nil {
+			t.Fatalf("重试收尾失败: %v", err)
+		}
+		if len(cleanupCalls) != 1 || cleanupCalls[0] != task.ID || statusAtCleanup != models.UploadStatusCompleted {
+			t.Fatalf("STRM 已提前完成时重试收尾应在 CompleteUpload 后触发统一清理钩子：calls=%v status=%s", cleanupCalls, statusAtCleanup.String())
+		}
+	})
+}

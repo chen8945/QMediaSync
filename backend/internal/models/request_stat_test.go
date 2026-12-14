@@ -39,7 +39,7 @@ func assertFloatNear(t *testing.T, label string, got, want, tol float64) {
 	}
 }
 
-func TestGetRequestStatsWindow按时间窗口聚合请求统计(t *testing.T) {
+func TestGetRequestStatsWindowAggregatesByTimeRange(t *testing.T) {
 	setupRequestStatTestDB(t)
 
 	nowMs := int64(1_800_000_000_000)

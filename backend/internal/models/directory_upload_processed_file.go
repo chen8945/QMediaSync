@@ -518,11 +518,13 @@ func cleanupDirectoryUploadProcessedFailed(conn *gorm.DB, cutoff int64) (int64, 
 }
 
 func cleanupDirectoryUploadProcessedQueued(conn *gorm.DB) (int64, error) {
+	hasUploadTasks := conn.Migrator().HasTable(&DbUploadTask{})
 	var deleted int64
 	var lastID uint
 	for {
 		var records []DirectoryUploadProcessedFile
 		if err := conn.
+			Select("id").
 			Where("result = ? AND id > ?", DirectoryUploadProcessedResultQueued, lastID).
 			Order("id ASC").
 			Limit(500).
@@ -535,11 +537,9 @@ func cleanupDirectoryUploadProcessedQueued(conn *gorm.DB) (int64, error) {
 		ids := make([]uint, 0, len(records))
 		for _, record := range records {
 			lastID = record.ID
-			if shouldDeleteQueuedDirectoryUploadProcessed(conn, record) {
-				ids = append(ids, record.ID)
-			}
+			ids = append(ids, record.ID)
 		}
-		batchDeleted, err := deleteDirectoryUploadProcessedWithResultIDs(conn, ids, DirectoryUploadProcessedResultQueued)
+		batchDeleted, err := deleteDirectoryUploadProcessedQueuedIDs(conn, ids, hasUploadTasks)
 		if err != nil {
 			return deleted, err
 		}
@@ -584,6 +584,7 @@ func cleanupDirectoryUploadProcessedPendingReplace(conn *gorm.DB, cutoff int64) 
 }
 
 func cleanupDirectoryUploadProcessedAwaitingStrm(conn *gorm.DB) (int64, error) {
+	hasUploadTasks := conn.Migrator().HasTable(&DbUploadTask{})
 	awaitingResults := []DirectoryUploadProcessedResult{
 		DirectoryUploadProcessedResultUploadedPendingStrm,
 		DirectoryUploadProcessedResultRemoteExistsPendingStrm,
@@ -594,6 +595,7 @@ func cleanupDirectoryUploadProcessedAwaitingStrm(conn *gorm.DB) (int64, error) {
 	for {
 		var records []DirectoryUploadProcessedFile
 		if err := conn.
+			Select("id").
 			Where("result IN ? AND id > ?", awaitingResults, lastID).
 			Order("id ASC").
 			Limit(500).
@@ -606,11 +608,9 @@ func cleanupDirectoryUploadProcessedAwaitingStrm(conn *gorm.DB) (int64, error) {
 		ids := make([]uint, 0, len(records))
 		for _, record := range records {
 			lastID = record.ID
-			if shouldDeleteAwaitingStrmDirectoryUploadProcessed(conn, record) {
-				ids = append(ids, record.ID)
-			}
+			ids = append(ids, record.ID)
 		}
-		batchDeleted, err := deleteDirectoryUploadProcessedWithResultsIDs(conn, ids, awaitingResults)
+		batchDeleted, err := deleteDirectoryUploadProcessedAwaitingStrmIDs(conn, ids, awaitingResults, hasUploadTasks)
 		if err != nil {
 			return deleted, err
 		}
@@ -659,28 +659,6 @@ func cleanupDirectoryUploadProcessedSuccessful(conn *gorm.DB, cutoff int64) (int
 	}
 }
 
-func shouldDeleteAwaitingStrmDirectoryUploadProcessed(conn *gorm.DB, record DirectoryUploadProcessedFile) bool {
-	if record.UploadTaskId == 0 {
-		return true
-	}
-	var task DbUploadTask
-	if err := conn.Select("id").First(&task, record.UploadTaskId).Error; err != nil {
-		return errors.Is(err, gorm.ErrRecordNotFound)
-	}
-	return false
-}
-
-func shouldDeleteQueuedDirectoryUploadProcessed(conn *gorm.DB, record DirectoryUploadProcessedFile) bool {
-	if record.UploadTaskId == 0 {
-		return true
-	}
-	var task DbUploadTask
-	if err := conn.Select("id", "status").First(&task, record.UploadTaskId).Error; err != nil {
-		return errors.Is(err, gorm.ErrRecordNotFound)
-	}
-	return !isActiveUploadStatus(task.Status)
-}
-
 func shouldDeletePendingReplaceDirectoryUploadProcessed(conn *gorm.DB, record DirectoryUploadProcessedFile) bool {
 	if record.UploadTaskId > 0 {
 		var task DbUploadTask
@@ -726,24 +704,41 @@ func deleteDirectoryUploadProcessedFailedIDs(conn *gorm.DB, ids []uint, cutoff i
 	return result.RowsAffected, result.Error
 }
 
-func deleteDirectoryUploadProcessedWithResultIDs(conn *gorm.DB, ids []uint, wantResult DirectoryUploadProcessedResult) (int64, error) {
+func deleteDirectoryUploadProcessedQueuedIDs(conn *gorm.DB, ids []uint, hasUploadTasks bool) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	if !hasUploadTasks {
+		result := conn.Where(
+			"id IN ? AND result = ? AND upload_task_id = 0",
+			ids,
+			DirectoryUploadProcessedResultQueued,
+		).Delete(&DirectoryUploadProcessedFile{})
+		return result.RowsAffected, result.Error
+	}
 	result := conn.Where(
-		"id IN ? AND result = ?",
+		"id IN ? AND result = ? AND (upload_task_id = 0 OR NOT EXISTS (SELECT 1 FROM upload_tasks u WHERE u.id = directory_upload_processed_files.upload_task_id AND u.status IN ?))",
 		ids,
-		wantResult,
+		DirectoryUploadProcessedResultQueued,
+		activeUploadTaskStatuses(),
 	).Delete(&DirectoryUploadProcessedFile{})
 	return result.RowsAffected, result.Error
 }
 
-func deleteDirectoryUploadProcessedWithResultsIDs(conn *gorm.DB, ids []uint, wantResults []DirectoryUploadProcessedResult) (int64, error) {
+func deleteDirectoryUploadProcessedAwaitingStrmIDs(conn *gorm.DB, ids []uint, wantResults []DirectoryUploadProcessedResult, hasUploadTasks bool) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	if !hasUploadTasks {
+		result := conn.Where(
+			"id IN ? AND result IN ? AND upload_task_id = 0",
+			ids,
+			wantResults,
+		).Delete(&DirectoryUploadProcessedFile{})
+		return result.RowsAffected, result.Error
+	}
 	result := conn.Where(
-		"id IN ? AND result IN ?",
+		"id IN ? AND result IN ? AND (upload_task_id = 0 OR NOT EXISTS (SELECT 1 FROM upload_tasks u WHERE u.id = directory_upload_processed_files.upload_task_id))",
 		ids,
 		wantResults,
 	).Delete(&DirectoryUploadProcessedFile{})

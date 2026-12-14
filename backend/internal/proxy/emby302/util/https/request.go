@@ -9,6 +9,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"qmediasync/internal/helpers"
 )
 
 type RequestHolder struct {
@@ -139,7 +141,7 @@ func (r *RequestHolder) execute() (string, *http.Response, error) {
 	var inner func(method, url string, header http.Header, body io.ReadCloser, autoRedirect bool, depth int) (string, *http.Response, error)
 	inner = func(method, url string, header http.Header, body io.ReadCloser, autoRedirect bool, depth int) (string, *http.Response, error) {
 		if depth >= MaxRedirectDepth {
-			return url, nil, fmt.Errorf("重定向次数过多: %s", url)
+			return url, nil, fmt.Errorf("重定向次数过多: %s", helpers.SafeLogText(url))
 		}
 
 		// 1 转换请求
@@ -147,12 +149,12 @@ func (r *RequestHolder) execute() (string, *http.Response, error) {
 		if body != nil {
 			var err error
 			if bodyBytes, err = io.ReadAll(body); err != nil {
-				return "", nil, fmt.Errorf("读取请求体失败: %v", err)
+				return "", nil, fmt.Errorf("读取请求体失败: %w", err)
 			}
 		}
 		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewBuffer(bodyBytes))
 		if err != nil {
-			return "", nil, fmt.Errorf("创建请求失败: %v", err)
+			return "", nil, fmt.Errorf("创建请求失败: %w", helpers.URLRequestErrorForLog(err))
 		}
 
 		req.Close = r.closeConn

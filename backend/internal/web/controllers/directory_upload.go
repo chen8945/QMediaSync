@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -397,11 +396,10 @@ func ScanDirectoryUploadSyncPathRules(c *gin.Context) {
 }
 
 func parseUintParam(c *gin.Context, name string) (uint, bool) {
-	raw := strings.TrimSpace(c.Param(name))
-	value, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil || value == 0 {
+	idReq, err := requests.ParsePositiveIDRequest(c.Param(name))
+	if err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err, FieldErrors: []httpapi.FieldError{{Field: name, Message: "必须是正整数"}}})
 		return 0, false
 	}
-	return uint(value), true
+	return idReq.ID, true
 }

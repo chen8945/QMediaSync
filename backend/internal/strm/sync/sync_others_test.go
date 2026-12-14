@@ -367,6 +367,7 @@ func TestStartOtherKeepsThreadSnapshotAcrossSettingsSave(t *testing.T) {
 				t.Error(err)
 			}
 			configsettings.LoadSettings()
+			openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
 		})
 		threads := configsettings.GetThreadSettingsSnapshot().SettingThreads
 		threads.FileDetailThreads, threads.OpenlistQPS = 3, 4

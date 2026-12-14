@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 )
@@ -176,28 +178,36 @@ func (m *TvShowCategory) Save(name string, genreIdsArray []int, countryArray []s
 
 // 删除电影分类
 func DeleteMovieCategory(id uint) error {
-	delErr := db.Db.Delete(&MovieCategory{}, id).Error
-	if delErr != nil {
-		return delErr
-	}
-	// 尝试删除关联的 ScrapePathCategory
-	if delErr = db.Db.Delete(&ScrapePathCategory{}, "category_id = ?", id).Error; delErr != nil {
-		return delErr
-	}
-	return nil
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&MovieCategory{}, id).Error; err != nil {
+			return err
+		}
+		// 仅删除电影类型刮削目录下的分类映射，避免误删同 ID 剧集分类映射。
+		if err := tx.Where(
+			"category_id = ? AND scrape_path_id IN (SELECT id FROM scrape_paths WHERE media_type = ?)",
+			id, MediaTypeMovie,
+		).Delete(&ScrapePathCategory{}).Error; err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // 删除电视剧分类
 func DeleteTvshowCategory(id uint) error {
-	delErr := db.Db.Delete(&TvShowCategory{}, id).Error
-	if delErr != nil {
-		return delErr
-	}
-	// 尝试删除关联的 ScrapePathCategory
-	if delErr = db.Db.Delete(&ScrapePathCategory{}, "category_id = ?", id).Error; delErr != nil {
-		return delErr
-	}
-	return nil
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&TvShowCategory{}, id).Error; err != nil {
+			return err
+		}
+		// 仅删除剧集类型刮削目录下的分类映射，避免误删同 ID 电影分类映射。
+		if err := tx.Where(
+			"category_id = ? AND scrape_path_id IN (SELECT id FROM scrape_paths WHERE media_type = ?)",
+			id, MediaTypeTvShow,
+		).Delete(&ScrapePathCategory{}).Error; err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // 查询所有刮削目录分类

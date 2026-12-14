@@ -255,7 +255,7 @@ func (c *OpenClient) RefreshTokenContext(ctx context.Context, refreshToken strin
 			// refresh_token 已无法使用，清空 Token，让用户重新授权
 			notifyTokenInvalid(TokenInvalidEvent{
 				AccountID:    c.AccountId,
-				Reason:       refreshErr.Error(),
+				Reason:       helpers.SafeLogError(refreshErr),
 				Token:        expectedAccessToken,
 				RefreshToken: expectedRefreshToken,
 			})

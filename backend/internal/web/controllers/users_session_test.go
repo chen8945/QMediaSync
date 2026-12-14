@@ -20,6 +20,8 @@ import (
 func setupSessionActionTest(t *testing.T) *models.User {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	oldJwtSecret := helpers.GlobalConfig.JwtSecret
+	t.Cleanup(func() { helpers.GlobalConfig.JwtSecret = oldJwtSecret })
 	helpers.GlobalConfig.JwtSecret = "test-secret"
 	setupControllerTestDB(t, &models.User{}, &models.UserSession{})
 	user := &models.User{Username: "admin", Password: "hashed"}

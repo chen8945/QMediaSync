@@ -29,7 +29,7 @@ func (s *SyncStrm) confirm115LocalUploadParent(localDir string) error {
 	}
 	remotePath := ""
 	parentID, parentRemote, parentLocal, relative := "", "", "", ""
-	if s.sync115 != nil && s.sync115.hasMappedPaths {
+	if s.has115MappedLocalPaths() {
 		if directory, rel := s.mapped115LocalDirectory(localDir); directory != nil {
 			parentID, parentRemote, parentLocal, relative = directory.FileId, directory.GetFullRemotePath(), directory.LocalFilePath, rel
 			remotePath = helpers.Join115RemotePath(parentRemote, relative)
@@ -52,8 +52,8 @@ func (s *SyncStrm) confirm115LocalUploadParent(localDir string) error {
 	if s.sync115 != nil {
 		if parentID != "" {
 			name, _, _ := strings.Cut(relative, "/")
-			_, _, scoped, err := s.known115MappedUploadChild(filepath.Join(parentLocal, name), helpers.Join115RemotePath(parentRemote, name), parentID)
-			if err != nil {
+			_, absent, scoped, err := s.known115MappedUploadChild(filepath.Join(parentLocal, name), helpers.Join115RemotePath(parentRemote, name), parentID)
+			if err != nil || absent {
 				return err
 			}
 			byID = scoped
@@ -227,6 +227,9 @@ func (s *SyncStrm) known115MappedUploadChild(localDir, remotePath, parentID stri
 		if cached, _ := s.memSyncCache.GetByFileId(parentID); cached != nil {
 			byID = byID || cached.mapped115 || s.sync115.ambiguousPaths[normalizeStrmRemotePath(cached.GetFullRemotePath())]
 		}
+		if parentID != "" && parentID == s.SourcePathId && s.has115MappedLocalRoot() {
+			byID = true
+		}
 	}
 	if !byID {
 		return "", false, false, nil
@@ -236,6 +239,13 @@ func (s *SyncStrm) known115MappedUploadChild(localDir, remotePath, parentID stri
 	}
 	if id != "" && fact.parentID == parentID && fact.name == name {
 		return id, false, true, nil
+	}
+	if id == "" && s.sync115.ambiguousPaths[key] {
+		for candidateID, candidate := range s.sync115.paths {
+			if candidate.parentID == parentID && candidate.name == name {
+				return candidateID, false, true, nil
+			}
+		}
 	}
 	return "", s.sync115.completeDirs[parentID], true, nil
 }
@@ -284,7 +294,10 @@ func (s *SyncStrm) confirm115UploadDirectoryByParent(localDir, parentID, parentR
 
 func (s *SyncStrm) cache115UploadDirectory(id string) error {
 	s.sync115.pathMu.Lock()
-	fact := s.sync115.paths[id]
+	fact, ok := s.sync115.paths[id]
+	if ok && fact.localPath == "" {
+		fact.localPath = s.restore115LocalPath(id, s.sync115.paths)
+	}
 	s.sync115.pathMu.Unlock()
 	if s.isExcluded115Directory(id, fact.path) {
 		return fmt.Errorf("115 元数据所属目录已被排除：%s", fact.path)
@@ -431,9 +444,22 @@ func (s *SyncStrm) confirm115UploadHost(localDir string) (bool, error) {
 	if s.localSourceExcluded(host) {
 		return false, fmt.Errorf("115 元数据所属目录已被排除：%s", remote)
 	}
-	if s.sync115 != nil && s.sync115.hasMappedPaths {
+	if s.has115MappedLocalPaths() {
 		if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(host)); cached != nil && cached.FileType == v115open.TypeDir {
 			return true, s.Context.Err()
+		}
+		parentID, parentRemote, parentLocal := "", "", ""
+		if directory, _ := s.mapped115LocalDirectory(host); directory != nil {
+			parentID, parentRemote, parentLocal = directory.FileId, directory.GetFullRemotePath(), directory.LocalFilePath
+		} else if rel, err := filepath.Rel(s.GetLocalBaseDir(), host); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			parentID, parentRemote, parentLocal = s.SourcePathId, s.SourcePath, s.GetLocalBaseDir()
+		}
+		if parentID != "" {
+			if err := s.confirm115UploadDirectoryByParent(host, parentID, parentRemote, parentLocal); err != nil {
+				return false, err
+			}
+			cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(host))
+			return cached != nil && cached.FileType == v115open.TypeDir, s.Context.Err()
 		}
 	}
 	if err := s.confirm115UploadDirectory(remote); err != nil {
@@ -466,10 +492,14 @@ func (s *SyncStrm) record115CreatedDirectory(ctx context.Context, remotePath, id
 			if rel, err := filepath.Rel(s.TargetPath, cached.LocalFilePath); err == nil {
 				parentFact.localPath = filepath.ToSlash(rel)
 			}
+		} else if parentID != "" && parentID == s.SourcePathId && s.has115MappedLocalRoot() {
+			if rel, err := filepath.Rel(s.TargetPath, s.GetLocalBaseDir()); err == nil {
+				parentFact.localPath = filepath.ToSlash(rel)
+			}
 		}
 	}
 	if parentFact.localPath != "" {
-		local = filepath.ToSlash(filepath.Join(parentFact.localPath, filepath.Base(remotePath)))
+		local = filepath.ToSlash(filepath.Join(parentFact.localPath, helpers.Local115Name(filepath.Base(remotePath))))
 	}
 	err := s.publish115Paths(ctx, map[string]verified115Path{id: {
 		path: strings.TrimPrefix(remotePath, "/"), name: filepath.Base(remotePath), parentPath: strings.TrimPrefix(parent, "/"), localPath: local, parentID: parentID, within: true,

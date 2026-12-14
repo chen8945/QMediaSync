@@ -1,5 +1,6 @@
 import type { AxiosInstance } from 'axios'
 import { SERVER_URL } from '@/constants/http'
+import { isAPIResponse } from '@/http/envelope'
 import { HttpResponseError } from '@/http/errors'
 import { emitDirectoryOperationSubmitted } from '@/composables/useDirectoryOperationsBus'
 import type { APIFieldError, APIResponse, SettingsSaveResult } from './types'
@@ -34,13 +35,17 @@ export function createDirectoryOperationIdempotencyKey(): string {
  * 判断一次目录操作提交失败后是否应立即轮换幂等键：
  * - 无 HTTP 响应（超时、断网、主动取消）时服务端可能已受理，必须保留原键；
  * - 409 IDEMPOTENCY_CONFLICT 表示同键请求仍在处理中，同样保留原键；
- * - 收到其余确定性 HTTP 4xx/5xx 响应后立即轮换新键，避免再次保存重放旧失败结果。
+ * - 反向代理等非 APIResponse 包络的 5xx 响应（如 502/503/504 超时或断连）可能发生在后端已受理之后，同样保留原键；
+ * - 收到其余确定性 HTTP 4xx 或 QMS APIResponse 5xx 响应后立即轮换新键，避免再次保存重放旧失败结果。
  */
 export function shouldRotateDirectoryOperationIdempotencyKey(failure: {
-  response?: { status: number }
+  response?: { status: number; data: unknown }
   diagnostics?: { errorCode?: string }
 }): boolean {
   if (!failure.response || failure.response.status < 400) {
+    return false
+  }
+  if (failure.response.status >= 500 && !isAPIResponse(failure.response)) {
     return false
   }
   return failure.diagnostics?.errorCode !== 'IDEMPOTENCY_CONFLICT'

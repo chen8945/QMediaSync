@@ -154,7 +154,7 @@ func ensureFnOSPathAllowed(targetPath string) error {
 	}
 	allowed := fnOSLocalPaths()
 	if len(allowed) == 0 {
-		return nil
+		return ErrFnOSPathNotAllowed
 	}
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {

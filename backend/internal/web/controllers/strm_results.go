@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -59,8 +60,8 @@ func GetStrmTaskDetail(c *gin.Context) {
 	}
 
 	rawID := strings.TrimSpace(c.Param("id"))
-	parsedID, err := strconv.ParseUint(rawID, 10, 64)
-	if err != nil {
+	parsedID, err := strconv.ParseUint(rawID, 10, strconv.IntSize)
+	if err != nil || parsedID > math.MaxInt64 {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{
 			Code:        "INVALID_REQUEST",
 			Message:     "请求参数错误",

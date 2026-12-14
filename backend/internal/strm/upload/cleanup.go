@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -18,6 +19,43 @@ import (
 
 var removeSourceFileInRoot = func(root *os.Root, relPath string) error {
 	return root.Remove(relPath)
+}
+
+type uploadTaskCleanupLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	uploadTaskCleanupLocksMu sync.Mutex
+	uploadTaskCleanupLocks   = make(map[uint]*uploadTaskCleanupLockEntry)
+)
+
+// lockUploadTaskCleanup 为同一 uploadTaskID 提供引用计数串行互斥，释放时自动回收空条目防止 map 无限增长。
+func lockUploadTaskCleanup(uploadTaskID uint) func() {
+	uploadTaskCleanupLocksMu.Lock()
+	entry := uploadTaskCleanupLocks[uploadTaskID]
+	if entry == nil {
+		entry = &uploadTaskCleanupLockEntry{}
+		uploadTaskCleanupLocks[uploadTaskID] = entry
+	}
+	entry.refs++
+	uploadTaskCleanupLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+
+			uploadTaskCleanupLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 && uploadTaskCleanupLocks[uploadTaskID] == entry {
+				delete(uploadTaskCleanupLocks, uploadTaskID)
+			}
+			uploadTaskCleanupLocksMu.Unlock()
+		})
+	}
 }
 
 func init() {
@@ -51,6 +89,11 @@ func cleanupSourceAfterStrmSuccess(uploadTaskID uint) (bool, error) {
 		return false, nil
 	}
 
+	// 单任务串行锁先于 RLockDirectoryUploadCleanup 获取、晚于条件 DB 更新释放，
+	// 严守 perTaskLock -> RLockDirectoryUploadCleanup -> release RLock -> DB Update 锁序。
+	unlockTask := lockUploadTaskCleanup(uploadTaskID)
+	defer unlockTask()
+
 	unlockCleanup := models.RLockDirectoryUploadCleanup()
 	defer unlockCleanup()
 
@@ -75,9 +118,15 @@ func cleanupSourceAfterStrmSuccess(uploadTaskID uint) (bool, error) {
 		unlockCleanup()
 		return false, markCleanupFailed(&task, err)
 	}
-	if rule == nil || !rule.DeleteSourceAfterSuccess {
+	if rule == nil || !rule.DeleteSourceAfterSuccess ||
+		task.SourceType != rule.SourceType ||
+		(rule.AccountId != 0 && task.AccountId != rule.AccountId) {
 		unlockCleanup()
 		return false, markCleanupNone(&task)
+	}
+	if isNonTerminalCleanupUploadStatus(task.Status) {
+		unlockCleanup()
+		return false, nil
 	}
 	if !isSafeCleanupUploadTask(&task) {
 		unlockCleanup()
@@ -237,6 +286,12 @@ func verifyAndRemoveLeafInRoot(
 		safeLinkPath := filepath.Join(realRoot, rel)
 		resolvedTarget, err := filepath.EvalSymlinks(safeLinkPath)
 		if err != nil {
+			// 符号链接本身已不存在按已完成收敛；若链接仍在而目标缺失（悬空链接）则保持失败。
+			if errors.Is(err, os.ErrNotExist) {
+				if _, lerr := root.Lstat(rel); errors.Is(lerr, os.ErrNotExist) {
+					return cleanupOutcomeMarkCompleted, nil
+				}
+			}
 			return cleanupOutcomeMarkFailed, fmt.Errorf("解析源文件符号链接目标失败：%w", err)
 		}
 		targetRel, err := relativeCleanupPathInRoot(realRoot, realRoot, resolvedTarget)
@@ -448,6 +503,18 @@ func findCleanupRuleByProcessedTask(uploadTaskID uint) (*models.DirectoryUploadR
 		return nil, true, fmt.Errorf("读取目录监控清理规则失败：%w", err)
 	}
 	return rule, true, nil
+}
+
+func isNonTerminalCleanupUploadStatus(status models.UploadStatus) bool {
+	switch status {
+	case models.UploadStatusPending,
+		models.UploadStatusUploading,
+		models.UploadStatusRemoteCompletedPendingFinalize,
+		models.UploadStatusRemoteCompletedFinalizing:
+		return true
+	default:
+		return false
+	}
 }
 
 func isSafeCleanupUploadTask(task *models.DbUploadTask) bool {

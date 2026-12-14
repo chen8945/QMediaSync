@@ -468,14 +468,14 @@ func (p *StrmGenerationPipeline) executeJob(pipelineCtx context.Context, job str
 			return
 		}
 		if task.ParentTaskId > 0 {
-			parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, err.Error())
+			parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, helpers.SafeLogError(err))
 			if progressErr == nil {
 				_ = submitStrmGenerationParentRefreshIfReady(ctx, p.service, parent)
 			} else if !errors.Is(progressErr, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
 				helpers.AppLogger.Errorf("标记 STRM 子任务失败时出错：task_id=%d parent_task_id=%d err=%v", task.ID, task.ParentTaskId, progressErr)
 			}
 		} else {
-			if markErr := task.MarkFailed(err.Error()); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
+			if markErr := task.MarkFailed(helpers.SafeLogError(err)); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) && helpers.AppLogger != nil {
 				helpers.AppLogger.Errorf("标记 STRM 任务失败时出错：task_id=%d err=%v", task.ID, markErr)
 			}
 		}
@@ -760,7 +760,7 @@ func (service *StrmGenerationService) finalizeUnboundRefresh(ctx context.Context
 			result.RefreshTargets = remaining
 			if task.ID > 0 {
 				applyStrmGenerationResultToTask(task, result, true)
-				if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
+				if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, helpers.SafeLogError(err)); saveErr != nil {
 					return result, errors.Join(err, saveErr)
 				}
 			}
@@ -791,22 +791,27 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 
 	var existing *models.SyncFile
 	if task.FileId != "" || task.PickCode != "" {
-		existing, err = findExistingGeneratedSyncFile(ctx, task.SyncPathId, task.FileId, task.PickCode)
+		existing, err = findExistingSyncFileForDelete(ctx, task.SyncPathId, syncPath.SourceType, task)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if existing == nil && task.Path != "" && task.FileName != "" {
-		var byPath models.SyncFile
+		var byPathRows []models.SyncFile
 		dirNorm := NormalizeRemotePathForSource(syncPath.SourceType, task.Path)
 		candidates := []string{task.Path, dirNorm, strings.TrimPrefix(dirNorm, "/")}
-		err := db.Db.WithContext(ctx).
+		if err := db.Db.WithContext(ctx).
 			Where("sync_path_id = ? AND file_name = ? AND remote_dir_path IN ?", task.SyncPathId, task.FileName, candidates).
-			Order("id ASC").First(&byPath).Error
-		if err == nil {
-			existing = &byPath
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			Order("id ASC").Find(&byPathRows).Error; err != nil {
 			return nil, err
+		}
+		for i := range byPathRows {
+			if syncFileConflictsWithDeleteTask(syncPath.SourceType, byPathRows[i], task) {
+				continue
+			}
+			matched := byPathRows[i]
+			existing = &matched
+			break
 		}
 	}
 
@@ -844,6 +849,24 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		return nil, err
 	}
 
+	if existing == nil && targetLocalPath != "" && task.Path != "" && task.FileName != "" {
+		rows, err := querySyncFilesByTargetLocalPath(ctx, syncPath.ID, targetLocalPath, false)
+		if err != nil {
+			return nil, fmt.Errorf("按目标路径查询待删除同步记录失败：%w", err)
+		}
+		wantDir := NormalizeRemotePathForSource(syncPath.SourceType, task.Path)
+		for i := range rows {
+			if syncFileConflictsWithDeleteTask(syncPath.SourceType, rows[i], task) {
+				continue
+			}
+			if rows[i].FileName == task.FileName && NormalizeRemotePathForSource(syncPath.SourceType, rows[i].RemoteDirPath) == wantDir {
+				matched := rows[i]
+				existing = &matched
+				break
+			}
+		}
+	}
+
 	var refreshTargets []models.EmbyRefreshTarget
 	if task.RefreshEmby {
 		refreshFile := existing
@@ -865,6 +888,24 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		}
 	}
 
+	openlistBaseURL := ""
+	var openlistAccount *models.Account
+	if syncPath.SourceType == models.SourceTypeOpenList {
+		openlistBaseURL = strings.TrimSpace(syncPath.StrmBaseUrl)
+		if openlistBaseURL == "" {
+			accountID := syncPath.AccountId
+			if accountID == 0 {
+				accountID = task.AccountId
+			}
+			if accountID > 0 {
+				if acc, accErr := loadAccountForSource(ctx, models.SourceTypeOpenList, accountID); accErr == nil && acc != nil {
+					openlistAccount = acc
+					openlistBaseURL = strings.TrimSpace(acc.BaseUrl)
+				}
+			}
+		}
+	}
+
 	unlockTarget := lockStrmTarget(targetLocalPath)
 	defer func() {
 		if unlockTarget != nil {
@@ -878,11 +919,11 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 	}
 
 	var (
-		needRewrite     bool
-		rewriteWinner   *SyncFileCache
-		rewriteContent  string
-		keepReason      string
-		openlistAccount *models.Account
+		needRewrite    bool
+		rewriteWinner  *SyncFileCache
+		rewriteContent string
+		keepReason     string
+		skipReason     string
 	)
 	if len(remainingRows) > 0 {
 		rawContent, readErr := os.ReadFile(targetLocalPath)
@@ -892,22 +933,6 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		case readErr != nil:
 			return nil, fmt.Errorf("读取本地 STRM 文件失败：%w", readErr)
 		default:
-			openlistBaseURL := ""
-			if syncPath.SourceType == models.SourceTypeOpenList {
-				openlistBaseURL = strings.TrimSpace(syncPath.StrmBaseUrl)
-				if openlistBaseURL == "" {
-					accountID := syncPath.AccountId
-					if accountID == 0 {
-						accountID = task.AccountId
-					}
-					if accountID > 0 {
-						if acc, accErr := loadAccountForSource(ctx, models.SourceTypeOpenList, accountID); accErr == nil && acc != nil {
-							openlistAccount = acc
-							openlistBaseURL = strings.TrimSpace(acc.BaseUrl)
-						}
-					}
-				}
-			}
 			delFileID, delPickCode, delFileName, delRemoteDir := deletedTargetIdentity(syncPath.SourceType, existing, task)
 			if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), syncPath.SourceType, delFileID, delPickCode, delFileName, delRemoteDir, openlistBaseURL); other {
 				keepReason = reason
@@ -942,6 +967,10 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 				if err != nil {
 					return nil, fmt.Errorf("构建剩余视频版本 STRM 内容失败：%w", err)
 				}
+				if readErr == nil && strings.TrimSpace(string(rawContent)) == strings.TrimSpace(rewriteContent) {
+					needRewrite = false
+					keepReason = "现有 STRM 已指向保留的视频版本"
+				}
 			}
 		}
 	}
@@ -949,13 +978,33 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 	changed := false
 	switch {
 	case len(remainingRows) == 0:
-		if err := os.Remove(targetLocalPath); err == nil {
-			changed = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
-		}
-		if existing != nil {
-			changed = true
+		rawContent, readErr := os.ReadFile(targetLocalPath)
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
+			if existing != nil {
+				changed = true
+			}
+		case readErr != nil:
+			return nil, fmt.Errorf("读取本地 STRM 文件失败：%w", readErr)
+		default:
+			delFileID, delPickCode, delFileName, delRemoteDir := deletedTargetIdentity(syncPath.SourceType, existing, task)
+			if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), syncPath.SourceType, delFileID, delPickCode, delFileName, delRemoteDir, openlistBaseURL); other {
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Infof("绑定 STRM 指向其他同名文件，跳过删除：path=%s file=%s reason=%s", targetLocalPath, delFileName, reason)
+				}
+				if existing == nil {
+					skipReason = fmt.Sprintf("现有 STRM 指向其他同名版本（%s），已保留", reason)
+				}
+			} else {
+				if err := os.Remove(targetLocalPath); err == nil {
+					changed = true
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return nil, fmt.Errorf("删除本地 STRM 文件失败：%w", err)
+				}
+				if existing != nil {
+					changed = true
+				}
+			}
 		}
 	case needRewrite && rewriteWinner != nil:
 		if err := NewStrmWriter().WriteAtomic(targetLocalPath, rewriteContent, rewriteWinner.MTime); err != nil {
@@ -963,7 +1012,12 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 		}
 		changed = true
 	default:
-		helpers.AppLogger.Infof("同路径存在其他视频版本，保留现有 STRM：path=%s reason=%s", targetLocalPath, keepReason)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("同路径存在其他视频版本，保留现有 STRM：path=%s reason=%s", targetLocalPath, keepReason)
+		}
+		if existing == nil && keepReason != "" {
+			skipReason = fmt.Sprintf("现有 STRM 指向其他同名版本（%s），已保留", keepReason)
+		}
 	}
 
 	// 先完成磁盘删除或切换重写，成功后再清理 sync_files 记录，防止纯 file_id 删除因磁盘瞬时失败重试时丢失目标路径。
@@ -979,7 +1033,7 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 	unlockTarget()
 	unlockTarget = nil
 
-	result := &StrmGenerationResult{SyncFile: existing, Changed: changed}
+	result := &StrmGenerationResult{SyncFile: existing, Changed: changed, SkipReason: skipReason}
 	if task.RefreshEmby && changed {
 		result.RefreshTargets = refreshTargets
 		if task.ParentTaskId == 0 {
@@ -988,7 +1042,7 @@ func (service *StrmGenerationService) deleteGeneratedFile(ctx context.Context, t
 				result.RefreshTargets = remaining
 				if task.ID > 0 {
 					applyStrmGenerationResultToTask(task, result, true)
-					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
+					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, helpers.SafeLogError(err)); saveErr != nil {
 						return result, errors.Join(err, saveErr)
 					}
 				}
@@ -1085,8 +1139,11 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 	case readErr != nil:
 		return nil, fmt.Errorf("读取本地 STRM 文件失败：%w", readErr)
 	default:
-		if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), sourceType, task.FileId, task.PickCode, task.FileName, task.Path, openlistBaseURL); other {
-			helpers.AppLogger.Infof("未绑定 STRM 指向其他同名文件，跳过删除：path=%s file=%s reason=%s", targetLocalPath, task.FileName, reason)
+		delFileID, delPickCode, delFileName, delRemoteDir := deletedTargetIdentity(sourceType, nil, task)
+		if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), sourceType, delFileID, delPickCode, delFileName, delRemoteDir, openlistBaseURL); other {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("未绑定 STRM 指向其他同名文件，跳过删除：path=%s file=%s reason=%s", targetLocalPath, delFileName, reason)
+			}
 			skipReason = fmt.Sprintf("现有 STRM 指向其他同名版本（%s），已保留", reason)
 		} else {
 			if refreshResolutionErr != nil {
@@ -1108,10 +1165,13 @@ func (service *StrmGenerationService) deleteUnboundGeneratedFile(ctx context.Con
 	return service.finalizeUnboundRefresh(ctx, task, result, refreshTargets)
 }
 
-func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, targetLocalPath string, sourceType models.SourceType, existing *models.SyncFile, task *models.StrmGenerationTask) ([]models.SyncFile, error) {
+func querySyncFilesByTargetLocalPath(ctx context.Context, syncPathID uint, targetLocalPath string, videoOnly bool) ([]models.SyncFile, error) {
 	normTarget := filepath.ToSlash(filepath.Clean(targetLocalPath))
 	query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
-		Where("sync_path_id = ? AND is_video = ?", syncPathID, true)
+		Where("sync_path_id = ?", syncPathID)
+	if videoOnly {
+		query = query.Where("is_video = ?", true)
+	}
 	if filepath.Separator == '\\' {
 		foldedPath := models.SyncFileLocalPathFoldSQL(db.Db)
 		query = query.Where(foldedPath+" = ?", strmTargetKey(normTarget))
@@ -1125,6 +1185,146 @@ func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, 
 
 	var rows []models.SyncFile
 	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func isBaiduObjectIDCandidate(fileID, fileName string) bool {
+	if fileID == "" || strings.ContainsAny(fileID, "/\\") {
+		return false
+	}
+	if fileName != "" && strings.EqualFold(fileID, fileName) {
+		return false
+	}
+	return true
+}
+
+// syncFileConflictsWithDeleteTask 按存储来源判断现有 sync_files 行与待删除任务是否存在明确身份冲突，
+// 防止同路径文件被新版本替换后，迟到的旧文件 file_delete Webhook 误删当前存活的记录或 STRM。
+func syncFileConflictsWithDeleteTask(sourceType models.SourceType, row models.SyncFile, task *models.StrmGenerationTask) bool {
+	if task == nil {
+		return false
+	}
+	effectiveSource := sourceType
+	if effectiveSource == "" {
+		effectiveSource = row.SourceType
+	}
+	taskFileID := strings.TrimSpace(task.FileId)
+	taskPickCode := strings.TrimSpace(task.PickCode)
+	rowFileID := strings.TrimSpace(row.FileId)
+
+	switch effectiveSource {
+	case models.SourceType115:
+		if rowFileID == "" {
+			rowFileID = strings.TrimSpace(row.RemoteObjectId)
+		}
+		if taskFileID != "" && rowFileID != "" && rowFileID != taskFileID {
+			return true
+		}
+		rowPickCode := strings.TrimSpace(row.V115PickCode)
+		if taskPickCode != "" && rowPickCode != "" && rowPickCode != taskPickCode {
+			return true
+		}
+		return false
+	case models.SourceTypeBaiduPan:
+		rowObjectID := strings.TrimSpace(row.RemoteObjectId)
+		if rowObjectID == "" {
+			rowObjectID = strings.TrimSpace(row.V115PickCode)
+		}
+		if taskPickCode != "" && rowObjectID != "" && rowObjectID != taskPickCode {
+			return true
+		}
+		if taskFileID != "" {
+			if isBaiduObjectIDCandidate(taskFileID, task.FileName) {
+				if rowObjectID != "" && rowObjectID != taskFileID {
+					return true
+				}
+			} else if rowFileID != "" &&
+				NormalizeRemotePathForSource(models.SourceTypeBaiduPan, rowFileID) != NormalizeRemotePathForSource(models.SourceTypeBaiduPan, taskFileID) {
+				return true
+			}
+		}
+		return false
+	case models.SourceTypeOpenList:
+		if taskFileID != "" && rowFileID != "" &&
+			NormalizeRemotePathForSource(models.SourceTypeOpenList, rowFileID) != NormalizeRemotePathForSource(models.SourceTypeOpenList, taskFileID) {
+			return true
+		}
+		return false
+	case models.SourceTypeLocal:
+		if taskFileID != "" && rowFileID != "" {
+			normRow := NormalizeRemotePathForSource(models.SourceTypeLocal, rowFileID)
+			normTask := NormalizeRemotePathForSource(models.SourceTypeLocal, taskFileID)
+			if !models.SameSyncFileLocalPath(normRow, normTask) {
+				return true
+			}
+		}
+		return false
+	default:
+		if taskFileID != "" && rowFileID != "" && rowFileID != taskFileID {
+			return true
+		}
+		rowPickCode := strings.TrimSpace(row.V115PickCode)
+		if taskPickCode != "" && rowPickCode != "" && rowPickCode != taskPickCode {
+			return true
+		}
+		return false
+	}
+}
+
+func findExistingSyncFileForDelete(ctx context.Context, syncPathID uint, sourceType models.SourceType, task *models.StrmGenerationTask) (*models.SyncFile, error) {
+	if task == nil {
+		return nil, nil
+	}
+	fileID := strings.TrimSpace(task.FileId)
+	pickCode := strings.TrimSpace(task.PickCode)
+	if fileID == "" && pickCode == "" {
+		return nil, nil
+	}
+	query := db.Db.WithContext(ctx).Where("sync_path_id = ?", syncPathID)
+	fileIDCandidates := make([]string, 0, 2)
+	if fileID != "" {
+		fileIDCandidates = append(fileIDCandidates, fileID)
+		if sourceType == models.SourceTypeBaiduPan || sourceType == models.SourceTypeOpenList || sourceType == models.SourceTypeLocal {
+			if norm := NormalizeRemotePathForSource(sourceType, fileID); norm != "" && norm != fileID {
+				fileIDCandidates = append(fileIDCandidates, norm)
+			}
+		}
+	}
+	switch {
+	case len(fileIDCandidates) > 0 && pickCode != "":
+		if sourceType == models.SourceTypeBaiduPan && isBaiduObjectIDCandidate(fileID, task.FileName) {
+			query = query.Where("(file_id IN ? OR v115_pick_code = ? OR remote_object_id IN ?)", fileIDCandidates, pickCode, []string{pickCode, fileID})
+		} else {
+			query = query.Where("(file_id IN ? OR v115_pick_code = ? OR remote_object_id = ?)", fileIDCandidates, pickCode, pickCode)
+		}
+	case len(fileIDCandidates) > 0:
+		if sourceType == models.SourceTypeBaiduPan && isBaiduObjectIDCandidate(fileID, task.FileName) {
+			query = query.Where("(file_id IN ? OR remote_object_id = ?)", fileIDCandidates, fileID)
+		} else {
+			query = query.Where("file_id IN ?", fileIDCandidates)
+		}
+	default:
+		query = query.Where("(v115_pick_code = ? OR remote_object_id = ?)", pickCode, pickCode)
+	}
+	var rows []models.SyncFile
+	if err := query.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if syncFileConflictsWithDeleteTask(sourceType, rows[i], task) {
+			continue
+		}
+		matched := rows[i]
+		return &matched, nil
+	}
+	return nil, nil
+}
+
+func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, targetLocalPath string, sourceType models.SourceType, existing *models.SyncFile, task *models.StrmGenerationTask) ([]models.SyncFile, error) {
+	rows, err := querySyncFilesByTargetLocalPath(ctx, syncPathID, targetLocalPath, true)
+	if err != nil {
 		return nil, fmt.Errorf("查询同路径剩余视频记录失败：%w", err)
 	}
 	if len(rows) == 0 {
@@ -1137,6 +1337,10 @@ func findRemainingVideoSyncFilesForTarget(ctx context.Context, syncPathID uint, 
 			continue
 		}
 		if existing == nil && task != nil {
+			if syncFileConflictsWithDeleteTask(sourceType, row, task) {
+				remaining = append(remaining, row)
+				continue
+			}
 			if task.FileId != "" && row.FileId == task.FileId {
 				continue
 			}
@@ -1223,6 +1427,9 @@ func deletedTargetIdentity(sourceType models.SourceType, existing *models.SyncFi
 		remoteDir = task.Path
 	}
 	if existing == nil {
+		if sourceType == models.SourceTypeBaiduPan && strings.TrimSpace(pickCode) == "" && isBaiduObjectIDCandidate(strings.TrimSpace(fileID), fileName) {
+			pickCode = strings.TrimSpace(fileID)
+		}
 		return fileID, pickCode, fileName, remoteDir
 	}
 	if existing.FileId != "" {

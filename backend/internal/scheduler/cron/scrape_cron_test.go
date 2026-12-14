@@ -278,3 +278,85 @@ func TestScrapeGlobalCronOnlyAdmitsEnabledPathsWithoutCustomExpression(t *testin
 		}
 	}
 }
+
+func TestScrapeCronMaintenanceGuards(t *testing.T) {
+	tasks := setupScrapeCronTest(t)
+	maintDB := db.InitSqlite3(t.TempDir() + "/scrape-cron-maint.db")
+	sqlDB, err := maintDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevDB := db.Db
+	t.Cleanup(func() {
+		db.Db = prevDB
+		_ = sqlDB.Close()
+	})
+	db.Db = maintDB
+
+	// 1. 正常初始化后，进入维护态时已调度回调不得入队。
+	loadScrapeCronPaths = func() ([]*models.ScrapePath, error) {
+		return []*models.ScrapePath{{BaseModel: models.BaseModel{ID: 11}, EnableCron: true, CronExpression: "0 0 1 1 *"}}, nil
+	}
+	if err := InitScrapeCronWithError(); err != nil {
+		t.Fatalf("正常初始化失败: %v", err)
+	}
+	activePlan := scrapePlan(t)
+	if activePlan == nil || len(activePlan.Entries()) != 1 {
+		t.Fatal("初始化后应存在 1 条刮削定时任务")
+	}
+
+	if _, err := db.BeginMaintenance(t.Context(), maintDB); err != nil {
+		t.Fatal(err)
+	}
+	activePlan.Entries()[0].Job.Run()
+	select {
+	case task := <-tasks:
+		t.Fatalf("维护期间已调度刮削回调不应入队任务: %+v", task)
+	default:
+	}
+
+	// 2. 停止后再在维护期间调用 InitScrapeCronWithError 必须拒绝且不得复活计划。
+	<-StopScrapeCron().Done()
+	if err := InitScrapeCronWithError(); err == nil {
+		t.Fatal("维护期间 InitScrapeCronWithError 应返回错误")
+	}
+	if scrapePlan(t) != nil {
+		t.Fatal("维护期间不得复活刮削定时计划")
+	}
+
+	// 3. 读取阶段尚未进入维护，但在发布计划前进入维护：必须拒绝且不得留下活跃计划。
+	maintDB2 := db.InitSqlite3(t.TempDir() + "/scrape-cron-maint-2.db")
+	sqlDB2, err := maintDB2.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB2.Close() })
+	db.Db = maintDB2
+
+	loaded := make(chan struct{})
+	proceed := make(chan struct{})
+	loadScrapeCronPaths = func() ([]*models.ScrapePath, error) {
+		close(loaded)
+		<-proceed
+		return []*models.ScrapePath{{BaseModel: models.BaseModel{ID: 12}, EnableCron: true, CronExpression: "0 0 1 1 *"}}, nil
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- InitScrapeCronWithError() }()
+	<-loaded
+	if _, err := db.BeginMaintenance(t.Context(), maintDB2); err != nil {
+		close(proceed)
+		t.Fatal(err)
+	}
+	close(proceed)
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("读取后进入维护态时 InitScrapeCronWithError 应拒绝发布计划")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("并发 InitScrapeCronWithError 超时")
+	}
+	if scrapePlan(t) != nil {
+		t.Fatal("维护态下并发重载不应发布新计划")
+	}
+}

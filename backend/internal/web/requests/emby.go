@@ -189,6 +189,11 @@ func (r UpdateEmbyConfigRequest) Validate() error {
 		return validation.New("selected_libraries", "必须是有效的 JSON 字符串")
 	}
 	if r.PathMappings != nil {
+		for _, mapping := range *r.PathMappings {
+			if err := validation.OptionalID("path_mappings", mapping.SyncPathID); err != nil {
+				return err
+			}
+		}
 		if _, err := r.NormalizedPathMappings(); err != nil {
 			return validation.New("path_mappings", err.Error())
 		}

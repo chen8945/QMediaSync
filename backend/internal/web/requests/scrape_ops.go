@@ -74,6 +74,14 @@ func (r SaveScrapeStrmPathRequest) Validate() error {
 	return validateIDItems("sync_path_ids", r.SyncPathIDs)
 }
 
+// NormalizedSyncPathIDs 返回去重后的同步目录 ID 列表。
+func (r SaveScrapeStrmPathRequest) NormalizedSyncPathIDs() []uint {
+	if len(r.SyncPathIDs) == 0 {
+		return []uint{}
+	}
+	return IDListRequest{IDs: r.SyncPathIDs}.NormalizedIDs()
+}
+
 // RescrapeRequest 重新刮削请求。
 type RescrapeRequest struct {
 	ID      uint   `json:"id" form:"id"`

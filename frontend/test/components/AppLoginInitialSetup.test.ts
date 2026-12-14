@@ -48,9 +48,18 @@ const mountLogin = (http: { get: ReturnType<typeof vi.fn>; post: ReturnType<type
         },
         ElFormItem: { props: ['prop'], template: '<div><slot /></div>' },
         ElInput: {
-          props: ['modelValue', 'type', 'name', 'autocomplete', 'placeholder', 'disabled', 'id'],
+          props: [
+            'modelValue',
+            'type',
+            'name',
+            'autocomplete',
+            'placeholder',
+            'disabled',
+            'id',
+            'maxlength',
+          ],
           template:
-            '<input :id="id" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" :type="type || \'text\'" :name="name" :autocomplete="autocomplete" :placeholder="placeholder" :disabled="disabled" />',
+            '<input :id="id" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" :type="type || \'text\'" :name="name" :autocomplete="autocomplete" :placeholder="placeholder" :disabled="disabled" :maxlength="maxlength" />',
         },
         ElCheckbox: {
           props: ['modelValue', 'disabled'],
@@ -87,9 +96,11 @@ describe('AppLogin 初始化模式', () => {
     expect(wrapper.get('input[name="setup-token"]').attributes('aria-label')).toBe('初始化码')
     expect(wrapper.get('input[name="username"]').attributes('aria-label')).toBe('管理员用户名')
     expect(wrapper.get('input[name="new-password"]').attributes('aria-label')).toBe('管理员密码')
+    expect(wrapper.get('input[name="new-password"]').attributes('maxlength')).toBe('72')
     expect(wrapper.get('input[name="new-password-confirm"]').attributes('aria-label')).toBe(
       '确认管理员密码',
     )
+    expect(wrapper.get('input[name="new-password-confirm"]').attributes('maxlength')).toBe('72')
   })
 
   it('用户表已有用户时显示登录表单', async () => {
@@ -112,34 +123,69 @@ describe('AppLogin 初始化模式', () => {
   })
 
   it.each([
-    ['初始化码无效', '初始化码无效'],
-    ['创建管理员失败：username：不能为空', '创建管理员失败：用户名：不能为空'],
+    ['初始化码无效', '初始化码无效', 403, 'SETUP_TOKEN_INVALID'],
+    ['username：不能为空', '用户名不能为空', 400, 'INVALID_REQUEST'],
+    [
+      'username：长度必须在 3 到 20 个字符之间',
+      '用户名长度必须在 3 到 20 个字符之间',
+      400,
+      'INVALID_REQUEST',
+    ],
+    ['username：只能包含英文和数字', '用户名只能包含英文和数字', 400, 'INVALID_REQUEST'],
+    ['password：长度不能小于 6', '密码长度不能小于 6', 400, 'INVALID_REQUEST'],
+    ['password：长度不能超过 72 字节', '密码长度不能超过 72 字节', 400, 'INVALID_REQUEST'],
+    ['password：不能是纯数字或纯字母', '密码不能是纯数字或纯字母', 400, 'INVALID_REQUEST'],
+    [
+      '创建管理员失败：username：不能为空',
+      '创建管理员失败：用户名：不能为空',
+      500,
+      'TEST_REQUEST_FAILED',
+    ],
     [
       '创建管理员失败：username：长度必须在 3 到 20 个字符之间',
       '创建管理员失败：用户名：长度必须在 3 到 20 个字符之间',
+      500,
+      'TEST_REQUEST_FAILED',
     ],
-    ['创建管理员失败：username：只能包含英文和数字', '创建管理员失败：用户名：只能包含英文和数字'],
-    ['创建管理员失败：password：长度不能小于 6', '创建管理员失败：密码：长度不能小于 6'],
+    [
+      '创建管理员失败：username：只能包含英文和数字',
+      '创建管理员失败：用户名：只能包含英文和数字',
+      500,
+      'TEST_REQUEST_FAILED',
+    ],
+    [
+      '创建管理员失败：password：长度不能小于 6',
+      '创建管理员失败：密码：长度不能小于 6',
+      500,
+      'TEST_REQUEST_FAILED',
+    ],
+    [
+      '创建管理员失败：password：长度不能超过 72 字节',
+      '创建管理员失败：密码：长度不能超过 72 字节',
+      500,
+      'TEST_REQUEST_FAILED',
+    ],
     [
       '创建管理员失败：password：不能是纯数字或纯字母',
       '创建管理员失败：密码：不能是纯数字或纯字母',
+      500,
+      'TEST_REQUEST_FAILED',
     ],
-    ['创建管理员失败：数据库繁忙', '创建管理员失败：数据库繁忙'],
-    ['创建管理员失败：username：不能为空', '创建管理员失败：用户名：不能为空'],
-  ])('创建失败 %s 保留输入且不切换登录表单', async (message, expected) => {
+    ['创建管理员失败：数据库繁忙', '创建管理员失败：数据库繁忙', 500, 'TEST_REQUEST_FAILED'],
+  ])('创建失败 %s 保留输入且不切换登录表单', async (message, expected, status, errorCode) => {
     const http = {
       get: vi
         .fn()
         .mockResolvedValue({ data: { status: 200, data: { required: true } }, status: 200 }),
       post: vi.fn().mockResolvedValue({
         data: {
-          status: 500,
+          status,
           message,
           data: null,
           instance: '/request-errors/ComponentTestFailure0001',
-          error_code: 'TEST_REQUEST_FAILED',
+          error_code: errorCode,
         },
-        status: 500,
+        status,
       }),
     }
     const wrapper = mountLogin(http)
@@ -249,5 +295,22 @@ describe('AppLogin 初始化模式', () => {
     } finally {
       process.off('unhandledRejection', unhandled)
     }
+  })
+
+  it('初始化表单拦截超过 72 字节的管理员密码并展示提示', async () => {
+    const wrapper = mount(InitialAdminSetupForm, {
+      props: { loading: false },
+    })
+    const overLimitPassword = '密'.repeat(25) + '1'
+    await wrapper.get('input[name="setup-token"]').setValue('setup-secret')
+    await wrapper.get('input[name="username"]').setValue('admin123')
+    await wrapper.get('input[name="new-password"]').setValue(overLimitPassword)
+    await wrapper.get('input[name="new-password-confirm"]').setValue(overLimitPassword)
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('管理员密码长度不能超过 72 字节'))
   })
 })

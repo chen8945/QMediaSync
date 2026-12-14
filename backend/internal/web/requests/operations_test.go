@@ -1,7 +1,9 @@
 package requests
 
 import (
+	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"qmediasync/internal/helpers"
@@ -147,6 +149,19 @@ func TestAssociationRequestValidate(t *testing.T) {
 		req := SaveScrapeStrmPathRequest{ScrapePathID: 1, SyncPathIDs: []uint{}}
 		if err := req.Validate(); err != nil {
 			t.Fatalf("Validate() error = %v", err)
+		}
+		if got := req.NormalizedSyncPathIDs(); len(got) != 0 {
+			t.Fatalf("NormalizedSyncPathIDs() = %+v, want empty", got)
+		}
+	})
+
+	t.Run("刮削路径关联去重重复同步目录 ID", func(t *testing.T) {
+		req := SaveScrapeStrmPathRequest{ScrapePathID: 1, SyncPathIDs: []uint{2, 2, 3}}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if got := req.NormalizedSyncPathIDs(); len(got) != 2 || got[0] != 2 || got[1] != 3 {
+			t.Fatalf("NormalizedSyncPathIDs() = %+v, want [2 3]", got)
 		}
 	})
 
@@ -325,6 +340,17 @@ func TestLogRequestValidate(t *testing.T) {
 		req := OldLogsRequest{Path: "tmp/app.log", Limit: 100, Direction: "forward"}
 		if err := req.Validate(); err == nil {
 			t.Fatal("Validate() error = nil, want error")
+		}
+	})
+
+	t.Run("旧日志 pos=-1 允许而 pos=-2 拒绝", func(t *testing.T) {
+		validReq := OldLogsRequest{Path: "app.log", Pos: -1, Limit: 100, Direction: "backward"}
+		if err := validReq.Validate(); err != nil {
+			t.Fatalf("Validate(pos=-1) error = %v, want nil", err)
+		}
+		invalidReq := OldLogsRequest{Path: "app.log", Pos: -2, Limit: 100, Direction: "backward"}
+		if err := invalidReq.Validate(); err == nil {
+			t.Fatal("Validate(pos=-2) error = nil, want error")
 		}
 	})
 }
@@ -545,5 +571,257 @@ func TestConnectionDTOsValidate(t *testing.T) {
 				t.Fatalf("Validate() err = %v, wantErr = %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestHighBitUintIDRejectedAcrossRequests(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("high-bit 64-bit uint IDs only apply on 64-bit platforms")
+	}
+	highBitRaw := uint64(math.MaxInt64) + 1
+	highBit := uint(highBitRaw)
+	highBitStr := strconv.FormatUint(highBitRaw, 10)
+	highBitPtr := func() *uint {
+		v := highBit
+		return &v
+	}
+
+	if _, err := ParsePositiveIDRequest(highBitStr); err == nil {
+		t.Fatal("ParsePositiveIDRequest(1<<63) expected error")
+	}
+	if _, err := ParsePositiveIDRequest(strconv.FormatUint(math.MaxInt64, 10)); err != nil {
+		t.Fatalf("ParsePositiveIDRequest(MaxInt64) error = %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		validate func() error
+	}{
+		{name: "positive_id_request", validate: func() error { return PositiveIDRequest{ID: highBit}.Validate() }},
+		{name: "id_list_request", validate: func() error { return IDListRequest{IDs: []uint{1, highBit}}.Validate() }},
+		{name: "id_csv_request", validate: func() error {
+			req := IDCSVRequest{IDs: "1," + highBitStr}
+			return req.Validate()
+		}},
+		{name: "save_rel_scrape_path_sync_path_id", validate: func() error {
+			return SaveRelScrapePathRequest{SyncPathID: highBit}.Validate()
+		}},
+		{name: "save_rel_scrape_path_item", validate: func() error {
+			return SaveRelScrapePathRequest{SyncPathID: 1, ScrapePathIDs: []uint{highBit}}.Validate()
+		}},
+		{name: "save_scrape_strm_path_id", validate: func() error {
+			return SaveScrapeStrmPathRequest{ScrapePathID: highBit}.Validate()
+		}},
+		{name: "save_scrape_strm_path_item", validate: func() error {
+			return SaveScrapeStrmPathRequest{ScrapePathID: 1, SyncPathIDs: []uint{highBit}}.Validate()
+		}},
+		{name: "movie_category_id", validate: func() error {
+			return MovieCategoryRequest{ID: highBit, Name: "Movies"}.Validate()
+		}},
+		{name: "tvshow_category_id", validate: func() error {
+			return TVShowCategoryRequest{ID: highBit, Name: "Shows"}.Validate()
+		}},
+		{name: "backup_restore_record_id", validate: func() error {
+			return BackupRestoreRequest{RecordID: highBit}.Validate()
+		}},
+		{name: "openlist_account_id", validate: func() error {
+			req := CreateOpenListAccountRequest{ID: highBit, BaseURL: "https://ol.example.com", Token: "tok"}
+			return req.Validate()
+		}},
+		{name: "strm_results_id", validate: func() error {
+			req := StrmResultsRequest{ID: highBit}
+			return req.Validate()
+		}},
+		{name: "strm_results_parent_task_id", validate: func() error {
+			req := StrmResultsRequest{ParentTaskID: highBit}
+			return req.Validate()
+		}},
+		{name: "strm_results_upload_task_id", validate: func() error {
+			req := StrmResultsRequest{UploadTaskID: highBit}
+			return req.Validate()
+		}},
+		{name: "strm_results_sync_path_id", validate: func() error {
+			req := StrmResultsRequest{SyncPathID: highBit}
+			return req.Validate()
+		}},
+		{name: "strm_results_directory_upload_rule_id", validate: func() error {
+			req := StrmResultsRequest{DirectoryUploadRuleID: highBit}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_file_sync_path_id", validate: func() error {
+			req := StrmWebhookFileRequest{SyncPathID: highBit, RemotePath: "/movies/a.mkv"}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_file_account_id", validate: func() error {
+			req := StrmWebhookFileRequest{AccountID: highBit, RemotePath: "/movies/a.mkv"}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_file_rule_id", validate: func() error {
+			req := StrmWebhookFileRequest{DirectoryUploadRuleID: highBitPtr(), RemotePath: "/movies/a.mkv"}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_batch_sync_path_id", validate: func() error {
+			req := StrmWebhookFileBatchRequest{SyncPathID: highBit, Items: []StrmWebhookFileItemRequest{{RemotePath: "/a.mkv"}}}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_batch_account_id", validate: func() error {
+			req := StrmWebhookFileBatchRequest{AccountID: highBit, Items: []StrmWebhookFileItemRequest{{RemotePath: "/a.mkv"}}}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_directory_sync_path_id", validate: func() error {
+			req := StrmWebhookDirectoryRequest{SyncPathID: highBit, DirectoryPath: "/movies"}
+			return req.Validate()
+		}},
+		{name: "strm_webhook_directory_account_id", validate: func() error {
+			req := StrmWebhookDirectoryRequest{AccountID: highBit, DirectoryPath: "/movies"}
+			return req.Validate()
+		}},
+		{name: "list_directory_uploads_sync_path_id", validate: func() error {
+			req := ListDirectoryUploadsRequest{SyncPathID: highBitPtr()}
+			return req.Validate()
+		}},
+		{name: "list_directory_uploads_account_id", validate: func() error {
+			req := ListDirectoryUploadsRequest{AccountID: highBitPtr()}
+			return req.Validate()
+		}},
+		{name: "save_directory_upload_sync_path_id", validate: func() error {
+			req := SaveDirectoryUploadRequest{SyncPathID: highBitPtr(), MonitorPath: "/a", RemoteRootPath: "/b"}
+			return req.Validate()
+		}},
+		{name: "save_directory_upload_account_id", validate: func() error {
+			req := SaveDirectoryUploadRequest{AccountID: highBit, MonitorPath: "/a", RemoteRootPath: "/b"}
+			return req.Validate()
+		}},
+		{name: "bind_directory_upload_sync_path_id", validate: func() error {
+			req := BindDirectoryUploadRequest{SyncPathID: highBit}
+			return req.Validate()
+		}},
+		{name: "notification_status_channel_id", validate: func() error {
+			return UpdateNotificationChannelStatusRequest{ChannelID: highBit, IsEnabled: true}.Validate()
+		}},
+		{name: "notification_rule_channel_id", validate: func() error {
+			return UpdateNotificationRuleRequest{ChannelID: highBit, EventType: "system_alert"}.Validate()
+		}},
+		{name: "notification_telegram_update_channel_id", validate: func() error {
+			return UpdateTelegramChannelRequest{ChannelID: highBit, ChannelName: "tg"}.Validate()
+		}},
+		{name: "notification_meow_update_channel_id", validate: func() error {
+			return UpdateMeoWChannelRequest{ChannelID: highBit, ChannelName: "meow"}.Validate()
+		}},
+		{name: "notification_bark_update_channel_id", validate: func() error {
+			return UpdateBarkChannelRequest{ChannelID: highBit, ChannelName: "bark"}.Validate()
+		}},
+		{name: "notification_serverchan_update_channel_id", validate: func() error {
+			return UpdateServerChanChannelRequest{ChannelID: highBit, ChannelName: "sc"}.Validate()
+		}},
+		{name: "notification_webhook_create_channel_id", validate: func() error {
+			req := CustomWebhookChannelRequest{
+				ChannelID:   highBit,
+				ChannelName: "hook",
+				Endpoint:    "https://example.com/hook",
+				Method:      "POST",
+				Format:      "text",
+				Template:    "hello",
+			}
+			return req.ValidateCreate()
+		}},
+		{name: "notification_webhook_update_channel_id", validate: func() error {
+			req := CustomWebhookChannelRequest{ChannelID: highBit, Endpoint: "https://example.com/hook"}
+			return req.ValidateUpdate("GET", "")
+		}},
+		{name: "sync_path_local_account_id", validate: func() error {
+			return SyncPathRequest{
+				SourceType: models.SourceTypeLocal,
+				AccountID:  highBit,
+				BaseCid:    "/media",
+				LocalPath:  "/strm",
+				RemotePath: "/media",
+			}.Validate()
+		}},
+		{name: "sync_path_cloud_account_id", validate: func() error {
+			return SyncPathRequest{
+				SourceType: models.SourceType115,
+				AccountID:  highBit,
+				BaseCid:    "123",
+				LocalPath:  "/strm",
+				RemotePath: "/media",
+			}.Validate()
+		}},
+		{name: "path_list_local_account_id", validate: func() error {
+			req := PathListRequest{SourceType: models.SourceTypeLocal, AccountID: highBit}
+			return req.Validate()
+		}},
+		{name: "create_dir_local_account_id", validate: func() error {
+			return CreateDirRequest{SourceType: models.SourceTypeLocal, AccountID: highBit, Name: "movies"}.Validate()
+		}},
+		{name: "emby_path_mapping_sync_path_id", validate: func() error {
+			mappings := []models.EmbyPathMapping{{
+				EmbyRoot:   "/emby",
+				LocalRoot:  testfs.LocalPath("/local"),
+				SyncPathID: highBit,
+			}}
+			return UpdateEmbyConfigRequest{PathMappings: &mappings}.Validate()
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.validate(); err == nil {
+				t.Fatalf("%s: expected error for high-bit uint ID %s", tc.name, highBitStr)
+			}
+		})
+	}
+}
+
+func TestBatchIDCountCap(t *testing.T) {
+	makeIDs := func(n int) []uint {
+		ids := make([]uint, n)
+		for i := range ids {
+			ids[i] = uint(i + 1)
+		}
+		return ids
+	}
+	makeCSV := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(strconv.Itoa(i + 1))
+		}
+		return b.String()
+	}
+
+	atCapIDs := makeIDs(MaxBatchIDCount)
+	overCapIDs := makeIDs(MaxBatchIDCount + 1)
+
+	if err := (IDListRequest{IDs: atCapIDs}).Validate(); err != nil {
+		t.Fatalf("IDListRequest at cap (%d) error = %v", MaxBatchIDCount, err)
+	}
+	if err := (IDListRequest{IDs: overCapIDs}).Validate(); err == nil {
+		t.Fatalf("IDListRequest over cap (%d) expected error", MaxBatchIDCount+1)
+	}
+
+	csvAtCap := IDCSVRequest{IDs: makeCSV(MaxBatchIDCount)}
+	if err := csvAtCap.Validate(); err != nil {
+		t.Fatalf("IDCSVRequest at cap (%d) error = %v", MaxBatchIDCount, err)
+	}
+	csvOverCap := IDCSVRequest{IDs: makeCSV(MaxBatchIDCount + 1)}
+	if err := csvOverCap.Validate(); err == nil {
+		t.Fatalf("IDCSVRequest over cap (%d) expected error", MaxBatchIDCount+1)
+	}
+
+	if err := (SaveRelScrapePathRequest{SyncPathID: 1, ScrapePathIDs: atCapIDs}).Validate(); err != nil {
+		t.Fatalf("SaveRelScrapePathRequest at cap error = %v", err)
+	}
+	if err := (SaveRelScrapePathRequest{SyncPathID: 1, ScrapePathIDs: overCapIDs}).Validate(); err == nil {
+		t.Fatal("SaveRelScrapePathRequest over cap expected error")
+	}
+
+	if err := (SaveScrapeStrmPathRequest{ScrapePathID: 1, SyncPathIDs: atCapIDs}).Validate(); err != nil {
+		t.Fatalf("SaveScrapeStrmPathRequest at cap error = %v", err)
+	}
+	if err := (SaveScrapeStrmPathRequest{ScrapePathID: 1, SyncPathIDs: overCapIDs}).Validate(); err == nil {
+		t.Fatal("SaveScrapeStrmPathRequest over cap expected error")
 	}
 }

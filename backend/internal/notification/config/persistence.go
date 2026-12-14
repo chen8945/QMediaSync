@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/notification"
@@ -17,7 +18,7 @@ func CreateNotificationChannel(ctx context.Context, channel *notification.Notifi
 	if channel == nil {
 		return errors.New("通知渠道为空")
 	}
-	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return db.Db.Session(&gorm.Session{Context: ctx, Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		isEnabled := channel.IsEnabled
 		if err := tx.Create(channel).Error; err != nil {
 			return err
@@ -41,7 +42,7 @@ func CreateNotificationChannel(ctx context.Context, channel *notification.Notifi
 
 // UpdateNotificationChannel 只保存请求自有字段，不用旧渠道覆盖并发启用状态。
 func UpdateNotificationChannel(ctx context.Context, channel *notification.NotificationChannel, cfg any, fields map[string]any, name, description string) error {
-	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return db.Db.Session(&gorm.Session{Context: ctx, Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		var current notification.NotificationChannel
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, channel.ID).Error; err != nil {
 			return err

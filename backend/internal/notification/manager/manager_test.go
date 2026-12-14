@@ -25,10 +25,19 @@ import (
 
 func setupNotificationManagerTest(t *testing.T) (*EnhancedNotificationManager, *gorm.DB, *bytes.Buffer) {
 	t.Helper()
+	originalLogger := helpers.AppLogger
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
+	t.Cleanup(func() {
+		helpers.AppLogger = originalLogger
+		_ = sqlDB.Close()
+	})
 	if err := testDb.AutoMigrate(&notification.NotificationChannel{}, &notification.NotificationRule{}, &notification.CustomWebhookChannelConfig{}); err != nil {
 		t.Fatalf("迁移通知测试表失败: %v", err)
 	}

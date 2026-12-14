@@ -21,6 +21,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func setupBackupControllerFiles(t *testing.T) string {
@@ -142,29 +143,34 @@ func TestBackupFilesReturnsOnlyRootZIPMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(filepath.Join(directory, "second.zip"), filepath.Join(directory, "link.zip")); err != nil {
-		t.Logf("symlink assertion unavailable: %v", err)
-	}
 	router := gin.New()
 	router.GET("/files", GetBackupFiles)
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/files", nil))
-	var body httpapi.APIResponse[backupFilesResponse]
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body.Status != http.StatusOK || body.Data.Directory != directory || len(body.Data.Files) != 2 {
-		t.Fatalf("unexpected files response: %s", response.Body)
-	}
-	for _, file := range body.Data.Files {
-		if file.FileName != "备份.ZIP" && file.FileName != "second.zip" {
-			t.Fatalf("unexpected file: %+v", file)
+	assertOnlyRootZIPFiles := func(t *testing.T) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/files", nil))
+		var body httpapi.APIResponse[backupFilesResponse]
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
 		}
-		info, err := os.Stat(filepath.Join(directory, file.FileName))
-		if err != nil || file.FileSize != info.Size() || file.ModifiedAt != info.ModTime().UnixMilli() {
-			t.Fatalf("unexpected metadata: %+v, %v", file, err)
+		if body.Status != http.StatusOK || body.Data.Directory != directory || len(body.Data.Files) != 2 {
+			t.Fatalf("unexpected files response: %s", response.Body)
+		}
+		for _, file := range body.Data.Files {
+			if file.FileName != "备份.ZIP" && file.FileName != "second.zip" {
+				t.Fatalf("unexpected file: %+v", file)
+			}
+			info, err := os.Stat(filepath.Join(directory, file.FileName))
+			if err != nil || file.FileSize != info.Size() || file.ModifiedAt != info.ModTime().UnixMilli() {
+				t.Fatalf("unexpected metadata: %+v, %v", file, err)
+			}
 		}
 	}
+	assertOnlyRootZIPFiles(t)
+	t.Run("excludes_symlink", func(t *testing.T) {
+		testfs.Symlink(t, filepath.Join(directory, "second.zip"), filepath.Join(directory, "link.zip"))
+		assertOnlyRootZIPFiles(t)
+	})
 }
 
 func TestBackupFilesEmptyAndUnreadableDirectory(t *testing.T) {
@@ -224,9 +230,7 @@ func TestDownloadBackupChecksFileAvailabilityAndPreservesRanges(t *testing.T) {
 	if err := os.WriteFile(outsidePath, []byte("outside data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsidePath, filePath); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testfs.Symlink(t, outsidePath, filePath)
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/download/%d", record.ID), nil))
 	var body httpapi.APIResponse[any]

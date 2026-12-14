@@ -17,6 +17,7 @@ import (
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestBackupRetentionPolicy(t *testing.T) {
@@ -282,9 +283,6 @@ func testBackupDeleteSafety(t *testing.T, setup func(*testing.T) *gorm.DB) {
 			if runtime.GOOS != "windows" && windowsInvalidPath {
 				t.Skip("仅 Windows 对设备名和冒号路径执行非本地路径校验")
 			}
-			if runtime.GOOS == "windows" && (scenario == "symlink" || scenario == "directory_symlink") {
-				t.Skip("Windows 符号链接需要额外系统权限")
-			}
 			conn := setup(t)
 			service := configureBackupRetention(t, 0, 0)
 			backupDir := filepath.Join(helpers.ConfigDir, "backups")
@@ -333,18 +331,14 @@ func testBackupDeleteSafety(t *testing.T, setup func(*testing.T) *gorm.DB) {
 				protectedPath = filepath.Join(path, "keep.txt")
 			case "symlink":
 				protectedPath = filepath.Join(t.TempDir(), "archive.zip")
-				if err := os.Symlink(protectedPath, path); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, protectedPath, path)
 			case "directory_symlink":
 				outside := t.TempDir()
 				protectedPath = filepath.Join(outside, "archive.zip")
 				if err := os.Remove(backupDir); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(outside, backupDir); err != nil {
-					t.Fatal(err)
-				}
+				testfs.Symlink(t, outside, backupDir)
 			}
 			if scenario == "relative_path" || scenario == "windows_path" {
 				// 分别覆盖绝对 / 相对路径不兼容和 Windows 跨卷（其他平台为旧 Windows 路径）。

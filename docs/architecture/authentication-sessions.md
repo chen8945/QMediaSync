@@ -6,13 +6,13 @@
 >
 > 修改时机：修改管理员恢复、登录限流、注销、会话撤销、TOTP、Cookie、CSRF、`trusted_origins`／`trusted_proxies`、API Key 路由权限分层、`/proxy-115` 或 Emby 代理鉴权／下载权限时必须更新本文档。
 >
-> 相关代码：`backend/internal/app/{admin_recovery*,app,proxies,router,setup}.go`、`backend/internal/config/runtime/configruntime.go`、`backend/internal/httpapi/client_ip.go`、`backend/internal/models/{users,user_session,api_key,account}.go`、`backend/internal/backup/restore.go`、`backend/internal/proxy/playback/proxy_ticket.go`、`backend/internal/proxy/emby302/{service/emby/{auth,download,media},util/https/web,web/web,web/cache/cache}.go`、`backend/internal/web/controllers/{users,auth_*,csrf,api_key,download_proxy,path,system,user_sessions}.go`、`frontend/src/stores/auth.ts`。
+> 相关代码：`backend/internal/app/{admin_recovery*,app,proxies,router,setup}.go`、`backend/internal/config/runtime/configruntime.go`、`backend/internal/httpapi/client_ip.go`、`backend/internal/models/{users,user_session,api_key,account}.go`、`backend/internal/validation/user_credentials.go`、`backend/internal/backup/restore.go`、`backend/internal/proxy/playback/proxy_ticket.go`、`backend/internal/proxy/emby302/{service/emby/{auth,download,media},util/https/web,web/web,web/cache/cache}.go`、`backend/internal/web/controllers/{users,auth_*,csrf,api_key,download_proxy,path,system,user_sessions}.go`、`frontend/src/stores/auth.ts`。
 
 ## 首次管理员
 
 `config/config.yaml` 不保存管理员凭据。数据库初始化后若 `users` 表为空，启动阶段生成一次性初始化码输出到启动日志，创建首个管理员后立即失效；重启且仍无管理员时重新生成。
 
-- **用户名与密码校验**：用户名去首尾空白后须为 3–20 位英文或数字；密码至少 6 位且不得为纯数字或纯字母（修改时不得与当前密码相同），以 bcrypt cost `12` 存储（低成本旧哈希在下次成功登录时升级）。密码分类随 Go 标准库 Unicode 表，登录仅检查非空以兼容存量密码。
+- **用户名与密码校验**：用户名去首尾空白后须为 3–20 位英文或数字；密码至少 6 位、UTF-8 编码长度不超过 72 字节（`validation.MaxUserPasswordBytes = 72`，超限返回 `400 / INVALID_REQUEST` 字段校验错误而非触发 bcrypt 失败），且不得为纯数字或纯字母（修改时不得与当前密码相同），以 bcrypt cost `12` 存储（低成本旧哈希在下次成功登录时升级）。密码分类随 Go 标准库 Unicode 表，登录仅检查非空以兼容存量密码。
 - **时序防护与双层登录限流**：登录失败统一返回 `401 / AUTHENTICATION_INVALID`（`message="登录失败"`、`data=null`），绝不区分用户名、密码或 TOTP 错误。用户名查询与 `bcrypt` 比对在 `credentialSessionMu` 锁外执行，用户不存在时运行哑哈希比对（`models.CompareDummyPassword`）均衡耗时，通过后再加锁复核用户快照。进程内维护两层限流表（单表上限 `4096` 条，优先淘汰过期项再 LRU 淘汰）：主限流按 `(客户端 IP, 规范化用户名)` 统计，15 分钟内失败 `5` 次锁定 15 分钟；跨 IP 兜底限流按规范化用户名统计，15 分钟内累计 `4 × 阈值`（至少 `20` 次）锁定 15 分钟。成功登录清除对应计数，锁定返回 HTTP `429` 与剩余秒数。
 
 ## 本地管理员恢复
@@ -63,12 +63,12 @@
 ### API Key 与浏览器会话路由分层
 
 - **API Key 校验边界**：接受 `X-API-Key` 或 `?api_key=`，免除 CSRF；`JWTAuthMiddleware()` 校验 `key_hash` 后同步核验归属用户仍存在。创建时生成 `qms_` + 24 位随机串，仅创建响应返回一次明文，库内仅存 SHA-256 `key_hash` 与前 8 位 `key_prefix`。`/emby/webhook` 与 `/jellyfin/webhook` 保留查询参数兼容媒体服务器插件；`/api/strm/webhook/*` 与 `/api/strm/tasks*` 走主 `/api` 认证分组。鉴权通过后按 `(apiKeyID, keyHash)` 在进程内以 `30s` 时间窗节流异步刷新 `last_used_at`（首次立即异步写入，`30s` 内跳过重复 `UPDATE`，缓存上限 `1024` 项，满容先淘汰过期项再清空防无界增长，对齐浏览器会话 `last_seen_at` 的 `60s` 节流策略）。
-- **72 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）；手动同步触发 `POST /api/sync/manual` 留在 `/api` 组，继续允许 API Key 自动化调用：
+- **80 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）；手动同步触发 `POST /api/sync/manual` 及只读状态查询（如 `GET /api/account/list`、`GET /api/115/status`、`GET /api/baidupan/status` 等）留在 `/api` 组，继续允许 API Key 自动化调用：
   - **退出与登录设备（4 条）**：`POST /api/logout`、`GET /api/user/sessions`、`DELETE /api/user/sessions/:session_id`、`POST /api/user/sessions/revoke-others`。
   - **凭据与两步验证（5 条）**：`POST /api/user/change`、`GET /api/user/two-factor/status`、`POST /api/user/two-factor/{setup,enable,disable}`。
   - **API Key 管理（4 条）**：`POST/GET /api/api-keys`、`PUT /api/api-keys/:id/status`、`DELETE /api/api-keys/:id`。
   - **安全、媒体库、代理与日志写配置（11 条）**：`GET/POST /api/setting/{access-security,emby-config,jellyfin-config,network}`、`POST /api/setting/{fnos-proxy,network/test,log}`（注：不含明文凭据的脱敏读取如 `GET /api/setting/log`、`GET /api/setting/fnos-proxy` 及列表／状态读取仍按各自路由边界开放）。
-  - **云盘账号管理与 OAuth 确认（5 条）**：`POST /api/account/{openlist,delete,authorization/prepare}`、`POST /api/{115,baidupan}/oauth-confirm`。
+  - **云盘账号管理与 QR/OAuth 授权（13 条）**：`POST /api/account/{add,update,openlist,delete,authorization/prepare,authorization/cancel}`、`POST /api/auth/115-qrcode-{open,status}`、`GET /api/115/oauth-{url,status}`、`POST /api/{115,baidupan}/oauth-confirm`、`GET /api/baidupan/oauth-url`（不含凭据的 `GET /api/account/list`、`GET /api/115/{status,appids}` 与 `GET /api/baidupan/status` 等只读路由仍允许 API Key 访问）。
   - **通知渠道凭据与管理（18 条）**：`POST/PUT /api/setting/notification/channels/{telegram,meow,bark,serverchan,webhook}`、`GET /api/setting/notification/channels/{telegram,meow,bark,serverchan,webhook}/:id`、`POST /api/setting/notification/channels/{status,test}`、`DELETE /api/setting/notification/channels/:id`（不含凭据的渠道列表 `GET /api/setting/notification/channels` 与通知规则 `GET/PUT /api/setting/notification/rules` 仍允许 API Key 访问）。
   - **刮削凭据与连接测试（6 条）**：`GET/POST /api/scrape/{tmdb,ai-settings}`、`POST /api/scrape/{tmdb-test,ai-test}`。
   - **数据库维护与危险操作（3 条）**：`POST /api/database/{delete-all-table,cleanup,repair}`。
@@ -103,7 +103,7 @@
 ## 不变量
 
 - 浏览器认证以 HttpOnly Cookie 与服务端 `user_sessions` 为准；登录失败不区分账号、密码或 TOTP 错误，限流同时保留 `(IP, 规范化用户名)` 主表与跨 IP 兜底表。
-- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；TOTP 验证码须受 90 秒单次重放窗口约束；高危 72 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
+- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；TOTP 验证码须受 90 秒单次重放窗口约束；高危 80 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
 - 全部 5 处 Gin 路由装配点在启动期必须设置 `SetTrustedProxies(nil)`；IP 与协议解析只能经 `httpapi` 读取 `configruntime` 预解析的 `trusted_proxies` 前缀，非受信任直连来源的转发头一律忽略。
 - 未认证 `/api/session` 必须返回 `200` 与 `authenticated=false`；API Key 明文只在创建响应出现一次；`User.Password` 与 `Account.{Token,RefreshToken,Password}` 不进入普通 JSON 序列化。
 - QMS 浏览器会话 Cookie 绝不经 `/proxy-115` 或 Emby 302 出站转发，上游亦不得覆盖 QMS Cookie；Emby 302 鉴权必须 fail-closed，百度 302 重定向必须签发 `ProxyTicketStore` 不透明票据，Emby `direct` 下载绝不绕过实时 `CanDownload` 校验。
@@ -111,5 +111,5 @@
 ## 验证方式
 
 - **下载代理与不透明票据**：运行 `(cd backend && go test -race ./internal/web/controllers ./internal/proxy/playback)`，覆盖 `/proxy-115` 域名白名单、重定向校验、QMS Cookie 隔离、百度 `ProxyTicketStore` 不透明票据签发与过期淘汰；Emby 代理下载完整验证命令见 [改动范围与最小验证](../engineering/verification.md#改动范围与最小验证)。
-- **认证、CSRF、路由分层、可信代理与恢复**：运行 `(cd backend && go test -race ./internal/httpapi ./internal/config/runtime ./internal/helpers ./internal/web/controllers ./internal/app)`，覆盖登录限流、时序防护、浏览器会话与 CSRF 双重提交、TOTP 90 秒单次重放防护、72 条 `sessionAPI` 路由分层、`trusted_proxies` / `trusted_origins` 解析、飞牛 `UpdateFNPath` 环回与路径约束及本地管理员离线恢复契约。
+- **认证、CSRF、路由分层、可信代理与恢复**：运行 `(cd backend && go test -race ./internal/httpapi ./internal/config/runtime ./internal/helpers ./internal/web/controllers ./internal/app)`，覆盖登录限流、时序防护、浏览器会话与 CSRF 双重提交、TOTP 90 秒单次重放防护、80 条 `sessionAPI` 路由分层、`trusted_proxies` / `trusted_origins` 解析、飞牛 `UpdateFNPath` 环回与路径约束及本地管理员离线恢复契约。
 - **Emby 302 鉴权隔离与旧备份兼容**：运行 `(cd backend && go test ./internal/proxy/emby302/service/emby ./internal/proxy/emby302/web/cache ./internal/proxy/emby302/util/https ./internal/backup)`；前端认证改动按 [验证说明](../engineering/verification.md) 执行定向检查，HTTPS 反代下须人工核验 `Set-Cookie` 与 `X-Forwarded-*` 行为。

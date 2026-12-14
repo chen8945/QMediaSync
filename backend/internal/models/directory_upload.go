@@ -680,6 +680,9 @@ func cleanupBoundaryChanged(existing *DirectoryUploadRule, next *DirectoryUpload
 		return false
 	}
 	return !next.DeleteSourceAfterSuccess ||
+		existing.StrmEnabled != next.StrmEnabled ||
+		existing.AccountId != next.AccountId ||
+		existing.SourceType != next.SourceType ||
 		cleanLocalPath(existing.MonitorPath) != cleanLocalPath(next.MonitorPath) ||
 		existing.Recursive != next.Recursive ||
 		cleanRemotePath(existing.RemoteRootPath) != cleanRemotePath(next.RemoteRootPath) ||
@@ -916,12 +919,7 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 			continue
 		}
 		existing := existingByID[rule.ID]
-		if existing != nil && existing.DeleteSourceAfterSuccess &&
-			(!rule.DeleteSourceAfterSuccess ||
-				cleanLocalPath(existing.MonitorPath) != cleanLocalPath(rule.MonitorPath) ||
-				existing.Recursive != rule.Recursive ||
-				cleanRemotePath(existing.RemoteRootPath) != cleanRemotePath(rule.RemoteRootPath) ||
-				strings.TrimSpace(existing.RemoteRootId) != strings.TrimSpace(rule.RemoteRootId)) {
+		if cleanupBoundaryChanged(existing, rule) {
 			changedBoundaryIDs = append(changedBoundaryIDs, rule.ID)
 		}
 	}
@@ -953,30 +951,36 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 	return getDirectoryUploadRulesWithDB(tx, syncPathID)
 }
 
+const directoryUploadCleanupRuleBatchSize = 500
+
 func cancelPendingDirectoryUploadCleanupWithDB(tx *gorm.DB, ruleIDs []uint) error {
 	ruleIDs = uniqueUintIds(ruleIDs)
 	if len(ruleIDs) == 0 || !tx.Migrator().HasTable(&DbUploadTask{}) {
 		return nil
 	}
-	var uploadTaskIDs []uint
-	if tx.Migrator().HasTable(&DirectoryUploadProcessedFile{}) {
-		if err := tx.Model(&DirectoryUploadProcessedFile{}).
-			Where("rule_id IN ? AND upload_task_id > 0", ruleIDs).
-			Distinct("upload_task_id").
-			Pluck("upload_task_id", &uploadTaskIDs).Error; err != nil {
+	hasProcessedTable := tx.Migrator().HasTable(&DirectoryUploadProcessedFile{})
+	updates := map[string]any{
+		"source_cleanup_status": UploadSourceCleanupStatusNone,
+		"source_cleanup_error":  "目录上传规则或清理边界已变更，取消源文件清理",
+	}
+	for start := 0; start < len(ruleIDs); start += directoryUploadCleanupRuleBatchSize {
+		end := min(start+directoryUploadCleanupRuleBatchSize, len(ruleIDs))
+		batch := ruleIDs[start:end]
+		query := tx.Model(&DbUploadTask{}).Where("source_cleanup_status = ?", UploadSourceCleanupStatusPending)
+		if hasProcessedTable {
+			query = query.Where(
+				"directory_upload_rule_id IN ? OR EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = upload_tasks.id AND p.rule_id IN ?)",
+				batch,
+				batch,
+			)
+		} else {
+			query = query.Where("directory_upload_rule_id IN ?", batch)
+		}
+		if err := query.Updates(updates).Error; err != nil {
 			return err
 		}
 	}
-	query := tx.Model(&DbUploadTask{}).Where("source_cleanup_status = ?", UploadSourceCleanupStatusPending)
-	if len(uploadTaskIDs) > 0 {
-		query = query.Where("id IN ? OR directory_upload_rule_id IN ?", uploadTaskIDs, ruleIDs)
-	} else {
-		query = query.Where("directory_upload_rule_id IN ?", ruleIDs)
-	}
-	return query.Updates(map[string]any{
-		"source_cleanup_status": UploadSourceCleanupStatusNone,
-		"source_cleanup_error":  "目录上传规则或清理边界已变更，取消源文件清理",
-	}).Error
+	return nil
 }
 
 func getDirectoryUploadRulesWithDB(handle *gorm.DB, syncPathID uint) ([]*DirectoryUploadRule, error) {

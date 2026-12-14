@@ -25,11 +25,11 @@ QMediaSync 的 HTTP 输入校验分为三层，各层职责严格分离：
 | 函数 | 规则与边界 |
 | --- | --- |
 | `NonBlank` / `Length` | 去除首尾空白后非空；按 rune 计数并拒绝控制字符 |
-| `PositiveID` / `RangeInt` / `RangeInt64` | 正 `uint`（`>0`）及整数闭区间检查 |
+| `PositiveID` / `OptionalID` / `RangeInt` / `RangeInt64` | `PositiveID` 要求 `1 <= value <= math.MaxInt64`（防止 SQLite 负 `int64` 回绕与 PostgreSQL `pgx` `int64` 溢出）；`OptionalID` 允许 `0` 或 `1..math.MaxInt64`；`RangeInt` / `RangeInt64` 执行整数闭区间检查 |
 | `OneOfInt` / `OneOfString` | 显式整数或字符串白名单 |
 | `HTTPURL` / `ProxyURL` / `DownloadProxyURL` / `PortInRange` | 三者共用校验顺序（`url.Parse` + 非空 `Host` → 协议白名单 → 显式端口 1–65535）；`ProxyURL` 经 `ProxySchemeSupported`/`ProxySchemeHint` 与 `helpers` 传输层共享白名单 |
 | `Cron` | 基于 `robfig/cron/v3` 的 `cron.ParseStandard` 校验 |
-| `ExtList` / `RegexList` | 扩展名必须以 `.` 开头且无空白；正则逐项编译，保留原文并在错误字段带 `[i]` 下标 |
+| `ExtList` / `RegexList` | 扩展名必须以 `.` 开头且无空白；`RegexList` 限 `≤ 256` 条、单条非空且 `≤ 1024` 字节，保留原文逐项编译并在错误字段带 `[i]` 下标 |
 
 ### URL 校验边界
 
@@ -39,6 +39,10 @@ QMediaSync 的 HTTP 输入校验分为三层，各层职责严格分离：
 ### Cron 表达式边界
 
 - 仅支持标准 5 位 Cron（`分 时 日 月 周`，如 `0 * * * *`、`*/10 * * * *`）与 `robfig/cron` 描述符（`@hourly`、`@daily`、`@midnight`、`@weekly`、`@monthly`、`@yearly`、`@annually`、`@every 1h30m`）；不支持 6 位秒级 Cron 或 Quartz `?`/`L`/`W`/`#` 语法。Emby 条目同步默认值为 `0 * * * *`。
+
+### 批量 ID 请求上限
+
+- `requests.MaxBatchIDCount = 10000` 限制单次批量 ID 列表条目数，覆盖 `IDListRequest`、`IDCSVRequest`、`SaveRelScrapePathRequest` 与 `SaveScrapeStrmPathRequest`；超出上限时校验失败并返回 `400`（`error_code="INVALID_REQUEST"`）。
 
 ## 错误码映射与响应边界
 

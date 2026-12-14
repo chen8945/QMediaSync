@@ -157,6 +157,6 @@ STRM 预加载受全局 `settings.strm_preload_enabled` 控制（预算、账户
 - **分项回归覆盖重点**（由 `backend/internal/proxy/fnos/` 与 `backend/internal/app/` 包内测试覆盖）：
   - **兼容元数据与字幕**：验证独立条目/源 ID、字幕 `/0/`、Token 编码、文本/图形标记、保留已有/内嵌/未知字幕、2 MiB/256 项/大整数精度及关闭预加载仍校时。
   - **`PlaybackInfo` 与 `Seasons/Episodes`**：验证 GET/POST 禁用与歧义标记者保留上游转码、POST 原样字节透传、`no-store, private` 缓存头及带 `/emby` 前缀与完整查询串。
-  - **115 缓存 HEAD、百度与 TLS**：真实控制器 + 受控慢响应验证 `context` 取消不误删有效缓存且单次 `Apply` 取消旧流；临时证书验证缺任一证书仅 HTTP、HTTPS 失败不拖垮 HTTP 与 WS 释放（不提交私钥）；SQLite/PostgreSQL 核对 `68→69` 升级、修复及备份恢复（`Apply` 不可绕过恢复维护门禁）。
+  - **115 缓存 HEAD、百度与 TLS**：真实控制器 + 受控慢响应验证 `context` 取消不误删有效缓存且单次 `Apply` 取消旧流；临时证书验证缺任一证书仅 HTTP、HTTPS 失败不拖垮 HTTP 与 WS 释放（不提交私钥）；SQLite/PostgreSQL 核对 `74→75` 在线升级、修复及 `v66–v75` 备份恢复兼容（`Apply` 不可绕过恢复维护门禁）。
   - **保存与应用分离**：DB 失败不改运行；DB 成功而 `Apply` 失败返回 `200` + `warnings` + 真实 `runtime`；健康同配置不打断在途流，映射/上游变更重建实例并清来源缓存。
 - **前端与实机核验**：运行 `(cd frontend && pnpm run test && pnpm run type-check && pnpm run build)`，由 `frontend/test/unit/` 与 `frontend/test/components/` 覆盖 API 解析、首次加载失败禁写默认值、保存失败保输入及实际状态展示（见 [验证说明](../engineering/verification.md)）；真实飞牛客户端仍须人工逐项复核登录、兼容/原生 STRM、拖动、字幕与外网地址。

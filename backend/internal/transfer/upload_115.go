@@ -212,6 +212,45 @@ func (runner Open115UploadRunner) findExistingRemoteFile(
 	}, true
 }
 
+func init115WithSecondarySign(
+	ctx context.Context,
+	client *v115open.OpenClient,
+	localFilePath string,
+	session *models.UploadSession,
+	baseRequest v115open.UploadInitRequest,
+) (*v115open.UploadInitResult, error) {
+	request := baseRequest
+	request.SignKey = ""
+	request.SignVal = ""
+	initResult, err := client.UploadInit(ctx, request)
+	if err != nil {
+		return nil, fmt.Errorf("上传初始化失败：%w", err)
+	}
+	if initResult == nil {
+		return nil, errors.New("115 上传初始化返回空结果")
+	}
+	if initResult.Status == v115open.UploadInitStatusNeedSign {
+		signVal, err := v115open.SignValueForRange(localFilePath, initResult.SignCheck)
+		if err != nil {
+			return nil, initResult.WithLogSecrets(err)
+		}
+		request.SignKey = initResult.SignKey
+		request.SignVal = signVal
+		if session != nil {
+			session.SignKey = initResult.SignKey
+			session.SignValSha1 = signVal
+		}
+		initResult, err = client.UploadInit(ctx, request)
+		if err != nil {
+			return nil, fmt.Errorf("上传二次认证失败：%w", err)
+		}
+		if initResult == nil {
+			return nil, errors.New("115 上传二次认证返回空结果")
+		}
+	}
+	return initResult, nil
+}
+
 func (runner Open115UploadRunner) uploadByInit(
 	ctx context.Context,
 	task *models.DbUploadTask,
@@ -220,7 +259,7 @@ func (runner Open115UploadRunner) uploadByInit(
 	info Upload115LocalFileInfo,
 	policy v115open.RapidUploadWaitPolicy,
 ) (Upload115TaskResult, error) {
-	request := v115open.UploadInitRequest{
+	baseRequest := v115open.UploadInitRequest{
 		FileName:     info.FileName,
 		FileSize:     info.FileSize,
 		ParentFileId: task.RemotePathId,
@@ -228,23 +267,9 @@ func (runner Open115UploadRunner) uploadByInit(
 		Preid:        info.Preid,
 		TopUpload:    "0",
 	}
-	initResult, err := client.UploadInit(ctx, request)
+	initResult, err := init115WithSecondarySign(ctx, client, task.LocalFullPath, session, baseRequest)
 	if err != nil {
-		return Upload115TaskResult{}, fmt.Errorf("上传初始化失败：%w", err)
-	}
-	if initResult.Status == v115open.UploadInitStatusNeedSign {
-		signVal, err := v115open.SignValueForRange(task.LocalFullPath, initResult.SignCheck)
-		if err != nil {
-			return Upload115TaskResult{}, initResult.WithLogSecrets(err)
-		}
-		request.SignKey = initResult.SignKey
-		request.SignVal = signVal
-		session.SignKey = initResult.SignKey
-		session.SignValSha1 = signVal
-		initResult, err = client.UploadInit(ctx, request)
-		if err != nil {
-			return Upload115TaskResult{}, fmt.Errorf("上传二次认证失败：%w", err)
-		}
+		return Upload115TaskResult{}, err
 	}
 	apply115InitResultToSession(session, initResult)
 	if err := session.Save(); err != nil {
@@ -259,7 +284,7 @@ func (runner Open115UploadRunner) uploadByInit(
 		}
 		publish115UploadPhase(task, session, models.UploadPhaseRapidWaiting)
 		outcome, err := v115open.WaitForRapidUpload(ctx, initResult, policy, info.FileSize, func(ctx context.Context) (*v115open.UploadInitResult, error) {
-			return client.UploadInit(ctx, request)
+			return init115WithSecondarySign(ctx, client, task.LocalFullPath, session, baseRequest)
 		}, nil)
 		session.RapidWaitUntil = 0
 		task.RapidWaitUntil = 0

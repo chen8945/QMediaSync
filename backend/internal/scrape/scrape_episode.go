@@ -120,7 +120,7 @@ func (t *tvShowScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 		// 刮削
 		err := t.Scrape(mediaFile)
 		if err != nil {
-			mediaFile.Failed(err.Error())
+			mediaFile.Failed(t.safeErrorReason(err))
 			return err
 		}
 	}
@@ -130,7 +130,7 @@ func (t *tvShowScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	if mediaFile.ScrapeType != models.ScrapeTypeOnly {
 		if err := t.renameImpl.RenameAndMove(mediaFile, "", "", ""); err != nil {
 			// 整理失败
-			mediaFile.RenameFailed(err.Error())
+			mediaFile.RenameFailed(t.safeErrorReason(err))
 			return err
 		}
 		mediaFile.MediaEpisode.Status = models.MediaStatusRenamed
@@ -140,12 +140,12 @@ func (t *tvShowScrapeImpl) Process(mediaFile *models.ScrapeMediaFile) error {
 	if mediaFile.ScrapeType != models.ScrapeTypeOnlyRename {
 		if uerr := t.UploadEpisodeScrapeFile(mediaFile); uerr != nil {
 			// 标记为整理失败
-			mediaFile.RenameFailed(uerr.Error())
+			mediaFile.RenameFailed(t.safeErrorReason(uerr))
 			return uerr
 		}
 	} else {
 		if err := t.SyncFilesToSTRMPath(mediaFile, nil); err != nil {
-			mediaFile.RenameFailed(err.Error())
+			mediaFile.RenameFailed(t.safeErrorReason(err))
 			return err
 		}
 	}
@@ -472,7 +472,7 @@ func (t *tvShowScrapeImpl) UploadEpisodeScrapeFile(mediaFile *models.ScrapeMedia
 		return err
 	}
 	for _, file := range files {
-		err := models.AddUploadTaskFromMediaFile(mediaFile, t.scrapePath, file.FileName, file.SourcePath, filepath.Join(file.DestPath, file.FileName), file.DestPathId, false)
+		err := models.AddUploadTaskFromMediaFile(mediaFile, t.scrapePath, file.FileName, file.SourcePath, joinRollbackPath(mediaFile.SourceType, file.DestPath, file.FileName), file.DestPathId, false)
 		if err != nil {
 			helpers.AppLogger.Errorf("添加上传任务 %s 失败，失败原因：%v", file.FileName, err)
 		}
@@ -490,16 +490,17 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 	if videoExt == "" {
 		videoExt = filepath.Ext(mediaFile.VideoFilename)
 	}
+	oldVideoBaseName := strings.TrimSuffix(scrapePathBase(mediaFile.SourceType, mediaFile.VideoFilename), videoExt)
 	newEpisodeBaseName := helpers.SanitizePathSegments(fmt.Sprintf("%s - S%02dE%02d", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber))
 	if newEpisodeBaseName == "" {
-		newEpisodeBaseName = strings.TrimSuffix(filepath.Base(mediaFile.VideoFilename), videoExt)
+		newEpisodeBaseName = oldVideoBaseName
 	}
 
 	if mediaFile.ScrapeType == models.ScrapeTypeOnly {
 		destPath := mediaFile.GetDestFullSeasonPath()
 		files := []models.WillDeleteFile{
-			{FullFilePath: filepath.Join(destPath, mediaFile.GetEpisodeNfoName())},
-			{FullFilePath: filepath.Join(destPath, mediaFile.GetEpisodePosterName())},
+			{FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, mediaFile.GetEpisodeNfoName())},
+			{FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, mediaFile.GetEpisodePosterName())},
 		}
 		if err := t.renameImpl.CheckAndDeleteFiles(mediaFile, files); err != nil {
 			helpers.AppLogger.Errorf("删除已上传的单集元数据文件失败：错误类型=%T", err)
@@ -513,6 +514,21 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 		targetDirPath = mediaFile.Path
 		targetDirId = mediaFile.PathId
 	}
+
+	destSeasonDir := ""
+	destSeasonDirID := ""
+	if mediaFile.MediaSeason != nil {
+		destSeasonDir = mediaFile.MediaSeason.Path
+		destSeasonDirID = mediaFile.MediaSeason.PathId
+		if destSeasonDir == "" && isRollbackPathLike(destSeasonDirID) {
+			destSeasonDir = destSeasonDirID
+		}
+	}
+	if destSeasonDir == "" && mediaFile.DestPath != "" {
+		destSeasonDir = mediaFile.GetDestFullSeasonPath()
+	}
+
+	ownDestFiles := make([]models.WillDeleteFile, 0)
 
 	if mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename {
 
@@ -529,42 +545,41 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 				if sub == nil {
 					continue
 				}
-				subExt := filepath.Ext(sub.FileName)
-				targetSubName := newEpisodeBaseName + subExt
+				subFileName := scrapePathBase(mediaFile.SourceType, sub.FileName)
+				if sub.FileName == "" {
+					subFileName = scrapePathBase(mediaFile.SourceType, sub.FileId)
+				}
 				subExists := false
 				if mediaFile.RenameType != models.RenameTypeMove {
-					origSubID := ""
-					if idx < len(mediaFile.SubtitleFiles) && mediaFile.SubtitleFiles[idx] != nil {
-						origSub := mediaFile.SubtitleFiles[idx]
-						if mediaFile.SourceType == models.SourceType115 {
-							origSubID = origSub.FileId
-						} else if targetDirId != "" {
-							origSubID = filepath.Join(targetDirId, filepath.Base(origSub.FileName))
-						}
-					} else if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
-						origSubID = filepath.Join(targetDirId, filepath.Base(sub.FileName))
-					}
+					origSubID := resolveRollbackOrigSubtitleID(mediaFile.SourceType, targetDirId, mediaFile.SubtitleFiles, idx, sub)
 					if origSubID != "" {
-						newSubID, err := t.renameImpl.ExistsAndRename(origSubID, targetSubName)
+						origSubName := subFileName
+						if idx >= 0 && idx < len(mediaFile.SubtitleFiles) && mediaFile.SubtitleFiles[idx] != nil && mediaFile.SubtitleFiles[idx].FileName != "" {
+							origSubName = mediaFile.SubtitleFiles[idx].FileName
+						}
+						origTargetSubName := rollbackSubtitleTargetName(origSubName, oldVideoBaseName, mediaFile.NewVideoBaseName, newEpisodeBaseName)
+						newSubID, err := t.renameImpl.ExistsAndRename(origSubID, origTargetSubName)
 						if err != nil {
 							helpers.AppLogger.Errorf("回滚重命名原字幕文件 %s 失败：错误类型=%T", origSubID, err)
 							return err
 						}
 						if newSubID != "" {
 							subExists = true
+							destSubPath := resolveRollbackDestFilePath(mediaFile.SourceType, destSeasonDir, sub.FileId, subFileName)
+							restoredSubPath := joinRollbackPath(mediaFile.SourceType, targetDirPath, origTargetSubName)
+							if destSubPath != "" && !isSameRollbackFile(mediaFile.SourceType, destSubPath, sub.FileId, restoredSubPath, origSubID) {
+								ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: destSubPath})
+							}
 						}
 					}
 				}
 				if subExists || sub.FileId == "" {
 					continue
 				}
-				subFileName := filepath.Base(sub.FileId)
-				if mediaFile.SourceType == models.SourceType115 && sub.FileName != "" {
-					subFileName = filepath.Base(sub.FileName)
-				}
+				targetSubName := rollbackSubtitleTargetName(subFileName, oldVideoBaseName, mediaFile.NewVideoBaseName, newEpisodeBaseName)
 				moveFile := models.MoveNewFileToSourceFile{
 					FileId:       sub.FileId,
-					FileFullPath: filepath.Join(targetDirPath, subFileName),
+					FileFullPath: joinRollbackPath(mediaFile.SourceType, targetDirPath, subFileName),
 					PathId:       targetDirId,
 				}
 				if err := t.renameImpl.MoveFiles(moveFile); err != nil {
@@ -573,7 +588,7 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 				}
 				movedSubID := moveFile.FileId
 				if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
-					movedSubID = filepath.Join(targetDirId, filepath.Base(moveFile.FileId))
+					movedSubID = joinRollbackPath(mediaFile.SourceType, targetDirId, scrapePathBase(mediaFile.SourceType, moveFile.FileId))
 				}
 				if err := rollbackRenameIfNeeded(t.renameImpl, mediaFile.SourceType, movedSubID, subFileName, targetSubName); err != nil {
 					helpers.AppLogger.Errorf("回滚重命名字幕文件 %s 失败：错误类型=%T", movedSubID, err)
@@ -588,7 +603,7 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 		if mediaFile.RenameType != models.RenameTypeMove {
 			origVideoID := mediaFile.VideoFileId
 			if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
-				origVideoID = filepath.Join(targetDirId, filepath.Base(mediaFile.VideoFilename))
+				origVideoID = joinRollbackPath(mediaFile.SourceType, targetDirId, scrapePathBase(mediaFile.SourceType, mediaFile.VideoFilename))
 			}
 			if origVideoID != "" {
 				newVideoID, err := t.renameImpl.ExistsAndRename(origVideoID, targetVideoName)
@@ -598,6 +613,17 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 				}
 				if newVideoID != "" {
 					videoExists = true
+					if mediaFile.MediaEpisode != nil {
+						destVideoName := mediaFile.MediaEpisode.VideoFileName
+						if destVideoName == "" && mediaFile.NewVideoBaseName != "" {
+							destVideoName = mediaFile.NewVideoBaseName + videoExt
+						}
+						destVideoPath := resolveRollbackDestFilePath(mediaFile.SourceType, destSeasonDir, mediaFile.MediaEpisode.VideoFileId, destVideoName)
+						restoredVideoPath := joinRollbackPath(mediaFile.SourceType, targetDirPath, targetVideoName)
+						if destVideoPath != "" && !isSameRollbackFile(mediaFile.SourceType, destVideoPath, mediaFile.MediaEpisode.VideoFileId, restoredVideoPath, origVideoID) {
+							ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: destVideoPath})
+						}
+					}
 				}
 			}
 		}
@@ -607,23 +633,23 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 				destVideoID = mediaFile.MediaEpisode.VideoFileId
 			}
 			if destVideoID == "" && mediaFile.SourceType != models.SourceType115 && mediaFile.NewVideoBaseName != "" {
-				destVideoID = filepath.Join(mediaFile.GetDestFullSeasonPath(), mediaFile.NewVideoBaseName+videoExt)
+				destVideoID = joinRollbackPath(mediaFile.SourceType, mediaFile.GetDestFullSeasonPath(), mediaFile.NewVideoBaseName+videoExt)
 			}
 			if destVideoID == "" {
 				return fmt.Errorf("缺少已整理的视频文件标识，无法回滚电视剧 %s 季 %d 集 %d", mediaFile.Name, mediaFile.SeasonNumber, mediaFile.EpisodeNumber)
 			}
-			videoFileName := filepath.Base(destVideoID)
+			videoFileName := scrapePathBase(mediaFile.SourceType, destVideoID)
 			if mediaFile.SourceType == models.SourceType115 {
 				switch {
 				case mediaFile.MediaEpisode != nil && mediaFile.MediaEpisode.VideoFileName != "":
-					videoFileName = filepath.Base(mediaFile.MediaEpisode.VideoFileName)
+					videoFileName = scrapePathBase(mediaFile.SourceType, mediaFile.MediaEpisode.VideoFileName)
 				case mediaFile.NewVideoBaseName != "":
-					videoFileName = filepath.Base(mediaFile.NewVideoBaseName + videoExt)
+					videoFileName = scrapePathBase(mediaFile.SourceType, mediaFile.NewVideoBaseName+videoExt)
 				}
 			}
 			moveFile := models.MoveNewFileToSourceFile{
 				FileId:       destVideoID,
-				FileFullPath: filepath.Join(targetDirPath, videoFileName),
+				FileFullPath: joinRollbackPath(mediaFile.SourceType, targetDirPath, videoFileName),
 				PathId:       targetDirId,
 			}
 			if err := t.renameImpl.MoveFiles(moveFile); err != nil {
@@ -632,10 +658,36 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 			}
 			movedVideoID := moveFile.FileId
 			if mediaFile.SourceType != models.SourceType115 && targetDirId != "" {
-				movedVideoID = filepath.Join(targetDirId, filepath.Base(moveFile.FileId))
+				movedVideoID = joinRollbackPath(mediaFile.SourceType, targetDirId, scrapePathBase(mediaFile.SourceType, moveFile.FileId))
 			}
 			if err := rollbackRenameIfNeeded(t.renameImpl, mediaFile.SourceType, movedVideoID, videoFileName, targetVideoName); err != nil {
 				helpers.AppLogger.Errorf("回滚重命名视频文件失败：错误类型=%T", err)
+				return err
+			}
+		}
+
+		// 仅清理本集自身的目标视频副本、字幕副本以及单集 NFO/封面（绝不清理共享的 tvshow.nfo / season.nfo）
+		if mediaFile.ScrapeType != models.ScrapeTypeOnlyRename && mediaFile.NewVideoBaseName != "" && destSeasonDir != "" {
+			if !isRollbackProtectedDirForSource(
+				mediaFile.SourceType,
+				destSeasonDir,
+				destSeasonDirID,
+				rollbackProtectedDir{path: targetDirPath, id: targetDirId},
+				rollbackProtectedDir{path: mediaFile.Path, id: mediaFile.PathId},
+				rollbackProtectedDir{path: mediaFile.TvshowPath, id: mediaFile.TvshowPathId},
+				rollbackProtectedDir{path: mediaFile.SourcePath, id: mediaFile.SourcePathId},
+			) {
+				if nfoPath := joinRollbackPath(mediaFile.SourceType, destSeasonDir, mediaFile.GetEpisodeNfoName()); nfoPath != "" {
+					ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: nfoPath})
+				}
+				if posterPath := joinRollbackPath(mediaFile.SourceType, destSeasonDir, mediaFile.GetEpisodePosterName()); posterPath != "" {
+					ownDestFiles = append(ownDestFiles, models.WillDeleteFile{FullFilePath: posterPath})
+				}
+			}
+		}
+		if len(ownDestFiles) > 0 {
+			if err := t.renameImpl.CheckAndDeleteFiles(mediaFile, ownDestFiles); err != nil {
+				helpers.AppLogger.Errorf("清理当前单集目标副本及单集元数据失败：错误类型=%T", err)
 				return err
 			}
 		}
@@ -656,28 +708,22 @@ func (t *tvShowScrapeImpl) RollbackEpisode(mediaFile *models.ScrapeMediaFile) er
 	}
 
 	if mediaFile.ScrapeType != models.ScrapeTypeOnly {
-		protectedDirs := []rollbackProtectedDir{
+		protectedDirs := appendCategoryProtectedDir([]rollbackProtectedDir{
 			{path: targetDirPath, id: targetDirId},
 			{path: mediaFile.Path, id: mediaFile.PathId},
 			{path: mediaFile.TvshowPath, id: mediaFile.TvshowPathId},
 			{path: mediaFile.SourcePath, id: mediaFile.SourcePathId},
 			{path: mediaFile.DestPath, id: mediaFile.DestPathId},
-		}
-		if mediaFile.MediaSeasonId > 0 && remainingSeasonCount == 0 && mediaFile.MediaSeason != nil && mediaFile.MediaSeason.PathId != "" {
-			if mediaFile.Media == nil || mediaFile.MediaSeason.PathId != mediaFile.Media.PathId {
-				if isRollbackProtectedDir(mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId, protectedDirs...) {
-					helpers.AppLogger.Warnf("跳过删除受保护的季目录：path=%s，pathId=%s", mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId)
-				} else if err := t.renameImpl.DeleteDir(mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId); err != nil && !errors.Is(err, os.ErrNotExist) {
-					helpers.AppLogger.Errorf("删除目标季目录失败：错误类型=%T", err)
+		}, mediaFile, t.categoryMap())
+		if mediaFile.MediaSeasonId > 0 && remainingSeasonCount == 0 && mediaFile.MediaSeason != nil && (mediaFile.MediaSeason.Path != "" || mediaFile.MediaSeason.PathId != "") {
+			if mediaFile.Media == nil || !isSameRollbackDir(mediaFile.SourceType, mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId, mediaFile.Media.Path, mediaFile.Media.PathId) {
+				if err := safeDeleteRollbackDir(t.renameImpl, mediaFile, "目标季目录", mediaFile.MediaSeason.Path, mediaFile.MediaSeason.PathId, protectedDirs...); err != nil {
 					return err
 				}
 			}
 		}
-		if mediaFile.MediaId > 0 && remainingShowCount == 0 && mediaFile.Media != nil && mediaFile.Media.PathId != "" {
-			if isRollbackProtectedDir(mediaFile.Media.Path, mediaFile.Media.PathId, protectedDirs...) {
-				helpers.AppLogger.Warnf("跳过删除受保护的电视剧目录：path=%s，pathId=%s", mediaFile.Media.Path, mediaFile.Media.PathId)
-			} else if err := t.renameImpl.DeleteDir(mediaFile.Media.Path, mediaFile.Media.PathId); err != nil && !errors.Is(err, os.ErrNotExist) {
-				helpers.AppLogger.Errorf("删除目标电视剧目录失败：错误类型=%T", err)
+		if mediaFile.MediaId > 0 && remainingShowCount == 0 && mediaFile.Media != nil && (mediaFile.Media.Path != "" || mediaFile.Media.PathId != "") {
+			if err := safeDeleteRollbackDir(t.renameImpl, mediaFile, "目标电视剧目录", mediaFile.Media.Path, mediaFile.Media.PathId, protectedDirs...); err != nil {
 				return err
 			}
 		}

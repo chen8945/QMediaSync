@@ -57,7 +57,7 @@ func TestGenerationMetadataSourceLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode != "missing_rule" {
-				rule := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(syncPath.ID), AccountId: account.ID, MonitorPath: monitor,
+				rule := &models.DirectoryUploadRule{SyncPathId: models.UintPtr(syncPath.ID), AccountId: account.ID, SourceType: models.SourceType115, MonitorPath: monitor,
 					UploadMetadata: true, DeleteSourceAfterSuccess: true}
 				if err := db.Db.Create(rule).Error; err != nil {
 					t.Fatal(err)

@@ -24,7 +24,7 @@ func newEmbyAPITestServer(handler http.Handler) *httptest.Server {
 	}))
 }
 
-func TestFetchMediaItemsByLibraryID分页流式处理(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDStreamingPagination(t *testing.T) {
 	requestedStartIndexes := []int{}
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		startIndex, _ := strconv.Atoi(r.URL.Query().Get("StartIndex"))
@@ -93,7 +93,7 @@ func TestFetchMediaItemsByLibraryIDFields(t *testing.T) {
 	}
 }
 
-func TestFetchMediaItemsByLibraryID提前空页返回不完整错误(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDEarlyEmptyPageReturnsIncompleteError(t *testing.T) {
 	requests := 0
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -124,7 +124,7 @@ func TestFetchMediaItemsByLibraryID提前空页返回不完整错误(t *testing.
 	}
 }
 
-func TestFetchMediaItemsByLibraryIDHandle错误停止分页(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDHandlerErrorStopsPagination(t *testing.T) {
 	requests := 0
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -155,7 +155,7 @@ func TestFetchMediaItemsByLibraryIDHandle错误停止分页(t *testing.T) {
 	}
 }
 
-func TestFetchMediaItemsByLibraryIDLastDateCreatedAt正常停止(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDLastDateCreatedAtStopsNormally(t *testing.T) {
 	requests := 0
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -184,7 +184,7 @@ func TestFetchMediaItemsByLibraryIDLastDateCreatedAt正常停止(t *testing.T) {
 	}
 }
 
-func TestFetchMediaItemsByLibraryIDContext取消(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDContextCanceled(t *testing.T) {
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("context 已取消时不应发送请求")
 	}))
@@ -204,7 +204,7 @@ func TestFetchMediaItemsByLibraryIDContext取消(t *testing.T) {
 	}
 }
 
-func TestFetchMediaItemsByLibraryIDHTTP错误(t *testing.T) {
+func TestFetchMediaItemsByLibraryIDHTTPError(t *testing.T) {
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fail", http.StatusBadGateway)
 	}))
@@ -221,7 +221,7 @@ func TestFetchMediaItemsByLibraryIDHTTP错误(t *testing.T) {
 	}
 }
 
-func TestGetItemLibraryIdAncestors为空时返回错误(t *testing.T) {
+func TestGetItemLibraryIdEmptyAncestorsReturnsError(t *testing.T) {
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/emby/Items/episode-1/Ancestors":
@@ -242,7 +242,7 @@ func TestGetItemLibraryIdAncestors为空时返回错误(t *testing.T) {
 	}
 }
 
-func TestGetItemLibraryId单个Ancestor命中媒体库(t *testing.T) {
+func TestGetItemLibraryIdSingleAncestorMatchesLibrary(t *testing.T) {
 	server := newEmbyAPITestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/emby/Items/movie-1/Ancestors":

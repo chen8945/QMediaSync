@@ -296,8 +296,17 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 			}
 		}
 	}
+	var retiredHistory map[string]verified115Path
 	for id, history := range s.sync115.historicalPaths {
-		if _, current := facts[id]; current {
+		if fact, current := facts[id]; current {
+			if history.path == fact.path &&
+				(history.parentID == "" || fact.parentID == "" || history.parentID == fact.parentID) &&
+				(history.name == "" || fact.name == "" || history.name == fact.name) {
+				if retiredHistory == nil {
+					retiredHistory = make(map[string]verified115Path)
+				}
+				retiredHistory[id] = history
+			}
 			delete(s.sync115.historicalPaths, id)
 			continue
 		}
@@ -309,7 +318,11 @@ func (s *SyncStrm) publish115Paths(ctx context.Context, facts map[string]verifie
 		}
 	}
 	for id, fact := range facts {
-		if old, ok := s.sync115.paths[id]; ok {
+		old, ok := s.sync115.paths[id]
+		if !ok && retiredHistory != nil {
+			old, ok = retiredHistory[id]
+		}
+		if ok {
 			if fact.name == "" {
 				fact.name, fact.parentPath = old.name, old.parentPath
 			}
@@ -377,9 +390,9 @@ func (s *SyncStrm) apply115Paths() error {
 		}
 		if fact.localPath == "" {
 			if fact.name != "" {
-				fact.localPath = restore115LocalPath(id, effective)
+				fact.localPath = s.restore115LocalPath(id, effective)
 			} else {
-				fact.localPath = helpers.Local115Path(fact.path)
+				fact.localPath = s.local115ParentForRemote(fact.path)
 			}
 		}
 		if fact.localPath != fact.path {
@@ -397,6 +410,16 @@ func (s *SyncStrm) apply115Paths() error {
 		}
 		excluded := s.excluded115Directory(id, effective)
 		fact.excluded, fact.exclusionsKnown = excluded, true
+		if fact.localPath != fact.path && (len(s.Config.ExcludeNames) > 0 || len(s.Config.excludeNameRegexes) > 0) {
+			if s.sync115.mappedDirFacts == nil {
+				s.sync115.mappedDirFacts = make(map[string]verified115Path)
+			}
+			s.sync115.mappedDirFacts[id] = verified115Path{
+				path:            fact.path,
+				excluded:        excluded,
+				exclusionsKnown: true,
+			}
+		}
 		if !fact.root && (!excluded || fact.localPath != fact.path && !cloudtypes.IsV115PlaybackPath(fact.path)) {
 			if err := s.cache115Directory(id, fact); err != nil {
 				return err
@@ -442,7 +465,7 @@ func (s *SyncStrm) cache115Directory(id string, fact verified115Path) error {
 		item.LocalFilePath = filepath.ToSlash(filepath.Join(s.TargetPath, fact.localPath))
 		item.mapped115 = fact.localPath != fact.path
 	}
-	item.GetLocalFilePath(s.TargetPath, s.SourcePath)
+	s.pathResolver().ResolveFileLocalPath(item)
 	if item.excluded115Path {
 		s.protectExcludedSyncFile(item.GetSyncFile(s, s.Account.BaseUrl))
 	}

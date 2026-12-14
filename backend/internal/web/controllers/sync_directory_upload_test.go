@@ -170,6 +170,11 @@ func TestSyncPathAggregateRegexSaveRoundTripAndValidation(t *testing.T) {
 
 func TestUpdateSyncPathAggregateReloadsDirectoryUploadServiceWhenMasterSwitchChanges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	oldLogger, oldSettings := helpers.AppLogger, configsettings.SettingsGlobal
+	t.Cleanup(func() {
+		helpers.AppLogger = oldLogger
+		configsettings.SettingsGlobal = oldSettings
+	})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	setupDirectoryOperations(t)
 	configsettings.SettingsGlobal = &models.Settings{
@@ -274,6 +279,8 @@ func TestUpdateSyncPathAggregateRejectsInvalidIDWithStructuredError(t *testing.T
 
 func TestCreateSyncPathAggregateRollsBackWhenRuleValidationFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	oldLogger := helpers.AppLogger
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDB := setupDirectoryOperations(t)
 	account := &models.Account{SourceType: models.SourceType115, Name: "115"}
@@ -411,6 +418,8 @@ func TestToggleSyncCronSavesBeforeFailedApplyAndRecovers(t *testing.T) {
 
 func TestSyncPathAggregateUpdateNullDirectoryUploadPreservesBoundRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	oldLogger := helpers.AppLogger
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 
 	for _, tc := range []struct {

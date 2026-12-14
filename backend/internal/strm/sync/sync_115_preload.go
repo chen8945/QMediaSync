@@ -249,7 +249,21 @@ func (s *SyncStrm) publish115DirectoryList(ctx context.Context, parentPath, pare
 	if rootPath == "" {
 		rootPath = "/"
 	}
-	facts[parentID] = verified115Path{path: rootPath, within: true, root: parentID == s.SourcePathId}
+	parentFact := verified115Path{path: rootPath, within: true, root: parentID == s.SourcePathId}
+	if parentID == s.SourcePathId && len(s.root115Parts) > 0 {
+		remote, local := local115ParentPath(s.root115Parts)
+		if remote != "" {
+			parentFact.path = remote
+		}
+		parentFact.localPath = local
+	} else if s.memSyncCache != nil && s.TargetPath != "" {
+		if cached, _ := s.memSyncCache.GetByFileId(parentID); cached != nil && cached.FileType == cloudtypes.TypeDir && cached.LocalFilePath != "" {
+			if rel, err := filepath.Rel(s.TargetPath, cached.LocalFilePath); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				parentFact.localPath = filepath.ToSlash(rel)
+			}
+		}
+	}
+	facts[parentID] = parentFact
 	if err := s.publish115Paths(ctx, facts); err != nil {
 		return err
 	}

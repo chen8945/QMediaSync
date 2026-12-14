@@ -295,7 +295,7 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 				if task.ID > 0 {
 					applyStrmGenerationResultToTask(task, result, true)
 					// 文件已写入，调用取消也必须留下可恢复的刷新目标。
-					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, err.Error()); saveErr != nil {
+					if saveErr := task.MarkRefreshFinalizing(context.WithoutCancel(ctx), result.RefreshTargets, helpers.SafeLogError(err)); saveErr != nil {
 						return result, errors.Join(err, saveErr)
 					}
 				}
@@ -1463,7 +1463,7 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				continue
 			}
 			if task.ParentTaskId > 0 {
-				parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, err.Error())
+				parent, progressErr := models.MarkStrmGenerationChildFailed(task.ID, task.ParentTaskId, helpers.SafeLogError(err))
 				if progressErr != nil {
 					if errors.Is(progressErr, models.ErrStrmGenerationTaskCancelled) {
 						task.Status = models.StrmGenerationStatusCancelled
@@ -1474,7 +1474,7 @@ func ProcessPendingStrmGenerationTasks(ctx context.Context, service *StrmGenerat
 				if submitErr := submitStrmGenerationParentRefreshIfReady(ctx, service, parent); submitErr != nil {
 					return processed, submitErr
 				}
-			} else if markErr := task.MarkFailed(err.Error()); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) {
+			} else if markErr := task.MarkFailed(helpers.SafeLogError(err)); markErr != nil && !errors.Is(markErr, models.ErrStrmGenerationTaskCancelled) {
 				return processed, markErr
 			}
 			continue
@@ -1607,7 +1607,7 @@ func submitReadyParentRefreshOrFinalize(ctx context.Context, service *StrmGenera
 		return nil
 	}
 	helpers.AppLogger.Warnf("父任务收敛后提交媒体库刷新失败，转入收尾重试：parent_task_id=%d err=%v", parent.ID, err)
-	if saveErr := parent.MarkParentRefreshFinalizing(context.WithoutCancel(ctx), err.Error()); saveErr != nil {
+	if saveErr := parent.MarkParentRefreshFinalizing(context.WithoutCancel(ctx), helpers.SafeLogError(err)); saveErr != nil {
 		helpers.AppLogger.Warnf("保存父任务刷新收尾重试状态失败：parent_task_id=%d err=%v", parent.ID, saveErr)
 		return errors.Join(err, saveErr)
 	}
@@ -1645,9 +1645,9 @@ func completeStrmGenerationTaskAfterSideEffects(ctx context.Context, service *St
 		}
 		var saveErr error
 		if finalizing {
-			saveErr = task.MarkFinalizingRetry(err.Error())
+			saveErr = task.MarkFinalizingRetry(helpers.SafeLogError(err))
 		} else if runningFile {
-			saveErr = task.MarkRunningFinalizationFailed(ctx, err.Error())
+			saveErr = task.MarkRunningFinalizationFailed(ctx, helpers.SafeLogError(err))
 		}
 		if saveErr != nil && !errors.Is(saveErr, models.ErrStrmGenerationTaskCancelled) {
 			err = errors.Join(err, saveErr)

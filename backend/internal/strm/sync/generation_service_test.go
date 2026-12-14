@@ -28,13 +28,25 @@ import (
 
 func setupStrmGenerationServiceTestDB(t *testing.T) (*models.Account, *models.SyncPath) {
 	t.Helper()
+	oldDB, oldSettings := db.Db, configsettings.SettingsGlobal
+	oldAppLogger, oldV115Log := helpers.AppLogger, helpers.V115Log
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatalf("获取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDB
+	t.Cleanup(func() {
+		db.Db, configsettings.SettingsGlobal = oldDB, oldSettings
+		helpers.AppLogger, helpers.V115Log = oldAppLogger, oldV115Log
+		_ = sqlDB.Close()
+	})
 	if err := db.Db.AutoMigrate(
 		&models.Account{},
 		&models.SyncPath{},
@@ -827,8 +839,10 @@ func TestStrmGenerationServiceDefaultBuilderDoesNotCreateSyncRecord(t *testing.T
 
 func TestStrmGenerationServiceDefaultWriterComparesStrmOnce(t *testing.T) {
 	account, syncPath := setupStrmGenerationServiceTestDB(t)
+	oldLogger := helpers.AppLogger
 	var logBuf bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 
 	existingStrmPath := filepath.Join(syncPath.LocalPath, "remote", "movie.strm")
 	if err := os.MkdirAll(filepath.Dir(existingStrmPath), 0o755); err != nil {

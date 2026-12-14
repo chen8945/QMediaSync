@@ -1,14 +1,20 @@
 package models
 
 import (
+	"bytes"
 	"errors"
+	"log"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/helpers"
 )
 
 func setupUsersTestDB(t *testing.T, modelsToMigrate ...any) {
@@ -197,5 +203,96 @@ func TestCheckLoginMissingUserUsesValidCost12DummyHash(t *testing.T) {
 
 	if _, err := CheckLogin("nonexistent", "wrong-password"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("不存在用户应返回 gorm.ErrRecordNotFound，实际: %v", err)
+	}
+}
+
+func TestUserCredentialWritesDoNotLeakSecretsToGormLogger(t *testing.T) {
+	oldDB := db.Db
+	oldAppLogger := helpers.AppLogger
+
+	var sqlLog bytes.Buffer
+	var appLog bytes.Buffer
+	activeLogger := logger.New(log.New(&sqlLog, "", 0), logger.Config{
+		SlowThreshold:             time.Nanosecond,
+		LogLevel:                  logger.Warn,
+		IgnoreRecordNotFoundError: true,
+		ParameterizedQueries:      false,
+		Colorful:                  false,
+	})
+	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: activeLogger})
+	if err != nil {
+		t.Fatalf("open sqlite failed: %v", err)
+	}
+	sqlDB, err := conn.DB()
+	if err != nil {
+		t.Fatalf("get sql.DB failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	db.Db = conn
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&appLog, "", 0)}
+	t.Cleanup(func() {
+		_ = sqlDB.Close()
+		db.Db = oldDB
+		helpers.AppLogger = oldAppLogger
+	})
+
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).AutoMigrate(&User{}, &UserSession{}); err != nil {
+		t.Fatalf("migrate failed: %v", err)
+	}
+
+	const (
+		totpSecret        = "aesgcm-totp-secret-sentinel-111"
+		totpPendingSecret = "aesgcm-totp-pending-sentinel-222"
+		rotatedHash       = "$2a$12$rotatedSentinelHashValueForTest0000000000000000000000"
+	)
+
+	sqlLog.Reset()
+	appLog.Reset()
+
+	// 1. CreateInitialAdmin
+	created, err := CreateInitialAdmin("admin", "initial-pass-123")
+	if err != nil {
+		t.Fatalf("CreateInitialAdmin failed: %v", err)
+	}
+	initialHash := created.Password
+
+	// 2. SaveUserTwoFactor
+	created.TwoFactorEnabled = true
+	created.TwoFactorSecret = totpSecret
+	created.TwoFactorPendingSecret = totpPendingSecret
+	if err := SaveUserTwoFactor(created); err != nil {
+		t.Fatalf("SaveUserTwoFactor failed: %v", err)
+	}
+
+	// 3. ChangeUsernameAndPasswordHashAndRevokeSessions
+	if changed, err := created.ChangeUsernameAndPasswordHashAndRevokeSessions("admin2", rotatedHash); err != nil || !changed {
+		t.Fatalf("ChangeUsernameAndPasswordHashAndRevokeSessions changed=%t err=%v", changed, err)
+	}
+
+	// 4. EnsurePasswordHashCost (seed a low-cost hash silently, then upgrade under active logger)
+	lowCostHashBytes, err := bcrypt.GenerateFromPassword([]byte("upgrade-pass-123"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("generate low-cost hash failed: %v", err)
+	}
+	lowCostHash := string(lowCostHashBytes)
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&User{}).Where("id = ?", created.ID).Update("password_hash", lowCostHash).Error; err != nil {
+		t.Fatalf("seed low-cost hash failed: %v", err)
+	}
+	created.Password = lowCostHash
+	created.EnsurePasswordHashCost("upgrade-pass-123")
+	upgradedHash := created.Password
+	if upgradedHash == lowCostHash {
+		t.Fatal("EnsurePasswordHashCost did not upgrade password hash")
+	}
+
+	capturedSQL := sqlLog.String()
+	capturedApp := appLog.String()
+	for _, secret := range []string{initialHash, totpSecret, totpPendingSecret, rotatedHash, lowCostHash, upgradedHash} {
+		if strings.Contains(capturedSQL, secret) {
+			t.Fatalf("GORM SQL logger leaked user credential %q:\n%s", secret, capturedSQL)
+		}
+		if strings.Contains(capturedApp, secret) {
+			t.Fatalf("AppLogger leaked user credential %q:\n%s", secret, capturedApp)
+		}
 	}
 }

@@ -474,3 +474,61 @@ func TestRefreshTokenDoesNotEchoBodyAndCapsOversizedResponse(t *testing.T) {
 		}
 	})
 }
+
+func TestRefreshTokenContextRedactsStateFromNetworkError(t *testing.T) {
+	setupRefreshRelayTest(t, nil)
+	refreshRetryCount = 0
+
+	var capturedState string
+	oldClient := refreshTokenHTTPClient
+	refreshTokenHTTPClient = &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: roundTripFuncTest(func(req *http.Request) (*http.Response, error) {
+			capturedState = req.URL.Query().Get("state")
+			return nil, errors.New("dial tcp: connection refused")
+		}),
+	}
+	t.Cleanup(func() {
+		refreshTokenHTTPClient = oldClient
+	})
+
+	const refreshTokenSecret = "BAIDU_REFRESH_SECRET_123456"
+	_, err := RefreshTokenContext(t.Context(), 1, refreshTokenSecret)
+	if err == nil {
+		t.Fatal("RefreshTokenContext() returned nil, want network error")
+	}
+	if capturedState == "" {
+		t.Fatal("expected request to carry encrypted state parameter")
+	}
+
+	// 1. 直接 err.Error()（经 URLRequestErrorForLog 剥离 *url.Error）不得包含 URL、action=refresh 或 state 密文。
+	for _, needle := range []string{"state=", "action=refresh", capturedState, refreshTokenSecret} {
+		if strings.Contains(err.Error(), needle) {
+			t.Fatalf("RefreshTokenContext error leaked %q in %q", needle, err.Error())
+		}
+	}
+	// 2. 经 SafeLogError（如 synccron.go 日志）同样不得泄露。
+	logged := helpers.SafeLogError(err, "old-access-token", refreshTokenSecret)
+	for _, needle := range []string{"state=", "action=refresh", capturedState, refreshTokenSecret} {
+		if strings.Contains(logged, needle) {
+			t.Fatalf("SafeLogError leaked %q in %q", needle, logged)
+		}
+	}
+
+	// 3. 纵深防御：即使底层非 URL 错误文本内嵌 state 密文，WithLogSecrets 也能确保 SafeLogError 脱敏。
+	refreshTokenHTTPClient = &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: roundTripFuncTest(func(req *http.Request) (*http.Response, error) {
+			capturedState = req.URL.Query().Get("state")
+			return nil, fmt.Errorf("custom transport fault carrying %s", capturedState)
+		}),
+	}
+	_, err2 := RefreshTokenContext(t.Context(), 1, refreshTokenSecret)
+	if err2 == nil {
+		t.Fatal("expected error from custom transport")
+	}
+	logged2 := helpers.SafeLogError(err2, "old-access-token", refreshTokenSecret)
+	if strings.Contains(logged2, capturedState) {
+		t.Fatalf("SafeLogError did not redact wrapped stateEncoded %q in %q", capturedState, logged2)
+	}
+}

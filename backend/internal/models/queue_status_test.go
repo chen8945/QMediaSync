@@ -16,6 +16,7 @@ import (
 
 func setupQueueStatusTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -23,7 +24,16 @@ func setupQueueStatusTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		_ = sqlDB.Close()
+	})
 	if err := db.Db.AutoMigrate(&DbDownloadTask{}, &DbUploadTask{}, &UploadSession{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}

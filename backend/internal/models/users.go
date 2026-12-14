@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type User struct {
@@ -53,7 +54,7 @@ func (user *User) DisableTwoFactor() {
 
 // SaveUserTwoFactor 保存用户的两步验证状态。
 func SaveUserTwoFactor(user *User) error {
-	if err := db.Db.Model(&User{}).Where("id = ?", user.ID).Updates(map[string]any{
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&User{}).Where("id = ?", user.ID).Updates(map[string]any{
 		"two_factor_enabled":        user.TwoFactorEnabled,
 		"two_factor_secret":         user.TwoFactorSecret,
 		"two_factor_pending_secret": user.TwoFactorPendingSecret,
@@ -95,7 +96,7 @@ func CreateInitialAdmin(username string, password string) (*User, error) {
 	}
 
 	var created User
-	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Model(&User{}).Count(&count).Error; err != nil {
 			return err
@@ -132,7 +133,7 @@ func (user *User) ChangeUsernameAndPasswordHashAndRevokeSessions(newUsername, ne
 	if newPasswordHash != "" {
 		updates["password_hash"] = newPasswordHash
 	}
-	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&User{}).Where("id = ?", user.ID).Updates(updates)
 		if result.Error != nil {
 			return result.Error
@@ -258,7 +259,7 @@ func (user *User) ensurePasswordHashCost(password string) {
 		}
 		return
 	}
-	result := db.Db.Model(&User{}).
+	result := db.Db.Session(&gorm.Session{Logger: logger.Discard}).Model(&User{}).
 		Where("id = ? AND password_hash = ?", user.ID, user.Password).
 		Update("password_hash", nextHash)
 	if result.Error != nil {

@@ -75,14 +75,25 @@ func (r *StrmWebhookFileRequest) Validate() error {
 	if strings.TrimSpace(r.LocalPath) != "" {
 		return validation.New("local_path", "不允许通过 local_path 指定本地写入路径")
 	}
+	if err := validation.OptionalID("sync_path_id", r.SyncPathID); err != nil {
+		return err
+	}
+	if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
+	}
 	if err := validateOptionalWebhookSourceType(r.SourceType); err != nil {
 		return err
 	}
 	if err := validateOptionalWebhookFileAction("action", r.Action); err != nil {
 		return err
 	}
-	if r.DirectoryUploadRuleID != nil && *r.DirectoryUploadRuleID == 0 {
-		return validation.New("directory_upload_rule_id", "必须是正整数")
+	if r.DirectoryUploadRuleID != nil {
+		if *r.DirectoryUploadRuleID == 0 {
+			return validation.New("directory_upload_rule_id", "必须是正整数")
+		}
+		if err := validation.PositiveID("directory_upload_rule_id", *r.DirectoryUploadRuleID); err != nil {
+			return err
+		}
 	}
 	if r.FileSize < 0 {
 		return validation.New("file_size", "不能为负数")
@@ -115,6 +126,12 @@ type StrmWebhookFileBatchRequest struct {
 func (r *StrmWebhookFileBatchRequest) Validate() error {
 	if strings.TrimSpace(r.LocalPath) != "" {
 		return validation.New("local_path", "不允许通过 local_path 指定本地写入路径")
+	}
+	if err := validation.OptionalID("sync_path_id", r.SyncPathID); err != nil {
+		return err
+	}
+	if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
 	}
 	if err := validateOptionalWebhookSourceType(r.SourceType); err != nil {
 		return err
@@ -157,6 +174,12 @@ type StrmWebhookDirectoryRequest struct {
 func (r *StrmWebhookDirectoryRequest) Validate() error {
 	if strings.TrimSpace(r.LocalPath) != "" {
 		return validation.New("local_path", "不允许通过 local_path 指定本地写入路径")
+	}
+	if err := validation.OptionalID("sync_path_id", r.SyncPathID); err != nil {
+		return err
+	}
+	if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
 	}
 	if err := validateOptionalWebhookSourceType(r.SourceType); err != nil {
 		return err

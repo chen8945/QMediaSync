@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -549,29 +550,35 @@ func (sp *ScrapePath) GetRelatStrmPath() []*ScrapeStrmPath {
 }
 
 func (sp *ScrapePath) SaveStrmPath(ids []uint) error {
-	tx := db.Db.Begin()
-	// 删除旧关联
-	if err := tx.Where("scrape_path_id = ?", sp.ID).Delete(&ScrapeStrmPath{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	if len(ids) == 0 {
-		tx.Commit()
-		return nil
-	}
-	// 保存关联的同步目录
-	var scrapeStrmPaths []*ScrapeStrmPath
-	for _, id := range ids {
-		scrapeStrmPaths = append(scrapeStrmPaths, &ScrapeStrmPath{
-			ScrapePathID: sp.ID,
-			StrmPathID:   id,
-		})
-	}
-	if err := tx.Save(&scrapeStrmPaths).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-	return tx.Commit().Error
+	return db.Db.Transaction(func(tx *gorm.DB) error {
+		// 删除旧关联
+		if err := tx.Where("scrape_path_id = ?", sp.ID).Delete(&ScrapeStrmPath{}).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		// 保存关联的同步目录（按原顺序去重，避免违反唯一索引）
+		seen := make(map[uint]struct{}, len(ids))
+		scrapeStrmPaths := make([]*ScrapeStrmPath, 0, len(ids))
+		for _, id := range ids {
+			if id == 0 {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			scrapeStrmPaths = append(scrapeStrmPaths, &ScrapeStrmPath{
+				ScrapePathID: sp.ID,
+				StrmPathID:   id,
+			})
+		}
+		if len(scrapeStrmPaths) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(scrapeStrmPaths, 500).Error
+	})
 }
 
 func (sp *ScrapePath) GetSyncPathes() []*SyncPath {
@@ -587,7 +594,25 @@ func (sp *ScrapePath) GetSyncPathes() []*SyncPath {
 	return syncPathes
 }
 
-// GetSyncPathByPath 返回远端路径前缀匹配的第一个关联同步目录。
+func normalizeScrapeSyncPath(value string) string {
+	if value == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(filepath.ToSlash(value), "\\", "/")
+	if normalized == "." {
+		return "/"
+	}
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
+	}
+	normalized = pathpkg.Clean(normalized)
+	if normalized == "." {
+		return "/"
+	}
+	return normalized
+}
+
+// GetSyncPathByPath 返回远端路径最长前缀匹配的关联同步目录。
 func (sp *ScrapePath) GetSyncPathByPath(path string) *SyncPath {
 	syncPath, err := sp.GetSyncPathByPathContext(context.Background(), path)
 	if err != nil {
@@ -605,22 +630,31 @@ func (sp *ScrapePath) GetSyncPathByPathContext(ctx context.Context, path string)
 		Order("scrape_strm_paths.id").Find(&syncPaths).Error; err != nil {
 		return nil, fmt.Errorf("查询关联的 STRM 同步目录失败：%w", err)
 	}
-	path = filepath.ToSlash(path)
-	// 如果 path 不以 / 开头，则添加 /
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
+	normalizedPath := normalizeScrapeSyncPath(path)
+	if normalizedPath == "" {
+		return nil, nil
 	}
+	var bestMatch *SyncPath
+	bestLen := -1
 	for _, syncPath := range syncPaths {
-		// 如果 syncPath.RemotePath 不以 / 开头，则添加 /
-		remotePath := syncPath.RemotePath
-		if !strings.HasPrefix(remotePath, "/") {
-			remotePath = "/" + remotePath
+		remotePath := normalizeScrapeSyncPath(syncPath.RemotePath)
+		if remotePath == "" {
+			continue
 		}
-		if strings.HasPrefix(path, remotePath) {
-			syncPath.ParseVideoAndMetaExt()
-			return syncPath, nil
+		if remotePath == "/" || normalizedPath == remotePath || strings.HasPrefix(normalizedPath, remotePath+"/") {
+			if len(remotePath) > bestLen {
+				bestMatch = syncPath
+				bestLen = len(remotePath)
+			}
+			continue
 		}
-		helpers.AppLogger.Debugf("路径 %s 不匹配同步目录 %s", path, remotePath)
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Debugf("路径 %s 不匹配同步目录 %s", normalizedPath, remotePath)
+		}
+	}
+	if bestMatch != nil {
+		bestMatch.ParseVideoAndMetaExt()
+		return bestMatch, nil
 	}
 	return nil, nil
 }

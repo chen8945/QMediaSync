@@ -52,6 +52,7 @@ func TestOpen115DriverFailureLogsDoNotExposeUpstreamCause(t *testing.T) {
 }
 
 func TestOpen115DriverGetNetFileFilesAccumulatesAllPages(t *testing.T) {
+	oldAppLogger, oldV115Log := helpers.AppLogger, helpers.V115Log
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	var offsets []int
@@ -82,6 +83,7 @@ func TestOpen115DriverGetNetFileFilesAccumulatesAllPages(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		list115FilesPage = originalList115FilesPage
+		helpers.AppLogger, helpers.V115Log = oldAppLogger, oldV115Log
 	})
 
 	driver := NewOpen115Driver(nil)
@@ -164,12 +166,26 @@ func TestOpen115DriverCreateDirPreservesAuthenticationFailure(t *testing.T) {
 			t.Cleanup(func() { helpers.V115Log = oldLogger })
 			target := t.TempDir()
 			driver := NewOpen115Driver(v115open.NewClient(9902, "fixture", "", ""))
-			driver.SetSyncStrm(&SyncStrm{TargetPath: target, Sync: &models.Sync{}, Logger: logger})
+			s := &SyncStrm{
+				Context:      t.Context(),
+				Account:      &models.Account{SourceType: models.SourceType115},
+				TargetPath:   target,
+				Sync:         &models.Sync{},
+				Logger:       logger,
+				memSyncCache: NewMemorySyncCache(1),
+			}
 			path, prefix := filepath.Join(target, "media", "extras"), "查询目录失败"
 			if stage == "create" {
-				// 根目录详情在客户端本地拒绝；既有创建分支随后由缺失凭证终止，不发远端请求。
-				path, prefix = target, "创建目录失败"
+				// 已知父目录存在且目标附属目录缺席时直接进入创建阶段，缺失凭证在客户端本地拒绝，不发远端请求。
+				s.SourcePath = "/media"
+				s.SourcePathId = "10"
+				s.sync115 = &Sync115{
+					pathIDs:    map[string]string{"/media": "10"},
+					absentDirs: map[string]bool{"/media/extras": true},
+				}
+				prefix = "创建目录失败"
 			}
+			driver.SetSyncStrm(s)
 			_, _, err := driver.CreateDirRecursively(t.Context(), path)
 			apiErr, ok := errors.AsType[*v115open.OpenAPIError](err)
 			if !ok || apiErr.Code != v115open.ACCESS_AUTH_INVALID || !isFatalSyncError(err) {
@@ -653,4 +669,155 @@ func TestOpen115DriverCreateDirUsesPosixRemotePaths(t *testing.T) {
 	if !slices.Equal(createdNames, []string{"extras"}) {
 		t.Fatalf("createdNames=%v, want [extras]", createdNames)
 	}
+}
+
+func TestOpen115DriverCreateDirRecursivelyRootAndBounds(t *testing.T) {
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	oldLogger := helpers.V115Log
+	helpers.V115Log = logger
+	t.Cleanup(func() { helpers.V115Log = oldLogger })
+
+	t.Run("root_source_with_sync115_creates_top_level_and_nested_upload_dirs", func(t *testing.T) {
+		target := t.TempDir()
+		var created []string
+		client := v115open.NewClient(9911, "fixture", "fixture-token", "")
+		client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			if request.URL.Path != "/open/folder/add" {
+				t.Errorf("unexpected request: %s %s", request.Method, request.URL.Path)
+				return map[string]any{"state": false}, nil
+			}
+			pid := request.Form.Get("pid")
+			name := request.Form.Get("file_name")
+			created = append(created, pid+":"+name)
+			return map[string]any{"state": true, "data": v115open.MkDirData{FileId: "cid-" + name, FileName: name}}, nil
+		}))
+		cache := NewMemorySyncCache(1)
+		s := &SyncStrm{
+			Context:      t.Context(),
+			TargetPath:   target,
+			SourcePath:   "/",
+			SourcePathId: "0",
+			Sync:         &models.Sync{},
+			Logger:       logger,
+			memSyncCache: cache,
+			sync115: &Sync115{
+				completeDirs: map[string]bool{"0": true},
+			},
+		}
+		driver := NewOpen115Driver(client)
+		driver.SetSyncStrm(s)
+
+		id, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "extras"))
+		if err != nil || id != "cid-extras" || remotePath != "/extras" {
+			t.Fatalf("top-level CreateDirRecursively(/extras) = (%q, %q, %v)", id, remotePath, err)
+		}
+		if !slices.Equal(created, []string{"0:extras"}) {
+			t.Fatalf("created = %v, want [0:extras]", created)
+		}
+		cached, err := cache.GetByFileId("cid-extras")
+		if err != nil || cached == nil || cached.ParentId != "0" || cached.Path != "/" || cached.FileName != "extras" {
+			t.Fatalf("unexpected cached dir: %+v err=%v", cached, err)
+		}
+		if known, absent, err := s.known115UploadDirectory("/extras"); err != nil || known != "cid-extras" || absent {
+			t.Fatalf("known115UploadDirectory(/extras) = (%q, %v, %v)", known, absent, err)
+		}
+
+		s.sync115.absentDirs = map[string]bool{"/extras/extrafanart": true}
+		id, remotePath, err = driver.CreateDirRecursively(t.Context(), filepath.Join(target, "extras", "extrafanart"))
+		if err != nil || id != "cid-extrafanart" || remotePath != "/extras/extrafanart" {
+			t.Fatalf("nested CreateDirRecursively(/extras/extrafanart) = (%q, %q, %v)", id, remotePath, err)
+		}
+		if !slices.Equal(created, []string{"0:extras", "cid-extras:extrafanart"}) {
+			t.Fatalf("created = %v, want [0:extras cid-extras:extrafanart]", created)
+		}
+	})
+
+	t.Run("root_source_without_sync115_does_not_probe_or_mkdir_dot", func(t *testing.T) {
+		target := t.TempDir()
+		var probed, created []string
+		client := v115open.NewClient(9912, "fixture", "fixture-token", "")
+		client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			switch request.URL.Path {
+			case "/open/folder/get_info":
+				probed = append(probed, request.Form.Get("path"))
+				return map[string]any{"state": false, "code": 430004, "message": "not found"}, nil
+			case "/open/folder/add":
+				pid := request.Form.Get("pid")
+				name := request.Form.Get("file_name")
+				created = append(created, pid+":"+name)
+				return map[string]any{"state": true, "data": v115open.MkDirData{FileId: "cid-" + name, FileName: name}}, nil
+			default:
+				t.Errorf("unexpected request: %s", request.URL.Path)
+				return map[string]any{"state": false}, nil
+			}
+		}))
+		driver := NewOpen115Driver(client)
+		driver.SetSyncStrm(&SyncStrm{
+			Context:      t.Context(),
+			TargetPath:   target,
+			SourcePath:   "/",
+			SourcePathId: "0",
+			Sync:         &models.Sync{},
+			Logger:       logger,
+			memSyncCache: NewMemorySyncCache(1),
+		})
+
+		id, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "extras"))
+		if err != nil || id != "cid-extras" || remotePath != "/extras" {
+			t.Fatalf("CreateDirRecursively(/extras) = (%q, %q, %v)", id, remotePath, err)
+		}
+		if !slices.Equal(probed, []string{"/extras"}) {
+			t.Fatalf("probed = %v, want [/extras]", probed)
+		}
+		if !slices.Equal(created, []string{"0:extras"}) {
+			t.Fatalf("created = %v, want [0:extras]", created)
+		}
+	})
+
+	t.Run("rejects_out_of_bounds_and_root_paths_without_remote_requests", func(t *testing.T) {
+		target := t.TempDir()
+		outside := t.TempDir()
+		requests := 0
+		client := v115open.NewClient(9913, "fixture", "fixture-token", "")
+		client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+			requests++
+			t.Errorf("unexpected remote request for invalid path: %s", request.URL.Path)
+			return map[string]any{"state": false}, nil
+		}))
+		driver := NewOpen115Driver(client)
+		if _, _, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "extras")); err == nil {
+			t.Fatal("nil SyncStrm must be rejected")
+		}
+		driver.SetSyncStrm(&SyncStrm{TargetPath: "", Sync: &models.Sync{}, Logger: logger})
+		if _, _, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "extras")); err == nil {
+			t.Fatal("empty TargetPath must be rejected")
+		}
+		driver.SetSyncStrm(&SyncStrm{
+			Context:      t.Context(),
+			TargetPath:   target,
+			SourcePath:   "/",
+			SourcePathId: "0",
+			Sync:         &models.Sync{},
+			Logger:       logger,
+			memSyncCache: NewMemorySyncCache(1),
+		})
+		for _, invalid := range []string{
+			target,
+			filepath.Join(target, "..", "escape"),
+			filepath.Join(outside, "extras"),
+		} {
+			if _, _, err := driver.CreateDirRecursively(t.Context(), invalid); err == nil {
+				t.Fatalf("invalid or out-of-bounds path %q must be rejected", invalid)
+			}
+		}
+		if requests != 0 {
+			t.Fatalf("invalid paths triggered %d remote requests, want 0", requests)
+		}
+	})
 }

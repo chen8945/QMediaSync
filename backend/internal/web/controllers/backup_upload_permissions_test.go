@@ -22,6 +22,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestUploadBackupRejectsSymlinkDirectory(t *testing.T) {
@@ -32,9 +33,7 @@ func TestUploadBackupRejectsSymlinkDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(helpers.ConfigDir, "backups", "temp")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testfs.Symlink(t, outside, filepath.Join(helpers.ConfigDir, "backups", "temp"))
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	file, err := form.CreateFormFile("file", "backup.zip")

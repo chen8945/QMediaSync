@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -508,5 +509,408 @@ func TestCollisionResolverEmptyFileIDAndUncleanPathNormalization(t *testing.T) {
 	unlock()
 	if table.ActiveCount() != 0 {
 		t.Fatalf("解锁后应清空锁表，ActiveCount=%d", table.ActiveCount())
+	}
+}
+
+func TestStrmPathResolver115BackslashRootMatchesNormalizedPaths(t *testing.T) {
+	parts := []cloudtypes.PathSegment{
+		{FileId: "0"},
+		{FileId: "root-cid", Name: `Movies\2026`},
+	}
+	targetRoot := t.TempDir()
+	resolver := NewStrmPathResolver(models.SourceType115, models.Raw115RootPath(parts), targetRoot, parts)
+
+	cases := []struct {
+		name   string
+		remote string
+		want   string
+	}{
+		{name: "raw_exact", remote: `Movies\2026`, want: "Movies＼2026"},
+		{name: "raw_exact_leading_slash", remote: `/Movies\2026`, want: "Movies＼2026"},
+		{name: "raw_child", remote: `Movies\2026/Season 1`, want: "Movies＼2026/Season 1"},
+		{name: "raw_child_preserves_suffix_backslash", remote: `Movies\2026/Show\A`, want: "Movies＼2026/Show＼A"},
+		{name: "normalized_exact_leading_slash", remote: "/Movies/2026", want: "Movies＼2026"},
+		{name: "normalized_exact_relative", remote: "Movies/2026", want: "Movies＼2026"},
+		{name: "normalized_exact_trailing_slash", remote: "/Movies/2026/", want: "Movies＼2026"},
+		{name: "normalized_child", remote: "/Movies/2026/Season 1", want: "Movies＼2026/Season 1"},
+		{name: "non_matching_sibling_child", remote: "/Movies/20260/a", want: helpers.Local115Path("/Movies/20260/a")},
+		{name: "non_matching_sibling_exact", remote: "/Movies/20260", want: helpers.Local115Path("/Movies/20260")},
+		{name: "parent_traversal_not_matched", remote: "/Movies/2026/..", want: helpers.Local115Path("/Movies/2026/..")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolver.Local115ParentForRemote(tc.remote); got != tc.want {
+				t.Fatalf("Local115ParentForRemote(%q) = %q, want %q", tc.remote, got, tc.want)
+			}
+		})
+	}
+
+	gotLocal, mapped := resolver.ResolveLocalPath("/Movies/2026/Season 1", "ep01.mkv", true, nil, "")
+	wantLocal := filepath.ToSlash(filepath.Join(targetRoot, "Movies＼2026", "Season 1", "ep01.strm"))
+	if gotLocal != wantLocal || !mapped {
+		t.Fatalf("ResolveLocalPath(normalized child) = (%q, %v), want (%q, true)", gotLocal, mapped, wantLocal)
+	}
+
+	multiParts := []cloudtypes.PathSegment{
+		{FileId: "0"},
+		{FileId: "ancestor", Name: "Top/Folder"},
+		{FileId: "root-cid", Name: `Movies\2026`},
+	}
+	multiResolver := NewStrmPathResolver(models.SourceType115, models.Raw115RootPath(multiParts), targetRoot, multiParts)
+	if got := multiResolver.Local115ParentForRemote("/Top/Folder/Movies/2026/Season 1"); got != "Top／Folder/Movies＼2026/Season 1" {
+		t.Fatalf("multi-segment Local115ParentForRemote() = %q, want %q", got, "Top／Folder/Movies＼2026/Season 1")
+	}
+	if got := multiResolver.Local115ParentForRemote("/Top/Folder/Movies/20260/a"); got != helpers.Local115Path("/Top/Folder/Movies/20260/a") {
+		t.Fatalf("multi-segment sibling Local115ParentForRemote() = %q, want %q", got, helpers.Local115Path("/Top/Folder/Movies/20260/a"))
+	}
+}
+
+func TestFilterEvaluator115BackslashRootMatchesNormalizedPaths(t *testing.T) {
+	parts := []cloudtypes.PathSegment{
+		{FileId: "0"},
+		{FileId: "root-cid", Name: `Movies\2026`},
+	}
+	rawRoot := models.Raw115RootPath(parts)
+
+	splitRuleEval, err := NewFilterEvaluator(SyncStrmConfig{
+		ExcludeNames: []string{"movies", "2026"},
+	}, models.SourceType115, rawRoot, parts)
+	if err != nil {
+		t.Fatalf("NewFilterEvaluator failed: %v", err)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{remote: `Movies\2026`, want: false},
+		{remote: `Movies\2026/Season 1`, want: false},
+		{remote: "/Movies/2026", want: false},
+		{remote: "/Movies/2026/Season 1", want: false},
+		{remote: "/Movies/2026/2026", want: true},
+		{remote: "/Movies/20260/a", want: true},
+	} {
+		if got := splitRuleEval.IsExcludedPath(tc.remote); got != tc.want {
+			t.Errorf("splitRuleEval.IsExcludedPath(%q) = %v, want %v", tc.remote, got, tc.want)
+		}
+	}
+
+	exactRootEval, err := NewFilterEvaluator(SyncStrmConfig{
+		ExcludeNames: []string{`movies\2026`},
+	}, models.SourceType115, rawRoot, parts)
+	if err != nil {
+		t.Fatalf("NewFilterEvaluator failed: %v", err)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{remote: `Movies\2026`, want: true},
+		{remote: "/Movies/2026", want: true},
+		{remote: "/Movies/2026/Season 1", want: true},
+		{remote: "/Movies/20260/a", want: false},
+	} {
+		if got := exactRootEval.IsExcludedPath(tc.remote); got != tc.want {
+			t.Errorf("exactRootEval.IsExcludedPath(%q) = %v, want %v", tc.remote, got, tc.want)
+		}
+	}
+
+	childRuleEval, err := NewFilterEvaluator(SyncStrmConfig{
+		ExcludeNames:       []string{"season 1"},
+		ExcludeNameRegexes: []string{`^Hidden$`},
+	}, models.SourceType115, rawRoot, parts)
+	if err != nil {
+		t.Fatalf("NewFilterEvaluator failed: %v", err)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{remote: "/Movies/2026", want: false},
+		{remote: "/Movies/2026/Season 1", want: true},
+		{remote: "/Movies/2026/Hidden", want: true},
+		{remote: "/Movies/2026/Season 2", want: false},
+	} {
+		if got := childRuleEval.IsExcludedPath(tc.remote); got != tc.want {
+			t.Errorf("childRuleEval.IsExcludedPath(%q) = %v, want %v", tc.remote, got, tc.want)
+		}
+	}
+
+	backslashChildExactEval, err := NewFilterEvaluator(SyncStrmConfig{
+		ExcludeNames: []string{`show\a`},
+	}, models.SourceType115, rawRoot, parts)
+	if err != nil {
+		t.Fatalf("NewFilterEvaluator failed: %v", err)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{remote: `Movies\2026/Show\A`, want: true},
+		{remote: `Movies\2026/Show\A/Season 1`, want: true},
+		{remote: `Movies\2026/Show/A`, want: false},
+	} {
+		if got := backslashChildExactEval.IsExcludedPath(tc.remote); got != tc.want {
+			t.Errorf("backslashChildExactEval.IsExcludedPath(%q) = %v, want %v", tc.remote, got, tc.want)
+		}
+	}
+
+	backslashChildSplitEval, err := NewFilterEvaluator(SyncStrmConfig{
+		ExcludeNames: []string{"show", "a"},
+	}, models.SourceType115, rawRoot, parts)
+	if err != nil {
+		t.Fatalf("NewFilterEvaluator failed: %v", err)
+	}
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{remote: `Movies\2026/Show\A`, want: false},
+		{remote: `Movies\2026/Show\A/Season 1`, want: false},
+		{remote: `Movies\2026/Show/B`, want: true},
+		{remote: `Movies\2026/Other/A`, want: true},
+	} {
+		if got := backslashChildSplitEval.IsExcludedPath(tc.remote); got != tc.want {
+			t.Errorf("backslashChildSplitEval.IsExcludedPath(%q) = %v, want %v", tc.remote, got, tc.want)
+		}
+	}
+}
+
+func TestCompareExistingOpenListSubpathIdempotencyAndExtensionSwap(t *testing.T) {
+	targetRoot := t.TempDir()
+	account := &models.Account{
+		SourceType: models.SourceTypeOpenList,
+		BaseUrl:    "https://openlist.local/alist/",
+	}
+	cfg := SyncStrmConfig{
+		VideoExt: []string{".mkv", ".mp4"},
+		MetaExt:  []string{".nfo"},
+	}
+
+	mkvFile := &SyncFileCache{
+		SourceType:   models.SourceTypeOpenList,
+		ParentId:     "/media/Movies",
+		Path:         "/media/Movies",
+		FileName:     "hero.mkv",
+		FileSize:     4096,
+		OpenlistSign: "secret-sign-old-111",
+		MTime:        1700000100_000,
+		IsVideo:      true,
+	}
+	builder := NewStrmContentBuilder(models.SourceTypeOpenList, "", 3, account)
+	strmPath := NewStrmPathResolver(models.SourceTypeOpenList, "/media", targetRoot, nil).ResolveFileLocalPath(mkvFile)
+
+	// 1. 不存在时返回固定缺失原因。
+	if unchanged, reason := builder.CompareExisting(strmPath, mkvFile); unchanged || reason != "目标 STRM 文件不存在" {
+		t.Fatalf("missing OpenList STRM CompareExisting = (%v, %q), want (false, 目标 STRM 文件不存在)", unchanged, reason)
+	}
+
+	// 2. 通过 GenerateDirect 首次写入反代子路径 OpenList STRM，第二次执行必须幂等（Changed=false，不抖动重写）。
+	svc := NewStrmGenerationService()
+	first, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeOpenList,
+		Account:        account,
+		RemoteRootPath: "/media",
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mkvFile,
+	})
+	if err != nil || !first.Changed {
+		t.Fatalf("first OpenList subpath GenerateDirect failed: res=%+v err=%v", first, err)
+	}
+	wantMKV := "https://openlist.local/alist/d/media/Movies/hero.mkv?sign=secret-sign-old-111"
+	if first.StrmContent != wantMKV {
+		t.Fatalf("first OpenList STRM content = %q, want %q", first.StrmContent, wantMKV)
+	}
+	if unchanged, reason := builder.CompareExisting(first.LocalStrmPath, mkvFile); !unchanged || reason != "" {
+		t.Fatalf("OpenList subpath CompareExisting second pass should be unchanged: got (%v, %q)", unchanged, reason)
+	}
+	second, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeOpenList,
+		Account:        account,
+		RemoteRootPath: "/media",
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mkvFile,
+	})
+	if err != nil || second.Changed {
+		t.Fatalf("second OpenList subpath GenerateDirect must be idempotent (Changed=false): res=%+v err=%v", second, err)
+	}
+
+	// 3. 批量同步 ProcessStrmFile 路径对反代子路径同样保持幂等，不重复累加 NewStrm。
+	syncer := &SyncStrm{
+		Account:    account,
+		SourcePath: "/media",
+		TargetPath: targetRoot,
+		Config:     cfg,
+		Sync:       &models.Sync{},
+	}
+	syncerDriver := NewOpenListDriver(nil)
+	syncerDriver.SetSyncStrm(syncer)
+	syncer.SyncDriver = syncerDriver
+	if err := syncer.ProcessStrmFile(mkvFile); err != nil {
+		t.Fatalf("ProcessStrmFile idempotent pass failed: %v", err)
+	}
+	if syncer.NewStrm != 0 {
+		t.Fatalf("OpenList subpath idempotent ProcessStrmFile should not rewrite: NewStrm=%d", syncer.NewStrm)
+	}
+
+	// 4. 仅 sign 变更时：CompareExisting 必须返回 false 且 reason 绝不泄露原始 sign= 参数。
+	rotatedSignFile := *mkvFile
+	rotatedSignFile.OpenlistSign = "secret-sign-rotated-222"
+	unchanged, reason := builder.CompareExisting(first.LocalStrmPath, &rotatedSignFile)
+	if unchanged || reason == "" {
+		t.Fatalf("OpenList sign change must trigger rewrite: got (%v, %q)", unchanged, reason)
+	}
+	for _, secret := range []string{"sign=", "secret-sign-old-111", "secret-sign-rotated-222"} {
+		if strings.Contains(reason, secret) {
+			t.Fatalf("CompareExisting reason must redact sign secrets (%q): reason=%q", secret, reason)
+		}
+	}
+
+	// 5. 同名扩展名替换 .mkv -> .mp4（即使 sign 相同）：CompareExisting 必须检测差异且不泄露 sign，重写后内容更新为 .mp4。
+	mp4File := &SyncFileCache{
+		SourceType:   models.SourceTypeOpenList,
+		ParentId:     "/media/Movies",
+		Path:         "/media/Movies",
+		FileName:     "hero.mp4",
+		FileSize:     8192,
+		OpenlistSign: "secret-sign-old-111",
+		MTime:        1700000200_000,
+		IsVideo:      true,
+	}
+	unchanged, reason = builder.CompareExisting(first.LocalStrmPath, mp4File)
+	if unchanged || reason == "" {
+		t.Fatalf("OpenList .mkv -> .mp4 swap must trigger rewrite: got (%v, %q)", unchanged, reason)
+	}
+	for _, secret := range []string{"sign=", "secret-sign-old-111"} {
+		if strings.Contains(reason, secret) {
+			t.Fatalf("CompareExisting path mismatch reason must not leak sign (%q): reason=%q", secret, reason)
+		}
+	}
+	swapped, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeOpenList,
+		Account:        account,
+		RemoteRootPath: "/media",
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mp4File,
+	})
+	if err != nil || !swapped.Changed {
+		t.Fatalf("OpenList .mkv -> .mp4 GenerateDirect should update STRM: res=%+v err=%v", swapped, err)
+	}
+	rawAfterSwap, err := os.ReadFile(swapped.LocalStrmPath)
+	if err != nil {
+		t.Fatalf("read swapped OpenList STRM failed: %v", err)
+	}
+	wantMP4 := "https://openlist.local/alist/d/media/Movies/hero.mp4?sign=secret-sign-old-111"
+	if got := strings.TrimSpace(string(rawAfterSwap)); got != wantMP4 {
+		t.Fatalf("swapped OpenList STRM content = %q, want %q", got, wantMP4)
+	}
+	if unchanged, reason := builder.CompareExisting(swapped.LocalStrmPath, mp4File); !unchanged || reason != "" {
+		t.Fatalf("OpenList STRM after .mp4 rewrite should be unchanged: got (%v, %q)", unchanged, reason)
+	}
+
+	// 6. 缺少直连地址时 Build 失败，CompareExisting 返回 false 且给出安全原因。
+	emptyBuilder := NewStrmContentBuilder(models.SourceTypeOpenList, "", 3, nil)
+	if unchanged, reason := emptyBuilder.CompareExisting(swapped.LocalStrmPath, mp4File); unchanged || reason == "" {
+		t.Fatalf("OpenList CompareExisting with empty baseURL should return false with reason: got (%v, %q)", unchanged, reason)
+	}
+}
+
+func TestCompareExistingLocalIdempotencyAndExtensionSwap(t *testing.T) {
+	sourceRoot := t.TempDir()
+	targetRoot := t.TempDir()
+	moviesDir := filepath.Join(sourceRoot, "Movies")
+	account := &models.Account{SourceType: models.SourceTypeLocal}
+	cfg := SyncStrmConfig{
+		VideoExt: []string{".mkv", ".mp4"},
+		MetaExt:  []string{".nfo"},
+	}
+
+	mkvFile := &SyncFileCache{
+		SourceType: models.SourceTypeLocal,
+		ParentId:   moviesDir,
+		Path:       moviesDir,
+		FileName:   "movie.mkv",
+		FileSize:   4096,
+		MTime:      1700000100_000,
+		IsVideo:    true,
+	}
+	builder := NewStrmContentBuilder(models.SourceTypeLocal, "", 3, nil)
+	svc := NewStrmGenerationService()
+
+	// 1. 首次写入本地 .mkv STRM。
+	first, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeLocal,
+		Account:        account,
+		RemoteRootPath: sourceRoot,
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mkvFile,
+	})
+	if err != nil || !first.Changed {
+		t.Fatalf("first local GenerateDirect failed: res=%+v err=%v", first, err)
+	}
+	wantMKV, err := builder.Build(mkvFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.StrmContent != wantMKV {
+		t.Fatalf("first local STRM content = %q, want %q", first.StrmContent, wantMKV)
+	}
+
+	// 2. 二次相同 .mkv 必须幂等（CompareExisting=true 且 GenerateDirect Changed=false）。
+	if unchanged, reason := builder.CompareExisting(first.LocalStrmPath, mkvFile); !unchanged || reason != "" {
+		t.Fatalf("local CompareExisting same file should be unchanged: got (%v, %q)", unchanged, reason)
+	}
+	second, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeLocal,
+		Account:        account,
+		RemoteRootPath: sourceRoot,
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mkvFile,
+	})
+	if err != nil || second.Changed {
+		t.Fatalf("second local GenerateDirect should be idempotent: res=%+v err=%v", second, err)
+	}
+
+	// 3. 替换为同名 .mp4：CompareExisting 必须返回 false，GenerateDirect 重写 movie.strm 指向 movie.mp4。
+	mp4File := &SyncFileCache{
+		SourceType: models.SourceTypeLocal,
+		ParentId:   moviesDir,
+		Path:       moviesDir,
+		FileName:   "movie.mp4",
+		FileSize:   8192,
+		MTime:      1700000200_000,
+		IsVideo:    true,
+	}
+	if unchanged, reason := builder.CompareExisting(first.LocalStrmPath, mp4File); unchanged || reason == "" {
+		t.Fatalf("local .mkv -> .mp4 swap must not be skipped: got (%v, %q)", unchanged, reason)
+	}
+	swapped, err := svc.GenerateDirect(context.Background(), DirectStrmGenerationRequest{
+		SourceType:     models.SourceTypeLocal,
+		Account:        account,
+		RemoteRootPath: sourceRoot,
+		LocalRootPath:  targetRoot,
+		Config:         &cfg,
+		File:           mp4File,
+	})
+	if err != nil || !swapped.Changed {
+		t.Fatalf("local .mkv -> .mp4 GenerateDirect must rewrite STRM: res=%+v err=%v", swapped, err)
+	}
+	wantMP4, err := builder.Build(mp4File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAfterSwap, err := os.ReadFile(swapped.LocalStrmPath)
+	if err != nil {
+		t.Fatalf("read swapped local STRM failed: %v", err)
+	}
+	if got := strings.TrimSpace(string(rawAfterSwap)); got != wantMP4 {
+		t.Fatalf("swapped local STRM content = %q, want %q", got, wantMP4)
+	}
+	if unchanged, reason := builder.CompareExisting(swapped.LocalStrmPath, mp4File); !unchanged || reason != "" {
+		t.Fatalf("local STRM after .mp4 rewrite should be unchanged: got (%v, %q)", unchanged, reason)
 	}
 }

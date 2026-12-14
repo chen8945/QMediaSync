@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -65,47 +67,51 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 			}
 		}
 		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.VideoFileId = mediaFile.VideoFileId
-			mediaFile.Media.VideoPickCode = mediaFile.VideoPickCode
+			if mediaFile.Media != nil {
+				mediaFile.Media.VideoFileId = mediaFile.VideoFileId
+				mediaFile.Media.VideoPickCode = mediaFile.VideoPickCode
+			}
 		} else {
-			mediaFile.MediaEpisode.VideoFileId = mediaFile.VideoFileId
-			mediaFile.MediaEpisode.VideoPickCode = mediaFile.VideoPickCode
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.VideoFileId = mediaFile.VideoFileId
+				mediaFile.MediaEpisode.VideoPickCode = mediaFile.VideoPickCode
+			}
 		}
 	} else {
 		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", destPath+"/"+newName)
 		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.VideoFileId = detail.FileId
-			mediaFile.Media.VideoPickCode = detail.PickCode
+			if mediaFile.Media != nil {
+				mediaFile.Media.VideoFileId = detail.FileId
+				mediaFile.Media.VideoPickCode = detail.PickCode
+			}
 		} else {
-			mediaFile.MediaEpisode.VideoFileId = detail.FileId
-			mediaFile.MediaEpisode.VideoPickCode = detail.PickCode
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.VideoFileId = detail.FileId
+				mediaFile.MediaEpisode.VideoPickCode = detail.PickCode
+			}
 		}
 	}
 	oldBaseName := strings.TrimSuffix(mediaFile.VideoFilename, mediaFile.VideoExt)
 	// 移动字幕文件到新目录
-	if mediaFile.SubtitleFileJson != "" {
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			mediaFile.Media.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		} else {
-			mediaFile.MediaEpisode.SubtitleFiles = make([]*models.MediaMetaFiles, 0)
-		}
-		// files := []string{}
+	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
+		mediaFile.DecodeJson()
+	}
+	if len(mediaFile.SubtitleFiles) > 0 {
+		movedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
-			newSub := &models.MediaMetaFiles{
-				FileName: sub.FileName,
-				FileId:   sub.FileId,
-				PickCode: sub.PickCode,
+			if sub == nil {
+				continue
 			}
-			if mediaFile.MediaType != models.MediaTypeTvShow {
-				mediaFile.Media.SubtitleFiles = append(mediaFile.Media.SubtitleFiles, newSub)
-			} else {
-				mediaFile.MediaEpisode.SubtitleFiles = append(mediaFile.MediaEpisode.SubtitleFiles, newSub)
-			}
-			// 移动字幕文件到新目录
+			// 移动字幕文件到新目录，仅在移动成功后写入目标字幕记录
 			_, err := r.client.Move(r.ctx, []string{sub.FileId}, destPathId)
 			if err != nil {
 				helpers.AppLogger.Errorf("115 移动字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
 				continue
+			}
+			newSub := &models.MediaMetaFiles{
+				FileName: sub.FileName,
+				FileId:   sub.FileId,
+				PickCode: sub.PickCode,
 			}
 			// 检查是否需要改名
 			if mediaFile.VideoFilename != newName {
@@ -116,26 +122,42 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 					_, err := r.client.ReName(r.ctx, sub.FileId, newSubName)
 					if err != nil {
 						helpers.AppLogger.Errorf("115 重命名字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
-						continue
 					} else {
 						helpers.AppLogger.Debugf("字幕文件 %s 成功重命名为 %s", sub.FileName, newSubName)
+						newSub.FileName = newSubName
 					}
-					newSub.FileName = newSubName
 				}
+			}
+			movedSubs = append(movedSubs, newSub)
+		}
+		if mediaFile.MediaType != models.MediaTypeTvShow {
+			if mediaFile.Media != nil {
+				mediaFile.Media.SubtitleFiles = movedSubs
+			}
+		} else {
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.SubtitleFiles = movedSubs
 			}
 		}
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
 		// 保存
-		mediaFile.Media.Save()
+		if mediaFile.Media != nil {
+			mediaFile.Media.Save()
+		}
 	} else {
 		// 保存
-		mediaFile.MediaEpisode.Save()
+		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.Save()
+		}
 	}
 
 	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
 		// 其他类型仅整理时，也需要把图片和 NFO 一起转移过去
 		if mediaFile.ImageFilesJson != "" {
+			if len(mediaFile.ImageFiles) == 0 {
+				mediaFile.DecodeJson()
+			}
 			for _, imageFile := range mediaFile.ImageFiles {
 				// 移动图片文件到新目录
 				_, err := r.client.Move(r.ctx, []string{imageFile.FileId}, destPathId)
@@ -160,13 +182,11 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 		// 移动 NFO 文件
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			// 移动 NFO 文件到新目录
+			// 移动 NFO 文件到新目录，移动失败时禁止原地重命名源目录 NFO
 			_, err := r.client.Move(r.ctx, []string{mediaFile.NfoFileId}, destPathId)
 			if err != nil {
 				helpers.AppLogger.Errorf("115 移动 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
-			}
-			// 检查是否需要改名
-			if newNfoName != mediaFile.NfoFileName {
+			} else if newNfoName != mediaFile.NfoFileName {
 				// 改名
 				_, err := r.client.ReName(r.ctx, mediaFile.NfoFileId, newNfoName)
 				if err != nil {
@@ -174,7 +194,6 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 				} else {
 					helpers.AppLogger.Debugf("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
 				}
-
 			}
 		}
 	}
@@ -426,22 +445,40 @@ func (r *Rename115) CheckAndMkDir(destFullPath string, rootPath, rootPathId stri
 const rename115ListPageLimit = 1150
 
 // inspectDirEntries 从 offset=0 开始按 limit=1150 全量分页遍历 115 目录，
-// match 返回 true 时提前结束并返回 matched=true，同时返回目录总条目数。
-func (r *Rename115) inspectDirEntries(dirID string, match func(v115open.File) bool) (int, bool, error) {
+// 统计总条目数并检查是否仍存在视频文件或其他子目录。
+func (r *Rename115) inspectDirEntries(dirID string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+	return r.inspectDirEntriesWithMatcher(dirID, func(fileName string) bool {
+		return sp != nil && sp.IsVideoFile(fileName)
+	})
+}
+
+func (r *Rename115) inspectDirEntriesWithMatcher(dirID string, isVideo func(string) bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+	if r == nil || r.client == nil {
+		return 0, false, false, errors.New("115 客户端未初始化")
+	}
 	offset := 0
-	totalCount := 0
 	for {
-		fsList, err := r.client.GetFsList(r.ctx, dirID, true, false, true, offset, rename115ListPageLimit)
-		if err != nil {
-			return 0, false, err
+		fsList, listErr := r.client.GetFsList(r.ctx, dirID, true, false, true, offset, rename115ListPageLimit)
+		if listErr != nil {
+			return 0, false, false, listErr
+		}
+		if fsList == nil {
+			return 0, false, false, errors.New("115 目录列表响应为空")
 		}
 		if offset == 0 {
 			totalCount = fsList.Count
 		}
 		for _, item := range fsList.Data {
-			if match(item) {
-				return totalCount, true, nil
+			if item.FileCategory == v115open.TypeDir {
+				hasOtherDir = true
+				continue
 			}
+			if isVideo != nil && isVideo(item.FileName) {
+				hasVideo = true
+			}
+		}
+		if hasVideo && hasOtherDir {
+			return totalCount, true, true, nil
 		}
 		if len(fsList.Data) == 0 {
 			break
@@ -451,17 +488,83 @@ func (r *Rename115) inspectDirEntries(dirID string, match func(v115open.File) bo
 			break
 		}
 	}
-	return totalCount, false, nil
+	return totalCount, hasVideo, hasOtherDir, nil
+}
+
+func (r *Rename115) InspectDir(dirPath, dirID string) (bool, bool, error) {
+	if r == nil || r.client == nil {
+		return false, false, errors.New("115 客户端未初始化，无法检查目录内容")
+	}
+	targetID := strings.TrimSpace(dirID)
+	if targetID == "" && strings.TrimSpace(dirPath) != "" {
+		detail, err := r.client.GetFsDetailByPath(r.ctx, dirPath)
+		if err != nil {
+			if v115open.IsAlreadyDeleted(err) {
+				return false, false, os.ErrNotExist
+			}
+			return false, false, err
+		}
+		if detail == nil || detail.FileId == "" {
+			return false, false, fmt.Errorf("未获取到 115 目录 ID：路径=%s", dirPath)
+		}
+		targetID = detail.FileId
+	}
+	if targetID == "" {
+		return false, false, errors.New("缺少 115 目录 ID，无法检查目录内容")
+	}
+	_, hasVideo, hasOtherDir, err := r.inspectDirEntriesWithMatcher(targetID, func(fileName string) bool {
+		return isRollbackVideoFile(r.scrapePath, fileName)
+	})
+	if err != nil {
+		if v115open.IsAlreadyDeleted(err) {
+			return false, false, os.ErrNotExist
+		}
+		return false, false, err
+	}
+	return hasVideo, hasOtherDir, nil
+}
+
+// resolveParentID 解析 115 远程路径对应父目录的 CID。
+// 根目录 "/" 下的直接子项父目录固定为 "0"；非根父目录经 GetFsDetailByPath 查询并校验非空 FileId。
+func (r *Rename115) resolveParentID(remotePath, targetID string) (string, error) {
+	if remotePath != "" {
+		normalized := strings.ReplaceAll(remotePath, "\\", "/")
+		cleaned := path.Clean("/" + normalized)
+		if cleaned == "/" {
+			return "", fmt.Errorf("不能解析 115 根目录的父目录：%q", remotePath)
+		}
+		parentPath := path.Dir(cleaned)
+		if parentPath == "/" || parentPath == "." || parentPath == "" {
+			return "0", nil
+		}
+		parentDetail, err := r.client.GetFsDetailByPath(r.ctx, parentPath)
+		if err != nil {
+			return "", err
+		}
+		if parentDetail == nil || parentDetail.FileId == "" {
+			return "", fmt.Errorf("未获取到 115 父目录 ID：路径=%s", parentPath)
+		}
+		return parentDetail.FileId, nil
+	}
+	if targetID != "" {
+		detail, err := r.client.GetFsDetailByCid(r.ctx, targetID)
+		if err != nil {
+			return "", err
+		}
+		if detail == nil || len(detail.Paths) == 0 || detail.Paths[len(detail.Paths)-1].FileId == "" {
+			return "", fmt.Errorf("未获取到 115 父目录 ID：文件 ID=%s", targetID)
+		}
+		return detail.Paths[len(detail.Paths)-1].FileId, nil
+	}
+	return "", fmt.Errorf("缺少 115 目标路径与 ID，无法解析父目录")
 }
 
 func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
-	hasSeason := true
 	sourcePathId := mediaFile.PathId
 	sourcePath := mediaFile.Path
 	if sourcePathId == "" {
 		sourcePathId = mediaFile.TvshowPathId
 		sourcePath = mediaFile.TvshowPath
-		hasSeason = false
 	}
 	if sourcePathId == "" {
 		return nil
@@ -470,10 +573,8 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		helpers.AppLogger.Warnf("视频文件 %s 所在目录 %s 是来源根路径，不删除", mediaFile.Path, sourcePath)
 		return nil
 	}
-	// 查询 mediaFile.PathId 下是否为空
-	sourceCount, hasVideo, err := r.inspectDirEntries(sourcePathId, func(file v115open.File) bool {
-		return sp.IsVideoFile(file.FileName)
-	})
+	// 查询 sourcePathId 下是否存在其他视频文件或子目录
+	sourceCount, hasVideo, hasOtherDir, err := r.inspectDirEntries(sourcePathId, sp)
 	if err != nil {
 		helpers.AppLogger.Errorf("获取 115 文件详情失败：路径：%s，文件夹 ID：%s，错误类型=%T", sourcePath, sourcePathId, err)
 		return err
@@ -482,16 +583,15 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePathId)
 		return nil
 	}
-	if sourceCount == 0 || sp.ForceDeleteSourcePath {
-		// 取父文件夹，从 fsDetail.Paths 中取最后一个
-		parentId := ""
-		// 查询父目录
-		parentPath := filepath.Dir(sourcePath)
-		fsDetail, perr := r.client.GetFsDetailByPath(r.ctx, parentPath)
+	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId == "" && hasOtherDir {
+		helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+		return nil
+	}
+	if sourceCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
+		parentId, perr := r.resolveParentID(sourcePath, sourcePathId)
 		if perr != nil {
 			return perr
 		}
-		parentId = fsDetail.FileId
 		// 删除季文件夹
 		ok, err := r.client.Del(r.ctx, []string{sourcePathId}, parentId)
 		if err != nil {
@@ -506,7 +606,7 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 	}
 	// 再删除电视剧文件夹
 	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId != "" && mediaFile.TvshowPathId != "" {
-		if mediaFile.TvshowPathId == sp.SourcePathId || mediaFile.TvshowPathId == mediaFile.SourcePathId || mediaFile.TvshowPathId == sourcePathId {
+		if (sp != nil && mediaFile.TvshowPathId == sp.SourcePathId) || mediaFile.TvshowPathId == mediaFile.SourcePathId || mediaFile.TvshowPathId == sourcePathId {
 			helpers.AppLogger.Debugf("电视剧目录 %s 是来源根路径，不删除", mediaFile.TvshowPath)
 			return nil
 		}
@@ -514,26 +614,16 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		if err != nil {
 			return err
 		}
-		if hasSeason {
-			// 如果含有季目录，需要检查电视剧目录下是否已经没有季目录
-			var otherDirName string
-			_, hasOtherDir, err := r.inspectDirEntries(mediaFile.TvshowPathId, func(tvshowFile v115open.File) bool {
-				if tvshowFile.FileCategory == v115open.TypeDir {
-					otherDirName = tvshowFile.FileName
-					return true
-				}
-				return false
-			})
-			if err != nil {
-				helpers.AppLogger.Errorf("获取 115 文件详情失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.TvshowPath, mediaFile.TvshowPathId, err)
-				return err
-			}
-			if hasOtherDir {
-				helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录 %s，不删除", mediaFile.TvshowPath, otherDirName)
-				return nil
-			}
+		_, tvHasVideo, tvHasOtherDir, err := r.inspectDirEntries(mediaFile.TvshowPathId, sp)
+		if err != nil {
+			helpers.AppLogger.Errorf("获取 115 文件详情失败：路径：%s，文件夹 ID：%s，错误类型=%T", mediaFile.TvshowPath, mediaFile.TvshowPathId, err)
+			return err
 		}
-		if fsDetail.Count == "0" || sp.ForceDeleteSourcePath {
+		if tvHasOtherDir || tvHasVideo {
+			helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录或视频文件，不删除", mediaFile.TvshowPath)
+			return nil
+		}
+		if fsDetail.Count == "0" || (sp != nil && sp.ForceDeleteSourcePath) {
 			tvshowParentId := ""
 			if len(fsDetail.Paths) > 0 {
 				tvshowParentId = fsDetail.Paths[len(fsDetail.Paths)-1].FileId
@@ -573,18 +663,17 @@ func (r *Rename115) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files
 	for _, f := range files {
 		// 检查是否存在
 		fsDetail, err := r.client.GetFsDetailByPath(r.ctx, f.FullFilePath)
-		if err != nil || (fsDetail != nil && fsDetail.FileId == "") {
+		if err != nil || fsDetail == nil || fsDetail.FileId == "" {
 			helpers.AppLogger.Debugf("115 文件不存在，无需删除：路径：%s", f.FullFilePath)
 			continue
 		}
 		// 查询父目录
-		parentPath := filepath.Dir(f.FullFilePath)
-		parentDetail, err := r.client.GetFsDetailByPath(r.ctx, parentPath)
-		if err != nil || (parentDetail != nil && parentDetail.FileId == "") {
-			helpers.AppLogger.Errorf("获取 115 父目录 ID 失败：路径：%s，错误类型=%T", parentPath, err)
+		parentID, err := r.resolveParentID(f.FullFilePath, fsDetail.FileId)
+		if err != nil {
+			helpers.AppLogger.Errorf("获取 115 父目录 ID 失败：路径：%s，错误类型=%T", f.FullFilePath, err)
 			continue
 		}
-		ok, err := r.client.Del(r.ctx, []string{fsDetail.FileId}, parentDetail.FileId)
+		ok, err := r.client.Del(r.ctx, []string{fsDetail.FileId}, parentID)
 		if err != nil {
 			helpers.AppLogger.Errorf("删除 115 文件失败：路径：%s，错误类型=%T", f.FullFilePath, err)
 			continue
@@ -615,24 +704,50 @@ func (r *Rename115) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	return nil
 }
 
-func (r *Rename115) DeleteDir(path, pathId string) error {
-	parentPath := filepath.Dir(path)
-	parentDetail, err := r.client.GetFsDetailByPath(r.ctx, parentPath)
-	if err != nil || (parentDetail != nil && parentDetail.FileId == "") {
-		helpers.AppLogger.Errorf("获取 115 父目录 ID 失败：路径：%s，错误类型=%T", parentPath, err)
+func (r *Rename115) DeleteDir(dirPath, pathId string) error {
+	if r == nil || r.client == nil {
+		return errors.New("115 客户端未初始化")
+	}
+	targetID := strings.TrimSpace(pathId)
+	if targetID == "" && strings.TrimSpace(dirPath) != "" {
+		detail, err := r.client.GetFsDetailByPath(r.ctx, dirPath)
+		if err != nil {
+			if v115open.IsAlreadyDeleted(err) {
+				return os.ErrNotExist
+			}
+			helpers.AppLogger.Errorf("解析 115 目录 ID 失败：路径：%s，错误类型=%T", dirPath, err)
+			return err
+		}
+		if detail == nil || detail.FileId == "" {
+			return fmt.Errorf("未获取到 115 目录 ID：路径=%s", dirPath)
+		}
+		targetID = detail.FileId
+	}
+	if targetID == "" {
+		return errors.New("缺少 115 目录 ID，无法删除目录")
+	}
+	parentID, err := r.resolveParentID(dirPath, targetID)
+	if err != nil {
+		if v115open.IsAlreadyDeleted(err) {
+			return os.ErrNotExist
+		}
+		helpers.AppLogger.Errorf("获取 115 父目录 ID 失败：路径：%s，错误类型=%T", dirPath, err)
 		return err
 	}
 	// 删除目录
-	ok, err := r.client.Del(r.ctx, []string{pathId}, parentDetail.FileId)
+	ok, err := r.client.Del(r.ctx, []string{targetID}, parentID)
 	if err != nil {
-		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s，错误类型=%T", pathId, err)
+		if v115open.IsAlreadyDeleted(err) {
+			return os.ErrNotExist
+		}
+		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s，错误类型=%T", targetID, err)
 		return err
 	}
 	if !ok {
-		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s", pathId)
-		return fmt.Errorf("删除 115 目录失败：%s", pathId)
+		helpers.AppLogger.Errorf("删除 115 目录失败：路径：%s", targetID)
+		return fmt.Errorf("删除 115 目录失败：%s", targetID)
 	}
-	helpers.AppLogger.Debugf("删除 115 目录成功，路径：%s", pathId)
+	helpers.AppLogger.Debugf("删除 115 目录成功，路径：%s", targetID)
 	return nil
 }
 

@@ -10,6 +10,7 @@ import (
 const MinUserUsernameLength = 3
 const MaxUserUsernameLength = 20
 const MinUserPasswordLength = 6
+const MaxUserPasswordBytes = 72
 
 // UserUsername 校验系统用户的用户名规则。
 func UserUsername(field string, username string) error {
@@ -31,6 +32,9 @@ func UserUsername(field string, username string) error {
 func UserPassword(field string, password string) error {
 	if utf8.RuneCountInString(password) < MinUserPasswordLength {
 		return New(field, fmt.Sprintf("长度不能小于 %d", MinUserPasswordLength))
+	}
+	if len(password) > MaxUserPasswordBytes {
+		return New(field, fmt.Sprintf("长度不能超过 %d 字节", MaxUserPasswordBytes))
 	}
 	if isPureDigits(password) || isPureLetters(password) {
 		return New(field, "不能是纯数字或纯字母")

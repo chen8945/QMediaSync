@@ -47,7 +47,7 @@ func setupWebhookAPIKeyTest(t *testing.T) (*gin.Engine, string) {
 	return r, rawKey
 }
 
-func TestWebhookAPIKey支持Header并保留Query(t *testing.T) {
+func TestWebhookAPIKeySupportsHeaderAndPreservesQuery(t *testing.T) {
 	cases := []struct {
 		name       string
 		setAPIKey  func(req *http.Request, rawKey string)

@@ -1018,3 +1018,183 @@ func TestRedirect2OpenlistLinkSyncPathCustomSubpathResolvesInProcessWithoutLoopb
 		t.Fatalf("进程内解析计数异常：115=%d ol=%d bd=%d", resolve115Calls.Load(), resolveOLCalls.Load(), resolveBDCalls.Load())
 	}
 }
+
+func TestGetFinalRedirectLinkRedactsSignedQueryAndUserinfo(t *testing.T) {
+	oldAppLogger := helpers.AppLogger
+	oldLogLevel := helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.AppLogger = oldAppLogger
+		helpers.SetGlobalLogLevel(oldLogLevel)
+	})
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer cdn.Close()
+
+	finalSigned := cdn.URL + "/video/clip.mkv?sign=final-sign-secret&auth_key=final-auth-secret&X-Amz-Signature=final-amz-secret"
+	resolver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Location", finalSigned)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer resolver.Close()
+
+	parsedResolver, err := url.Parse(resolver.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originSigned := resolver.URL + "/ok?sign=origin-sign-secret&auth_key=origin-auth-secret"
+	failWithCreds := fmt.Sprintf("http://bob:fail-pass-secret@%s/fail?sign=fail-sign-secret&X-Amz-Signature=fail-amz-secret", parsedResolver.Host)
+
+	session := &Session{Client: resolver.Client()}
+	gotURL, _, _, resolved := session.getFinalRedirectLink(t.Context(), originSigned, http.Header{"User-Agent": {"TestUA/1.0"}}, "/Videos/1/stream")
+	if !resolved || gotURL != finalSigned {
+		t.Fatalf("getFinalRedirectLink success mismatch: resolved=%v got=%q", resolved, gotURL)
+	}
+	_, _, _, failedResolved := session.getFinalRedirectLink(t.Context(), failWithCreds, http.Header{"User-Agent": {"TestUA/1.0"}}, "/Videos/1/stream")
+	if failedResolved {
+		t.Fatal("expected failure on invalid/failing origin")
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, "获取最终重定向链接成功") {
+		t.Fatalf("缺少期望的成功日志前缀：%s", logged)
+	}
+	if !strings.Contains(logged, "获取最终重定向链接失败") {
+		t.Fatalf("缺少期望的失败日志前缀：%s", logged)
+	}
+	for _, secret := range []string{
+		"origin-sign-secret", "origin-auth-secret",
+		"final-sign-secret", "final-auth-secret", "final-amz-secret",
+		"fail-pass-secret", "fail-sign-secret", "fail-amz-secret",
+	} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("日志泄露了签名参数或凭据 %q：%s", secret, logged)
+		}
+	}
+}
+
+func TestRedirect2OpenlistLinkCaseInsensitiveStreamAndFallbackProxy(t *testing.T) {
+	var playbackInfoHits atomic.Int32
+	var originOriginalHits atomic.Int32
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Items/123/PlaybackInfo", "/emby/Items/123/PlaybackInfo":
+			playbackInfoHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"MediaSources": []any{map[string]any{"Id": "ms", "Path": "/media/local.mkv"}},
+			})
+		case "/emby/Videos/123/original":
+			originOriginalHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "origin-stream-data")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	_, _, session := newSTRMRedirectTestRouter(t, "/media/local.mkv", false, origin)
+
+	router := gin.New()
+	router.GET("/emby/Videos/123/Stream", session.Redirect2OpenlistLink)
+	router.GET("/emby/Videos/123/Universal.mkv", session.Redirect2OpenlistLink)
+	router.GET("/emby/Videos/123/original", session.Redirect2OpenlistLink)
+
+	t.Run("pascal_case_Stream_rewrites_to_original_preserving_query", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/emby/Videos/123/Stream?MediaSourceId=ms&Static=true&api_key=test", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want 307", rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "/emby/Videos/123/original?MediaSourceId=ms&Static=true&api_key=test" {
+			t.Fatalf("Location = %q, want case-insensitive rewrite to original", got)
+		}
+	})
+
+	t.Run("pascal_case_Universal_with_ext_rewrites_to_original", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/emby/Videos/123/Universal.mkv?MediaSourceId=ms&api_key=test", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want 307", rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "/emby/Videos/123/original.mkv?MediaSourceId=ms&api_key=test" {
+			t.Fatalf("Location = %q, want rewrite to original.mkv", got)
+		}
+	})
+
+	t.Run("unchanged_path_proxies_origin_instead_of_307_loop", func(t *testing.T) {
+		beforePlayback := playbackInfoHits.Load()
+		req := httptest.NewRequest(http.MethodGet, "/emby/Videos/123/original?MediaSourceId=ms&stream=1&api_key=test", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != "origin-stream-data" {
+			t.Fatalf("未变化的路径应直接回源避免 307 死循环：status=%d loc=%q body=%q", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
+		if playbackInfoHits.Load() <= beforePlayback {
+			t.Fatal("测试用例未经过 PlaybackInfo 本地媒体回源分支")
+		}
+		if originOriginalHits.Load() != 1 {
+			t.Fatalf("期望回源 1 次，实际 %d 次", originOriginalHits.Load())
+		}
+	})
+}
+
+func TestRedirect2OpenlistLinkProxy115WarnLogRedactsTicketAndURL(t *testing.T) {
+	const (
+		proxyTicket = "proxy-ticket-secret-111"
+		cdnSign     = "proxy-sign-secret-222"
+		cdnAuth     = "proxy-auth-secret-333"
+		cdnAmz      = "proxy-amz-secret-444"
+		proxyPass   = "proxy-pass-secret-555"
+	)
+	resolver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := fmt.Sprintf(
+			"http://alice:%s@qms.local:12333/proxy-115?baidupan=1&ticket=%s&url=%s",
+			proxyPass,
+			proxyTicket,
+			url.QueryEscape(fmt.Sprintf("https://cdn.example/f.mkv?sign=%s&auth_key=%s&X-Amz-Signature=%s", cdnSign, cdnAuth, cdnAmz)),
+		)
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer resolver.Close()
+
+	strmURL := fmt.Sprintf("%s/115/newurl?pickcode=test&sign=%s", resolver.URL, cdnSign)
+	router, _, _ := newSTRMRedirectTestRouter(t, strmURL, false)
+
+	oldAppLogger := helpers.AppLogger
+	oldLogLevel := helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.AppLogger = oldAppLogger
+		helpers.SetGlobalLogLevel(oldLogLevel)
+	})
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/Videos/movie/stream?MediaSourceId=ms&api_key=test", nil)
+	router.ServeHTTP(rec, req)
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, "http://qms.local:12333/proxy-115") {
+		t.Fatalf("期望 WARN 日志保留去敏后的 /proxy-115 路径，实际：%s", logged)
+	}
+	for _, secret := range []string{
+		proxyTicket, cdnSign, cdnAuth, cdnAmz, proxyPass,
+		"ticket=", "url=", "sign=", "auth_key=", "X-Amz-Signature=",
+	} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("proxy-115 WARN 日志泄露了敏感参数 %q：%s", secret, logged)
+		}
+	}
+}

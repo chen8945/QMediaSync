@@ -116,3 +116,48 @@ func TestCreateInitialAdminActionCreatesUserAndDisablesSetup(t *testing.T) {
 		t.Fatalf("创建后初始化状态应关闭: %s", w.Body.String())
 	}
 }
+
+func TestCreateInitialAdminActionRejectsPasswordExceeding72Bytes(t *testing.T) {
+	tests := []struct {
+		name     string
+		password string
+	}{
+		{name: "73_ascii_bytes", password: strings.Repeat("a", 72) + "1"},
+		{name: "76_utf8_bytes_cjk_plus_digit", password: strings.Repeat("密", 25) + "1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setupInitialSetupControllerTest(t)
+			payload, err := json.Marshal(map[string]string{
+				"setup_token": "setup-token",
+				"username":    "admin",
+				"password":    tc.password,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/setup/admin", strings.NewReader(string(payload)))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			CreateInitialAdminAction(c)
+
+			var response httpapi.APIResponse[any]
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusBadRequest || response.Status != http.StatusBadRequest || response.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("超长密码应返回 400 INVALID_REQUEST，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+			}
+			if len(response.FieldErrors) != 1 || response.FieldErrors[0].Field != "password" {
+				t.Fatalf("期望 field_errors 指向 password，实际 body=%s", w.Body.String())
+			}
+			var count int64
+			if err := db.Db.Model(&models.User{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("校验失败后不应创建用户：count=%d err=%v", count, err)
+			}
+		})
+	}
+}

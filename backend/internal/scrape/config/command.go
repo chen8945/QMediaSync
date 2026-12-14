@@ -1,11 +1,14 @@
 package scrapeconfig
 
 import (
+	"fmt"
 	"strings"
 
 	"qmediasync/internal/models"
 	"qmediasync/internal/validation"
 )
+
+const maxNameTemplateBytes = 4096
 
 // SaveCommand 保存刮削路径请求。
 type SaveCommand struct {
@@ -131,11 +134,14 @@ func (r SaveCommand) validate() error {
 	return validation.Cron("cron_expression", r.CronExpression, true)
 }
 
-// validateNameTemplate 校验命名模板不会跨出目标根目录。
+// validateNameTemplate 校验命名模板长度且不会跨出目标根目录。
 // 模板可以用 / 分隔多级目录，但不能是绝对路径，也不能包含反斜杠和 .. 片段。
 func validateNameTemplate(field string, template string) error {
 	if template == "" {
 		return nil
+	}
+	if len(template) > maxNameTemplateBytes {
+		return validation.New(field, fmt.Sprintf("长度不能超过 %d 字节", maxNameTemplateBytes))
 	}
 	if strings.Contains(template, `\`) {
 		return validation.New(field, "不能包含反斜杠，多级目录请使用 /")

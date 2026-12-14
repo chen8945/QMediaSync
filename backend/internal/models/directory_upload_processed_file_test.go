@@ -1055,46 +1055,118 @@ func TestCleanupDirectoryUploadProcessedFilesGuardsConcurrentTransitions(t *test
 	freshTS := now.UnixMilli()
 
 	cases := []struct {
-		name              string
-		initialResult     DirectoryUploadProcessedResult
-		concurrentUpdates map[string]any
-		wantResult        DirectoryUploadProcessedResult
+		name          string
+		initialResult DirectoryUploadProcessedResult
+		setupTask     func(t *testing.T) uint
+		onSelect      func(tx *gorm.DB, recordID uint, initialTaskID uint) (uint, error)
+		wantResult    DirectoryUploadProcessedResult
 	}{
 		{
 			name:          "failed_concurrently_transitions_to_uploaded",
 			initialResult: DirectoryUploadProcessedResultFailed,
-			concurrentUpdates: map[string]any{
-				"result":       DirectoryUploadProcessedResultUploaded,
-				"processed_at": freshTS,
-				"last_seen_at": freshTS,
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				return 0, conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"result":       DirectoryUploadProcessedResultUploaded,
+					"processed_at": freshTS,
+					"last_seen_at": freshTS,
+				}).Error
 			},
 			wantResult: DirectoryUploadProcessedResultUploaded,
 		},
 		{
 			name:          "queued_concurrently_transitions_to_remote_exists",
 			initialResult: DirectoryUploadProcessedResultQueued,
-			concurrentUpdates: map[string]any{
-				"result":       DirectoryUploadProcessedResultRemoteExists,
-				"processed_at": freshTS,
-				"last_seen_at": freshTS,
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				return 0, conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"result":       DirectoryUploadProcessedResultRemoteExists,
+					"processed_at": freshTS,
+					"last_seen_at": freshTS,
+				}).Error
 			},
 			wantResult: DirectoryUploadProcessedResultRemoteExists,
 		},
 		{
+			name:          "queued_reclaimed_in_place_to_new_active_task",
+			initialResult: DirectoryUploadProcessedResultQueued,
+			setupTask: func(t *testing.T) uint {
+				t.Helper()
+				failedTask := &DbUploadTask{Status: UploadStatusFailed}
+				if err := db.Db.Create(failedTask).Error; err != nil {
+					t.Fatal(err)
+				}
+				return failedTask.ID
+			},
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				newTask := &DbUploadTask{Status: UploadStatusPending}
+				if err := conn.Create(newTask).Error; err != nil {
+					return 0, err
+				}
+				err := conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"upload_task_id": newTask.ID,
+					"processed_at":   freshTS,
+					"last_seen_at":   freshTS,
+				}).Error
+				return newTask.ID, err
+			},
+			wantResult: DirectoryUploadProcessedResultQueued,
+		},
+		{
+			name:          "queued_failed_task_concurrently_retried_to_pending",
+			initialResult: DirectoryUploadProcessedResultQueued,
+			setupTask: func(t *testing.T) uint {
+				t.Helper()
+				failedTask := &DbUploadTask{Status: UploadStatusFailed}
+				if err := db.Db.Create(failedTask).Error; err != nil {
+					t.Fatal(err)
+				}
+				return failedTask.ID
+			},
+			onSelect: func(conn *gorm.DB, _ uint, initialTaskID uint) (uint, error) {
+				err := conn.Model(&DbUploadTask{}).Where("id = ?", initialTaskID).Update("status", UploadStatusPending).Error
+				return initialTaskID, err
+			},
+			wantResult: DirectoryUploadProcessedResultQueued,
+		},
+		{
 			name:          "awaiting_strm_concurrently_transitions_to_uploaded",
 			initialResult: DirectoryUploadProcessedResultUploadedPendingStrm,
-			concurrentUpdates: map[string]any{
-				"result":       DirectoryUploadProcessedResultUploaded,
-				"processed_at": freshTS,
-				"last_seen_at": freshTS,
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				return 0, conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"result":       DirectoryUploadProcessedResultUploaded,
+					"processed_at": freshTS,
+					"last_seen_at": freshTS,
+				}).Error
 			},
 			wantResult: DirectoryUploadProcessedResultUploaded,
 		},
 		{
+			name:          "remote_exists_pending_strm_reclaimed_in_place_to_new_live_task",
+			initialResult: DirectoryUploadProcessedResultRemoteExistsPendingStrm,
+			setupTask: func(t *testing.T) uint {
+				t.Helper()
+				return 9999
+			},
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				liveTask := &DbUploadTask{Status: UploadStatusCompleted}
+				if err := conn.Create(liveTask).Error; err != nil {
+					return 0, err
+				}
+				err := conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"upload_task_id": liveTask.ID,
+					"processed_at":   freshTS,
+					"last_seen_at":   freshTS,
+				}).Error
+				return liveTask.ID, err
+			},
+			wantResult: DirectoryUploadProcessedResultRemoteExistsPendingStrm,
+		},
+		{
 			name:          "successful_concurrently_refreshes_last_seen_at",
 			initialResult: DirectoryUploadProcessedResultUploaded,
-			concurrentUpdates: map[string]any{
-				"last_seen_at": freshTS,
+			onSelect: func(conn *gorm.DB, recordID uint, _ uint) (uint, error) {
+				return 0, conn.Model(&DirectoryUploadProcessedFile{}).Where("id = ?", recordID).Updates(map[string]any{
+					"last_seen_at": freshTS,
+				}).Error
 			},
 			wantResult: DirectoryUploadProcessedResultUploaded,
 		},
@@ -1103,12 +1175,16 @@ func TestCleanupDirectoryUploadProcessedFilesGuardsConcurrentTransitions(t *test
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setupDirectoryUploadProcessedFileTestDB(t)
+			var initialTaskID uint
+			if tc.setupTask != nil {
+				initialTaskID = tc.setupTask(t)
+			}
 			record := &DirectoryUploadProcessedFile{
 				SourceKey:         "toctou-" + tc.name,
 				LocalFullPath:     filepath.Join(t.TempDir(), "missing.mkv"),
 				SourceFingerprint: "v1:100:200",
 				Result:            tc.initialResult,
-				UploadTaskId:      0, // makes queued/awaiting_strm immediately eligible for cleanup
+				UploadTaskId:      initialTaskID,
 				ProcessedAt:       oldTS,
 				LastSeenAt:        oldTS,
 			}
@@ -1116,31 +1192,35 @@ func TestCleanupDirectoryUploadProcessedFilesGuardsConcurrentTransitions(t *test
 				t.Fatal(err)
 			}
 
-			// Simulate a concurrent transition right after cleanup SELECTs the row and before DELETE executes.
+			// Simulate a concurrent transition right before DELETE begins its transaction.
 			const cbName = "test:simulate_concurrent_processed_transition"
 			var injected bool
-			if err := db.Db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
-				if tx.Statement.Table != "directory_upload_processed_files" || tx.RowsAffected == 0 || injected {
+			var wantTaskID uint
+			if err := db.Db.Callback().Delete().Before("gorm:begin_transaction").Register(cbName, func(tx *gorm.DB) {
+				if injected {
+					return
+				}
+				if _, ok := tx.Statement.Dest.(*DirectoryUploadProcessedFile); !ok {
 					return
 				}
 				injected = true
-				if err := db.Db.Session(&gorm.Session{NewDB: true}).
-					Model(&DirectoryUploadProcessedFile{}).
-					Where("id = ?", record.ID).
-					Updates(tc.concurrentUpdates).Error; err != nil {
+				conn := db.Db.Session(&gorm.Session{NewDB: true})
+				var err error
+				wantTaskID, err = tc.onSelect(conn, record.ID, initialTaskID)
+				if err != nil {
 					tx.AddError(err)
 				}
 			}); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cbName) })
+			t.Cleanup(func() { _ = db.Db.Callback().Delete().Remove(cbName) })
 
 			deleted, err := CleanupDirectoryUploadProcessedFiles(now, 24*time.Hour)
 			if err != nil {
 				t.Fatalf("CleanupDirectoryUploadProcessedFiles failed: %v", err)
 			}
 			if !injected {
-				t.Fatal("cleanup did not reach SELECT callback for test record")
+				t.Fatal("cleanup did not reach DELETE callback for test record")
 			}
 			if deleted != 0 {
 				t.Fatalf("cleanup deleted %d rows, want 0 (concurrently transitioned record must survive)", deleted)
@@ -1151,6 +1231,9 @@ func TestCleanupDirectoryUploadProcessedFilesGuardsConcurrentTransitions(t *test
 			}
 			if surviving.Result != tc.wantResult {
 				t.Fatalf("surviving.Result = %q, want %q", surviving.Result, tc.wantResult)
+			}
+			if surviving.UploadTaskId != wantTaskID {
+				t.Fatalf("surviving.UploadTaskId = %d, want %d", surviving.UploadTaskId, wantTaskID)
 			}
 		})
 	}

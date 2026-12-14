@@ -103,6 +103,9 @@ func ReplaceBaiDuPanAuthorization(account *models.Account, token string, refresh
 
 // UpdateOpenList 验证新的 OpenList 连接与凭据，原子持久化并在提交成功后刷新共享客户端缓存。
 func UpdateOpenList(account *models.Account, baseUrl string, username string, password string, token string, authType string) error {
+	if account == nil || account.SourceType != models.SourceTypeOpenList {
+		return validation.New("id", "当前账号不是 OpenList 账号")
+	}
 	candidate := *account
 	oldUsername := account.Username
 	oldPassword := account.Password

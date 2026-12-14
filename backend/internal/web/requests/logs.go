@@ -22,6 +22,9 @@ func (r *OldLogsRequest) Validate() error {
 	if err := validateLogPath(r.Path); err != nil {
 		return err
 	}
+	if r.Pos < -1 {
+		return validation.New("pos", "不能小于 -1")
+	}
 	if r.Limit == 0 {
 		r.Limit = 100
 	}

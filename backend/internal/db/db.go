@@ -39,6 +39,7 @@ var (
 )
 
 // newDatabaseLogger 统一数据库日志，忽略正常缺失并保留慢查询和真实错误。
+// 启用 ParameterizedQueries 避免慢查询或 SQL 错误日志将绑定参数（含密钥、Token、密码哈希）输出到 stdout。
 func newDatabaseLogger() logger.Interface {
 	return logger.New(
 		log.New(os.Stdout, "\r\n", log.LstdFlags), // io writer
@@ -46,6 +47,7 @@ func newDatabaseLogger() logger.Interface {
 			SlowThreshold:             200 * time.Millisecond, // 慢 SQL 阈值
 			LogLevel:                  logger.Warn,            // 日志级别
 			IgnoreRecordNotFoundError: true,                   // 忽略 ErrRecordNotFound（记录未找到）错误
+			ParameterizedQueries:      true,                   // 仅输出 SQL 占位模板，禁止回填绑定参数
 			Colorful:                  true,                   // 保持现有彩色输出
 		},
 	)

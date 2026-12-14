@@ -20,6 +20,7 @@ import (
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestStartRuleStartupScanAddsExistingFilesToStabilityQueue(t *testing.T) {
@@ -632,17 +633,12 @@ func TestLocalPathFromSnapshotRelPreservesBackslashFilenameOnPOSIX(t *testing.T)
 }
 
 func TestPollingSnapshotTracksSymlinkTargetFingerprintChange(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 下 symlink 权限和路径分隔符语义不同，跳过 POSIX symlink fingerprint 回归测试")
-	}
 	setupDirectoryUploadServiceTestDB(t)
 	monitorPath := t.TempDir()
 	targetPath := filepath.Join(monitorPath, "target.bin")
 	linkPath := filepath.Join(monitorPath, "linked.mkv")
 	writeFileWithMtime(t, targetPath, []byte("target"), time.Unix(430, 0))
-	if err := os.Symlink(targetPath, linkPath); err != nil {
-		t.Skipf("当前平台不支持创建 symlink: %v", err)
-	}
+	testfs.Symlink(t, targetPath, linkPath)
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.WatchMode = models.DirectoryUploadWatchModePolling
 
@@ -670,17 +666,12 @@ func TestPollingSnapshotTracksSymlinkTargetFingerprintChange(t *testing.T) {
 }
 
 func TestPollingSnapshotSkipsSymlinkEscapingMonitor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 下 symlink 权限和路径分隔符语义不同")
-	}
 	setupDirectoryUploadServiceTestDB(t)
 	monitorPath := t.TempDir()
 	outsideTarget := filepath.Join(t.TempDir(), "outside.mkv")
 	linkPath := filepath.Join(monitorPath, "linked.mkv")
 	writeFileWithMtime(t, outsideTarget, []byte("outside"), time.Unix(431, 0))
-	if err := os.Symlink(outsideTarget, linkPath); err != nil {
-		t.Skipf("当前平台不支持创建 symlink: %v", err)
-	}
+	testfs.Symlink(t, outsideTarget, linkPath)
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.WatchMode = models.DirectoryUploadWatchModePolling
 
@@ -1598,4 +1589,257 @@ func TestServiceStopConcurrentWithReloadRuleAndGlobalExtensionsChanged(t *testin
 			t.Fatalf("全局 Stop 后旧服务实例不应残留运行时")
 		}
 	}
+}
+
+func TestRuleRuntimeStopDrainsInflightScanAndSkipsCanceledTracking(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	monitorPath := t.TempDir()
+	filePath := filepath.Join(monitorPath, "movie.mkv")
+	writeFileWithMtime(t, filePath, []byte("movie"), time.Unix(500, 0))
+	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+	rule.WatchMode = models.DirectoryUploadWatchModePolling
+	rule.StartupScanEnabled = true
+
+	walkEntered := make(chan struct{})
+	releaseWalk := make(chan struct{})
+	walkExited := make(chan struct{})
+	var enterOnce sync.Once
+	var exitOnce sync.Once
+
+	previousWalk := walkDirectory
+	t.Cleanup(func() {
+		walkDirectory = previousWalk
+	})
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		enterOnce.Do(func() { close(walkEntered) })
+		<-releaseWalk
+		err := previousWalk(root, fn)
+		exitOnce.Do(func() { close(walkExited) })
+		return err
+	}
+
+	service := NewService(ServiceOptions{
+		PollInterval:           time.Hour,
+		StabilityCheckInterval: time.Hour,
+	})
+	runtime, err := service.StartRule(context.Background(), rule)
+	if err != nil {
+		t.Fatalf("启动规则失败: %v", err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-releaseWalk:
+		default:
+			close(releaseWalk)
+		}
+		runtime.Stop()
+	})
+
+	select {
+	case <-walkEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待启动扫描进入目录遍历超时")
+	}
+
+	stopReturned := make(chan struct{})
+	go func() {
+		runtime.Stop()
+		service.queue.ClearRule(rule.ID)
+		close(stopReturned)
+	}()
+
+	select {
+	case <-stopReturned:
+		t.Fatal("在途 scanExecutor 扫描尚未退出时 RuleRuntime.Stop 不应提前返回")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(releaseWalk)
+	select {
+	case <-stopReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放目录遍历后 RuleRuntime.Stop 未返回")
+	}
+	select {
+	case <-walkExited:
+	default:
+		t.Fatal("RuleRuntime.Stop 返回时在途目录遍历尚未退出")
+	}
+	if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+		t.Fatalf("取消后的 polling 扫描不应向稳定性队列写入路径，got=%v", pending)
+	}
+
+	// Verify canceled scanPollingSnapshot, scanRoot, and trackCandidatePath never track paths.
+	walkDirectory = previousWalk
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if tracked, err := service.scanPollingSnapshot(canceledCtx, runtime, rule, monitorPath, pollingSnapshotDiff); err == nil || tracked != 0 {
+		t.Fatalf("取消上下文的 scanPollingSnapshot 应返回错误且 tracked=0，got tracked=%d err=%v", tracked, err)
+	}
+	if _, err := service.scanRoot(canceledCtx, rule, monitorPath); err == nil {
+		t.Fatal("取消上下文的 scanRoot 应返回错误")
+	}
+	if tracked, err := service.trackCandidatePath(canceledCtx, rule, filePath); err == nil || tracked {
+		t.Fatalf("取消上下文的 trackCandidatePath 应返回错误且不追踪，got tracked=%v err=%v", tracked, err)
+	}
+	if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+		t.Fatalf("取消上下文扫描后 pending paths=%v，期望为空", pending)
+	}
+}
+
+func TestPollingStartupBaselineFailureRecoversWithoutMassUpload(t *testing.T) {
+	t.Run("missing_mount_at_startup_recovers_cleanly", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := filepath.Join(t.TempDir(), "delayed-mount")
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.WatchMode = models.DirectoryUploadWatchModePolling
+		rule.StartupScanEnabled = false
+
+		service := NewService(ServiceOptions{
+			PollInterval:           time.Hour,
+			StabilityCheckInterval: time.Hour,
+		})
+		runtime, err := service.StartRule(context.Background(), rule)
+		if err != nil {
+			t.Fatalf("挂载暂不可用时 polling 规则应允许启动: %v", err)
+		}
+		t.Cleanup(runtime.Stop)
+
+		if !runtime.isPollingBaselinePending() {
+			t.Fatal("启动 baseline 失败时应标记 pollingBaselinePending=true")
+		}
+		if runtime.status().LastError == "" {
+			t.Fatal("启动 baseline 失败时应记录 LastError")
+		}
+
+		// Simulate mount becoming available with pre-existing files.
+		if err := os.MkdirAll(monitorPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		existingA := filepath.Join(monitorPath, "existing_a.mkv")
+		existingB := filepath.Join(monitorPath, "existing_b.mkv")
+		writeFileWithMtime(t, existingA, []byte("old-a"), time.Unix(600, 0))
+		writeFileWithMtime(t, existingB, []byte("old-b"), time.Unix(600, 0))
+
+		// First clean poll establishes baseline with 0 files tracked.
+		tracked, err := service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if err != nil {
+			t.Fatalf("挂载恢复后的首次 clean polling 失败: %v", err)
+		}
+		if tracked != 0 {
+			t.Fatalf("恢复 baseline 首轮 tracked=%d，期望 0（绝不批量上传存量文件）", tracked)
+		}
+		if runtime.isPollingBaselinePending() {
+			t.Fatal("首次 clean polling 后应清除 pollingBaselinePending")
+		}
+		if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("恢复 baseline 后 pending paths=%v，期望为空", pending)
+		}
+		if gotErr := runtime.status().LastError; gotErr != "" {
+			t.Fatalf("恢复 baseline 后 LastError=%q，期望清空", gotErr)
+		}
+
+		// Subsequent poll with no changes still tracks 0 files.
+		tracked, err = service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if err != nil || tracked != 0 {
+			t.Fatalf("存量未变化时 tracked=%d err=%v，期望 0/nil", tracked, err)
+		}
+
+		// File added AFTER baseline recovery is queued normally.
+		newFile := filepath.Join(monitorPath, "new_after_recovery.mkv")
+		writeFileWithMtime(t, newFile, []byte("new-video"), time.Unix(610, 0))
+		tracked, err = service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if err != nil {
+			t.Fatalf("恢复后新增文件 polling 失败: %v", err)
+		}
+		if tracked != 1 {
+			t.Fatalf("新增文件 tracked=%d，期望 1", tracked)
+		}
+		if pending := service.PendingPaths(rule.ID); !slices.Equal(pending, []string{newFile}) {
+			t.Fatalf("pending paths=%v，期望仅包含恢复后新增文件 %s", pending, newFile)
+		}
+	})
+
+	t.Run("partial_walk_error_waits_for_clean_baseline_before_diffing", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		existingA := filepath.Join(monitorPath, "a.mkv")
+		existingB := filepath.Join(monitorPath, "b.mkv")
+		writeFileWithMtime(t, existingA, []byte("a"), time.Unix(620, 0))
+		writeFileWithMtime(t, existingB, []byte("b"), time.Unix(620, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.WatchMode = models.DirectoryUploadWatchModePolling
+		rule.StartupScanEnabled = false
+
+		var failWalk atomic.Bool
+		failWalk.Store(true)
+		walkErr := errors.New("partial walk io error")
+		previousWalk := walkDirectory
+		t.Cleanup(func() { walkDirectory = previousWalk })
+		walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+			if !failWalk.Load() {
+				return previousWalk(root, fn)
+			}
+			// Simulate seeing only a.mkv before failing mid-walk.
+			return previousWalk(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.Name() == "b.mkv" {
+					return walkErr
+				}
+				return fn(path, d, nil)
+			})
+		}
+
+		service := NewService(ServiceOptions{
+			PollInterval:           time.Hour,
+			StabilityCheckInterval: time.Hour,
+		})
+		runtime, err := service.StartRule(context.Background(), rule)
+		if err != nil {
+			t.Fatalf("partial walk 失败不应阻止 polling 规则启动: %v", err)
+		}
+		t.Cleanup(runtime.Stop)
+
+		if !runtime.isPollingBaselinePending() {
+			t.Fatal("partial walk 失败后应保持 pollingBaselinePending=true")
+		}
+
+		// Another failing poll must not track existing files or clear pending baseline.
+		tracked, err := service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if !errors.Is(err, walkErr) || tracked != 0 {
+			t.Fatalf("重试仍失败时 tracked=%d err=%v，期望 0 和 walkErr", tracked, err)
+		}
+		if !runtime.isPollingBaselinePending() {
+			t.Fatal("重试仍失败时不应清除 pollingBaselinePending")
+		}
+		if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("baseline 未完成前不应追踪文件，got=%v", pending)
+		}
+
+		// Once walk succeeds cleanly, establish full baseline with 0 tracked (including previously unseen b.mkv).
+		failWalk.Store(false)
+		tracked, err = service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if err != nil || tracked != 0 {
+			t.Fatalf("首次 clean scan 应仅建立完整 baseline：tracked=%d err=%v", tracked, err)
+		}
+		if runtime.isPollingBaselinePending() {
+			t.Fatal("clean scan 后应清除 pollingBaselinePending")
+		}
+		if pending := service.PendingPaths(rule.ID); len(pending) != 0 {
+			t.Fatalf("clean baseline 建立后不应追踪任何存量文件，got=%v", pending)
+		}
+
+		// New file created after baseline recovery is tracked.
+		added := filepath.Join(monitorPath, "c.mkv")
+		writeFileWithMtime(t, added, []byte("c"), time.Unix(630, 0))
+		tracked, err = service.scanPollingSnapshot(context.Background(), runtime, rule, monitorPath, pollingSnapshotDiff)
+		if err != nil || tracked != 1 {
+			t.Fatalf("baseline 恢复后新增文件 tracked=%d err=%v，期望 1/nil", tracked, err)
+		}
+		if pending := service.PendingPaths(rule.ID); !slices.Equal(pending, []string{added}) {
+			t.Fatalf("pending paths=%v，期望 [%s]", pending, added)
+		}
+	})
 }

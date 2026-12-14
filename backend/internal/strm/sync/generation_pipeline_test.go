@@ -2702,3 +2702,757 @@ func TestDeleteUnboundPreResolvesRefreshTargetsAndPreservesFileOnResolutionError
 		t.Fatalf("幂等重复删除应干净返回：res=%+v submitCount=%d err=%v", idempotentRes, submitCount, err)
 	}
 }
+
+func TestBound115StaleFileDeletePreservesLiveReplacement(t *testing.T) {
+	account, syncPath := setupPipelineConcurrentTestDB(t)
+	service := NewStrmGenerationService()
+	var refreshCount int
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return []models.EmbyRefreshTarget{{
+			MediaServerType:   models.MediaServerEmby,
+			ServerID:          "srv-115-stale",
+			TargetType:        models.EmbyRefreshTargetTypeLibrary,
+			SyncPathID:        sf.SyncPathId,
+			FallbackLibraryId: "lib-115",
+		}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(syncPathID uint, targets []models.EmbyRefreshTarget) error {
+		if syncPathID == syncPath.ID && len(targets) == 1 {
+			refreshCount++
+		}
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	cfg115 := configFromSyncPathDefaults(syncPath, loadStrmDefaultsSnapshot())
+	builder := NewStrmContentBuilder(models.SourceType115, cfg115.StrmBaseUrl, cfg115.StrmUrlNeedPath, account)
+
+	t.Run("single_version_replacement_and_empty_ledger_guard", func(t *testing.T) {
+		refreshCount = 0
+		strmPath := filepath.ToSlash(filepath.Join(syncPath.LocalPath, "remote", "Single115.strm"))
+		liveCache := &SyncFileCache{
+			SourceType: models.SourceType115,
+			FileId:     "115-new-id",
+			PickCode:   "pc-115-new",
+			Path:       "/remote",
+			FileName:   "Single115.mkv",
+			MTime:      1700000200_000,
+			IsVideo:    true,
+		}
+		liveContent, err := builder.Build(liveCache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStrmWriter().WriteAtomic(strmPath, liveContent, liveCache.MTime); err != nil {
+			t.Fatal(err)
+		}
+		liveRow := &models.SyncFile{
+			AccountId:      account.ID,
+			SyncPathId:     syncPath.ID,
+			SourceType:     models.SourceType115,
+			FileId:         "115-new-id",
+			V115PickCode:   "pc-115-new",
+			RemoteObjectId: "115-new-id",
+			RemoteDirPath:  "/remote",
+			FileName:       "Single115.mkv",
+			ModifiedAt:     1700000200_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		if err := db.Db.Create(liveRow).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 迟到的旧文件删除（file_id + pick_code 均冲突）：保留存活 STRM 与 sync_files 行，不触发刷新。
+		res, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-old-id",
+				PickCode:    "pc-115-old",
+				Path:        "/remote",
+				FileName:    "Single115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("stale 115 file_delete error: %v", err)
+		}
+		if res.Changed || res.SkipReason == "" || refreshCount != 0 {
+			t.Fatalf("stale 115 delete should keep live replacement: res=%+v refreshCount=%d", res, refreshCount)
+		}
+		raw, err := os.ReadFile(strmPath)
+		if err != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("live 115 STRM should remain intact: raw=%q err=%v", string(raw), err)
+		}
+		var liveCount int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", liveRow.ID).Count(&liveCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if liveCount != 1 {
+			t.Fatalf("live 115 sync_files row should remain intact, count=%d", liveCount)
+		}
+
+		// 2. 迟到的旧文件删除仅携带 file_id（无 pick_code）：仍不得删除存活行或重写存活 STRM。
+		resOnlyID, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-old-id",
+				Path:        "/remote",
+				FileName:    "Single115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("stale 115 file_id-only delete error: %v", err)
+		}
+		if resOnlyID.Changed || refreshCount != 0 {
+			t.Fatalf("stale 115 file_id-only delete should not change or refresh: res=%+v refreshCount=%d", resOnlyID, refreshCount)
+		}
+		if raw, readErr := os.ReadFile(strmPath); readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("live 115 STRM should remain unchanged after file_id-only stale delete: raw=%q err=%v", string(raw), readErr)
+		}
+		if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", liveRow.ID).Count(&liveCount).Error; err != nil || liveCount != 1 {
+			t.Fatalf("live 115 sync_files row should remain intact after file_id-only stale delete: count=%d err=%v", liveCount, err)
+		}
+
+		// 3. 若旧行仍留在新行之后（新行 ID 更小），按路径 + 旧 pick_code 删除应跳过冲突新行、只清理旧行并保留存活 STRM。
+		staleRow := &models.SyncFile{
+			AccountId:      account.ID,
+			SyncPathId:     syncPath.ID,
+			SourceType:     models.SourceType115,
+			FileId:         "115-old-id",
+			V115PickCode:   "pc-115-old",
+			RemoteObjectId: "115-old-id",
+			RemoteDirPath:  "/remote",
+			FileName:       "Single115.mkv",
+			ModifiedAt:     1700000100_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		if err := db.Db.Create(staleRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		resCleanupOld, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				PickCode:    "pc-115-old",
+				Path:        "/remote",
+				FileName:    "Single115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cleanup old shadowed 115 row error: %v", err)
+		}
+		if resCleanupOld.Changed || refreshCount != 0 {
+			t.Fatalf("cleaning stale 115 row while live STRM points to new version should not refresh: res=%+v refreshCount=%d", resCleanupOld, refreshCount)
+		}
+		var staleCount int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", staleRow.ID).Count(&staleCount).Error; err != nil || staleCount != 0 {
+			t.Fatalf("stale 115 row should be removed, count=%d err=%v", staleCount, err)
+		}
+		if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", liveRow.ID).Count(&liveCount).Error; err != nil || liveCount != 1 {
+			t.Fatalf("live 115 row must survive stale row cleanup, count=%d err=%v", liveCount, err)
+		}
+
+		// 4. sync_files 无记录（len(remainingRows)==0）但磁盘 STRM 指向 pc-115-new：迟到的 pc-115-old 删除不得误删磁盘文件。
+		if err := db.Db.Delete(&models.SyncFile{}, liveRow.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		resNoRow, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-old-id",
+				PickCode:    "pc-115-old",
+				Path:        "/remote",
+				FileName:    "Single115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("stale delete with empty ledger error: %v", err)
+		}
+		if resNoRow.Changed || resNoRow.SkipReason == "" || refreshCount != 0 {
+			t.Fatalf("empty-ledger stale delete should preserve STRM pointing to another pickcode: res=%+v refreshCount=%d", resNoRow, refreshCount)
+		}
+		if raw, readErr := os.ReadFile(strmPath); readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("STRM should remain intact when remainingRows is empty and pickcode differs: raw=%q err=%v", string(raw), readErr)
+		}
+
+		// 5. 真正匹配存活版本的删除（无冲突）必须正常删盘并刷新。
+		resGenuine, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-new-id",
+				PickCode:    "pc-115-new",
+				Path:        "/remote",
+				FileName:    "Single115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resGenuine.Changed || refreshCount != 1 {
+			t.Fatalf("genuine 115 delete should remove STRM and refresh: res=%+v refreshCount=%d err=%v", resGenuine, refreshCount, err)
+		}
+		if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("STRM should be deleted after genuine delete, stat err=%v", err)
+		}
+	})
+
+	t.Run("multi_version_folder_replacement_and_genuine_fallback", func(t *testing.T) {
+		refreshCount = 0
+		strmPath := filepath.ToSlash(filepath.Join(syncPath.LocalPath, "remote", "Multi115.strm"))
+		liveMKV := &SyncFileCache{
+			SourceType: models.SourceType115,
+			FileId:     "115-mkv-new",
+			PickCode:   "pc-mkv-new",
+			Path:       "/remote",
+			FileName:   "Multi115.mkv",
+			MTime:      1700000300_000,
+			IsVideo:    true,
+		}
+		liveContent, err := builder.Build(liveMKV)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStrmWriter().WriteAtomic(strmPath, liveContent, liveMKV.MTime); err != nil {
+			t.Fatal(err)
+		}
+		mkvRow := &models.SyncFile{
+			AccountId:      account.ID,
+			SyncPathId:     syncPath.ID,
+			SourceType:     models.SourceType115,
+			FileId:         "115-mkv-new",
+			V115PickCode:   "pc-mkv-new",
+			RemoteObjectId: "115-mkv-new",
+			RemoteDirPath:  "/remote",
+			FileName:       "Multi115.mkv",
+			ModifiedAt:     1700000300_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		mp4Row := &models.SyncFile{
+			AccountId:      account.ID,
+			SyncPathId:     syncPath.ID,
+			SourceType:     models.SourceType115,
+			FileId:         "115-mp4-old",
+			V115PickCode:   "pc-mp4-old",
+			RemoteObjectId: "115-mp4-old",
+			RemoteDirPath:  "/remote",
+			FileName:       "Multi115.mp4",
+			ModifiedAt:     1700000100_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		if err := db.Db.Create(mkvRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(mp4Row).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 迟到的旧 MKV 删除：不得删除新 MKV 行，也不得将 STRM 回退覆写为旧 MP4。
+		resStale, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-mkv-old",
+				PickCode:    "pc-mkv-old",
+				Path:        "/remote",
+				FileName:    "Multi115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("multi-version stale 115 delete error: %v", err)
+		}
+		if resStale.Changed || refreshCount != 0 {
+			t.Fatalf("multi-version stale 115 delete should not rewrite or refresh: res=%+v refreshCount=%d", resStale, refreshCount)
+		}
+		if raw, readErr := os.ReadFile(strmPath); readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("multi-version live STRM must stay on new MKV: raw=%q want=%q err=%v", string(raw), liveContent, readErr)
+		}
+		var rowsCount int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("id IN ?", []uint{mkvRow.ID, mp4Row.ID}).Count(&rowsCount).Error; err != nil || rowsCount != 2 {
+			t.Fatalf("both live multi-version rows must remain, count=%d err=%v", rowsCount, err)
+		}
+
+		// 2. 真实删除新 MKV：切换重写为剩余 MP4 并删除 MKV 行。
+		resDeleteMKV, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				FileId:      "115-mkv-new",
+				PickCode:    "pc-mkv-new",
+				Path:        "/remote",
+				FileName:    "Multi115.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resDeleteMKV.Changed || refreshCount != 1 {
+			t.Fatalf("genuine multi-version MKV delete should rewrite to MP4: res=%+v refreshCount=%d err=%v", resDeleteMKV, refreshCount, err)
+		}
+		rawAfterSwitch, err := os.ReadFile(strmPath)
+		if err != nil || !strings.Contains(string(rawAfterSwitch), "pickcode=pc-mp4-old") {
+			t.Fatalf("STRM should switch to remaining MP4: raw=%q err=%v", string(rawAfterSwitch), err)
+		}
+
+		// 3. 真实路径删除最后一个版本 MP4（无 file_id/pick_code）：彻底清理 STRM 与行。
+		resDeleteMP4, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  syncPath.ID,
+				AccountId:   account.ID,
+				Path:        "/remote",
+				FileName:    "Multi115.mp4",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resDeleteMP4.Changed || refreshCount != 2 {
+			t.Fatalf("genuine last-version MP4 delete failed: res=%+v refreshCount=%d err=%v", resDeleteMP4, refreshCount, err)
+		}
+		if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("STRM should be removed after deleting last version, stat err=%v", err)
+		}
+	})
+}
+
+func TestBoundBaiduPanStaleFileDeletePreservesLiveReplacement(t *testing.T) {
+	setupPipelineConcurrentTestDB(t)
+	baiduAccount := &models.Account{
+		Name:       "baidu-stale-delete",
+		SourceType: models.SourceTypeBaiduPan,
+		UserId:     "u-baidu",
+	}
+	if err := db.Db.Create(baiduAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	baiduSyncPath := &models.SyncPath{
+		AccountId:    baiduAccount.ID,
+		SourceType:   models.SourceTypeBaiduPan,
+		LocalPath:    t.TempDir(),
+		RemotePath:   "/baidu",
+		CustomConfig: true,
+		SyncPathStrm: models.SyncPathStrm{
+			StrmBaseUrl: "http://qms.local:12333",
+			AddPath:     2,
+			VideoExtArr: []string{".mkv", ".mp4"},
+			MetaExtArr:  []string{".nfo"},
+		},
+	}
+	baiduSyncPath.SyncPathStrm = *baiduSyncPath.SyncPathStrm.EncodeArr()
+	if err := db.Db.Create(baiduSyncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewStrmGenerationService()
+	var refreshCount int
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return []models.EmbyRefreshTarget{{
+			MediaServerType:   models.MediaServerEmby,
+			ServerID:          "srv-baidu-stale",
+			TargetType:        models.EmbyRefreshTargetTypeLibrary,
+			SyncPathID:        sf.SyncPathId,
+			FallbackLibraryId: "lib-baidu",
+		}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(syncPathID uint, targets []models.EmbyRefreshTarget) error {
+		if syncPathID == baiduSyncPath.ID && len(targets) == 1 {
+			refreshCount++
+		}
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	builder := NewStrmContentBuilder(models.SourceTypeBaiduPan, baiduSyncPath.StrmBaseUrl, baiduSyncPath.AddPath, baiduAccount)
+
+	t.Run("single_version_replacement", func(t *testing.T) {
+		refreshCount = 0
+		strmPath := filepath.ToSlash(filepath.Join(baiduSyncPath.LocalPath, "baidu", "SingleBaidu.strm"))
+		liveCache := &SyncFileCache{
+			SourceType: models.SourceTypeBaiduPan,
+			FileId:     "/baidu/SingleBaidu.mkv",
+			PickCode:   "900200",
+			Path:       "/baidu",
+			FileName:   "SingleBaidu.mkv",
+			MTime:      1700000400_000,
+			IsVideo:    true,
+		}
+		liveContent, err := builder.Build(liveCache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStrmWriter().WriteAtomic(strmPath, liveContent, liveCache.MTime); err != nil {
+			t.Fatal(err)
+		}
+		liveRow := &models.SyncFile{
+			AccountId:      baiduAccount.ID,
+			SyncPathId:     baiduSyncPath.ID,
+			SourceType:     models.SourceTypeBaiduPan,
+			FileId:         "/baidu/SingleBaidu.mkv",
+			RemoteObjectId: "900200",
+			RemoteDirPath:  "/baidu",
+			FileName:       "SingleBaidu.mkv",
+			ModifiedAt:     1700000400_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		if err := db.Db.Create(liveRow).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 同路径替换后的 3 种迟到旧文件删除形态：file_id=路径+旧pick_code、仅旧pick_code、file_id=旧fs_id。
+		staleTasks := []*models.StrmGenerationTask{
+			{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "/baidu/SingleBaidu.mkv",
+				PickCode:    "900100",
+				Path:        "/baidu",
+				FileName:    "SingleBaidu.mkv",
+				RefreshEmby: true,
+			},
+			{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				PickCode:    "900100",
+				Path:        "/baidu",
+				FileName:    "SingleBaidu.mkv",
+				RefreshEmby: true,
+			},
+			{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "900100",
+				Path:        "/baidu",
+				FileName:    "SingleBaidu.mkv",
+				RefreshEmby: true,
+			},
+		}
+		for i, task := range staleTasks {
+			res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+			if err != nil {
+				t.Fatalf("stale BaiduPan delete #%d error: %v", i, err)
+			}
+			if res.Changed || res.SkipReason == "" || refreshCount != 0 {
+				t.Fatalf("stale BaiduPan delete #%d should preserve live replacement: res=%+v refreshCount=%d", i, res, refreshCount)
+			}
+			if raw, readErr := os.ReadFile(strmPath); readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+				t.Fatalf("live BaiduPan STRM must stay intact after stale delete #%d: raw=%q err=%v", i, string(raw), readErr)
+			}
+			var count int64
+			if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", liveRow.ID).Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("live BaiduPan row must stay intact after stale delete #%d: count=%d err=%v", i, count, err)
+			}
+		}
+
+		// 真实删除（匹配 fs_id）必须移除 STRM 与 sync_files 行。
+		resGenuine, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "/baidu/SingleBaidu.mkv",
+				PickCode:    "900200",
+				Path:        "/baidu",
+				FileName:    "SingleBaidu.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resGenuine.Changed || refreshCount != 1 {
+			t.Fatalf("genuine BaiduPan delete failed: res=%+v refreshCount=%d err=%v", resGenuine, refreshCount, err)
+		}
+		if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("BaiduPan STRM should be removed after genuine delete, stat err=%v", err)
+		}
+		var remain int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("id = ?", liveRow.ID).Count(&remain).Error; err != nil || remain != 0 {
+			t.Fatalf("BaiduPan sync_files row should be deleted, remain=%d err=%v", remain, err)
+		}
+	})
+
+	t.Run("multi_version_folder_replacement_and_genuine_switch", func(t *testing.T) {
+		refreshCount = 0
+		strmPath := filepath.ToSlash(filepath.Join(baiduSyncPath.LocalPath, "baidu", "MultiBaidu.strm"))
+		liveMKV := &SyncFileCache{
+			SourceType: models.SourceTypeBaiduPan,
+			FileId:     "/baidu/MultiBaidu.mkv",
+			PickCode:   "910200",
+			Path:       "/baidu",
+			FileName:   "MultiBaidu.mkv",
+			MTime:      1700000500_000,
+			IsVideo:    true,
+		}
+		liveContent, err := builder.Build(liveMKV)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := NewStrmWriter().WriteAtomic(strmPath, liveContent, liveMKV.MTime); err != nil {
+			t.Fatal(err)
+		}
+		mkvRow := &models.SyncFile{
+			AccountId:      baiduAccount.ID,
+			SyncPathId:     baiduSyncPath.ID,
+			SourceType:     models.SourceTypeBaiduPan,
+			FileId:         "/baidu/MultiBaidu.mkv",
+			RemoteObjectId: "910200",
+			RemoteDirPath:  "/baidu",
+			FileName:       "MultiBaidu.mkv",
+			ModifiedAt:     1700000500_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		mp4Row := &models.SyncFile{
+			AccountId:      baiduAccount.ID,
+			SyncPathId:     baiduSyncPath.ID,
+			SourceType:     models.SourceTypeBaiduPan,
+			FileId:         "/baidu/MultiBaidu.mp4",
+			RemoteObjectId: "910050",
+			RemoteDirPath:  "/baidu",
+			FileName:       "MultiBaidu.mp4",
+			ModifiedAt:     1700000100_000,
+			LocalFilePath:  strmPath,
+			IsVideo:        true,
+		}
+		if err := db.Db.Create(mkvRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(mp4Row).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 迟到的旧 MKV 删除：保留存活新 MKV STRM 与两条 sync_files 记录，不回退到 MP4。
+		resStale, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "/baidu/MultiBaidu.mkv",
+				PickCode:    "910100",
+				Path:        "/baidu",
+				FileName:    "MultiBaidu.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("multi-version stale BaiduPan delete error: %v", err)
+		}
+		if resStale.Changed || refreshCount != 0 {
+			t.Fatalf("multi-version stale BaiduPan delete should not change or refresh: res=%+v refreshCount=%d", resStale, refreshCount)
+		}
+		if raw, readErr := os.ReadFile(strmPath); readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("multi-version BaiduPan STRM should remain on live MKV: raw=%q want=%q err=%v", string(raw), liveContent, readErr)
+		}
+		var rowsCount int64
+		if err := db.Db.Model(&models.SyncFile{}).Where("id IN ?", []uint{mkvRow.ID, mp4Row.ID}).Count(&rowsCount).Error; err != nil || rowsCount != 2 {
+			t.Fatalf("both BaiduPan rows must remain after stale delete, count=%d err=%v", rowsCount, err)
+		}
+
+		// 2. 真实删除新 MKV（匹配 fs_id）：切换重写为 MP4 并清理 MKV 行。
+		resSwitch, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "/baidu/MultiBaidu.mkv",
+				PickCode:    "910200",
+				Path:        "/baidu",
+				FileName:    "MultiBaidu.mkv",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resSwitch.Changed || refreshCount != 1 {
+			t.Fatalf("genuine BaiduPan MKV delete should switch to MP4: res=%+v refreshCount=%d err=%v", resSwitch, refreshCount, err)
+		}
+		if raw, readErr := os.ReadFile(strmPath); readErr != nil || !strings.Contains(string(raw), "pickcode=910050") {
+			t.Fatalf("BaiduPan STRM should switch to MP4 pickcode=910050: raw=%q err=%v", string(raw), readErr)
+		}
+
+		// 3. 真实删除最后一个版本 MP4（仅路径无 pick_code）：删除 STRM 与行。
+		resLast, err := service.Generate(context.Background(), StrmGenerationInput{
+			Task: &models.StrmGenerationTask{
+				Source:      models.StrmGenerationSourceWebhook,
+				TaskType:    models.StrmGenerationTaskTypeFileDelete,
+				SyncPathId:  baiduSyncPath.ID,
+				AccountId:   baiduAccount.ID,
+				FileId:      "/baidu/MultiBaidu.mp4",
+				Path:        "/baidu",
+				FileName:    "MultiBaidu.mp4",
+				RefreshEmby: true,
+			},
+		})
+		if err != nil || !resLast.Changed || refreshCount != 2 {
+			t.Fatalf("genuine BaiduPan last MP4 delete failed: res=%+v refreshCount=%d err=%v", resLast, refreshCount, err)
+		}
+		if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("BaiduPan STRM should be removed after last delete, stat err=%v", err)
+		}
+	})
+}
+
+func TestUnboundBaiduPanStaleFileDeletePreservesLiveReplacement(t *testing.T) {
+	setupPipelineConcurrentTestDB(t)
+	baiduAccount := &models.Account{
+		Name:       "baidu-unbound-stale-delete",
+		SourceType: models.SourceTypeBaiduPan,
+		UserId:     "u-baidu-unbound",
+	}
+	if err := db.Db.Create(baiduAccount).Error; err != nil {
+		t.Fatal(err)
+	}
+	localStrmRoot := t.TempDir()
+	rule := &models.DirectoryUploadRule{
+		SyncPathId:          nil,
+		AccountId:           baiduAccount.ID,
+		Name:                "unbound-baidu-stale-delete-rule",
+		SourceType:          models.SourceTypeBaiduPan,
+		Enabled:             true,
+		MonitorPath:         t.TempDir(),
+		RemoteRootPath:      "/baidu",
+		StrmEnabled:         true,
+		LocalStrmPath:       localStrmRoot,
+		CustomStrmConfig:    true,
+		StrmBaseURL:         "http://qms.local:12333",
+		StrmUrlPathMode:     2,
+		VideoExtsJSON:       `[".mkv",".mp4"]`,
+		RefreshMediaServers: true,
+	}
+	if err := db.Db.Create(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	resolver := NewStrmPathResolver(models.SourceTypeBaiduPan, rule.RemoteRootPath, localStrmRoot, nil)
+	strmPath, _ := resolver.ResolveLocalPath("/baidu", "Movie.mkv", true, nil, "")
+	builder := NewStrmContentBuilder(models.SourceTypeBaiduPan, rule.StrmBaseURL, rule.StrmUrlPathMode, baiduAccount)
+	liveCache := &SyncFileCache{
+		SourceType: models.SourceTypeBaiduPan,
+		FileId:     "/baidu/Movie.mkv",
+		PickCode:   "910200",
+		Path:       "/baidu",
+		FileName:   "Movie.mkv",
+		MTime:      1700000600_000,
+		IsVideo:    true,
+	}
+	liveContent, err := builder.Build(liveCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(liveContent, "pickcode=910200") {
+		t.Fatalf("expected live BaiduPan STRM to contain pickcode=910200, got %q", liveContent)
+	}
+	if err := NewStrmWriter().WriteAtomic(strmPath, liveContent, liveCache.MTime); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewStrmGenerationService()
+	var refreshCount int
+	service.resolveRefreshTargets = func(sf *models.SyncFile) ([]models.EmbyRefreshTarget, error) {
+		return []models.EmbyRefreshTarget{{
+			MediaServerType:   models.MediaServerEmby,
+			ServerID:          "srv-baidu-unbound",
+			TargetType:        models.EmbyRefreshTargetTypeLibrary,
+			FallbackLibraryId: "lib-baidu-unbound",
+		}}, nil
+	}
+	service.requestEmbyRefreshTargets = func(_ uint, targets []models.EmbyRefreshTarget) error {
+		if len(targets) == 1 {
+			refreshCount++
+		}
+		return nil
+	}
+	service.acquireRefreshSubmission = func(context.Context) (func(), error) { return func() {}, nil }
+
+	// 1. Stale delete carrying old fs_id in file_id (with empty pick_code) and stale delete carrying old pick_code must preserve live STRM.
+	staleTasks := []*models.StrmGenerationTask{
+		{
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:            0,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             baiduAccount.ID,
+			FileId:                "910100",
+			PickCode:              "",
+			Path:                  "/baidu",
+			FileName:              "Movie.mkv",
+			RefreshEmby:           true,
+		},
+		{
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:            0,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             baiduAccount.ID,
+			FileId:                "/baidu/Movie.mkv",
+			PickCode:              "910100",
+			Path:                  "/baidu",
+			FileName:              "Movie.mkv",
+			RefreshEmby:           true,
+		},
+	}
+	for i, task := range staleTasks {
+		res, err := service.Generate(context.Background(), StrmGenerationInput{Task: task})
+		if err != nil {
+			t.Fatalf("stale unbound BaiduPan delete #%d failed: %v", i, err)
+		}
+		if res.Changed || res.SkipReason == "" || res.RefreshSubmitted || refreshCount != 0 {
+			t.Fatalf("stale unbound BaiduPan delete #%d should preserve live STRM: res=%+v refreshCount=%d", i, res, refreshCount)
+		}
+		raw, readErr := os.ReadFile(strmPath)
+		if readErr != nil || strings.TrimSpace(string(raw)) != liveContent {
+			t.Fatalf("live unbound BaiduPan STRM must stay intact after stale delete #%d: raw=%q err=%v", i, string(raw), readErr)
+		}
+	}
+
+	// 2. Genuine delete carrying matching fs_id in file_id (with empty pick_code) must delete live STRM and submit refresh.
+	resMatch, err := service.Generate(context.Background(), StrmGenerationInput{
+		Task: &models.StrmGenerationTask{
+			Source:                models.StrmGenerationSourceWebhook,
+			TaskType:              models.StrmGenerationTaskTypeFileDelete,
+			SyncPathId:            0,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			AccountId:             baiduAccount.ID,
+			FileId:                "910200",
+			PickCode:              "",
+			Path:                  "/baidu",
+			FileName:              "Movie.mkv",
+			RefreshEmby:           true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("matching unbound BaiduPan delete failed: %v", err)
+	}
+	if !resMatch.Changed || resMatch.SkipReason != "" || !resMatch.RefreshSubmitted || refreshCount != 1 {
+		t.Fatalf("matching unbound BaiduPan delete should remove STRM and refresh: res=%+v refreshCount=%d", resMatch, refreshCount)
+	}
+	if _, err := os.Stat(strmPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unbound BaiduPan STRM should be removed after matching delete, stat err=%v", err)
+	}
+}

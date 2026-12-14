@@ -221,6 +221,7 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		&models.User{},
 		&models.UserSession{},
 		&models.ApiKey{},
+		&models.Account{},
 		&models.Settings{},
 		&models.MediaServerConfig{},
 		&models.FnosProxyConfig{},
@@ -340,9 +341,17 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodPost, "/api/setting/network"},
 		{http.MethodPost, "/api/setting/network/test"},
 		{http.MethodPost, "/api/setting/log"},
+		{http.MethodPost, "/api/auth/115-qrcode-open"},
+		{http.MethodPost, "/api/auth/115-qrcode-status"},
+		{http.MethodGet, "/api/115/oauth-url"},
 		{http.MethodPost, "/api/115/oauth-confirm"},
+		{http.MethodGet, "/api/115/oauth-status"},
+		{http.MethodGet, "/api/baidupan/oauth-url"},
 		{http.MethodPost, "/api/baidupan/oauth-confirm"},
+		{http.MethodPost, "/api/account/add"},
 		{http.MethodPost, "/api/account/authorization/prepare"},
+		{http.MethodPost, "/api/account/authorization/cancel"},
+		{http.MethodPost, "/api/account/update"},
 		{http.MethodPost, "/api/account/delete"},
 		{http.MethodPost, "/api/account/openlist"},
 		{http.MethodPost, "/api/setting/notification/channels/telegram"},
@@ -389,8 +398,8 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/update/progress"},
 		{http.MethodPost, "/api/update/cancel"},
 	}
-	if len(sessionOnlyRoutes) != 72 {
-		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 72", len(sessionOnlyRoutes))
+	if len(sessionOnlyRoutes) != 80 {
+		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 80", len(sessionOnlyRoutes))
 	}
 	for _, tc := range sessionOnlyRoutes {
 		t.Run("api-key forbidden on "+tc.method+" "+tc.path, func(t *testing.T) {
@@ -429,6 +438,8 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 	// 4. 普通业务与只读接口继续对 API Key 畅通。
 	apiKeyAllowedReadRoutes := []string{
 		"/api/user/info",
+		"/api/account/list",
+		"/api/115/appids",
 		"/api/setting/strm-defaults",
 		"/api/setting/playback",
 		"/api/setting/transfer-providers",

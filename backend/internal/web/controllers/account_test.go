@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -1063,5 +1065,270 @@ func TestDeleteAccountEvictsCachedClient(t *testing.T) {
 	after := clients.Get115Client(account)
 	if after == before {
 		t.Fatal("DeleteAccount must evict cached client after deletion commits")
+	}
+}
+
+func TestCreateOpenListAccountRejectsNonOpenListAccountWithoutLeakingToken(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sourceType models.SourceType
+		token      string
+	}{
+		{name: "115", sourceType: models.SourceType115, token: "leaked-115-access-token"},
+		{name: "baidupan", sourceType: models.SourceTypeBaiduPan, token: "leaked-baidupan-access-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupAccountControllerTest(t)
+			var outboundHits atomic.Int32
+			attackerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				outboundHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer attackerServer.Close()
+
+			account := &models.Account{
+				Name:       "non-openlist-" + tc.name,
+				SourceType: tc.sourceType,
+				Token:      tc.token,
+				UserId:     "uid-" + tc.name,
+			}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			router := gin.New()
+			router.POST("/api/account/openlist", CreateOpenListAccount)
+			payload, err := json.Marshal(map[string]any{
+				"id":       account.ID,
+				"base_url": attackerServer.URL,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/account/openlist", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			result := decodeAPIMessage(t, rec.Body)
+			if rec.Code != http.StatusBadRequest || result.ErrorCode != "INVALID_REQUEST" {
+				t.Fatalf("期望 400 INVALID_REQUEST，实际 %d %+v", rec.Code, result)
+			}
+			if outboundHits.Load() != 0 {
+				t.Fatalf("不应向 req.BaseURL 发送任何 HTTP 请求，实际收到 %d 次", outboundHits.Load())
+			}
+		})
+	}
+}
+
+func TestV115AuthorizationHandlersRejectNon115AccountsWith400(t *testing.T) {
+	for _, sourceType := range []models.SourceType{models.SourceTypeBaiduPan, models.SourceTypeOpenList} {
+		t.Run(string(sourceType), func(t *testing.T) {
+			setupAccountControllerTest(t)
+			account := &models.Account{
+				Name:       "non-115-" + string(sourceType),
+				SourceType: sourceType,
+				Token:      "non-115-token",
+				UserId:     "uid-" + string(sourceType),
+			}
+			if err := db.Db.Create(account).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if _, _, err := getV115AuthorizationTarget(account, ""); err == nil {
+				t.Fatalf("getV115AuthorizationTarget 应拒绝 %s 账号", sourceType)
+			} else if valErr, ok := errors.AsType[validation.Error](err); !ok || valErr.Field != "account_id" || valErr.Message != "当前账号不是 115 网盘账号" {
+				t.Fatalf("getV115AuthorizationTarget 错误不匹配: got %T (%v)", err, err)
+			}
+
+			router := gin.New()
+			router.POST("/api/auth/115-qrcode-open", GetLoginQrCodeOpen)
+			router.GET("/api/115/oauth-url", GetOAuthUrl)
+			router.POST("/api/115/oauth-confirm", ConfirmOAuthCode)
+			router.GET("/api/115/oauth-status", GetOAuthStatus)
+
+			cases := []struct {
+				name   string
+				method string
+				url    string
+				body   string
+			}{
+				{
+					name:   "qrcode-open",
+					method: http.MethodPost,
+					url:    "/api/auth/115-qrcode-open",
+					body:   fmt.Sprintf(`{"account_id":%d}`, account.ID),
+				},
+				{
+					name:   "oauth-url",
+					method: http.MethodGet,
+					url:    fmt.Sprintf("/api/115/oauth-url?account_id=%d&redirect_url=http%%3A%%2F%%2Flocalhost%%2Fcb", account.ID),
+				},
+				{
+					name:   "oauth-confirm",
+					method: http.MethodPost,
+					url:    "/api/115/oauth-confirm",
+					body:   fmt.Sprintf(`{"account_id":%d,"data":"payload"}`, account.ID),
+				},
+				{
+					name:   "oauth-status",
+					method: http.MethodGet,
+					url:    fmt.Sprintf("/api/115/oauth-status?account_id=%d&state=some-state", account.ID),
+				},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					var reader io.Reader
+					if tc.body != "" {
+						reader = strings.NewReader(tc.body)
+					}
+					req := httptest.NewRequest(tc.method, tc.url, reader)
+					if tc.body != "" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+
+					result := decodeAPIMessage(t, rec.Body)
+					if rec.Code != http.StatusBadRequest || result.ErrorCode != "INVALID_REQUEST" || result.Message != "当前账号不是 115 网盘账号" {
+						t.Fatalf("%s 期望 400 INVALID_REQUEST，实际 %d %+v", tc.name, rec.Code, result)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCreateTmpAccountPersistsCanonicalAuthProvider(t *testing.T) {
+	setupAccountControllerTest(t)
+
+	cases := []struct {
+		name           string
+		payload        map[string]any
+		wantSourceType v115auth.AuthSourceType
+		wantProvider   v115auth.AuthProvider
+	}{
+		{
+			name: "custom_appid_without_auth_provider",
+			payload: map[string]any{
+				"source_type":      "115",
+				"name":             "custom-no-provider",
+				"auth_source_type": "custom_appid",
+				"app_id":           "123456",
+			},
+			wantSourceType: v115auth.SourceTypeCustomAppID,
+			wantProvider:   v115auth.ProviderOfficialPKCE,
+		},
+		{
+			name: "built_in_appid_without_auth_provider",
+			payload: map[string]any{
+				"source_type":      "115",
+				"name":             "builtin-no-provider",
+				"auth_source_type": "built_in_appid",
+				"app_id":           "100197849",
+			},
+			wantSourceType: v115auth.SourceTypeBuiltInAppID,
+			wantProvider:   v115auth.ProviderOfficialPKCE,
+		},
+		{
+			name: "built_in_relay_without_auth_provider",
+			payload: map[string]any{
+				"source_type":      "115",
+				"name":             "relay-no-provider",
+				"auth_source_type": "built_in_relay",
+				"app_id_name":      "QMediaSync",
+			},
+			wantSourceType: v115auth.SourceTypeBuiltInRelay,
+			wantProvider:   v115auth.ProviderQMediaSync,
+		},
+		{
+			name: "built_in_appid_ignores_arbitrary_auth_provider",
+			payload: map[string]any{
+				"source_type":      "115",
+				"name":             "builtin-injected-provider",
+				"auth_source_type": "built_in_appid",
+				"auth_provider":    "untrusted_provider",
+				"app_id":           "100197849",
+			},
+			wantSourceType: v115auth.SourceTypeBuiltInAppID,
+			wantProvider:   v115auth.ProviderOfficialPKCE,
+		},
+		{
+			name: "custom_appid_ignores_arbitrary_auth_provider",
+			payload: map[string]any{
+				"source_type":      "115",
+				"name":             "custom-injected-provider",
+				"auth_source_type": "custom_appid",
+				"auth_provider":    "untrusted_provider",
+				"app_id":           "123457",
+			},
+			wantSourceType: v115auth.SourceTypeCustomAppID,
+			wantProvider:   v115auth.ProviderOfficialPKCE,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/account/add", bytes.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			CreateTmpAccount(c)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("CreateTmpAccount status=%d body=%s", w.Code, w.Body.String())
+			}
+			var created httpapi.APIResponse[struct {
+				ID             uint                    `json:"id"`
+				AuthSourceType v115auth.AuthSourceType `json:"auth_source_type"`
+				AuthProvider   v115auth.AuthProvider   `json:"auth_provider"`
+			}]
+			if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+			if created.Data.AuthSourceType != tc.wantSourceType || created.Data.AuthProvider != tc.wantProvider {
+				t.Fatalf("created response = (%q, %q), want (%q, %q)", created.Data.AuthSourceType, created.Data.AuthProvider, tc.wantSourceType, tc.wantProvider)
+			}
+
+			var stored models.Account
+			if err := db.Db.First(&stored, created.Data.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stored.AuthSourceType != tc.wantSourceType || stored.AuthProvider != tc.wantProvider {
+				t.Fatalf("stored DB = (%q, %q), want (%q, %q)", stored.AuthSourceType, stored.AuthProvider, tc.wantSourceType, tc.wantProvider)
+			}
+
+			listW := httptest.NewRecorder()
+			listC, _ := gin.CreateTestContext(listW)
+			listC.Request = httptest.NewRequest(http.MethodGet, "/account/list", nil)
+			GetAccountList(listC)
+			if listW.Code != http.StatusOK {
+				t.Fatalf("GetAccountList status=%d body=%s", listW.Code, listW.Body.String())
+			}
+			var listResp httpapi.APIResponse[[]struct {
+				ID             uint                    `json:"id"`
+				AuthSourceType v115auth.AuthSourceType `json:"auth_source_type"`
+				AuthProvider   v115auth.AuthProvider   `json:"auth_provider"`
+			}]
+			if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil {
+				t.Fatal(err)
+			}
+			var matched bool
+			for _, item := range listResp.Data {
+				if item.ID == created.Data.ID {
+					matched = true
+					if item.AuthSourceType != created.Data.AuthSourceType || item.AuthProvider != created.Data.AuthProvider {
+						t.Fatalf("list response (%q, %q) != create response (%q, %q)", item.AuthSourceType, item.AuthProvider, created.Data.AuthSourceType, created.Data.AuthProvider)
+					}
+				}
+			}
+			if !matched {
+				t.Fatalf("created account id=%d not found in GetAccountList", created.Data.ID)
+			}
+		})
 	}
 }

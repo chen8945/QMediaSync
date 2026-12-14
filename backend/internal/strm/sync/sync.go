@@ -828,13 +828,13 @@ func (s *SyncStrm) Start() (resultErr error) {
 		if err := s.compareLocalFilesWithTempTable(); err != nil {
 			return err
 		}
-		s.releaseSync115ScanMaps()
 	}
 	if err := s.completeSync(); err != nil {
 		return err
 	}
 	s.startBackground(!s.TmpSyncPath)
 	backgroundStarted = true
+	s.releaseSync115ScanMaps()
 	_, outcomeErr := s.scanOutcome()
 	return outcomeErr
 }
@@ -1073,10 +1073,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 		s.Logger.Info("比对本地目录已取消")
 		return s.Context.Err()
 	default:
-		rootPath := filepath.Join(s.TargetPath, s.SourcePath)
-		if s.Account.SourceType == models.SourceTypeLocal {
-			rootPath = s.TargetPath
-		}
+		rootPath := s.GetLocalBaseDir()
 
 		s.Logger.Debugf("开始对比本地文件和同步缓存中的文件，根目录：%s", rootPath)
 		if !s.Config.DelEmptyLocalDir {

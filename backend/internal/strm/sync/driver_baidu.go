@@ -3,8 +3,10 @@ package syncstrm
 import (
 	"context"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	"qmediasync/internal/cloud/baidupan"
@@ -99,11 +101,44 @@ mainloop:
 
 // 检查每一部分是否存在，不存在就创建
 func (d *BaiduPanDriver) CreateDirRecursively(ctx context.Context, path string) (pathId, remotePath string, err error) {
-	// 直接根据完整路径创建
-	relPath := filepath.ToSlash(filepath.Clean(path))
+	if d.s == nil || d.s.TargetPath == "" {
+		return "", "", fmt.Errorf("百度网盘目标根路径为空，无法创建目录：%s", path)
+	}
+	relPath, err := filepath.Rel(d.s.TargetPath, path)
+	if err != nil {
+		return "", "", fmt.Errorf("计算相对路径失败：%s，%w", path, err)
+	}
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
+	}
+	relPath = filepath.ToSlash(relPath)
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, "../") {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
+	}
+	if !strings.HasPrefix(relPath, "/") {
+		relPath = "/" + relPath
+	}
 	err = d.client.Mkdir(ctx, relPath)
 	if err != nil {
 		return "", "", fmt.Errorf("创建目录 %s 失败：%w", relPath, err)
+	}
+	if d.s.memSyncCache != nil {
+		parentDir := pathpkg.Dir(relPath)
+		syncFileCache := &SyncFileCache{
+			FileId:     relPath,
+			ParentId:   parentDir,
+			Path:       parentDir,
+			FileName:   pathpkg.Base(relPath),
+			FileType:   cloudtypes.TypeDir,
+			IsVideo:    false,
+			IsMeta:     false,
+			SourceType: models.SourceTypeBaiduPan,
+		}
+		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
+		_ = d.s.memSyncCache.Insert(syncFileCache)
+	}
+	if d.s.Logger != nil {
+		d.s.Logger.Debugf("创建网盘目录：%s", relPath)
 	}
 	return relPath, relPath, nil
 }

@@ -167,3 +167,57 @@ func newItemsTestContext(t *testing.T, target string) *gin.Context {
 	ctx.Request = httptest.NewRequest(http.MethodGet, target, nil)
 	return ctx
 }
+
+func TestResortRandomItemsCaseInsensitiveItemsAndNoRedirectLoop(t *testing.T) {
+	upstreamHits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Items":[]}`)
+	}))
+	defer upstream.Close()
+
+	originalConfig := config.C
+	config.C = &config.Config{
+		Emby: &config.Emby{
+			Host:              upstream.URL,
+			ResortRandomItems: true,
+		},
+	}
+	t.Cleanup(func() {
+		config.C = originalConfig
+	})
+
+	t.Run("lowercase_items_redirects_to_Items_with_limit", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/emby/users/1/items?SortBy=Random&Limit=500&api_key=key-one", nil)
+
+		session := newTestSession(t)
+		session.ResortRandomItems(ctx)
+
+		if recorder.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want 307", recorder.Code)
+		}
+		wantLoc := "/emby/users/1/Items/with_limit?SortBy=Random&Limit=500&api_key=key-one"
+		if got := recorder.Header().Get("Location"); got != wantLoc {
+			t.Fatalf("Location = %q, want %q", got, wantLoc)
+		}
+	})
+
+	t.Run("unchanged_path_proxies_origin_instead_of_loop", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/emby/users/1/Items/with_limit?SortBy=Random&Limit=500&api_key=key-one", nil)
+
+		session := newTestSession(t)
+		session.ResortRandomItems(ctx)
+
+		if recorder.Code != http.StatusOK || recorder.Header().Get("Location") != "" {
+			t.Fatalf("路径未改写时应直接回源避免 307 死循环：status=%d loc=%q", recorder.Code, recorder.Header().Get("Location"))
+		}
+		if upstreamHits != 1 {
+			t.Fatalf("期望回源 1 次，实际 %d 次", upstreamHits)
+		}
+	})
+}

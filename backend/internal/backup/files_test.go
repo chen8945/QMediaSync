@@ -14,6 +14,7 @@ import (
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestListBackupFilesReadsMetadataOnly(t *testing.T) {
@@ -91,9 +92,7 @@ func TestBackupFilesRejectPathsAndSymlinks(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("external contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "link.zip")); err != nil {
-		t.Skipf("平台不支持符号链接：%v", err)
-	}
+	testfs.Symlink(t, outside, filepath.Join(root, "link.zip"))
 	if got := BackupFileAvailability(filepath.Join(root, "link.zip")); got != "unavailable" {
 		t.Fatalf("符号链接状态为 %s", got)
 	}
@@ -105,9 +104,7 @@ func TestBackupFilesRejectPathsAndSymlinks(t *testing.T) {
 	if err := os.Remove(filePath); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filePath); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, outside, filePath)
 	if file, err := OpenBackupFile(filePath); err == nil {
 		file.Close()
 		t.Fatal("打开已被替换的符号链接")
@@ -115,9 +112,7 @@ func TestBackupFilesRejectPathsAndSymlinks(t *testing.T) {
 	if err := os.Rename(root, root+"-original"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Dir(outside), root); err != nil {
-		t.Fatal(err)
-	}
+	testfs.Symlink(t, filepath.Dir(outside), root)
 	if _, err := ListBackupFiles(); !errors.Is(err, ErrBackupFileUnavailable) {
 		t.Fatalf("备份根目录链接未被拒绝：%v", err)
 	}

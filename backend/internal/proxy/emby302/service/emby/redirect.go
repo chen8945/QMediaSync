@@ -31,6 +31,22 @@ const strmResolvedKey = "qms.strmResolved"
 
 var strmStreamRoute = regexp.MustCompile(constant.Reg_ResourceStream + "$")
 
+var streamOrUniversalPathSegmentPattern = regexp.MustCompile(`(?i)/(stream|universal)(\.\w+)?(/|$)`)
+
+func rewriteStreamToOriginalURI(requestURL *url.URL) (string, bool) {
+	if requestURL == nil {
+		return "", false
+	}
+	rewrittenPath := streamOrUniversalPathSegmentPattern.ReplaceAllString(requestURL.Path, "/original$2$3")
+	if rewrittenPath == requestURL.Path {
+		return "", false
+	}
+	cloned := *requestURL
+	cloned.Path = rewrittenPath
+	cloned.RawPath = ""
+	return cloned.RequestURI(), true
+}
+
 // Redirect2Transcode 将 master 请求重定向到本地 TS 代理
 func (upstream *Session) Redirect2Transcode(c *gin.Context) {
 	templateId := c.Query("template_id")
@@ -145,14 +161,18 @@ func (upstream *Session) Redirect2OpenlistLink(c *gin.Context) {
 			c.Redirect(http.StatusTemporaryRedirect, finalPath)
 			return
 		} else {
-			logs.Warn("重定向 STRM 包含 QMediaSync 本地代理播放链接, 将回源处理（会走 NAS 流量）: %s", finalPath)
+			logs.Warn("重定向 STRM 包含 QMediaSync 本地代理播放链接, 将回源处理（会走 NAS 流量）: %s", redactBaiduLocationForLog(finalPath))
 			isProxyUrl = finalPath
 		}
 	}
 
 	// 5 如果是本地地址, 回源处理
 	if isLocalMedia || isProxyUrl != "" {
-		logs.Info("本地或代理路径: %s, 回源处理", embyPath)
+		logEmbyPath := embyPath
+		if !isLocalMedia {
+			logEmbyPath = redactBaiduLocationForLog(embyPath)
+		}
+		logs.Info("本地或代理路径: %s, 回源处理", logEmbyPath)
 		if c.GetBool(downloadRequestKey) {
 			if upstream.cacheEnabled() {
 				c.Header(cache.HeaderKeyExpired, "-1")
@@ -160,9 +180,11 @@ func (upstream *Session) Redirect2OpenlistLink(c *gin.Context) {
 			upstream.ProxyOrigin(c)
 			return
 		}
-		newUri := strings.Replace(c.Request.RequestURI, "stream", "original", 1)
-		newUri = strings.Replace(newUri, "universal", "original", 1)
-		c.Redirect(http.StatusTemporaryRedirect, newUri)
+		if newURI, changed := rewriteStreamToOriginalURI(c.Request.URL); changed {
+			c.Redirect(http.StatusTemporaryRedirect, newURI)
+			return
+		}
+		upstream.ProxyOrigin(c)
 		return
 	}
 	// // 6 请求 OpenList 资源
@@ -368,10 +390,10 @@ func (upstream *Session) getFinalRedirectLink(ctx context.Context, originLink st
 	}
 	result, err := playback.ResolveExternalLink(ctx, originLink, outboundHeader, upstream.Client.Transport)
 	if err != nil {
-		logs.Warn("获取最终重定向链接失败, 原始链接: %s, 错误信息: %v", originLink, helpers.URLRequestErrorForLog(err))
+		logs.Warn("获取最终重定向链接失败, 原始链接: %s, 错误信息: %v", redactBaiduLocationForLog(originLink), helpers.URLRequestErrorForLog(err))
 		return originLink, 0, time.Time{}, false
 	}
-	logs.Success("获取最终重定向链接成功, 原始链接: %s, 最终链接: %s", originLink, result.URL)
+	logs.Success("获取最终重定向链接成功, 原始链接: %s, 最终链接: %s", redactBaiduLocationForLog(originLink), redactBaiduLocationForLog(result.URL))
 	return result.URL, result.Status, result.ExpiresAt, true
 }
 

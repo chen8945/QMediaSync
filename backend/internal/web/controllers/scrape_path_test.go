@@ -132,3 +132,79 @@ func TestSaveScrapePathCancellationStopsWaitingWhileServiceOwnsLookup(t *testing
 		t.Fatalf("停止服务取消网盘查询后不应保存目录：count=%d err=%v", count, err)
 	}
 }
+
+func TestSaveScrapePathRejectsMissingOrCrossProviderAccount(t *testing.T) {
+	handle := setupDirectoryOperations(t)
+	acc115 := &models.Account{ID: 11592031, SourceType: models.SourceType115, Token: "tok-115"}
+	accBaidu := &models.Account{ID: 11592032, SourceType: models.SourceTypeBaiduPan, Token: "tok-baidu"}
+	accOpenList := &models.Account{ID: 11592033, SourceType: models.SourceTypeOpenList, Token: "tok-openlist"}
+	for _, acc := range []*models.Account{acc115, accBaidu, accOpenList} {
+		if err := handle.Create(acc).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	previousLogger := helpers.V115Log
+	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.V115Log = previousLogger })
+	executor := v115open.GetGlobalExecutor()
+	executor.Start()
+	t.Cleanup(executor.Stop)
+
+	var outbound115 int
+	for _, acc := range []*models.Account{accBaidu, accOpenList} {
+		client := clients.Get115Client(acc)
+		client.SetTransport(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			outbound115++
+			return nil, fmt.Errorf("unexpected outbound 115 request")
+		}))
+		t.Cleanup(func() { client.SetTransport(http.DefaultTransport) })
+	}
+
+	router := gin.New()
+	router.POST("/paths", SaveScrapePath)
+
+	cases := []struct {
+		name       string
+		sourceType models.SourceType
+		accountID  uint
+		wantStatus int
+		wantCode   string
+		wantField  string
+	}{
+		{name: "115_with_openlist_account", sourceType: models.SourceType115, accountID: accOpenList.ID, wantStatus: http.StatusBadRequest, wantCode: "INVALID_REQUEST", wantField: "account_id"},
+		{name: "115_with_baidupan_account", sourceType: models.SourceType115, accountID: accBaidu.ID, wantStatus: http.StatusBadRequest, wantCode: "INVALID_REQUEST", wantField: "account_id"},
+		{name: "baidupan_missing_account", sourceType: models.SourceTypeBaiduPan, accountID: 999999, wantStatus: http.StatusNotFound, wantCode: "ACCOUNT_NOT_FOUND"},
+		{name: "openlist_missing_account", sourceType: models.SourceTypeOpenList, accountID: 999999, wantStatus: http.StatusNotFound, wantCode: "ACCOUNT_NOT_FOUND"},
+		{name: "baidupan_with_115_account", sourceType: models.SourceTypeBaiduPan, accountID: acc115.ID, wantStatus: http.StatusBadRequest, wantCode: "INVALID_REQUEST", wantField: "account_id"},
+		{name: "openlist_with_115_account", sourceType: models.SourceTypeOpenList, accountID: acc115.ID, wantStatus: http.StatusBadRequest, wantCode: "INVALID_REQUEST", wantField: "account_id"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"source_type":%q,"account_id":%d,"media_type":"movie","source_path":"/source","source_path_id":"100","scrape_type":%q,"rename_type":%q,"max_threads":1}`, string(tc.sourceType), tc.accountID, string(models.ScrapeTypeOnly), string(models.RenameTypeSame))
+			req := httptest.NewRequest(http.MethodPost, "/paths", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			var resp httpapi.APIResponse[any]
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response failed: %v, body=%s", err, rec.Body.String())
+			}
+			if rec.Code != tc.wantStatus || resp.Status != tc.wantStatus || resp.ErrorCode != tc.wantCode {
+				t.Fatalf("got HTTP %d (%+v), want HTTP %d %s", rec.Code, resp, tc.wantStatus, tc.wantCode)
+			}
+			if tc.wantField != "" && (len(resp.FieldErrors) != 1 || resp.FieldErrors[0].Field != tc.wantField) {
+				t.Fatalf("got field_errors=%+v, want field %q", resp.FieldErrors, tc.wantField)
+			}
+		})
+	}
+	if outbound115 != 0 {
+		t.Fatalf("expected 0 outbound 115 requests, got %d", outbound115)
+	}
+	var count int64
+	if err := handle.Model(&models.ScrapePath{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("invalid scrape paths should not be persisted: count=%d err=%v", count, err)
+	}
+}

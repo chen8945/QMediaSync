@@ -137,6 +137,9 @@ func (r SyncPathRequest) Validate() error {
 	if r.SourceType != models.SourceTypeLocal && r.AccountID == 0 {
 		return validation.New("account_id", "非本地来源必须选择账号")
 	}
+	if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
+	}
 	if err := validation.NonBlank("base_cid", r.BaseCid); err != nil {
 		return err
 	}

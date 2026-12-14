@@ -773,6 +773,94 @@ func TestManagerCheckTaskStatusByKeyAndCancelTaskByKey(t *testing.T) {
 	}
 }
 
+func TestResumePumpsOverflowWaitingTasksWhenTaskChanHasCancelledSlots(t *testing.T) {
+	queue := NewQueuePerType(models.SourceType115)
+	queue.taskChan = make(chan *NewSyncTask, 3)
+	cleanupTestSyncQueue(t, queue)
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseFirst) }) })
+
+	executed := make(chan uint, 10)
+	queue.testExecute = func(task *NewSyncTask) TaskOutcome {
+		if task.ID == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			return TaskSucceeded
+		}
+		executed <- task.ID
+		return TaskSucceeded
+	}
+
+	// 1. 启动任务 1 占住 processor，再向 cap=3 的 taskChan 塞满 3 个等待任务（2, 3, 4）。
+	if err := queue.AddTask(&NewSyncTask{ID: 1, TaskType: SyncTaskTypeStrm}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("任务 1 未启动")
+	}
+	for _, id := range []uint{2, 3, 4} {
+		if err := queue.AddTask(&NewSyncTask{ID: id, TaskType: SyncTaskTypeStrm}); err != nil {
+			t.Fatalf("添加占位任务 %d 失败: %v", id, err)
+		}
+	}
+
+	// 2. 暂停队列后取消 2, 3, 4：它们从 waitingQueue 移除，但 3 个失效指针仍占满 taskChan。
+	queue.Pause()
+	for _, id := range []uint{2, 3, 4} {
+		if err := queue.CancelTask(id, SyncTaskTypeStrm); err != nil {
+			t.Fatalf("取消任务 %d 失败: %v", id, err)
+		}
+	}
+
+	// 3. 暂停态新增 3 个任务（101, 102, 103），waitingQueue 合法容纳全部 3 个。
+	doneCh := make(chan uint, 3)
+	for _, id := range []uint{101, 102, 103} {
+		taskID := id
+		if err := queue.AddTask(&NewSyncTask{
+			ID:       taskID,
+			TaskType: SyncTaskTypeStrm,
+			OnComplete: func(outcome TaskOutcome) {
+				if outcome == TaskSucceeded {
+					doneCh <- taskID
+				}
+			},
+		}); err != nil {
+			t.Fatalf("暂停态添加新任务 %d 失败: %v", taskID, err)
+		}
+	}
+
+	// 4. Resume 时 taskChan 仍被 3 个取消指针占满；释放任务 1 后 processor 消耗空槽并必须泵出全部 3 个等待任务。
+	queue.Resume()
+	releaseOnce.Do(func() { close(releaseFirst) })
+
+	gotExecuted := make(map[uint]bool, 3)
+	gotCompleted := make(map[uint]bool, 3)
+	deadline := time.After(3 * time.Second)
+	for len(gotCompleted) < 3 {
+		select {
+		case id := <-executed:
+			gotExecuted[id] = true
+		case id := <-doneCh:
+			gotCompleted[id] = true
+		case <-deadline:
+			t.Fatalf("Resume 后等待任务被孤立未执行：executed=%v completed=%v status=%+v", gotExecuted, gotCompleted, queue.GetStatus())
+		}
+	}
+	for _, id := range []uint{101, 102, 103} {
+		if !gotCompleted[id] {
+			t.Fatalf("任务 %d 未完成", id)
+		}
+	}
+	if status := queue.GetStatus(); status["waiting_count"] != 0 {
+		t.Fatalf("全部执行后 waiting_count=%v，期望 0", status["waiting_count"])
+	}
+}
+
 func TestCancelTaskZeroAndCancelManualTask(t *testing.T) {
 	t.Run("取消跨来源等待中的手动任务", func(t *testing.T) {
 		manager := newTestSyncQueueManager(t)

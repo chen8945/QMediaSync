@@ -440,8 +440,8 @@ func TestCloudScanGetNetFileFilesPropagatesRetryExhaustion(t *testing.T) {
 			name:   "openlist",
 			source: models.SourceTypeOpenList,
 			rootID: "/root",
-			badID:  filepath.Join("/root", "bad"),
-			goodID: filepath.Join("/root", "good"),
+			badID:  "/root/bad",
+			goodID: "/root/good",
 			setupRoot: func(_ string) {
 				checkOpenlistScanPathExists = func(_ context.Context, _ *openlist.Client, _ string) error {
 					return nil
@@ -791,6 +791,319 @@ func TestCloudScanWorkerLifecycleAndOpenListContext(t *testing.T) {
 			if processed.Load() != 1 {
 				t.Fatalf("runWorkers(%d) processed = %d, want 1", tc, processed.Load())
 			}
+		}
+	})
+}
+
+func TestRunWorkersCancelOnStartupNoRace(t *testing.T) {
+	setupScanTestEnv(t)
+
+	for iter := range 200 {
+		ctx, cancel := context.WithCancel(t.Context())
+		if iter%2 == 0 {
+			cancel()
+		}
+		base := &scanBaseImpl{
+			ctx:        ctx,
+			scrapePath: &models.ScrapePath{SourcePath: "/root", SourcePathId: "/root"},
+			pathBuffer: []string{"stale-entry"},
+		}
+		if iter%2 == 1 {
+			go cancel()
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- base.runWorkers(2, "/root", func(_ int, _ string) bool {
+				defer base.wg.Done()
+				return true
+			})
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("第 %d 轮 runWorkers 返回意外错误：%v", iter, err)
+			}
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatalf("第 %d 轮启动即取消导致 runWorkers 挂死", iter)
+		}
+		cancel()
+	}
+}
+
+func TestCloudScanPersistsPOSIXPathsOnWindows(t *testing.T) {
+	t.Run("openlist_tvshow_and_movie_persist_posix_paths", func(t *testing.T) {
+		origCheck := checkOpenlistScanPathExists
+		origList := listOpenlistScanFilesPage
+		t.Cleanup(func() {
+			checkOpenlistScanPathExists = origCheck
+			listOpenlistScanFilesPage = origList
+		})
+
+		checkOpenlistScanPathExists = func(_ context.Context, _ *openlist.Client, _ string) error {
+			return nil
+		}
+
+		t.Run("tvshow_with_season_folder", func(t *testing.T) {
+			setupScanTestEnv(t)
+			var requestedPaths []string
+			var mu sync.Mutex
+			listOpenlistScanFilesPage = func(_ context.Context, _ *openlist.Client, p string, _ int, _ int) (*openlist.FileListResp, error) {
+				mu.Lock()
+				requestedPaths = append(requestedPaths, p)
+				mu.Unlock()
+				switch p {
+				case "/media/tv":
+					return &openlist.FileListResp{Content: []openlist.FileListItemInfo{{Name: "Demo Show", IsDir: true}}}, nil
+				case "/media/tv/Demo Show":
+					return &openlist.FileListResp{Content: []openlist.FileListItemInfo{{Name: "Season 1", IsDir: true}}}, nil
+				case "/media/tv/Demo Show/Season 1":
+					return &openlist.FileListResp{Content: []openlist.FileListItemInfo{
+						{Name: "Demo.Show.S01E01.mkv", Size: 100, IsDir: false},
+						{Name: "Demo.Show.S01E01.zh.srt", Size: 10, IsDir: false},
+					}}, nil
+				default:
+					return &openlist.FileListResp{}, nil
+				}
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			sp := &models.ScrapePath{
+				ID:           1,
+				SourceType:   models.SourceTypeOpenList,
+				MediaType:    models.MediaTypeTvShow,
+				SourcePath:   "/media/tv",
+				SourcePathId: "/media/tv",
+				VideoExtList: []string{".mkv"},
+			}
+			scanner := NewOpenlistScanImpl(sp, nil, ctx)
+			if err := scanner.GetNetFileFiles(); err != nil {
+				t.Fatalf("OpenList TV scan failed: %v", err)
+			}
+
+			var scanned []models.ScrapeMediaFile
+			if err := db.Db.Find(&scanned).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(scanned) != 1 {
+				t.Fatalf("scanned count = %d, want 1", len(scanned))
+			}
+			mf := scanned[0]
+			if mf.TvshowPath != "/media/tv/Demo Show" || mf.TvshowPathId != "/media/tv/Demo Show" {
+				t.Fatalf("unexpected TvshowPath/Id: path=%q id=%q", mf.TvshowPath, mf.TvshowPathId)
+			}
+			if mf.Path != "/media/tv/Demo Show/Season 1" || mf.PathId != "/media/tv/Demo Show/Season 1" {
+				t.Fatalf("unexpected Season Path/Id: path=%q id=%q", mf.Path, mf.PathId)
+			}
+			if mf.VideoFileId != "/media/tv/Demo Show/Season 1/Demo.Show.S01E01.mkv" {
+				t.Fatalf("unexpected VideoFileId: %q", mf.VideoFileId)
+			}
+			for _, field := range []string{mf.Path, mf.PathId, mf.TvshowPath, mf.TvshowPathId, mf.VideoFileId, mf.SubtitleFileJson} {
+				if strings.Contains(field, `\`) {
+					t.Fatalf("persisted cloud field contains backslash: %q", field)
+				}
+			}
+		})
+
+		t.Run("movie_direct_child_dir", func(t *testing.T) {
+			setupScanTestEnv(t)
+			listOpenlistScanFilesPage = func(_ context.Context, _ *openlist.Client, p string, _ int, _ int) (*openlist.FileListResp, error) {
+				switch p {
+				case "/media":
+					return &openlist.FileListResp{Content: []openlist.FileListItemInfo{{Name: "Incoming", IsDir: true}}}, nil
+				case "/media/Incoming":
+					return &openlist.FileListResp{Content: []openlist.FileListItemInfo{{Name: "Avatar.2009.mkv", Size: 200, IsDir: false}}}, nil
+				default:
+					return &openlist.FileListResp{}, nil
+				}
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			sp := &models.ScrapePath{
+				ID:           2,
+				SourceType:   models.SourceTypeOpenList,
+				MediaType:    models.MediaTypeMovie,
+				SourcePath:   "/media",
+				SourcePathId: "/media",
+				VideoExtList: []string{".mkv"},
+			}
+			scanner := NewOpenlistScanImpl(sp, nil, ctx)
+			if err := scanner.GetNetFileFiles(); err != nil {
+				t.Fatalf("OpenList movie scan failed: %v", err)
+			}
+
+			var scanned []models.ScrapeMediaFile
+			if err := db.Db.Find(&scanned).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(scanned) != 1 {
+				t.Fatalf("scanned count = %d, want 1", len(scanned))
+			}
+			mf := scanned[0]
+			if mf.Path != "/media/Incoming" || mf.PathId != "/media/Incoming" || mf.VideoFileId != "/media/Incoming/Avatar.2009.mkv" {
+				t.Fatalf("unexpected movie POSIX paths: path=%q pathId=%q videoId=%q", mf.Path, mf.PathId, mf.VideoFileId)
+			}
+		})
+	})
+
+	t.Run("extract_season_episode_normalizes_all_cloud_sources", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			sourceType     models.SourceType
+			sourcePath     string
+			tvshowPath     string
+			tvshowPathID   string
+			wantPath       string
+			wantPathID     string
+			wantTvshowPath string
+			wantTvshowID   string
+		}{
+			{
+				name:           "openlist_backslashes",
+				sourceType:     models.SourceTypeOpenList,
+				sourcePath:     "/media/tv",
+				tvshowPath:     `\media\tv\ShowA\Season 2`,
+				tvshowPathID:   `\media\tv\ShowA\Season 2`,
+				wantPath:       "/media/tv/ShowA/Season 2",
+				wantPathID:     "/media/tv/ShowA/Season 2",
+				wantTvshowPath: "/media/tv/ShowA",
+				wantTvshowID:   "/media/tv/ShowA",
+			},
+			{
+				name:           "baidupan_posix",
+				sourceType:     models.SourceTypeBaiduPan,
+				sourcePath:     "/media/tv",
+				tvshowPath:     "/media/tv/ShowB/Season 1",
+				tvshowPathID:   "/media/tv/ShowB/Season 1",
+				wantPath:       "/media/tv/ShowB/Season 1",
+				wantPathID:     "/media/tv/ShowB/Season 1",
+				wantTvshowPath: "/media/tv/ShowB",
+				wantTvshowID:   "/media/tv/ShowB",
+			},
+			{
+				name:           "v115_preserves_cid_and_posix_paths",
+				sourceType:     models.SourceType115,
+				sourcePath:     "/media/tv",
+				tvshowPath:     "media/tv/ShowC/Season 3",
+				tvshowPathID:   "cid-season-3",
+				wantPath:       "media/tv/ShowC/Season 3",
+				wantPathID:     "cid-season-3",
+				wantTvshowPath: "media/tv/ShowC",
+				wantTvshowID:   "",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupScanTestEnv(t)
+				base := &scanBaseImpl{
+					scrapePath: &models.ScrapePath{
+						SourceType:   tc.sourceType,
+						VideoExtList: []string{".mkv"},
+					},
+				}
+				mf := &models.ScrapeMediaFile{
+					SourceType:    tc.sourceType,
+					MediaType:     models.MediaTypeTvShow,
+					SourcePath:    tc.sourcePath,
+					TvshowPath:    tc.tvshowPath,
+					TvshowPathId:  tc.tvshowPathID,
+					VideoFilename: "Show.S01E01.mkv",
+					SeasonNumber:  -1,
+					EpisodeNumber: -1,
+				}
+				if err := base.ExtractSeasonEpisode(mf); err != nil {
+					t.Fatalf("ExtractSeasonEpisode failed: %v", err)
+				}
+				if mf.Path != tc.wantPath || mf.PathId != tc.wantPathID || mf.TvshowPath != tc.wantTvshowPath || mf.TvshowPathId != tc.wantTvshowID {
+					t.Fatalf("got (path=%q, pathId=%q, tvshow=%q, tvshowId=%q), want (%q, %q, %q, %q)",
+						mf.Path, mf.PathId, mf.TvshowPath, mf.TvshowPathId,
+						tc.wantPath, tc.wantPathID, tc.wantTvshowPath, tc.wantTvshowID)
+				}
+			})
+		}
+	})
+
+	t.Run("preserves_whitespace_cloud_names_and_prevents_self_loop", func(t *testing.T) {
+		if got := joinScanCloudPath("/movies", " "); got != "/movies/ " {
+			t.Fatalf("joinScanCloudPath(\"/movies\", \" \") = %q, want %q", got, "/movies/ ")
+		}
+		if got := joinScanCloudPath("/movies", "Demo "); got != "/movies/Demo " {
+			t.Fatalf("joinScanCloudPath(\"/movies\", \"Demo \") = %q, want %q", got, "/movies/Demo ")
+		}
+		if got := joinScanCloudPath("/movies/ ", " Avatar.mkv"); got != "/movies/ / Avatar.mkv" {
+			t.Fatalf("joinScanCloudPath(\"/movies/ \", \" Avatar.mkv\") = %q, want %q", got, "/movies/ / Avatar.mkv")
+		}
+
+		origCheck := checkOpenlistScanPathExists
+		origList := listOpenlistScanFilesPage
+		t.Cleanup(func() {
+			checkOpenlistScanPathExists = origCheck
+			listOpenlistScanFilesPage = origList
+		})
+		checkOpenlistScanPathExists = func(_ context.Context, _ *openlist.Client, _ string) error {
+			return nil
+		}
+
+		setupScanTestEnv(t)
+		var visitCount atomic.Int32
+		listOpenlistScanFilesPage = func(_ context.Context, _ *openlist.Client, p string, _ int, _ int) (*openlist.FileListResp, error) {
+			if visitCount.Add(1) > 20 {
+				t.Errorf("scan loop detected on path %q", p)
+				return &openlist.FileListResp{}, nil
+			}
+			switch p {
+			case "/movies":
+				return &openlist.FileListResp{Content: []openlist.FileListItemInfo{
+					{Name: " ", IsDir: true},
+					{Name: "Demo ", IsDir: true},
+					{Name: ".", IsDir: true},
+					{Name: "", IsDir: true},
+				}}, nil
+			case "/movies/ ":
+				return &openlist.FileListResp{Content: []openlist.FileListItemInfo{
+					{Name: " Space.mkv", Size: 100, IsDir: false},
+				}}, nil
+			case "/movies/Demo ":
+				return &openlist.FileListResp{Content: []openlist.FileListItemInfo{
+					{Name: "Trailing.mkv", Size: 100, IsDir: false},
+				}}, nil
+			default:
+				return &openlist.FileListResp{}, nil
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		sp := &models.ScrapePath{
+			ID:           10,
+			SourceType:   models.SourceTypeOpenList,
+			MediaType:    models.MediaTypeMovie,
+			SourcePath:   "/movies",
+			SourcePathId: "/movies",
+			VideoExtList: []string{".mkv"},
+		}
+		scanner := NewOpenlistScanImpl(sp, nil, ctx)
+		if err := scanner.GetNetFileFiles(); err != nil {
+			t.Fatalf("whitespace cloud scan failed: %v", err)
+		}
+
+		var scanned []models.ScrapeMediaFile
+		if err := db.Db.Find(&scanned).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(scanned) != 2 {
+			t.Fatalf("expected 2 scanned files, got %d: %+v", len(scanned), scanned)
+		}
+		gotByVideo := map[string]models.ScrapeMediaFile{}
+		for _, item := range scanned {
+			gotByVideo[item.VideoFileId] = item
+		}
+		if f, ok := gotByVideo["/movies/ / Space.mkv"]; !ok || f.Path != "/movies/ " {
+			t.Fatalf("space-named folder/file corrupted: %+v", gotByVideo)
+		}
+		if f, ok := gotByVideo["/movies/Demo /Trailing.mkv"]; !ok || f.Path != "/movies/Demo " {
+			t.Fatalf("trailing-space folder corrupted: %+v", gotByVideo)
 		}
 	})
 }

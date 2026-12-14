@@ -1329,3 +1329,104 @@ func TestDirectAndMirrorIgnoreEnvProxy(t *testing.T) {
 		t.Fatalf("直连/镜像/应用代理测试均不得命中进程环境代理，实际命中 %d 次", hits)
 	}
 }
+
+func TestProxyAndNoEnvProxyTransportTimeouts(t *testing.T) {
+	proxyURL, err := url.Parse("http://127.0.0.1:7890")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTransportTimeouts := func(t *testing.T, tr *http.Transport, expectProxy bool) {
+		t.Helper()
+		if tr == nil {
+			t.Fatal("transport 不应为 nil")
+		}
+		if tr.DialContext == nil {
+			t.Fatal("DialContext 不应为 nil")
+		}
+		if tr.TLSHandshakeTimeout != 10*time.Second {
+			t.Fatalf("TLSHandshakeTimeout = %v，期望 10s", tr.TLSHandshakeTimeout)
+		}
+		if tr.ResponseHeaderTimeout != 30*time.Second {
+			t.Fatalf("ResponseHeaderTimeout = %v，期望 30s", tr.ResponseHeaderTimeout)
+		}
+		if tr.IdleConnTimeout != 90*time.Second {
+			t.Fatalf("IdleConnTimeout = %v，期望 90s", tr.IdleConnTimeout)
+		}
+		if tr.MaxIdleConns != 100 {
+			t.Fatalf("MaxIdleConns = %d，期望 100", tr.MaxIdleConns)
+		}
+		if expectProxy {
+			if tr.Proxy == nil {
+				t.Fatal("Proxy 不应为 nil")
+			}
+			req, _ := http.NewRequest(http.MethodGet, "https://github.com/example", nil)
+			got, err := tr.Proxy(req)
+			if err != nil || got == nil || got.String() != proxyURL.String() {
+				t.Fatalf("Proxy(req) = (%v, %v)，期望 %s", got, err, proxyURL)
+			}
+		} else if tr.Proxy != nil {
+			t.Fatal("newNoEnvProxyTransport 不应设置 Proxy")
+		}
+	}
+
+	t.Run("default transport clone", func(t *testing.T) {
+		assertTransportTimeouts(t, newProxyTransport(proxyURL), true)
+		assertTransportTimeouts(t, newNoEnvProxyTransport(), false)
+	})
+
+	t.Run("fallback when DefaultTransport is custom RoundTripper", func(t *testing.T) {
+		old := http.DefaultTransport
+		http.DefaultTransport = githubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, errors.New("stub")
+		})
+		t.Cleanup(func() { http.DefaultTransport = old })
+
+		assertTransportTimeouts(t, newProxyTransport(proxyURL), true)
+		assertTransportTimeouts(t, newNoEnvProxyTransport(), false)
+	})
+
+	t.Run("tier2 proxy access uses bounded transport", func(t *testing.T) {
+		proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "[]")
+		}))
+		defer proxyServer.Close()
+
+		oldReleaseProbe := githubReleaseProbeURL
+		oldDownloadProbe := githubDownloadProbeURL
+		githubReleaseProbeURL = "http://api-github.example.test/releases"
+		githubDownloadProbeURL = "http://github-dl.example.test/checksums.txt"
+		t.Cleanup(func() {
+			githubReleaseProbeURL = oldReleaseProbe
+			githubDownloadProbeURL = oldDownloadProbe
+		})
+
+		m := newManager(proxyServer.URL, "")
+		m.testTimeout = 2 * time.Second
+		t.Cleanup(m.ClearCache)
+
+		apiAccess, err := m.GetAPIAccess(t.Context())
+		if err != nil {
+			t.Fatalf("GetAPIAccess failed: %v", err)
+		}
+		apiTr, ok := apiAccess.Client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("API Transport 类型 = %T，期望 *http.Transport", apiAccess.Client.Transport)
+		}
+		if apiTr.DialContext == nil || apiTr.TLSHandshakeTimeout != 10*time.Second || apiTr.ResponseHeaderTimeout != 30*time.Second || apiTr.IdleConnTimeout != 90*time.Second || apiTr.MaxIdleConns != 100 || apiTr.Proxy == nil {
+			t.Fatalf("API proxy transport 超时配置异常: %+v", apiTr)
+		}
+
+		dlAccess, err := m.GetDownloadAccess(t.Context())
+		if err != nil {
+			t.Fatalf("GetDownloadAccess failed: %v", err)
+		}
+		dlTr, ok := dlAccess.Client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("Download Transport 类型 = %T，期望 *http.Transport", dlAccess.Client.Transport)
+		}
+		if dlTr.DialContext == nil || dlTr.TLSHandshakeTimeout != 10*time.Second || dlTr.ResponseHeaderTimeout != 30*time.Second || dlTr.IdleConnTimeout != 90*time.Second || dlTr.MaxIdleConns != 100 || dlTr.Proxy == nil {
+			t.Fatalf("Download proxy transport 超时配置异常: %+v", dlTr)
+		}
+	})
+}

@@ -119,6 +119,7 @@
               :min="AI_TIMEOUT_LIMITS.min"
               :max="AI_TIMEOUT_LIMITS.max"
               :step="1"
+              :precision="0"
               controls-position="right"
               class="setting-number-input qms-tabular"
             />

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/service/emby"
 	"qmediasync/internal/proxy/emby302/service/openlist"
 	"qmediasync/internal/proxy/emby302/util/https"
@@ -86,14 +87,14 @@ func NewByRemote(ctx context.Context, client *http.Client, url string, header ht
 	}
 	lastSepPos := strings.LastIndex(url[:queryPos], "/")
 	if lastSepPos == -1 {
-		return nil, fmt.Errorf("错误的 M3U8 地址: %s", url)
+		return nil, fmt.Errorf("错误的 M3U8 地址: %s", sanitizeURLForLog(url))
 	}
 	baseUrl := url[:lastSepPos+1]
 
 	// 2 请求远程地址
 	resp, err := https.Get(url).Client(client).Context(ctx).Header(header).Do()
 	if err != nil {
-		return nil, fmt.Errorf("请求远程地址失败, URL: %s, 错误: %v", url, err)
+		return nil, fmt.Errorf("请求远程地址失败, URL: %s, 错误: %v", sanitizeURLForLog(url), helpers.URLRequestErrorForLog(err))
 	}
 	defer resp.Body.Close()
 
@@ -235,7 +236,7 @@ func (i *Info) UpdateContent(ctx context.Context, client *http.Client) error {
 	// 解析地址
 	newInfo, err := NewByRemote(ctx, client, res.Data.Url, nil)
 	if err != nil {
-		return fmt.Errorf("解析远程 M3U8 失败, URL: %s, 错误: %v", res.Data, err)
+		return fmt.Errorf("解析远程 M3U8 失败, URL: %s, 错误: %v", sanitizeURLForLog(res.Data.Url), helpers.URLRequestErrorForLog(err))
 	}
 
 	// 拷贝最新数据

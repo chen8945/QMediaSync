@@ -6,7 +6,9 @@ import {
   createPasswordRule,
   createUsernameRule,
   getTextLength,
+  getUtf8ByteLength,
   userCredentialLimits,
+  validatePassword,
 } from '@/utils/userCredentials'
 
 describe('userCredentials', () => {
@@ -25,7 +27,7 @@ describe('userCredentials', () => {
     expect(userCredentialLimits.username.max).toBe(20)
   })
 
-  it('密码规则与后端保持至少 6 个字符', () => {
+  it('密码规则与后端保持至少 6 个字符且不超过 72 字节', () => {
     const rule = createPasswordRule('密码')
 
     expect(rule.validator('12345')).toBe('密码长度至少 6 个字符')
@@ -33,8 +35,14 @@ describe('userCredentials', () => {
     expect(rule.validator('secret')).toBe('密码不能是纯数字或纯字母')
     expect(rule.validator('12345!')).toBeUndefined()
     expect(rule.validator('secret1')).toBeUndefined()
+    expect(rule.validator('a'.repeat(71) + '1')).toBeUndefined()
+    expect(rule.validator('a'.repeat(72) + '1')).toBe('密码长度不能超过 72 字节')
+    expect(rule.validator('密'.repeat(23) + '123')).toBeUndefined()
+    expect(rule.validator('密'.repeat(24) + '1')).toBe('密码长度不能超过 72 字节')
+    expect(validatePassword('密'.repeat(25) + '1')).toBe('密码长度不能超过 72 字节')
     expect(rule.validator('')).toBe('请输入密码')
     expect(userCredentialLimits.password.min).toBe(6)
+    expect(userCredentialLimits.password.maxBytes).toBe(72)
   })
 
   it('登录规则只校验非空以兼容旧账号', () => {
@@ -46,10 +54,13 @@ describe('userCredentials', () => {
     expect(usernameRule.validator('abcdefghijklmnopqrstu')).toBe('用户名长度不能超过 20 个字符')
     expect(usernameRule.validator('   ')).toBe('请输入用户名')
     expect(passwordRule.validator('12345')).toBeUndefined()
+    expect(passwordRule.validator('a'.repeat(80) + '1')).toBeUndefined()
     expect(passwordRule.validator('')).toBe('请输入密码')
   })
 
-  it('按用户可见字符计数', () => {
+  it('按用户可见字符和 UTF-8 字节计数', () => {
     expect(getTextLength('管理员')).toBe(3)
+    expect(getUtf8ByteLength('abc')).toBe(3)
+    expect(getUtf8ByteLength('密'.repeat(24) + '1')).toBe(73)
   })
 })

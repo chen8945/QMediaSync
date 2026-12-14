@@ -213,13 +213,19 @@ func TestSplitOpenListFileIDs(t *testing.T) {
 }
 
 func TestBuildBaiduTransferItems(t *testing.T) {
-	spaced := BuildBaiduTransferItems([]string{"/source/A.mkv "}, "/dest ")
+	spaced, err := BuildBaiduTransferItems([]string{"/source/A.mkv "}, "/dest ")
+	if err != nil {
+		t.Fatalf("BuildBaiduTransferItems spaced error = %v", err)
+	}
 	if spaced[0].Path != "/source/A.mkv " || spaced[0].NewName != "A.mkv " || spaced[0].Dest != "/dest " {
 		t.Fatalf("路径空白被修改：%+v", spaced[0])
 	}
-	items := BuildBaiduTransferItems([]string{"/source/A.mkv", "source/B.mkv"}, "dest/dir")
-	if len(items) != 2 {
-		t.Fatalf("len = %d, want 2", len(items))
+	items, err := BuildBaiduTransferItems([]string{"/source/A.mkv", "source/B.mkv", `source\sub\Good, Bad.mkv`, "/ "}, `dest\dir`)
+	if err != nil {
+		t.Fatalf("BuildBaiduTransferItems valid error = %v", err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("len = %d, want 4", len(items))
 	}
 	if items[0].Path != "/source/A.mkv" || items[0].Dest != "/dest/dir" || items[0].NewName != "A.mkv" {
 		t.Fatalf("items[0] = %+v", items[0])
@@ -227,10 +233,40 @@ func TestBuildBaiduTransferItems(t *testing.T) {
 	if items[1].Path != "/source/B.mkv" || items[1].Dest != "/dest/dir" || items[1].NewName != "B.mkv" {
 		t.Fatalf("items[1] = %+v", items[1])
 	}
+	if items[2].Path != "/source/sub/Good, Bad.mkv" || items[2].Dest != "/dest/dir" || items[2].NewName != "Good, Bad.mkv" {
+		t.Fatalf("items[2] = %+v", items[2])
+	}
+	if items[3].Path != "/ " || items[3].Dest != "/dest/dir" || items[3].NewName != " " {
+		t.Fatalf("items[3] = %+v", items[3])
+	}
 
-	root := BuildBaiduTransferItems([]string{"/A.mkv"}, "/")
+	root, err := BuildBaiduTransferItems([]string{"/A.mkv"}, "/")
+	if err != nil {
+		t.Fatalf("BuildBaiduTransferItems root dest error = %v", err)
+	}
 	if len(root) != 1 || root[0].Dest != "/" {
 		t.Fatalf("root dest = %+v", root)
+	}
+
+	for _, bad := range []struct {
+		name string
+		ids  []string
+		dest string
+	}{
+		{name: "empty_file_ids", ids: nil, dest: "/dest"},
+		{name: "blank_source", ids: []string{"   "}, dest: "/dest"},
+		{name: "root_source", ids: []string{"/"}, dest: "/dest"},
+		{name: "dot_segment", ids: []string{"/source/./A.mkv"}, dest: "/dest"},
+		{name: "dotdot_segment", ids: []string{"/source/../A.mkv"}, dest: "/dest"},
+		{name: "backslash_dotdot", ids: []string{`source\..\A.mkv`}, dest: "/dest"},
+		{name: "blank_dest", ids: []string{"/source/A.mkv"}, dest: "   "},
+		{name: "dest_dotdot", ids: []string{"/source/A.mkv"}, dest: "/dest/../escape"},
+	} {
+		t.Run("reject_"+bad.name, func(t *testing.T) {
+			if got, err := BuildBaiduTransferItems(bad.ids, bad.dest); err == nil {
+				t.Fatalf("BuildBaiduTransferItems(%v, %q) = %+v, want error", bad.ids, bad.dest, got)
+			}
+		})
 	}
 }
 

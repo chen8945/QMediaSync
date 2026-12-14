@@ -91,22 +91,37 @@ mainloop:
 
 // 检查每一部分是否存在，不存在就创建
 func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) (pathId, remotePath string, err error) {
+	if d.s == nil || d.s.TargetPath == "" {
+		return "", "", fmt.Errorf("OpenList 目标根路径为空，无法创建目录：%s", path)
+	}
 	// 检查路径是否存在
 	relPath, err := filepath.Rel(d.s.TargetPath, path)
 	if err != nil {
 		return "", "", fmt.Errorf("计算相对路径失败：%s，%w", path, err)
 	}
-	relPath = filepath.ToSlash(relPath)
-	// 如果不以 / 开头，则加上 /。
-	if !strings.HasPrefix(relPath, "/") {
-		relPath = "/" + relPath
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
 	}
-	// 分隔
-	pathParts := strings.Split(relPath, "/")
+	relPath = filepath.ToSlash(relPath)
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, "../") {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
+	}
+	rawParts := strings.Split(strings.TrimPrefix(relPath, "/"), "/")
+	pathParts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		if part == "" || part == "." || part == ".." {
+			return "", "", fmt.Errorf("目录路径包含非法路径段：%s", path)
+		}
+		pathParts = append(pathParts, part)
+	}
+	if len(pathParts) == 0 {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
+	}
+	relPath = "/" + pathpkg.Join(pathParts...)
 	// 反向检查，找到哪一级不存在，再正向创建
 	notExistIndex := -1
 	for i := range slices.Backward(pathParts) {
-		dir := pathpkg.Join(pathParts[:i+1]...)
+		dir := "/" + pathpkg.Join(pathParts[:i+1]...)
 		fsDetail, err := d.client.FileDetailContext(ctx, dir)
 		if ctx != nil && ctx.Err() != nil {
 			return "", "", ctx.Err()
@@ -126,24 +141,27 @@ func (d *openListDriver) CreateDirRecursively(ctx context.Context, path string) 
 	}
 	// 正向创建
 	for i := notExistIndex; i < len(pathParts); i++ {
-		dir := pathpkg.Join(pathParts[:i+1]...)
+		dir := "/" + pathpkg.Join(pathParts[:i+1]...)
 		err := d.client.MkdirContext(ctx, dir)
 		if err != nil {
 			return "", "", fmt.Errorf("创建目录失败：%s，错误：%w", dir, err)
 		}
-		// fullLocalPath := filepath.ToSlash(filepath.Join(d.s.TargetPath, dir))
 		// 将新添加的目录加入同步缓存
-		syncFileCache := &SyncFileCache{
-			ParentId:   pathpkg.Dir(dir),
-			FileName:   pathpkg.Base(dir),
-			FileType:   cloudtypes.TypeDir,
-			IsVideo:    false,
-			IsMeta:     false,
-			SourceType: models.SourceTypeOpenList,
+		if d.s.memSyncCache != nil {
+			syncFileCache := &SyncFileCache{
+				ParentId:   pathpkg.Dir(dir),
+				FileName:   pathpkg.Base(dir),
+				FileType:   cloudtypes.TypeDir,
+				IsVideo:    false,
+				IsMeta:     false,
+				SourceType: models.SourceTypeOpenList,
+			}
+			syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
+			_ = d.s.memSyncCache.Insert(syncFileCache)
 		}
-		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
-		d.s.memSyncCache.Insert(syncFileCache)
-		d.s.Logger.Debugf("创建网盘目录：%s", dir)
+		if d.s.Logger != nil {
+			d.s.Logger.Debugf("创建网盘目录：%s", dir)
+		}
 	}
 	return relPath, relPath, nil
 }

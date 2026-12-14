@@ -22,6 +22,8 @@ func setupAPIKeyControllerTest(t *testing.T) (*models.User, *bytes.Buffer) {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldLogger := helpers.AppLogger
+	t.Cleanup(func() { helpers.AppLogger = oldLogger })
 	var logBuf bytes.Buffer
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
 	setupControllerTestDB(t, &models.User{}, &models.ApiKey{})

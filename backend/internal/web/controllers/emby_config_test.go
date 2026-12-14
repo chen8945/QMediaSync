@@ -261,7 +261,7 @@ func requestMediaLibraryConfig(t *testing.T, router *gin.Engine, kind models.Med
 	return response
 }
 
-func TestGetEmbyLibraries连接失败隐藏密钥(t *testing.T) {
+func TestGetEmbyLibrariesHidesSecretsOnConnectionFailure(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
 	r.GET("/emby/libraries", GetEmbyLibraries)
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -276,7 +276,7 @@ func TestGetEmbyLibraries连接失败隐藏密钥(t *testing.T) {
 	}
 }
 
-func TestUpdateEmbyConfig省略每日首次全量同步字段时保留现有配置(t *testing.T) {
+func TestUpdateEmbyConfigPreservesDailyFullSyncWhenOmitted(t *testing.T) {
 	r := setupEmbyConfigControllerTest(t)
 	if err := db.Db.Create(&models.MediaServerConfig{
 		MediaServerType:           models.MediaServerEmby,

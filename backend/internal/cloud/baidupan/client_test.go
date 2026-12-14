@@ -1503,3 +1503,214 @@ func TestGetAllFilesGuardsNilResponseAndNilList(t *testing.T) {
 		})
 	}
 }
+
+func TestFileManagerRejectsRootAndBlankSourcePathsWithoutHTTP(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+	}))
+	t.Cleanup(server.Close)
+
+	client := newTestBaiduClient(server.URL, "test-token")
+
+	invalidPaths := []struct {
+		name string
+		path string
+	}{
+		{name: "empty", path: ""},
+		{name: "spaces_only", path: "   "},
+		{name: "root_slash", path: "/"},
+		{name: "double_slash", path: "//"},
+		{name: "dot", path: "."},
+		{name: "dotdot", path: ".."},
+		{name: "slash_dot", path: "/."},
+		{name: "traversal_to_root", path: "/a/.."},
+		{name: "nested_dotdot", path: "/a/../b"},
+		{name: "nested_dot", path: "/a/./b"},
+		{name: "backslash_root", path: `\`},
+		{name: "backslash_traversal_to_root", path: `\a\..`},
+		{name: "backslash_nested_dotdot", path: `\a\..\b`},
+	}
+
+	for _, tc := range invalidPaths {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if err := client.Del(t.Context(), []string{tc.path}); err == nil {
+				t.Fatalf("Del(%q) = nil, want error", tc.path)
+			}
+			if err := client.Rename(t.Context(), tc.path, "new.mkv"); err == nil {
+				t.Fatalf("Rename(%q) = nil, want error", tc.path)
+			}
+			if err := client.RenameBatch(t.Context(), []ReNameItem{{Path: tc.path, NewName: "new.mkv"}}); err == nil {
+				t.Fatalf("RenameBatch(%q) = nil, want error", tc.path)
+			}
+			if err := client.Move(t.Context(), tc.path, "/dest", "new.mkv"); err == nil {
+				t.Fatalf("Move(%q) = nil, want error", tc.path)
+			}
+			if err := client.MoveBatch(t.Context(), []MoveOrCopyItem{{Path: tc.path, Dest: "/dest", NewName: "new.mkv"}}); err == nil {
+				t.Fatalf("MoveBatch(%q) = nil, want error", tc.path)
+			}
+			if err := client.Copy(t.Context(), tc.path, "/dest"); err == nil {
+				t.Fatalf("Copy(%q) = nil, want error", tc.path)
+			}
+			if err := client.CopyBatch(t.Context(), []MoveOrCopyItem{{Path: tc.path, Dest: "/dest", NewName: "new.mkv"}}); err == nil {
+				t.Fatalf("CopyBatch(%q) = nil, want error", tc.path)
+			}
+		})
+	}
+
+	invalidNewNames := []struct {
+		name    string
+		newName string
+	}{
+		{name: "empty", newName: ""},
+		{name: "dot", newName: "."},
+		{name: "dotdot", newName: ".."},
+		{name: "slash", newName: "a/b"},
+		{name: "backslash", newName: `a\b`},
+		{name: "traversal", newName: "../escape"},
+	}
+	for _, tc := range invalidNewNames {
+		t.Run("reject_newname_"+tc.name, func(t *testing.T) {
+			if err := client.Rename(t.Context(), "/dir/a.mkv", tc.newName); err == nil {
+				t.Fatalf("Rename(newName=%q) = nil, want error", tc.newName)
+			}
+			if err := client.RenameBatch(t.Context(), []ReNameItem{{Path: "/dir/a.mkv", NewName: tc.newName}}); err == nil {
+				t.Fatalf("RenameBatch(newName=%q) = nil, want error", tc.newName)
+			}
+			if err := client.Move(t.Context(), "/dir/a.mkv", "/dest", tc.newName); err == nil {
+				t.Fatalf("Move(newName=%q) = nil, want error", tc.newName)
+			}
+			if err := client.MoveBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/a.mkv", Dest: "/dest", NewName: tc.newName}}); err == nil {
+				t.Fatalf("MoveBatch(newName=%q) = nil, want error", tc.newName)
+			}
+			if err := client.CopyBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/a.mkv", Dest: "/dest", NewName: tc.newName}}); err == nil {
+				t.Fatalf("CopyBatch(newName=%q) = nil, want error", tc.newName)
+			}
+		})
+	}
+
+	for _, badDest := range []string{"", "   ", "/dest/../escape", "/dest/./sub", `dest\..\escape`} {
+		t.Run("reject_dest_"+badDest, func(t *testing.T) {
+			if err := client.Move(t.Context(), "/dir/a.mkv", badDest, "a.mkv"); err == nil {
+				t.Fatalf("Move(dest=%q) = nil, want error", badDest)
+			}
+			if err := client.MoveBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/a.mkv", Dest: badDest, NewName: "a.mkv"}}); err == nil {
+				t.Fatalf("MoveBatch(dest=%q) = nil, want error", badDest)
+			}
+			if err := client.Copy(t.Context(), "/dir/a.mkv", badDest); err == nil {
+				t.Fatalf("Copy(dest=%q) = nil, want error", badDest)
+			}
+			if err := client.CopyBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/a.mkv", Dest: badDest, NewName: "a.mkv"}}); err == nil {
+				t.Fatalf("CopyBatch(dest=%q) = nil, want error", badDest)
+			}
+		})
+	}
+
+	if err := client.Del(t.Context(), nil); err == nil {
+		t.Fatal("Del(nil) = nil, want error")
+	}
+
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("invalid source paths triggered %d upstream HTTP requests, want 0", got)
+	}
+
+	t.Run("allow_root_dest_and_literal_space_entry", func(t *testing.T) {
+		if err := client.Move(t.Context(), "/dir/a.mkv", "/", "a.mkv"); err != nil {
+			t.Fatalf("Move into root failed: %v", err)
+		}
+		if err := client.MoveBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/a.mkv", Dest: "/", NewName: " "}}); err != nil {
+			t.Fatalf("MoveBatch literal space newName into root failed: %v", err)
+		}
+		if err := client.Copy(t.Context(), "/dir/a.mkv", "/"); err != nil {
+			t.Fatalf("Copy into root failed: %v", err)
+		}
+		if err := client.CopyBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/Good, Bad.mkv", Dest: "/", NewName: "Good, Bad.mkv"}}); err != nil {
+			t.Fatalf("CopyBatch comma filename into root failed: %v", err)
+		}
+		if err := client.Rename(t.Context(), "/ ", "a.mkv"); err != nil {
+			t.Fatalf("Rename literal space entry failed: %v", err)
+		}
+		if err := client.RenameBatch(t.Context(), []ReNameItem{{Path: "/dir/a.mkv", NewName: " "}}); err != nil {
+			t.Fatalf("RenameBatch literal space newName failed: %v", err)
+		}
+		if err := client.Del(t.Context(), []string{"/ "}); err != nil {
+			t.Fatalf("Del literal space entry failed: %v", err)
+		}
+	})
+}
+
+func TestUploadNormalizesBackslashRemotePathAndRejectsInvalid(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	localPath := filepath.Join(t.TempDir(), "movie.nfo")
+	if err := os.WriteFile(localPath, []byte("<movie><title>Avatar</title></movie>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu             sync.Mutex
+		precreatePath  string
+		uploadPartPath string
+		createPath     string
+		httpCalls      atomic.Int32
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("method") {
+		case "precreate":
+			_ = r.ParseForm()
+			mu.Lock()
+			precreatePath = r.FormValue("path")
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"errno":0,"uploadid":"up-norm-1","block_list":[0]}`)
+		case "upload":
+			_, _ = io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			uploadPartPath = r.URL.Query().Get("path")
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"errno":0,"md5":"chunk-ok"}`)
+		case "create":
+			_ = r.ParseForm()
+			mu.Lock()
+			createPath = r.FormValue("path")
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"errno":0,"fs_id":1001,"path":"/movies/Avatar (2009)/movie.nfo","size":37}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "tok")
+	t.Cleanup(func() { _ = c.Close() })
+
+	const wantPath = "/movies/Avatar (2009)/movie.nfo"
+	res, err := c.Upload(t.Context(), localPath, `\movies\Avatar (2009)\movie.nfo`)
+	if err != nil {
+		t.Fatalf("Upload with backslash remote path failed: %v", err)
+	}
+	if res == nil || res.FsId == nil || *res.FsId != 1001 {
+		t.Fatalf("unexpected upload result: %+v", res)
+	}
+	mu.Lock()
+	gotPre, gotPart, gotCreate := precreatePath, uploadPartPath, createPath
+	mu.Unlock()
+	if gotPre != wantPath || gotPart != wantPath || gotCreate != wantPath {
+		t.Fatalf("Upload did not normalize remotePath across all steps: precreate=%q upload=%q create=%q want=%q", gotPre, gotPart, gotCreate, wantPath)
+	}
+
+	callsBeforeInvalid := httpCalls.Load()
+	for _, invalidPath := range []string{"", "   ", "/", `\`, `\\`, "/movies/../etc/passwd", `\movies\.\movie.nfo`} {
+		if _, err := c.Upload(t.Context(), localPath, invalidPath); err == nil {
+			t.Fatalf("Upload(remotePath=%q) = nil, want validation error", invalidPath)
+		}
+	}
+	if httpCalls.Load() != callsBeforeInvalid {
+		t.Fatalf("invalid remote paths should fail before HTTP requests: got %d extra calls", httpCalls.Load()-callsBeforeInvalid)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"qmediasync/internal/platform/testfs"
 )
 
 func TestCleanupTemporaryFilesPreservesUnownedData(t *testing.T) {
@@ -59,9 +61,7 @@ func TestCleanupTemporaryFilesDoesNotFollowSymlinks(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(outside, path); err != nil {
-				t.Skipf("符号链接不可用：%v", err)
-			}
+			testfs.Symlink(t, outside, path)
 			err := CleanupTemporaryFiles(config)
 			if linkName == "backups/backup-restore-123/inside" {
 				if err != nil {

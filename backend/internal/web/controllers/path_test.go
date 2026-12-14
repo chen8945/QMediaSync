@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -497,14 +498,25 @@ func TestGetNetFileListClassifiesSourceSortValidation(t *testing.T) {
 	}
 }
 
-func TestUpdateFNPathRejectsNonFnOSAndNonLoopback(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+func restoreFnOSPathsAfterTest(t *testing.T) {
+	t.Helper()
 	oldFnOS := helpers.IsFnOS
 	oldAccessible := helpers.AccessiblePathesSnapshot()
+	oldShare := helpers.SharePathesSnapshot()
 	t.Cleanup(func() {
 		helpers.IsFnOS = oldFnOS
-		helpers.SetAccessiblePathes(oldAccessible)
+		if oldAccessible == "" {
+			helpers.ResetAccessiblePathesForTest()
+		} else {
+			helpers.SetAccessiblePathes(oldAccessible)
+		}
+		helpers.SetSharePathes(oldShare)
 	})
+}
+
+func TestUpdateFNPathRejectsNonFnOSAndNonLoopback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	restoreFnOSPathsAfterTest(t)
 
 	for _, tc := range []struct {
 		name       string
@@ -556,12 +568,7 @@ func TestUpdateFNPathRejectsNonFnOSAndNonLoopback(t *testing.T) {
 
 func TestUpdateFNPathValidLoopbackAndPrefixBoundary(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldFnOS := helpers.IsFnOS
-	oldAccessible := helpers.AccessiblePathesSnapshot()
-	t.Cleanup(func() {
-		helpers.IsFnOS = oldFnOS
-		helpers.SetAccessiblePathes(oldAccessible)
-	})
+	restoreFnOSPathsAfterTest(t)
 	helpers.IsFnOS = true
 
 	// 前缀边界检查：/vol10 不应被误判为 /vol1 的子路径
@@ -642,16 +649,103 @@ func TestUpdateFNPathValidLoopbackAndPrefixBoundary(t *testing.T) {
 	}
 }
 
+func TestUpdateFNPathExplicitClearAndMissingPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	postUpdate := func(contentType, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodPost, "/api/update-fn-access-path", strings.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.RemoteAddr = "127.0.0.1:45678"
+		c.Request = req
+		UpdateFNPath(c)
+		return w
+	}
+
+	assertClearsAndFailsClosed := func(t *testing.T, contentType, body string) {
+		t.Helper()
+		restoreFnOSPathsAfterTest(t)
+		helpers.IsFnOS = true
+		t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "/vol1/media")
+		t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+		helpers.SetAccessiblePathes("/vol1/media")
+
+		w := postUpdate(contentType, body)
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("解析响应失败: %v, body=%s", err, w.Body.String())
+		}
+		if w.Code != http.StatusOK || resp.Status != http.StatusOK {
+			t.Fatalf("显式清空应返回 200 OK，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+		}
+		if got := helpers.AccessiblePathesSnapshot(); got != "" {
+			t.Fatalf("AccessiblePathes = %q, want empty", got)
+		}
+		if dirs := browser.FnOSLocalPaths(); len(dirs) != 0 {
+			t.Fatalf("显式清空后不应复活 TRIM_DATA_ACCESSIBLE_PATHS，got %#v", dirs)
+		}
+
+		listW := httptest.NewRecorder()
+		listC, _ := gin.CreateTestContext(listW)
+		listC.Request = httptest.NewRequest(http.MethodGet, "/api/path/list?source_type=local&parent_id=/vol1/media", nil)
+		GetPathList(listC)
+
+		var listResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("解析目录列表响应失败: %v, body=%s", err, listW.Body.String())
+		}
+		if listW.Code != http.StatusForbidden || listResp.Status != http.StatusForbidden || listResp.ErrorCode != ErrorCodeForbidden {
+			t.Fatalf("显式清空后访问旧授权目录应返回 403 FORBIDDEN，实际 HTTP=%d body=%s", listW.Code, listW.Body.String())
+		}
+	}
+
+	assertRejectsMissingPath := func(t *testing.T, contentType, body string) {
+		t.Helper()
+		restoreFnOSPathsAfterTest(t)
+		helpers.IsFnOS = true
+		t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "")
+		t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+		helpers.SetAccessiblePathes("/vol1/preserved")
+
+		w := postUpdate(contentType, body)
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("解析响应失败: %v, body=%s", err, w.Body.String())
+		}
+		if w.Code != http.StatusBadRequest || resp.Status != http.StatusBadRequest || resp.ErrorCode != "INVALID_REQUEST" {
+			t.Fatalf("缺失 path 应返回 400 INVALID_REQUEST，实际 HTTP=%d body=%s", w.Code, w.Body.String())
+		}
+		if len(resp.FieldErrors) != 1 || resp.FieldErrors[0].Field != "path" {
+			t.Fatalf("缺失 path 应返回 path 字段错误，实际 body=%s", w.Body.String())
+		}
+		if got := helpers.AccessiblePathesSnapshot(); got != "/vol1/preserved" {
+			t.Fatalf("被拒绝的请求不应修改已有授权目录，got %q", got)
+		}
+	}
+
+	t.Run("form_explicit_empty_path_clears_allowlist_and_fails_closed", func(t *testing.T) {
+		assertClearsAndFailsClosed(t, "application/x-www-form-urlencoded", "path=")
+	})
+	t.Run("form_missing_path_returns_400", func(t *testing.T) {
+		assertRejectsMissingPath(t, "application/x-www-form-urlencoded", "")
+	})
+	t.Run("json_explicit_empty_path_clears_allowlist_and_fails_closed", func(t *testing.T) {
+		assertClearsAndFailsClosed(t, "application/json", `{"path":""}`)
+	})
+	t.Run("json_missing_path_returns_400", func(t *testing.T) {
+		assertRejectsMissingPath(t, "application/json", `{}`)
+	})
+	t.Run("json_null_path_returns_400", func(t *testing.T) {
+		assertRejectsMissingPath(t, "application/json", `{"path":null}`)
+	})
+}
+
 func TestFNPathConcurrentReadsAndWrites(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	oldFnOS := helpers.IsFnOS
-	oldAccessible := helpers.AccessiblePathesSnapshot()
-	oldShare := helpers.SharePathesSnapshot()
-	t.Cleanup(func() {
-		helpers.IsFnOS = oldFnOS
-		helpers.SetAccessiblePathes(oldAccessible)
-		helpers.SetSharePathes(oldShare)
-	})
+	restoreFnOSPathsAfterTest(t)
 	helpers.IsFnOS = true
 	t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "/vol1/fallback")
 	t.Setenv("TRIM_DATA_SHARE_PATHS", "/vol1/share")
@@ -754,4 +848,87 @@ func TestDeleteDir115ChecksOperationResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFnOSPathNotAllowedReturnsForbidden(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	assertForbidden := func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var resp httpapi.APIResponse[any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("解析响应失败: %v, body=%s", err, w.Body.String())
+		}
+		if w.Code != http.StatusForbidden || resp.Status != http.StatusForbidden || resp.ErrorCode != ErrorCodeForbidden || resp.Message != browser.ErrFnOSPathNotAllowed.Error() {
+			t.Fatalf("期望 403 FORBIDDEN (%q)，实际 HTTP=%d body=%s", browser.ErrFnOSPathNotAllowed.Error(), w.Code, w.Body.String())
+		}
+	}
+
+	t.Run("restrictive_allowlist_blocks_list_and_create", func(t *testing.T) {
+		restoreFnOSPathsAfterTest(t)
+		t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "")
+		t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+		helpers.IsFnOS = true
+		helpers.SetAccessiblePathes("/vol1/media")
+
+		listW := httptest.NewRecorder()
+		listC, _ := gin.CreateTestContext(listW)
+		listC.Request = httptest.NewRequest(http.MethodGet, "/api/path/list?source_type=local&parent_id=/etc", nil)
+		GetPathList(listC)
+		assertForbidden(t, listW)
+
+		createBody, err := json.Marshal(requests.CreateDirRequest{
+			SourceType: models.SourceTypeLocal,
+			ParentID:   "/etc",
+			ParentPath: "/etc",
+			Name:       "forbidden-child",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		createW := httptest.NewRecorder()
+		createC, _ := gin.CreateTestContext(createW)
+		createC.Request = httptest.NewRequest(http.MethodPost, "/api/path/create", bytes.NewReader(createBody))
+		createC.Request.Header.Set("Content-Type", "application/json")
+		CreateDir(createC)
+		assertForbidden(t, createW)
+	})
+
+	t.Run("empty_allowlist_after_clear_blocks_list_and_create", func(t *testing.T) {
+		restoreFnOSPathsAfterTest(t)
+		t.Setenv("TRIM_DATA_ACCESSIBLE_PATHS", "/vol1/stale-startup")
+		t.Setenv("TRIM_DATA_SHARE_PATHS", "")
+		helpers.IsFnOS = true
+		helpers.SetAccessiblePathes("")
+
+		listW := httptest.NewRecorder()
+		listC, _ := gin.CreateTestContext(listW)
+		listC.Request = httptest.NewRequest(http.MethodGet, "/api/path/list?source_type=local&parent_id=/etc", nil)
+		GetPathList(listC)
+		assertForbidden(t, listW)
+
+		createBody, err := json.Marshal(requests.CreateDirRequest{
+			SourceType: models.SourceTypeLocal,
+			ParentID:   "/etc",
+			ParentPath: "/etc",
+			Name:       "forbidden-child",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		createW := httptest.NewRecorder()
+		createC, _ := gin.CreateTestContext(createW)
+		createC.Request = httptest.NewRequest(http.MethodPost, "/api/path/create", bytes.NewReader(createBody))
+		createC.Request.Header.Set("Content-Type", "application/json")
+		CreateDir(createC)
+		assertForbidden(t, createW)
+	})
+
+	t.Run("wrapped_err_not_exist_maps_to_forbidden", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/path/list", nil)
+		writePathOperationError(c, fmt.Errorf("%w：%w", browser.ErrFnOSPathNotAllowed, os.ErrNotExist), "获取目录列表失败")
+		assertForbidden(t, w)
+	})
 }

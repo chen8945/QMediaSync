@@ -3,6 +3,8 @@ package rename
 import (
 	"context"
 	"errors"
+	"net/url"
+	"os"
 	posixpath "path"
 	"strings"
 
@@ -273,7 +275,7 @@ func (r *RenameBaiduPan) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 	start := 0
 	for {
 		// 查询新的 fs_id
-		fsList, err := r.client.GetFileList(r.ctx, newPathId, 1, 1, int32(start), 1000)
+		fsList, err := r.client.GetFileList(r.ctx, newPathId, 0, 1, int32(start), 1000)
 		if err != nil {
 			helpers.AppLogger.Errorf("百度网盘获取文件列表失败：ID=%s，%v", newPathId, err)
 			return err
@@ -367,6 +369,12 @@ func isBaiduProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp 
 }
 
 func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
+	return r.inspectDirEntriesWithMatcher(dirPath, func(fileName string) bool {
+		return sp != nil && sp.IsVideoFile(fileName)
+	})
+}
+
+func (r *RenameBaiduPan) inspectDirEntriesWithMatcher(dirPath string, isVideo func(string) bool) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	const pageSize int32 = 1000
 	var start int32
 	for {
@@ -383,9 +391,12 @@ func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath
 				hasOtherDir = true
 				continue
 			}
-			if sp != nil && sp.IsVideoFile(file.ServerFilename) {
+			if isVideo != nil && isVideo(file.ServerFilename) {
 				hasVideo = true
 			}
+		}
+		if hasVideo && hasOtherDir {
+			return totalCount, true, true, nil
 		}
 		if int32(len(fsList)) < pageSize {
 			break
@@ -393,6 +404,29 @@ func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath
 		start += pageSize
 	}
 	return totalCount, hasVideo, hasOtherDir, nil
+}
+
+func (r *RenameBaiduPan) InspectDir(dirPath, dirID string) (bool, bool, error) {
+	if r == nil || r.client == nil {
+		return false, false, errors.New("百度网盘客户端未初始化，无法检查目录内容")
+	}
+	target := normalizeBaiduRemotePath(dirID)
+	if target == "" {
+		target = normalizeBaiduRemotePath(dirPath)
+	}
+	if target == "" || target == "/" {
+		return false, false, errors.New("缺少有效的百度网盘目录路径，无法检查目录内容")
+	}
+	_, hasVideo, hasOtherDir, err := r.inspectDirEntriesWithMatcher(target, func(fileName string) bool {
+		return isRollbackVideoFile(r.scrapePath, fileName)
+	})
+	if err != nil {
+		if apiErr, ok := errors.AsType[*baidupan.APIError](err); ok && apiErr.Errno == -9 {
+			return false, false, os.ErrNotExist
+		}
+		return false, false, err
+	}
+	return hasVideo, hasOtherDir, nil
 }
 
 func (r *RenameBaiduPan) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp *models.ScrapePath) error {
@@ -462,10 +496,17 @@ func (r *RenameBaiduPan) ReadFileContent(fileId string) ([]byte, error) {
 		helpers.AppLogger.Errorf("获取百度网盘文件下载链接失败：fileId=%s，URL 为空", fileId)
 		return nil, errors.New("获取百度网盘文件下载链接失败，URL 为空")
 	}
+	authDlink := r.client.AuthenticateDlink(fsDetail.Dlink)
 	// 读取 URL 的内容
-	content, err := helpers.ReadFromUrlContext(r.ctx, fsDetail.Dlink, "pan.baidu.com")
+	content, err := helpers.ReadFromUrlContext(r.ctx, authDlink, "pan.baidu.com")
 	if err != nil {
-		helpers.AppLogger.Errorf("百度网盘读取文件下载链接内容失败：fileId=%s，原因=%q", fileId, helpers.SafeLogError(err, fsDetail.Dlink))
+		secrets := []string{fsDetail.Dlink, authDlink}
+		if parsed, parseErr := url.Parse(authDlink); parseErr == nil {
+			if token := parsed.Query().Get("access_token"); token != "" {
+				secrets = append(secrets, token)
+			}
+		}
+		helpers.AppLogger.Errorf("百度网盘读取文件下载链接内容失败：fileId=%s，原因=%q", fileId, helpers.SafeLogError(err, secrets...))
 		return nil, err
 	}
 	return content, nil
@@ -512,7 +553,14 @@ func (r *RenameBaiduPan) MoveFiles(f models.MoveNewFileToSourceFile) error {
 }
 
 func (r *RenameBaiduPan) DeleteDir(path, pathId string) error {
-	return r.client.Del(r.ctx, []string{normalizeBaiduRemotePath(pathId)})
+	target := normalizeBaiduRemotePath(pathId)
+	if target == "" {
+		target = normalizeBaiduRemotePath(path)
+	}
+	if target == "" || target == "/" {
+		return errors.New("缺少有效的百度网盘目录路径")
+	}
+	return r.client.Del(r.ctx, []string{target})
 }
 
 func (r *RenameBaiduPan) Rename(fileId, newName string) error {

@@ -15,18 +15,28 @@ import (
 
 func setupEmbyMediaTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	testDb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDB, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取测试数据库连接失败: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		_ = sqlDB.Close()
+	})
 	if err := db.Db.AutoMigrate(&EmbyMediaItem{}, &EmbyMediaSyncFile{}); err != nil {
 		t.Fatalf("迁移 Emby 媒体表失败: %v", err)
 	}
 }
 
-func TestCleanupStaleEmbyMediaItemsByLibrarySyncRun只清理当前库旧批次(t *testing.T) {
+func TestCleanupStaleEmbyMediaItemsByLibrarySyncRunOnlyRemovesStaleBatch(t *testing.T) {
 	setupEmbyMediaTestDB(t)
 
 	items := []EmbyMediaItem{
@@ -77,7 +87,7 @@ func TestCleanupStaleEmbyMediaItemsByLibrarySyncRun只清理当前库旧批次(t
 	}
 }
 
-func TestCreateOrUpdateEmbyMediaItem写入LastSeen字段且不触发清理(t *testing.T) {
+func TestCreateOrUpdateEmbyMediaItemSetsLastSeenWithoutCleanup(t *testing.T) {
 	setupEmbyMediaTestDB(t)
 
 	if err := db.Db.Create(&EmbyMediaItem{ItemId: "101", ItemIdInt: 101, LibraryId: "lib-a", LastSeenSyncRun: "run-old", LastSeenAt: 10}).Error; err != nil {
@@ -119,7 +129,7 @@ func TestCreateOrUpdateEmbyMediaItem写入LastSeen字段且不触发清理(t *te
 	}
 }
 
-func TestDeleteLocalEmbyItemByID删除Item和关联(t *testing.T) {
+func TestDeleteLocalEmbyItemByIDDeletesItemAndRelations(t *testing.T) {
 	setupEmbyMediaTestDB(t)
 
 	if err := db.Db.Create(&EmbyMediaItem{ItemId: "101", ItemIdInt: 101, LibraryId: "lib-a"}).Error; err != nil {
@@ -146,7 +156,7 @@ func TestDeleteLocalEmbyItemByID删除Item和关联(t *testing.T) {
 	}
 }
 
-func TestDeleteLocalEmbyItemsBySeasonID删除季内条目和关联(t *testing.T) {
+func TestDeleteLocalEmbyItemsBySeasonIDDeletesSeasonItemsAndRelations(t *testing.T) {
 	setupEmbyMediaTestDB(t)
 
 	items := []EmbyMediaItem{
@@ -183,7 +193,7 @@ func TestDeleteLocalEmbyItemsBySeasonID删除季内条目和关联(t *testing.T)
 	}
 }
 
-func TestDeleteLocalEmbyItemsBySeriesID删除剧内条目和关联(t *testing.T) {
+func TestDeleteLocalEmbyItemsBySeriesIDDeletesSeriesItemsAndRelations(t *testing.T) {
 	setupEmbyMediaTestDB(t)
 
 	items := []EmbyMediaItem{

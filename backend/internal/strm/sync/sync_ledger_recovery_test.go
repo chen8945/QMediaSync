@@ -53,12 +53,17 @@ func setupLedgerRecoveryDB(t *testing.T) (*models.Account, *models.SyncPath, str
 
 func useLedgerRecoveryDB(t *testing.T, filename string) {
 	t.Helper()
-	db.Db = db.InitSqlite3(filename)
-	sqlDB, err := db.Db.DB()
+	oldDB := db.Db
+	testDB := db.InitSqlite3(filename)
+	sqlDB, err := testDB.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db.Db = testDB
+	t.Cleanup(func() {
+		db.Db = oldDB
+		_ = sqlDB.Close()
+	})
 }
 
 func setupLedgerRecoveryQueues(t *testing.T) {

@@ -565,6 +565,7 @@ func (task *StrmGenerationTask) MarkFailed(message string) error {
 	if task == nil {
 		return errors.New("STRM 生成任务为空")
 	}
+	message = helpers.SafeLogText(message)
 	now := helpers.NowUnixMilli()
 	model := *task
 	model.Status = StrmGenerationStatusFailed
@@ -598,6 +599,7 @@ func (task *StrmGenerationTask) MarkFailed(message string) error {
 
 // MarkRunningFinalizationFailed 仅将仍在运行的独立文件任务记为收尾失败，不覆盖其他终态。
 func (task *StrmGenerationTask) MarkRunningFinalizationFailed(ctx context.Context, message string) error {
+	message = helpers.SafeLogText(message)
 	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ? AND COALESCE(parent_task_id, 0) = 0", task.ID, StrmGenerationStatusRunning).
@@ -689,6 +691,7 @@ func MarkStrmGenerationChildFailed(childTaskID uint, parentTaskID uint, message 
 	if parentTaskID == 0 {
 		return nil, errors.New("STRM 父任务为空")
 	}
+	message = helpers.SafeLogText(message)
 	now := helpers.NowUnixMilli()
 	var parent *StrmGenerationTask
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
@@ -1081,6 +1084,7 @@ func GetStrmGenerationFinalizingRetries() ([]*StrmGenerationTask, error) {
 
 // MarkRefreshFinalizing 保留已生成文件的刷新目标，重试时不再次生成。
 func (task *StrmGenerationTask) MarkRefreshFinalizing(ctx context.Context, targets []EmbyRefreshTarget, message string) error {
+	message = helpers.SafeLogText(message)
 	task.SetRefreshTargets(targets)
 	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
@@ -1114,6 +1118,7 @@ func (task *StrmGenerationTask) MarkParentRefreshFinalizing(ctx context.Context,
 	if task == nil || task.ID == 0 {
 		return errors.New("STRM 父任务为空")
 	}
+	message = helpers.SafeLogText(message)
 	now := helpers.NowUnixMilli()
 	result := db.Db.WithContext(ctx).Model(&StrmGenerationTask{}).
 		Where("id = ? AND status = ? AND refresh_submitted = ?", task.ID, StrmGenerationStatusCompleted, false).
@@ -1137,6 +1142,7 @@ func (task *StrmGenerationTask) MarkParentRefreshFinalizing(ctx context.Context,
 
 // MarkFinalizingRetry 保存收尾错误；生成结果和父任务计数保持不变。
 func (task *StrmGenerationTask) MarkFinalizingRetry(message string) error {
+	message = helpers.SafeLogText(message)
 	now := helpers.NowUnixMilli()
 	result := db.Db.Model(&StrmGenerationTask{}).Where("id = ? AND status = ?", task.ID, StrmGenerationStatusFinalizing).
 		Updates(map[string]any{"retry_count": gorm.Expr("COALESCE(retry_count, 0) + 1"), "last_retried_at": now, "last_error": message})

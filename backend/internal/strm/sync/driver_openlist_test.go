@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"qmediasync/internal/cloud/openlist"
+	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
@@ -21,9 +23,11 @@ import (
 func TestOpenListDriverFailureLogsDoNotExposeUpstreamCause(t *testing.T) {
 	const secret = "opaque-openlist-sync-cause"
 	oldLogger, oldLevel := helpers.OpenListLog, helpers.ConfiguredLogLevel()
+	openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
 	t.Cleanup(func() {
 		helpers.OpenListLog = oldLogger
 		helpers.SetGlobalLogLevel(oldLevel)
+		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
 	})
 	var output bytes.Buffer
 	logger := &helpers.QLogger{Logger: log.New(&output, "", 0)}
@@ -125,7 +129,7 @@ func TestOpenListDriverUsesPosixRemotePaths(t *testing.T) {
 		case "/api/fs/get":
 			p, _ := payload["path"].(string)
 			getPaths = append(getPaths, p)
-			if p == "media" {
+			if p == "/media" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"name": "media", "is_dir": true}})
 				return
 			}
@@ -178,4 +182,154 @@ func TestOpenListDriverUsesPosixRemotePaths(t *testing.T) {
 	if delDir != "/media/extras" || len(delNames) != 1 || delNames[0] != "poster.jpg" {
 		t.Fatalf("DeleteFile sent dir=%q names=%v", delDir, delNames)
 	}
+}
+
+func TestOpenListDriverCreateDirRecursivelyCanonicalPathsAndCache(t *testing.T) {
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	oldLogger := helpers.OpenListLog
+	helpers.OpenListLog = logger
+	t.Cleanup(func() { helpers.OpenListLog = oldLogger })
+
+	t.Run("creates_missing_hierarchy_without_probing_or_creating_root", func(t *testing.T) {
+		var getPaths, mkdirPaths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			p, _ := payload["path"].(string)
+			switch r.URL.Path {
+			case "/api/fs/get":
+				getPaths = append(getPaths, p)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"name": ""}})
+			case "/api/fs/mkdir":
+				mkdirPaths = append(mkdirPaths, p)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": nil})
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		client := openlist.NewTemporaryClient(server.URL, "", "", "fixture-token")
+		t.Cleanup(func() { _ = client.Close() })
+		target := t.TempDir()
+		cache := NewMemorySyncCache(1)
+		driver := NewOpenListDriver(client)
+		driver.SetSyncStrm(&SyncStrm{
+			TargetPath:   target,
+			SourcePath:   "/media",
+			Sync:         &models.Sync{},
+			Logger:       logger,
+			memSyncCache: cache,
+		})
+
+		pathID, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "media", "extras"))
+		if err != nil {
+			t.Fatalf("CreateDirRecursively() error = %v", err)
+		}
+		if pathID != "/media/extras" || remotePath != "/media/extras" {
+			t.Fatalf("CreateDirRecursively() = (%q, %q), want (/media/extras, /media/extras)", pathID, remotePath)
+		}
+		if !slices.Equal(getPaths, []string{"/media/extras", "/media"}) {
+			t.Fatalf("getPaths = %v, want [/media/extras /media] (root must never be probed)", getPaths)
+		}
+		if !slices.Equal(mkdirPaths, []string{"/media", "/media/extras"}) {
+			t.Fatalf("mkdirPaths = %v, want [/media /media/extras] (root must never be created)", mkdirPaths)
+		}
+
+		topDir, err := cache.GetByFileId("/media")
+		if err != nil || topDir == nil {
+			t.Fatalf("cache.GetByFileId(/media) failed: dir=%+v err=%v", topDir, err)
+		}
+		wantTopLocal := filepath.ToSlash(filepath.Join(target, "media"))
+		if topDir.ParentId != "/" || topDir.FileName != "media" || topDir.GetFileId() != "/media" ||
+			topDir.GetPath() != "/" || topDir.LocalFilePath != wantTopLocal || topDir.FileType != cloudtypes.TypeDir {
+			t.Fatalf("unexpected cached top dir: %+v", topDir)
+		}
+		if byLocal, err := cache.GetByLocalPath(wantTopLocal); err != nil || byLocal != topDir {
+			t.Fatalf("cache.GetByLocalPath(%q) = (%+v, %v), want %+v", wantTopLocal, byLocal, err, topDir)
+		}
+
+		leafDir, err := cache.GetByFileId("/media/extras")
+		if err != nil || leafDir == nil {
+			t.Fatalf("cache.GetByFileId(/media/extras) failed: dir=%+v err=%v", leafDir, err)
+		}
+		wantLeafLocal := filepath.ToSlash(filepath.Join(target, "media", "extras"))
+		if leafDir.ParentId != "/media" || leafDir.FileName != "extras" || leafDir.GetFileId() != "/media/extras" ||
+			leafDir.GetPath() != "/media" || leafDir.LocalFilePath != wantLeafLocal || leafDir.FileType != cloudtypes.TypeDir {
+			t.Fatalf("unexpected cached leaf dir: %+v", leafDir)
+		}
+		if byLocal, err := cache.GetByLocalPath(wantLeafLocal); err != nil || byLocal != leafDir {
+			t.Fatalf("cache.GetByLocalPath(%q) = (%+v, %v), want %+v", wantLeafLocal, byLocal, err, leafDir)
+		}
+	})
+
+	t.Run("only_creates_missing_leaf_and_rejects_invalid_paths", func(t *testing.T) {
+		var getPaths, mkdirPaths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			var payload map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			p, _ := payload["path"].(string)
+			switch r.URL.Path {
+			case "/api/fs/get":
+				getPaths = append(getPaths, p)
+				if p == "/media" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"name": "media", "is_dir": true}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"name": ""}})
+			case "/api/fs/mkdir":
+				mkdirPaths = append(mkdirPaths, p)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": nil})
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		client := openlist.NewTemporaryClient(server.URL, "", "", "fixture-token")
+		t.Cleanup(func() { _ = client.Close() })
+		target := t.TempDir()
+		cache := NewMemorySyncCache(1)
+		driver := NewOpenListDriver(client)
+		driver.SetSyncStrm(&SyncStrm{
+			TargetPath:   target,
+			SourcePath:   "/media",
+			Sync:         &models.Sync{},
+			Logger:       logger,
+			memSyncCache: cache,
+		})
+
+		pathID, remotePath, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "media", "extras"))
+		if err != nil || pathID != "/media/extras" || remotePath != "/media/extras" {
+			t.Fatalf("CreateDirRecursively() = (%q, %q, %v)", pathID, remotePath, err)
+		}
+		if !slices.Equal(getPaths, []string{"/media/extras", "/media"}) {
+			t.Fatalf("getPaths = %v, want [/media/extras /media]", getPaths)
+		}
+		if !slices.Equal(mkdirPaths, []string{"/media/extras"}) {
+			t.Fatalf("mkdirPaths = %v, want [/media/extras]", mkdirPaths)
+		}
+		leafDir, err := cache.GetByFileId("/media/extras")
+		if err != nil || leafDir == nil || leafDir.ParentId != "/media" || leafDir.GetFileId() != "/media/extras" {
+			t.Fatalf("unexpected cached leaf dir: %+v err=%v", leafDir, err)
+		}
+
+		outsideDir := t.TempDir()
+		for _, invalid := range []string{
+			target,
+			filepath.Join(target, "..", "escape"),
+			filepath.Join(outsideDir, "media", "extras"),
+		} {
+			if _, _, err := driver.CreateDirRecursively(t.Context(), invalid); err == nil {
+				t.Fatalf("越界或根路径 %q 未被拒绝", invalid)
+			}
+		}
+		if len(getPaths) != 2 || len(mkdirPaths) != 1 {
+			t.Fatalf("越界路径不应触发远端请求: getPaths=%v mkdirPaths=%v", getPaths, mkdirPaths)
+		}
+	})
 }

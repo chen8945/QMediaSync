@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/util/logs"
 	"qmediasync/internal/proxy/emby302/util/urls"
 )
@@ -132,7 +133,7 @@ func (s *Store) startLoadLocked(key playlistKey) *playlistLoad {
 		close(load.done)
 		s.mu.Unlock()
 		if err != nil && s.ctx.Err() == nil {
-			logs.Error("播放列表更新失败, OpenListPath: %s, TemplateId: %s, 错误: %v", key.path, key.template, err)
+			logs.Error("播放列表更新失败, OpenListPath: %s, TemplateId: %s, 错误: %v", key.path, key.template, helpers.URLRequestErrorForLog(err))
 		}
 	}()
 	return load

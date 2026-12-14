@@ -20,7 +20,7 @@
 2. **变量替换与保留**：旧语法先替换旧语法变量，残留的单花括号占位符继续按新语法变量名取值补齐（如 `{videoFormat}` 等价于 `{{videoFormat}}`）。仍无法取值的占位符原样保留并写 WARN 日志（`命名模板 ... 中的变量 ... 无法取值，已原样保留`）；`{tmdb_id}` 生成的 `{tmdbid-157336}` 含数字与连字符，不当作占位符。
 3. **逐层清理与空值回退**：按 `/` 与 `\` 拆分逐层去首尾空白并丢弃空层级、`.`、`..`；清理后为空时触发回退。
 
-**Pongo2 v6 沙箱与转义**：新语法通过隔离专用 `scrapeTemplateSet` 渲染，绑定始终拒绝读盘的 `noopTemplateLoader` 并经 `BanTag` 禁用 `ssi`、`include`、`extends`、`import`、`macro` 五类文件加载与宏标签，彻底阻断 SSTI 任意宿主机文件读取与 OOM DoS；合法变量表达式（如 `{{ title }}`）与控制流（如 `{% if %}`）正常运行。普通变量默认 HTML 转义（如标题 `A&B` 经 `{{ title }}` 输出 `A&amp;B`，显式 `{{ title|safe }}` 输出 `A&B`）。升级不批量改名已有文件。
+**Pongo2 v6 沙箱与转义**：新语法通过隔离专用 `scrapeTemplateSet` 渲染，绑定始终拒绝读盘的 `noopTemplateLoader` 并经 `BanTag` 禁用 `ssi`、`include`、`extends`、`import`、`macro`、`lorem` 以及 `for`、`set`、`with`、`filter`、`spaceless`、`ifchanged`、`cycle`、`widthratio`、`block` 共 15 类文件加载、宏、随机文本、循环/赋值与内部缓冲标签，同时经 `BanFilter` 禁用 `center`、`ljust`、`rjust`、`stringformat`、`floatformat`、`truncatechars`、`truncatechars_html`、`truncatewords`、`truncatewords_html`、`join`、`escapejs`、`addslashes`、`urlize`、`urlizetrunc`、`wordwrap` 共 15 个无界、指数放大或易 panic 的内置过滤器；`executeNewTemplate`（由 `renderNewTemplate` 调用）在解析前先校验原始模板长度上限（`4096` 字节），渲染写入超出 `4096` 字节输出上限时立即触发 panic 中断执行并由 `defer recover()` 捕获返回错误（`renderNewTemplate` 记日志并返回空串触发回退，防止 Pongo2 忽略 writer 错误导致循环或内存放大），彻底阻断 SSTI 任意宿主机文件读取、未捕获 panic 与 CPU/OOM DoS；合法变量表达式（如 `{{ title }}`）与条件控制流（如 `{% if %}`）正常运行。普通变量默认 HTML 转义（如标题 `A&B` 经 `{{ title }}` 输出 `A&amp;B`，显式 `{{ title|safe }}` 输出 `A&B`）。升级不批量改名已有文件。
 
 ## 渲染为空时的回退与互通规则
 
@@ -41,7 +41,7 @@
 
 命名模板与二级分类名均作外控输入，执行三层防护：
 
-1. **保存时校验**（`internal/scrape/config/command.go`）：`folder_name_template`、`file_name_template` 拒绝绝对路径、`\` 与 `..` 片段；二级分类名须为单层目录名，拒绝分隔符、`.`、`..` 及纯空白（详见 [请求校验约定](../engineering/request-validation.md)）。
+1. **保存时校验**（`internal/scrape/config/command.go`）：`folder_name_template`、`file_name_template` 限制长度不超过 `4096` 字节并拒绝绝对路径、`\` 与 `..` 片段；二级分类名须为单层目录名，拒绝分隔符、`.`、`..` 及纯空白（详见 [请求校验约定](../engineering/request-validation.md)）。
 2. **取值时清理**：渲染结果与分类名经 `helpers.SanitizePathSegments` 丢弃空层级、`.` 与 `..`（含网盘逻辑路径，截断 TMDB/NFO 注入字符）。
 3. **落盘前边界校验**：建立剧集/季目录前经 `helpers.EnsureWithinDir` 校验仍处目标根目录内（越界则失败并记 ERROR）；本地二级分类目录使用 `helpers.SafeJoin`。
 
@@ -62,11 +62,11 @@
 
 ## 不变量与验证
 
-- **核心不变量**：仅刮削（`only_scrape`）不触发重命名或模板渲染；Pongo2 命名模板必须经 `noopTemplateLoader` 与 `BanTag` 彻底禁用 `ssi`/`include`/`extends`/`import`/`macro`；渲染清理后禁止为空或塌回目标根目录、禁止含 `.` / `..` 层级；旧语法未命中占位符原样保留。
+- **核心不变量**：仅刮削（`only_scrape`）不触发重命名或模板渲染；Pongo2 命名模板必须经 `noopTemplateLoader`、`BanTag` 与 `BanFilter` 彻底禁用 `ssi`/`include`/`extends`/`import`/`macro`/`lorem`/`for`/`set`/`with`/`filter`/`spaceless`/`ifchanged`/`cycle`/`widthratio`/`block`（15 个标签）及 15 个无界、指数放大或易 panic 内置过滤器，在解析前限制原始模板不超过 `4096` 字节，并在输出超过 `4096` 字节时立即 panic 中断且由新语法渲染出口 `defer recover()` 捕获回退；渲染清理后禁止为空或塌回目标根目录、禁止含 `.` / `..` 层级；旧语法未命中占位符原样保留。
 - **验证命令**（命令边界见 [验证说明](../engineering/verification.md)；跨网盘落盘结果仍需人工在 115 / OpenList / 百度各核验一次）：
 
 ```bash
 (cd backend && go test -race ./internal/scrape ./internal/scrape/config ./internal/mediautil ./internal/web/requests ./internal/helpers)
 ```
 
-> 契约覆盖范围：覆盖新旧模板语法渲染、空值回退与变量互通、`scrapeTemplateSet` 拒绝文件加载/宏标签（`ssi`/`include`/`extends`/`import`/`macro`）、三层路径安全清理与根边界约束、「其他」类型 NFO 解析与番号识别及日期格式契约。
+> 契约覆盖范围：覆盖新旧模板语法渲染、空值回退与变量互通、`scrapeTemplateSet` 拒绝 15 类危险/循环/缓冲标签与 15 个无界/指数放大/易 panic 内置过滤器、原始模板与输出双 `4096` 字节上限及 panic 立即中断与 `defer recover()`、三层路径安全清理与根边界约束、「其他」类型 NFO 解析与番号识别及日期格式契约。

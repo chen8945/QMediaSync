@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +25,7 @@ import (
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 type fakeRemoteClient struct {
@@ -64,6 +64,7 @@ func (c *fakeRemoteClient) DeleteFile(_ context.Context, _ string, fileID string
 
 func setupDirectoryUploadServiceTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger, oldSettings := db.Db, helpers.AppLogger, configsettings.SettingsGlobal
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -77,7 +78,13 @@ func setupDirectoryUploadServiceTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("获取测试数据库连接失败: %v", err)
 	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger, configsettings.SettingsGlobal = oldDB, oldLogger, oldSettings
+		if oldSettings != nil {
+			configsettings.PublishSettingsSnapshot(*oldSettings)
+		}
+		_ = sqlDB.Close()
+	})
 	db.Db = testDB
 	if err := db.Db.AutoMigrate(
 		&models.Account{},
@@ -2036,17 +2043,12 @@ func TestServiceWritesPendingReplaceBeforeDeletingRemoteConflict(t *testing.T) {
 }
 
 func TestHandleStableFileRejectsSymlinkEscapingMonitor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 下 symlink 权限和路径分隔符语义不同")
-	}
 	setupDirectoryUploadServiceTestDB(t)
 	monitorPath := t.TempDir()
 	outsideTarget := filepath.Join(t.TempDir(), "outside.mkv")
 	linkPath := filepath.Join(monitorPath, "linked.mkv")
 	writeFileWithMtime(t, outsideTarget, []byte("outside"), time.Unix(602, 0))
-	if err := os.Symlink(outsideTarget, linkPath); err != nil {
-		t.Skipf("当前平台不支持创建 symlink: %v", err)
-	}
+	testfs.Symlink(t, outsideTarget, linkPath)
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	service := NewService(ServiceOptions{RemoteClient: &fakeRemoteClient{parentID: "remote-root"}})
 

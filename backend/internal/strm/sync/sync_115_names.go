@@ -108,16 +108,21 @@ func (file *SyncFileCache) has115PathIdentity() bool {
 	return file.SourceType == models.SourceType115 && file.ParentId != "" && (file.trusted115Path || len(file.Paths) > 0)
 }
 
-func restore115LocalPath(id string, facts map[string]verified115Path) string {
+func (s *SyncStrm) restore115LocalPath(id string, facts map[string]verified115Path) string {
 	fact := facts[id]
 	if fact.localPath != "" {
 		return fact.localPath
 	}
+	if fact.name == "" {
+		fact.localPath = s.local115ParentForRemote(fact.path)
+		facts[id] = fact
+		return fact.localPath
+	}
 	parent := fact.parentPath
 	if _, known := facts[fact.parentID]; known {
-		parent = restore115LocalPath(fact.parentID, facts)
+		parent = s.restore115LocalPath(fact.parentID, facts)
 	} else {
-		parent = helpers.Local115Path(parent)
+		parent = s.local115ParentForRemote(parent)
 	}
 	name := helpers.Local115Name(fact.name)
 	if parent == fact.parentPath && name == fact.name {

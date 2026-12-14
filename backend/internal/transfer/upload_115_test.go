@@ -658,3 +658,281 @@ func TestUpload115SaveProgressUpdatesSpeedSamplerBeforeSessionSaveFailure(t *tes
 		t.Fatalf("续传写失败恢复后的上传速度 = %d B/s，期望落在 (0, %d] B/s（约 4 MiB/s），禁止计入历史续传字节", task.UploadSpeedBytes, maxExpectedSpeed)
 	}
 }
+
+func TestUpload115RapidWaitReinitDoesNotResendStaleSignCredentials(t *testing.T) {
+	setupTransferTestDB(t)
+	localPath := filepath.Join(t.TempDir(), "movie.mkv")
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+	if err := os.WriteFile(localPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := BuildUpload115LocalFileInfo(localPath, "movie.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInitialSignVal, err := v115open.SignValueForRange(localPath, "0-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	task := &models.DbUploadTask{
+		Source:         models.UploadSourceDirectoryMonitor,
+		SourceType:     models.SourceType115,
+		AccountId:      901,
+		FileName:       info.FileName,
+		LocalFullPath:  localPath,
+		RemotePathId:   "parent-901",
+		RemoteFullPath: "/remote/movie.mkv",
+		Status:         models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	session := &models.UploadSession{
+		UploadTaskId: task.ID,
+		AccountId:    task.AccountId,
+		ParentFileId: task.RemotePathId,
+		Status:       models.UploadSessionStatusInit,
+	}
+	if err := session.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	initCalls := 0
+	client := v115open.NewClient(901, "", "test-token", "")
+	client.SetTransport(upload115StubTransport(func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		var resp any
+		switch req.URL.Path {
+		case "/open/upload/init":
+			initCalls++
+			signKey := req.Form.Get("sign_key")
+			signVal := req.Form.Get("sign_val")
+			switch initCalls {
+			case 1:
+				if signKey != "" || signVal != "" {
+					return nil, fmt.Errorf("首次 init 不应携带签名：sign_key=%q sign_val=%q", signKey, signVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":     v115open.UploadInitStatusNeedSign,
+						"sign_key":   "initial-sign-key",
+						"sign_check": "0-15",
+					},
+				}
+			case 2:
+				if signKey != "initial-sign-key" || signVal != wantInitialSignVal {
+					return nil, fmt.Errorf("首次二次认证签名不匹配：sign_key=%q sign_val=%q want=%q", signKey, signVal, wantInitialSignVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":    v115open.UploadInitStatusNeedUpload,
+						"pick_code": "wait-pick",
+						"bucket":    "bucket-1",
+						"object":    "object-1",
+					},
+				}
+			case 3:
+				if signKey != "" || signVal != "" {
+					return nil, fmt.Errorf("秒传等待 re-init 不得重发旧 sign_key/sign_val：sign_key=%q sign_val=%q", signKey, signVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":    v115open.UploadInitStatusRapidUploaded,
+						"file_id":   "rapid-file-1",
+						"pick_code": "rapid-pick-1",
+					},
+				}
+			default:
+				return nil, fmt.Errorf("意外的多余 init 调用：%d", initCalls)
+			}
+		case "/open/folder/get_info":
+			resp = map[string]any{
+				"state": true,
+				"code":  0,
+				"data": v115open.FileDetail{
+					FileId:       "rapid-file-1",
+					PickCode:     "rapid-pick-1",
+					Sha1:         info.FileSha1,
+					FileSizeByte: info.FileSize,
+					Utime:        "1700000000",
+				},
+			}
+		default:
+			return nil, fmt.Errorf("意外的请求：%s %s", req.Method, req.URL.Path)
+		}
+		body, err := json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+			Request:    req,
+		}, nil
+	}))
+
+	policy := v115open.RapidUploadWaitPolicy{
+		Enabled:  true,
+		Timeout:  50 * time.Millisecond,
+		Interval: 10 * time.Millisecond,
+	}
+	result, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, policy)
+	if err != nil {
+		t.Fatalf("uploadByInit 失败: %v", err)
+	}
+	if initCalls != 3 {
+		t.Fatalf("init 调用次数 = %d，期望 3", initCalls)
+	}
+	if result.UploadResult != models.UploadResultRapidUpload || result.CompletedRemoteFileId != "rapid-file-1" || result.CompletedPickCode != "rapid-pick-1" {
+		t.Fatalf("秒传结果异常: %+v", result)
+	}
+}
+
+func TestUpload115RapidWaitReinitHandlesNeedSignAndFinishesRapidUpload(t *testing.T) {
+	setupTransferTestDB(t)
+	localPath := filepath.Join(t.TempDir(), "movie_wait_sign.mkv")
+	payload := []byte("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-extra-bytes")
+	if err := os.WriteFile(localPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := BuildUpload115LocalFileInfo(localPath, "movie_wait_sign.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWaitSignVal, err := v115open.SignValueForRange(localPath, "10-41")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	task := &models.DbUploadTask{
+		Source:         models.UploadSourceDirectoryMonitor,
+		SourceType:     models.SourceType115,
+		AccountId:      902,
+		FileName:       info.FileName,
+		LocalFullPath:  localPath,
+		RemotePathId:   "parent-902",
+		RemoteFullPath: "/remote/movie_wait_sign.mkv",
+		Status:         models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	session := &models.UploadSession{
+		UploadTaskId: task.ID,
+		AccountId:    task.AccountId,
+		ParentFileId: task.RemotePathId,
+		Status:       models.UploadSessionStatusInit,
+	}
+	if err := session.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	initCalls := 0
+	client := v115open.NewClient(902, "", "test-token", "")
+	client.SetTransport(upload115StubTransport(func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			return nil, err
+		}
+		var resp any
+		switch req.URL.Path {
+		case "/open/upload/init":
+			initCalls++
+			signKey := req.Form.Get("sign_key")
+			signVal := req.Form.Get("sign_val")
+			switch initCalls {
+			case 1:
+				if signKey != "" || signVal != "" {
+					return nil, fmt.Errorf("首次 init 不应携带签名：sign_key=%q sign_val=%q", signKey, signVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":    v115open.UploadInitStatusNeedUpload,
+						"pick_code": "wait-pick-2",
+						"bucket":    "bucket-2",
+						"object":    "object-2",
+					},
+				}
+			case 2:
+				if signKey != "" || signVal != "" {
+					return nil, fmt.Errorf("等待期间首次 re-init 不应携带旧签名：sign_key=%q sign_val=%q", signKey, signVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":     v115open.UploadInitStatusNeedSign,
+						"sign_key":   "wait-sign-key",
+						"sign_check": "10-41",
+					},
+				}
+			case 3:
+				if signKey != "wait-sign-key" || signVal != wantWaitSignVal {
+					return nil, fmt.Errorf("等待期间二次认证签名不匹配：sign_key=%q sign_val=%q want=%q", signKey, signVal, wantWaitSignVal)
+				}
+				resp = map[string]any{
+					"state": true,
+					"code":  0,
+					"data": map[string]any{
+						"status":    v115open.UploadInitStatusRapidUploaded,
+						"file_id":   "rapid-file-2",
+						"pick_code": "rapid-pick-2",
+					},
+				}
+			default:
+				return nil, fmt.Errorf("意外的多余 init 调用：%d", initCalls)
+			}
+		case "/open/folder/get_info":
+			resp = map[string]any{
+				"state": true,
+				"code":  0,
+				"data": v115open.FileDetail{
+					FileId:       "rapid-file-2",
+					PickCode:     "rapid-pick-2",
+					Sha1:         info.FileSha1,
+					FileSizeByte: info.FileSize,
+					Utime:        "1700000100",
+				},
+			}
+		default:
+			return nil, fmt.Errorf("意外的请求：%s %s", req.Method, req.URL.Path)
+		}
+		body, err := json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+			Request:    req,
+		}, nil
+	}))
+
+	policy := v115open.RapidUploadWaitPolicy{
+		Enabled:  true,
+		Timeout:  50 * time.Millisecond,
+		Interval: 10 * time.Millisecond,
+	}
+	result, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, policy)
+	if err != nil {
+		t.Fatalf("秒传等待遇到 status=7 二次认证应成功完成秒传，实际错误: %v", err)
+	}
+	if initCalls != 3 {
+		t.Fatalf("init 调用次数 = %d，期望 3", initCalls)
+	}
+	if result.UploadResult != models.UploadResultRapidUpload || result.CompletedRemoteFileId != "rapid-file-2" || result.CompletedPickCode != "rapid-pick-2" {
+		t.Fatalf("秒传结果异常: %+v", result)
+	}
+}

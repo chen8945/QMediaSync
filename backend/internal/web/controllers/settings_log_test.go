@@ -76,7 +76,7 @@ func setupLogSettingControllerTest(t *testing.T) (*gin.Engine, *bytes.Buffer) {
 	return r, &logBuf
 }
 
-func TestGetLogSetting返回当前日志等级(t *testing.T) {
+func TestGetLogSettingReturnsCurrentLogLevel(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
 	if _, err := configsettings.UpdateLogSettingPatchInDB(context.Background(), helpers.LogSettingPatch{Level: helpers.LogLevelWarn}); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestGetLogSetting返回当前日志等级(t *testing.T) {
 	}
 }
 
-func TestUpdateLogSetting保存后立即生效(t *testing.T) {
+func TestUpdateLogSettingTakesEffectImmediatelyAfterSave(t *testing.T) {
 	r, logBuf := setupLogSettingControllerTest(t)
 	beforeConfigYAML, err := os.ReadFile(filepath.Join(helpers.ConfigDir, "config.yaml"))
 	if err != nil {
@@ -164,7 +164,7 @@ func TestUpdateLogSetting保存后立即生效(t *testing.T) {
 	}
 }
 
-func TestUpdateLogSetting兼容仅提交日志等级(t *testing.T) {
+func TestUpdateLogSettingSupportsLogLevelOnlyPayload(t *testing.T) {
 	r, _ := setupLogSettingControllerTest(t)
 	if _, err := configsettings.UpdateLogSettingInDB(context.Background(), "info", 20*1024*1024, 5, 14); err != nil {
 		t.Fatalf("初始化 DB 日志轮转参数失败: %v", err)
@@ -240,7 +240,7 @@ func TestLogSettingPreservesBootEnvOverrideUntilRuntimeUpdate(t *testing.T) {
 	}
 }
 
-func TestUpdateLogSetting拒绝非法日志等级(t *testing.T) {
+func TestUpdateLogSettingRejectsInvalidLogLevel(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
@@ -276,7 +276,7 @@ func TestUpdateLogSetting拒绝非法日志等级(t *testing.T) {
 	}
 }
 
-func TestUpdateLogSetting拒绝非法轮转参数(t *testing.T) {
+func TestUpdateLogSettingRejectsInvalidRotationParams(t *testing.T) {
 	cases := []struct {
 		name string
 		body string

@@ -26,10 +26,13 @@ func setupQueueStatsControllerTest(t *testing.T) *gin.Engine {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldAppLogger, oldV115Log := helpers.AppLogger, helpers.V115Log
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
 		v115open.GetGlobalExecutor().Stop()
+		helpers.AppLogger = oldAppLogger
+		helpers.V115Log = oldV115Log
 	})
 
 	setupControllerTestDB(t, &models.RequestStat{})
@@ -41,7 +44,7 @@ func setupQueueStatsControllerTest(t *testing.T) *gin.Engine {
 	return r
 }
 
-func TestGetQueueStats重启后从数据库返回请求统计(t *testing.T) {
+func TestGetQueueStatsReturnsPersistedStatsAfterRestart(t *testing.T) {
 	r := setupQueueStatsControllerTest(t)
 	nowMs := helpers.NowUnixMilli()
 	stats := []models.RequestStat{
@@ -81,7 +84,7 @@ func TestGetQueueStats重启后从数据库返回请求统计(t *testing.T) {
 	}
 }
 
-func TestGetQueueStats限流中返回总等待时长(t *testing.T) {
+func TestGetQueueStatsReturnsTotalWaitTimeWhenThrottled(t *testing.T) {
 	r := setupQueueStatsControllerTest(t)
 	v115open.GetGlobalExecutor().SetThrottledForTesting(true)
 	t.Cleanup(func() {
@@ -118,6 +121,11 @@ func setupUploadQueueControllerTest(t *testing.T) *gin.Engine {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
+	oldAppLogger, oldV115Log := helpers.AppLogger, helpers.V115Log
+	t.Cleanup(func() {
+		helpers.AppLogger = oldAppLogger
+		helpers.V115Log = oldV115Log
+	})
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 

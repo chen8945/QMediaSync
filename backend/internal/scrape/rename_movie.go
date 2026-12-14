@@ -85,6 +85,10 @@ func (r *renameMovieImpl) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	return r.renameImpl.MoveFiles(f)
 }
 
+func (r *renameMovieImpl) InspectDir(dirPath, dirID string) (bool, bool, error) {
+	return r.renameImpl.InspectDir(dirPath, dirID)
+}
+
 func (r *renameMovieImpl) DeleteDir(path, pathId string) error {
 	return r.renameImpl.DeleteDir(path, pathId)
 }

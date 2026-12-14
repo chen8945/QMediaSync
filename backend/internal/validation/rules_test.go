@@ -2,7 +2,9 @@ package validation
 
 import (
 	"encoding/json"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -222,6 +224,35 @@ func TestPositiveID(t *testing.T) {
 	}
 	if err := PositiveID("id", 0); err == nil {
 		t.Fatal("PositiveID() expected error")
+	}
+	if strconv.IntSize == 64 {
+		maxValid := uint64(math.MaxInt64)
+		if err := PositiveID("id", uint(maxValid)); err != nil {
+			t.Fatalf("PositiveID(MaxInt64) error = %v", err)
+		}
+		highBit := uint64(math.MaxInt64) + 1
+		if err := PositiveID("id", uint(highBit)); err == nil {
+			t.Fatal("PositiveID(MaxInt64+1) expected error")
+		}
+	}
+}
+
+func TestOptionalID(t *testing.T) {
+	if err := OptionalID("id", 0); err != nil {
+		t.Fatalf("OptionalID(0) error = %v", err)
+	}
+	if err := OptionalID("id", 1); err != nil {
+		t.Fatalf("OptionalID(1) error = %v", err)
+	}
+	if strconv.IntSize == 64 {
+		maxValid := uint64(math.MaxInt64)
+		if err := OptionalID("id", uint(maxValid)); err != nil {
+			t.Fatalf("OptionalID(MaxInt64) error = %v", err)
+		}
+		highBit := uint64(math.MaxInt64) + 1
+		if err := OptionalID("id", uint(highBit)); err == nil {
+			t.Fatal("OptionalID(MaxInt64+1) expected error")
+		}
 	}
 }
 

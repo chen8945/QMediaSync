@@ -228,7 +228,7 @@ func UpdateFNPath(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
-	paths := strings.Split(req.Path, ":")
+	paths := strings.Split(*req.Path, ":")
 	safePathes := make([]string, 0, len(paths))
 	for _, rawPath := range paths {
 		if safePath, ok := cleanFnOSAccessiblePath(rawPath); ok {
@@ -422,6 +422,8 @@ func writePathOperationError(c *gin.Context, err error, message string, secrets 
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		status, code, message = http.StatusNotFound, "ACCOUNT_NOT_FOUND", "账号不存在"
+	case errors.Is(err, browser.ErrFnOSPathNotAllowed):
+		status, code, message = http.StatusForbidden, ErrorCodeForbidden, browser.ErrFnOSPathNotAllowed.Error()
 	case errors.Is(err, os.ErrNotExist):
 		status, code, message = http.StatusNotFound, "RESOURCE_NOT_FOUND", "目录或文件不存在"
 	case errors.Is(err, os.ErrExist):

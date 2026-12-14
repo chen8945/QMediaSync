@@ -175,14 +175,41 @@ func (r StrmPathResolver) LocalBaseDir() string {
 	return filepath.ToSlash(fullPath)
 }
 
+// match115RootPrefix 先按原始根路径匹配以保留后缀中的字面反斜杠，未命中时再按归一化路径回退匹配。
+func match115RootPrefix(sourcePath, remote string) (suffix string, matched bool) {
+	root := strings.TrimPrefix(sourcePath, "/")
+	trimmed := strings.TrimPrefix(remote, "/")
+	if root != "" {
+		if trimmed == root {
+			return "", true
+		}
+		if tail, within := strings.CutPrefix(trimmed, root+"/"); within {
+			return tail, true
+		}
+	}
+	normRoot := strings.TrimPrefix(NormalizeRemotePath(sourcePath), "/")
+	if normRoot == "" {
+		return "", false
+	}
+	normRemote := strings.TrimPrefix(NormalizeRemotePath(remote), "/")
+	if normRemote == normRoot {
+		return "", true
+	}
+	if tail, within := strings.CutPrefix(normRemote, normRoot+"/"); within {
+		return tail, true
+	}
+	return "", false
+}
+
 // Local115ParentForRemote 将 115 远端父路径映射为本地相对父目录。
 func (r StrmPathResolver) Local115ParentForRemote(remote string) string {
 	if len(r.Root115Parts) > 0 {
-		root := strings.TrimPrefix(r.SourcePath, "/")
-		trimmed := strings.TrimPrefix(remote, "/")
-		if trimmed == root || strings.HasPrefix(trimmed, root+"/") {
+		if suffix, matched := match115RootPrefix(r.SourcePath, remote); matched {
 			_, local := local115ParentPath(r.Root115Parts)
-			return filepath.ToSlash(filepath.Join(local, helpers.Local115Path(strings.TrimPrefix(strings.TrimPrefix(trimmed, root), "/"))))
+			if suffix == "" {
+				return local
+			}
+			return filepath.ToSlash(filepath.Join(local, helpers.Local115Path(suffix)))
 		}
 	}
 	return helpers.Local115Path(remote)

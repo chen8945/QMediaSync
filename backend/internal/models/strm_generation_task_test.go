@@ -23,6 +23,7 @@ import (
 
 func setupStrmGenerationTaskTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -30,7 +31,16 @@ func setupStrmGenerationTaskTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
+	sqlDb, err := testDb.DB()
+	if err != nil {
+		t.Fatalf("读取底层测试数据库失败: %v", err)
+	}
+	sqlDb.SetMaxOpenConns(1)
 	db.Db = testDb
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		_ = sqlDb.Close()
+	})
 	if err := db.Db.AutoMigrate(&StrmGenerationTask{}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
@@ -38,6 +48,7 @@ func setupStrmGenerationTaskTestDB(t *testing.T) {
 
 func setupConcurrentStrmGenerationTaskTestDB(t *testing.T) {
 	t.Helper()
+	oldDB, oldLogger := db.Db, helpers.AppLogger
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
@@ -51,7 +62,10 @@ func setupConcurrentStrmGenerationTaskTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取底层测试数据库失败: %v", err)
 	}
-	t.Cleanup(func() { _ = sqlDb.Close() })
+	t.Cleanup(func() {
+		db.Db, helpers.AppLogger = oldDB, oldLogger
+		_ = sqlDb.Close()
+	})
 	sqlDb.SetMaxOpenConns(16)
 	db.Db = testDb
 	if err := db.Db.AutoMigrate(&StrmGenerationTask{}); err != nil {
@@ -1867,4 +1881,116 @@ func TestCancelledParentOrChildRejectsChildTransitionsWithoutCorruptingParent(t 
 	if reloadedFailed.Status != StrmGenerationStatusFailed || reloadedFailed.FailedItems != 1 || reloadedFailed.SkippedItems != 0 {
 		t.Fatalf("终态父任务不应被子任务取消修改: %+v", reloadedFailed)
 	}
+}
+
+func TestStrmGenerationTaskPersistedLastErrorRedactsCredentials(t *testing.T) {
+	setupStrmGenerationTaskTestDB(t)
+	ctx := t.Context()
+
+	const (
+		secretA = "baidu-super-secret-token-alpha"
+		secretB = "baidu-super-secret-token-beta"
+	)
+	rawErr := "请求百度接口失败 https://pan.baidu.com/rest/2.0/xpan/file?method=list&access_token=" + secretA + " (access_token=" + secretB + ")"
+
+	assertNoSecret := func(t *testing.T, label string, taskID uint, memVal string) {
+		t.Helper()
+		reloaded, err := GetStrmGenerationTaskByID(taskID)
+		if err != nil {
+			t.Fatalf("%s 读取任务失败: %v", label, err)
+		}
+		for name, text := range map[string]string{"memory": memVal, "db": reloaded.LastError} {
+			if strings.Contains(text, secretA) || strings.Contains(text, secretB) {
+				t.Fatalf("%s (%s) 持久化错误泄露明文 access_token: %q", label, name, text)
+			}
+			if text == "" {
+				t.Fatalf("%s (%s) 错误文本为空", label, name)
+			}
+		}
+	}
+
+	// 1. MarkFailed
+	tFailed := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeFile,
+		SyncPathId: 1, Status: StrmGenerationStatusRunning, RequestHash: "redact:mark-failed",
+	}
+	if err := db.Db.Create(tFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tFailed.MarkFailed(rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkFailed", tFailed.ID, tFailed.LastError)
+
+	// 2. MarkRunningFinalizationFailed
+	tRunningFin := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeFile,
+		SyncPathId: 1, Status: StrmGenerationStatusRunning, RequestHash: "redact:running-fin",
+	}
+	if err := db.Db.Create(tRunningFin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tRunningFin.MarkRunningFinalizationFailed(ctx, rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkRunningFinalizationFailed", tRunningFin.ID, tRunningFin.LastError)
+
+	// 3. MarkStrmGenerationChildFailed
+	parent := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeBatchFiles,
+		SyncPathId: 1, TotalItems: 1, Status: StrmGenerationStatusWaitingChildren, RequestHash: "redact:parent",
+	}
+	if err := db.Db.Create(parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	child := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeFile,
+		ParentTaskId: parent.ID, SyncPathId: 1, Status: StrmGenerationStatusRunning, RequestHash: "redact:child",
+	}
+	if err := db.Db.Create(child).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MarkStrmGenerationChildFailed(child.ID, parent.ID, rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkStrmGenerationChildFailed", child.ID, "checked-via-db")
+
+	// 4. MarkRefreshFinalizing
+	tRefreshFin := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeFile,
+		SyncPathId: 1, Status: StrmGenerationStatusRunning, RequestHash: "redact:refresh-fin",
+	}
+	if err := db.Db.Create(tRefreshFin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tRefreshFin.MarkRefreshFinalizing(ctx, []EmbyRefreshTarget{{LocalPath: "/a/b.strm"}}, rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkRefreshFinalizing", tRefreshFin.ID, tRefreshFin.LastError)
+
+	// 5. MarkParentRefreshFinalizing
+	tParentRefresh := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeBatchFiles,
+		SyncPathId: 1, Status: StrmGenerationStatusCompleted, RefreshSubmitted: false, RequestHash: "redact:parent-refresh",
+	}
+	if err := db.Db.Create(tParentRefresh).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tParentRefresh.MarkParentRefreshFinalizing(ctx, rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkParentRefreshFinalizing", tParentRefresh.ID, tParentRefresh.LastError)
+
+	// 6. MarkFinalizingRetry
+	tFinRetry := &StrmGenerationTask{
+		Source: StrmGenerationSourceWebhook, TaskType: StrmGenerationTaskTypeFile,
+		SyncPathId: 1, Status: StrmGenerationStatusFinalizing, RequestHash: "redact:fin-retry",
+	}
+	if err := db.Db.Create(tFinRetry).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tFinRetry.MarkFinalizingRetry(rawErr); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, "MarkFinalizingRetry", tFinRetry.ID, tFinRetry.LastError)
 }

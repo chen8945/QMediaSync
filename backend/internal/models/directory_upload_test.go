@@ -2087,3 +2087,335 @@ func TestDirectoryUploadCleanupLockOrderingAndExclusion(t *testing.T) {
 		t.Fatal("concurrent cleanup RLock and rule mutation deadlocked")
 	}
 }
+
+func TestCleanupBoundaryChangedCoversStrmAccountAndSourceType(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+	if err := db.Db.AutoMigrate(&Account{}); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Name: "115-boundary", SourceType: SourceType115}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncPath := &SyncPath{
+		SourceType:             SourceType115,
+		AccountId:              account.ID,
+		BaseCid:                "cid-root",
+		LocalPath:              t.TempDir(),
+		RemotePath:             "/remote",
+		DirectoryUploadEnabled: true,
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(syncPath.ID),
+		AccountId:                account.ID,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-boundary"),
+		RemoteRootPath:           "/remote/boundary",
+		RemoteRootId:             "cid-boundary",
+		StrmEnabled:              true,
+		DeleteSourceAfterSuccess: true,
+	}
+	if err := CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatal(err)
+	}
+
+	task := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             account.ID,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(rule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	reloadedRule, err := GetDirectoryUploadRuleByID(rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadedRule.StrmEnabled = false
+	if _, err := SaveDirectoryUploadRulesForSyncPath(syncPath.ID, true, []*DirectoryUploadRule{reloadedRule}); err != nil {
+		t.Fatalf("SaveDirectoryUploadRulesForSyncPath 失败: %v", err)
+	}
+
+	var gotTask DbUploadTask
+	if err := db.Db.First(&gotTask, task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.SourceCleanupStatus != UploadSourceCleanupStatusNone {
+		t.Fatalf("通过 SaveDirectoryUploadRulesForSyncPath 关闭 strm_enabled 后待清理状态 = %s，期望 none", gotTask.SourceCleanupStatus)
+	}
+
+	base := &DirectoryUploadRule{
+		DeleteSourceAfterSuccess: true,
+		StrmEnabled:              true,
+		AccountId:                1,
+		SourceType:               SourceType115,
+		MonitorPath:              "/watch",
+		RemoteRootPath:           "/remote",
+		RemoteRootId:             "cid-1",
+	}
+	same := *base
+	if cleanupBoundaryChanged(base, &same) {
+		t.Fatal("未修改清理边界字段时不应触发 cleanupBoundaryChanged")
+	}
+	diffStrm := *base
+	diffStrm.StrmEnabled = false
+	if !cleanupBoundaryChanged(base, &diffStrm) {
+		t.Fatal("修改 StrmEnabled 时应触发 cleanupBoundaryChanged")
+	}
+	diffAccount := *base
+	diffAccount.AccountId = 2
+	if !cleanupBoundaryChanged(base, &diffAccount) {
+		t.Fatal("修改 AccountId 时应触发 cleanupBoundaryChanged")
+	}
+	diffSourceType := *base
+	diffSourceType.SourceType = SourceTypeBaiduPan
+	if !cleanupBoundaryChanged(base, &diffSourceType) {
+		t.Fatal("修改 SourceType 时应触发 cleanupBoundaryChanged")
+	}
+}
+
+func TestCancelPendingDirectoryUploadCleanupExceedsSQLiteBindVariableLimit(t *testing.T) {
+	setupDirectoryUploadRuleTestDB(t)
+
+	syncPath := &SyncPath{
+		AccountId:              7,
+		SourceType:             SourceType115,
+		LocalPath:              filepath.Join(t.TempDir(), "strm"),
+		RemotePath:             "/remote",
+		BaseCid:                "cid-root",
+		DirectoryUploadEnabled: true,
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatalf("创建同步目录失败: %v", err)
+	}
+	targetRule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-target"),
+		RemoteRootPath:           "/remote/target",
+		RemoteRootId:             "cid-target",
+		Recursive:                true,
+		StrmEnabled:              true,
+		DeleteSourceAfterSuccess: true,
+	}
+	otherRule := &DirectoryUploadRule{
+		SyncPathId:               UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		SourceType:               SourceType115,
+		Enabled:                  true,
+		MonitorPath:              filepath.Join(t.TempDir(), "watch-other"),
+		RemoteRootPath:           "/remote/other",
+		RemoteRootId:             "cid-other",
+		Recursive:                true,
+		StrmEnabled:              true,
+		DeleteSourceAfterSuccess: true,
+	}
+	for _, rule := range []*DirectoryUploadRule{targetRule, otherRule} {
+		if err := CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatalf("创建目录上传规则失败: %v", err)
+		}
+	}
+
+	const bulkProcessedRows = 33000
+	if err := db.Db.Exec(`
+		WITH RECURSIVE cnt(x) AS (
+			SELECT 1
+			UNION ALL
+			SELECT x + 1 FROM cnt WHERE x < ?
+		)
+		INSERT INTO directory_upload_processed_files (rule_id, sync_path_id, account_id, source_key, upload_task_id, result)
+		SELECT ?, ?, ?, 'bulk-bind-limit-' || x, x + 100000, ?
+		FROM cnt
+	`, bulkProcessedRows, targetRule.ID, syncPath.ID, syncPath.AccountId, DirectoryUploadProcessedResultUploaded).Error; err != nil {
+		t.Fatalf("批量写入 processed 账本失败: %v", err)
+	}
+
+	matchedByRuleID := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             syncPath.AccountId,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(targetRule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	matchedByProcessed := &DbUploadTask{
+		Source:              UploadSourceDirectoryMonitor,
+		AccountId:           syncPath.AccountId,
+		SyncPathId:          syncPath.ID,
+		SourceType:          SourceType115,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusPending,
+	}
+	unrelatedPending := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             syncPath.AccountId,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(otherRule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	alreadyCompleted := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             syncPath.AccountId,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(targetRule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusCompleted,
+	}
+	for _, task := range []*DbUploadTask{matchedByRuleID, matchedByProcessed, unrelatedPending, alreadyCompleted} {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建上传任务失败: %v", err)
+		}
+	}
+	linkedProcessed := []*DirectoryUploadProcessedFile{
+		{
+			RuleId:       targetRule.ID,
+			SyncPathId:   syncPath.ID,
+			AccountId:    syncPath.AccountId,
+			SourceKey:    "linked-target-update",
+			UploadTaskId: matchedByProcessed.ID,
+			Result:       DirectoryUploadProcessedResultUploaded,
+		},
+		{
+			RuleId:       otherRule.ID,
+			SyncPathId:   syncPath.ID,
+			AccountId:    syncPath.AccountId,
+			SourceKey:    "linked-other-rule",
+			UploadTaskId: unrelatedPending.ID,
+			Result:       DirectoryUploadProcessedResultUploaded,
+		},
+	}
+	if err := db.Db.Create(&linkedProcessed).Error; err != nil {
+		t.Fatalf("创建关联 processed 账本失败: %v", err)
+	}
+
+	var distinctTaskCount int64
+	if err := db.Db.Model(&DirectoryUploadProcessedFile{}).
+		Where("rule_id = ? AND upload_task_id > 0", targetRule.ID).
+		Distinct("upload_task_id").
+		Count(&distinctTaskCount).Error; err != nil {
+		t.Fatalf("统计 processed 去重 upload_task_id 失败: %v", err)
+	}
+	if distinctTaskCount <= 32766 {
+		t.Fatalf("distinct upload_task_id 数量 = %d，期望超过 SQLite 32766 变量上限", distinctTaskCount)
+	}
+
+	assertCleanupStatus := func(taskID uint, want UploadSourceCleanupStatus, wantErrNonEmpty bool) {
+		t.Helper()
+		var got DbUploadTask
+		if err := db.Db.First(&got, taskID).Error; err != nil {
+			t.Fatalf("查询任务 %d 失败: %v", taskID, err)
+		}
+		if got.SourceCleanupStatus != want {
+			t.Fatalf("任务 %d source_cleanup_status = %s，期望 %s", taskID, got.SourceCleanupStatus, want)
+		}
+		if wantErrNonEmpty && got.SourceCleanupError == "" {
+			t.Fatalf("任务 %d 取消后 source_cleanup_error 为空", taskID)
+		}
+	}
+
+	updatedRule := *targetRule
+	updatedRule.DeleteSourceAfterSuccess = false
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		return UpdateDirectoryUploadRuleWithDB(tx, &updatedRule)
+	}); err != nil {
+		t.Fatalf("UpdateDirectoryUploadRuleWithDB 在 >32766 条 processed 记录下失败: %v", err)
+	}
+	assertCleanupStatus(matchedByRuleID.ID, UploadSourceCleanupStatusNone, true)
+	assertCleanupStatus(matchedByProcessed.ID, UploadSourceCleanupStatusNone, true)
+	assertCleanupStatus(unrelatedPending.ID, UploadSourceCleanupStatusPending, false)
+	assertCleanupStatus(alreadyCompleted.ID, UploadSourceCleanupStatusCompleted, false)
+
+	deleteMatchedByRuleID := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             syncPath.AccountId,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(targetRule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	deleteMatchedByProcessed := &DbUploadTask{
+		Source:              UploadSourceDirectoryMonitor,
+		AccountId:           syncPath.AccountId,
+		SyncPathId:          syncPath.ID,
+		SourceType:          SourceType115,
+		Status:              UploadStatusCompleted,
+		SourceCleanupStatus: UploadSourceCleanupStatusPending,
+	}
+	for _, task := range []*DbUploadTask{deleteMatchedByRuleID, deleteMatchedByProcessed} {
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建删除阶段待清理任务失败: %v", err)
+		}
+	}
+	if err := db.Db.Create(&DirectoryUploadProcessedFile{
+		RuleId:       targetRule.ID,
+		SyncPathId:   syncPath.ID,
+		AccountId:    syncPath.AccountId,
+		SourceKey:    "linked-target-delete",
+		UploadTaskId: deleteMatchedByProcessed.ID,
+		Result:       DirectoryUploadProcessedResultUploaded,
+	}).Error; err != nil {
+		t.Fatalf("创建删除阶段 processed 账本失败: %v", err)
+	}
+
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		return DeleteDirectoryUploadRuleWithDB(tx, targetRule.ID)
+	}); err != nil {
+		t.Fatalf("DeleteDirectoryUploadRuleWithDB 在 >32766 条 processed 记录下失败: %v", err)
+	}
+	assertCleanupStatus(deleteMatchedByRuleID.ID, UploadSourceCleanupStatusNone, true)
+	assertCleanupStatus(deleteMatchedByProcessed.ID, UploadSourceCleanupStatusNone, true)
+	assertCleanupStatus(unrelatedPending.ID, UploadSourceCleanupStatusPending, false)
+	assertCleanupStatus(alreadyCompleted.ID, UploadSourceCleanupStatusCompleted, false)
+
+	// 验证超过 500 个 ruleID 分批执行与无 processed 表回退分支。
+	manyRuleIDs := make([]uint, 0, 1205)
+	manyRuleIDs = append(manyRuleIDs, 0, 0)
+	for i := uint(10000); i < 11200; i++ {
+		manyRuleIDs = append(manyRuleIDs, i)
+	}
+	manyRuleIDs = append(manyRuleIDs, otherRule.ID, otherRule.ID)
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		return cancelPendingDirectoryUploadCleanupWithDB(tx, manyRuleIDs)
+	}); err != nil {
+		t.Fatalf("cancelPendingDirectoryUploadCleanupWithDB 分批取消 >500 ruleIDs 失败: %v", err)
+	}
+	assertCleanupStatus(unrelatedPending.ID, UploadSourceCleanupStatusNone, true)
+
+	fallbackTask := &DbUploadTask{
+		Source:                UploadSourceDirectoryMonitor,
+		AccountId:             syncPath.AccountId,
+		SyncPathId:            syncPath.ID,
+		DirectoryUploadRuleId: UintPtr(otherRule.ID),
+		SourceType:            SourceType115,
+		Status:                UploadStatusCompleted,
+		SourceCleanupStatus:   UploadSourceCleanupStatusPending,
+	}
+	if err := db.Db.Create(fallbackTask).Error; err != nil {
+		t.Fatalf("创建无 processed 表回退测试任务失败: %v", err)
+	}
+	if err := db.Db.Migrator().DropTable(&DirectoryUploadProcessedFile{}); err != nil {
+		t.Fatalf("删除 processed 表失败: %v", err)
+	}
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		return cancelPendingDirectoryUploadCleanupWithDB(tx, []uint{otherRule.ID})
+	}); err != nil {
+		t.Fatalf("缺少 processed 表时 cancelPendingDirectoryUploadCleanupWithDB 失败: %v", err)
+	}
+	assertCleanupStatus(fallbackTask.ID, UploadSourceCleanupStatusNone, true)
+}

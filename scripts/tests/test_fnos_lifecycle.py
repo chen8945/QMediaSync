@@ -319,6 +319,35 @@ class FnOSLifecycleTest(unittest.TestCase):
             with self.subTest(arch=arch):
                 self.assertEqual(self.hook('config_callback', arch=arch, env=env).returncode, 1)
 
+    def test_directory_callback_clears_paths_when_empty(self):
+        received = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw_body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+                received.append((self.path, raw_body, urllib.parse.parse_qs(raw_body, keep_blank_values=True)))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'status': 200, 'data': None}).encode())
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = dict(self.env, TRIM_SERVICE_PORT=str(server.server_port), TRIM_DATA_ACCESSIBLE_PATHS='')
+            for arch in ('amd64', 'arm64'):
+                with self.subTest(arch=arch):
+                    result = self.hook('config_callback', arch=arch, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(received[-1], ('/api/update-fn-access-path', 'path=', {'path': ['']}))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_templates_have_shared_identity_and_web_only_wizard(self):
         for arch, platform in (('amd64', 'x86'), ('arm64', 'arm')):
             d = FNOS / f'qmediasync-{arch}'

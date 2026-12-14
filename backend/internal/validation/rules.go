@@ -2,6 +2,7 @@ package validation
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -130,7 +131,18 @@ func PositiveID(field string, value uint) error {
 	if value == 0 {
 		return New(field, "必须大于 0")
 	}
+	if uint64(value) > math.MaxInt64 {
+		return New(field, "超出允许范围")
+	}
 	return nil
+}
+
+// OptionalID 校验可省略的 uint ID（允许 0，拒绝超出 int64 最大值的 ID）。
+func OptionalID(field string, value uint) error {
+	if value == 0 {
+		return nil
+	}
+	return PositiveID(field, value)
 }
 
 // proxySchemes 出站代理支持的协议。SOCKS5 由 Go net/http 的 Transport 原生拨号，socks5 与 socks5h 等价，域名都交给代理端解析。

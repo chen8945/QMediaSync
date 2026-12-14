@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,13 +84,19 @@ func baiduListTestFiles(start, end int) []*baidupan.FileInfo {
 func TestBaiduPanDriverCreateDirPreservesAuthenticationFailure(t *testing.T) {
 	oldClient, oldLogger := http.DefaultClient, helpers.BaiduPanLog
 	t.Cleanup(func() { http.DefaultClient, helpers.BaiduPanLog = oldClient, oldLogger })
-	helpers.BaiduPanLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	helpers.BaiduPanLog = logger
 	calls := 0
+	var gotPath string
 	http.DefaultClient = &http.Client{Transport: baiduListTransport(func(request *http.Request) (*http.Response, error) {
 		calls++
 		if request.URL.Query().Get("method") != "create" {
 			return nil, fmt.Errorf("unexpected mkdir method: %s", request.URL.Path)
 		}
+		if err := request.ParseForm(); err != nil {
+			return nil, err
+		}
+		gotPath = request.Form.Get("path")
 		recorder := httptest.NewRecorder()
 		recorder.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(recorder).Encode(map[string]any{"errno": 20016, "errmsg": "fixture expired"}); err != nil {
@@ -99,11 +106,87 @@ func TestBaiduPanDriverCreateDirPreservesAuthenticationFailure(t *testing.T) {
 		response.Request = request
 		return response, nil
 	})}
+	target := t.TempDir()
 	driver := NewBaiduPanDriver(baidupan.NewBaiDuPanClientWithToken("fixture-token"))
-	_, _, err := driver.CreateDirRecursively(t.Context(), "/media/extras")
+	driver.SetSyncStrm(&SyncStrm{
+		TargetPath:   target,
+		SourcePath:   "/media",
+		Logger:       logger,
+		memSyncCache: NewMemorySyncCache(0),
+	})
+	_, _, err := driver.CreateDirRecursively(t.Context(), filepath.Join(target, "media", "extras"))
 	tokenErr, ok := errors.AsType[*baidupan.TokenInvalidError](err)
-	if !ok || tokenErr.Errno != 20016 || !isFatalSyncError(err) || calls != 1 {
-		t.Fatalf("error=%v calls=%d; mkdir must retain shared authentication failure", err, calls)
+	if !ok || tokenErr.Errno != 20016 || !isFatalSyncError(err) || calls != 1 || gotPath != "/media/extras" {
+		t.Fatalf("error=%v calls=%d path=%q; mkdir must convert local path and retain shared authentication failure", err, calls, gotPath)
+	}
+}
+
+func TestBaiduPanDriverCreateDirRecursivelyMapsLocalPathAndCachesDir(t *testing.T) {
+	oldClient, oldLogger := http.DefaultClient, helpers.BaiduPanLog
+	t.Cleanup(func() { http.DefaultClient, helpers.BaiduPanLog = oldClient, oldLogger })
+	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	helpers.BaiduPanLog = logger
+
+	var mkdirPaths []string
+	http.DefaultClient = &http.Client{Transport: baiduListTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Query().Get("method") != "create" {
+			return nil, fmt.Errorf("unexpected method: %s", request.URL.Query().Get("method"))
+		}
+		if err := request.ParseForm(); err != nil {
+			return nil, err
+		}
+		mkdirPaths = append(mkdirPaths, request.Form.Get("path"))
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(recorder).Encode(map[string]any{"errno": 0}); err != nil {
+			return nil, err
+		}
+		response := recorder.Result()
+		response.Request = request
+		return response, nil
+	})}
+
+	target := t.TempDir()
+	cache := NewMemorySyncCache(1)
+	driver := NewBaiduPanDriver(baidupan.NewBaiDuPanClientWithToken("fixture-token"))
+	driver.SetSyncStrm(&SyncStrm{
+		TargetPath:   target,
+		SourcePath:   "/media",
+		Logger:       logger,
+		memSyncCache: cache,
+	})
+
+	localDir := filepath.Join(target, "media", "show", "extras")
+	pathID, remotePath, err := driver.CreateDirRecursively(t.Context(), localDir)
+	if err != nil {
+		t.Fatalf("CreateDirRecursively() error = %v", err)
+	}
+	if pathID != "/media/show/extras" || remotePath != "/media/show/extras" {
+		t.Fatalf("CreateDirRecursively() = (%q, %q)，期望 /media/show/extras", pathID, remotePath)
+	}
+	if !slices.Equal(mkdirPaths, []string{"/media/show/extras"}) {
+		t.Fatalf("Mkdir 收到远端路径 = %v，期望 [/media/show/extras]", mkdirPaths)
+	}
+	cachedByID, _ := cache.GetByFileId("/media/show/extras")
+	cachedByLocal, _ := cache.GetByLocalPath(filepath.ToSlash(localDir))
+	if cachedByID == nil || cachedByLocal == nil || cachedByID != cachedByLocal ||
+		cachedByID.FileType != cloudtypes.TypeDir || cachedByID.Path != "/media/show" ||
+		cachedByID.FileName != "extras" || cachedByID.SourceType != models.SourceTypeBaiduPan {
+		t.Fatalf("新建目录未正确写入同步缓存：byID=%+v byLocal=%+v", cachedByID, cachedByLocal)
+	}
+
+	outsideDir := t.TempDir()
+	for _, invalid := range []string{
+		target,
+		filepath.Join(target, "..", "escape"),
+		filepath.Join(outsideDir, "media", "extras"),
+	} {
+		if _, _, err := driver.CreateDirRecursively(t.Context(), invalid); err == nil {
+			t.Fatalf("越界或根路径 %q 未被拒绝", invalid)
+		}
+	}
+	if len(mkdirPaths) != 1 {
+		t.Fatalf("越界路径不应触发远端 Mkdir 调用：mkdirPaths=%v", mkdirPaths)
 	}
 }
 

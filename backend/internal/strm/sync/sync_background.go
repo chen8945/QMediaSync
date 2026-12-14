@@ -134,10 +134,33 @@ func (service *syncBackgroundService) stop(ctx context.Context) error {
 // 后台单独保存失败文件的保护信息，前台只保留已经确定的生成结果。
 func (s *SyncStrm) backgroundLedgerView(record *models.Sync) *SyncStrm {
 	account := &models.Account{BaseModel: models.BaseModel{ID: s.Account.ID}, SourceType: s.Account.SourceType, BaseUrl: s.Account.BaseUrl}
+	config := s.Config
+	config.VideoExt = slices.Clone(s.Config.VideoExt)
+	config.MetaExt = slices.Clone(s.Config.MetaExt)
+	config.ExcludeNames = slices.Clone(s.Config.ExcludeNames)
+	config.ExcludeNameRegexes = slices.Clone(s.Config.ExcludeNameRegexes)
+	config.excludeNameRegexes = slices.Clone(s.Config.excludeNameRegexes)
+
+	var sync115View *Sync115
+	rootConflict := false
+	if s.sync115 != nil {
+		s.sync115.pathMu.Lock()
+		rootConflict = s.sync115.pathConflict
+		if s.sync115.hasMappedPaths || len(s.sync115.mappedLocalPaths) > 0 {
+			sync115View = &Sync115{
+				hasMappedPaths:   s.sync115.hasMappedPaths,
+				mappedLocalPaths: maps.Clone(s.sync115.mappedLocalPaths),
+				paths:            maps.Clone(s.sync115.mappedDirFacts),
+			}
+		}
+		s.sync115.pathMu.Unlock()
+	}
+
 	s.scanMu.Lock()
 	view := &SyncStrm{
 		Sync: record, Logger: s.Logger, timing: s.timing, Account: account,
 		SourcePath: s.SourcePath, SourcePathId: s.SourcePathId, TargetPath: s.TargetPath, SyncPathId: s.SyncPathId,
+		Config:       config,
 		memSyncCache: s.memSyncCache, scopeRelease: s.scopeRelease, scopeLocalRoot: s.scopeLocalRoot,
 		scanSucceededCount: s.scanSucceededCount, scanSkippedCount: s.scanSkippedCount, scanFailedCount: s.scanFailedCount,
 		scanSkippedIDs: maps.Clone(s.scanSkippedIDs), scanBaiduSucceeded: maps.Clone(s.scanBaiduSucceeded),
@@ -145,11 +168,13 @@ func (s *SyncStrm) backgroundLedgerView(record *models.Sync) *SyncStrm {
 		protectedFileIDs: maps.Clone(s.protectedFileIDs), protectedPickCodes: maps.Clone(s.protectedPickCodes),
 		protectedLocalPaths: maps.Clone(s.protectedLocalPaths), missingCleanupReason: s.missingCleanupReason,
 		protectedLocalDirectories: maps.Clone(s.protectedLocalDirectories),
-		rootEvidence:              s.rootEvidence, rootEvidenceConflict: s.rootEvidenceConflict,
+		excludedLocalPaths:        maps.Clone(s.excludedLocalPaths),
+		exclusionsPrepared:        s.exclusionsPrepared,
+		sync115:                   sync115View,
+		rootEvidence:              s.rootEvidence, rootEvidenceConflict: s.rootEvidenceConflict || rootConflict,
 		rootEvidenceBaseID: s.rootEvidenceBaseID,
-	}
-	if s.sync115 != nil && s.sync115.pathConflict {
-		view.rootEvidenceConflict = true
+		root115Parts:       slices.Clone(s.root115Parts),
+		local115Root:       s.local115Root,
 	}
 	s.scanMu.Unlock()
 	s.memSyncCache = nil

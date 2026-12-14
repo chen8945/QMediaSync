@@ -1076,3 +1076,399 @@ func Test115UploadShortCircuitsNeedNoDirectoryRequests(t *testing.T) {
 		})
 	}
 }
+
+func Test115SanitizedRootEmptyRemoteUploadsMetadataCleanly(t *testing.T) {
+	newSanitizedUploadSync := func(t *testing.T) (*SyncStrm, *models.SyncPath) {
+		t.Helper()
+		account, sp := setupStrmExclusionTestDB(t)
+		parts := []v115open.FileDetailPath{
+			{FileId: "0"},
+			{FileId: "root", Name: "Library/Media"},
+		}
+		sp.BaseCid = "root"
+		sp.RemotePath = models.Raw115RootPath(parts)
+		if err := sp.Set115RootPaths(parts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Save(sp).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.First(sp, sp.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		s := newSyncStrmWithConfig(sp, account, SyncStrmConfig{
+			VideoExt:              []string{".mkv"},
+			MetaExt:               []string{".nfo", ".jpg"},
+			StrmBaseUrl:           "http://qms.test",
+			EnableDownloadMeta:    1,
+			DelEmptyLocalDir:      false,
+			NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
+		}, false)
+		t.Cleanup(s.Cancel)
+		return s, sp
+	}
+
+	t.Run("root_and_attachment_dir_on_empty_remote", func(t *testing.T) {
+		s, sp := newSanitizedUploadSync(t)
+		base := s.GetLocalBaseDir()
+		wantBase := filepath.ToSlash(filepath.Join(sp.LocalPath, "Library／Media"))
+		if base != wantBase {
+			t.Fatalf("GetLocalBaseDir() = %q，期望 %q", base, wantBase)
+		}
+		rootMeta := filepath.Join(base, "movie.nfo")
+		fanart1 := filepath.Join(base, "extrafanart", "fanart1.jpg")
+		fanart2 := filepath.Join(base, "extrafanart", "fanart2.jpg")
+		for _, local := range []string{rootMeta, fanart1, fanart2} {
+			writeScopeFile(t, local)
+		}
+
+		oldList := list115FilesPage
+		t.Cleanup(func() { list115FilesPage = oldList })
+		listDirCalls := 0
+		list115FilesPage = func(_ context.Context, _ *v115open.OpenClient, parentID string, _ bool, onlyDir bool, _ bool, _, _ int) (*v115open.FileListResp, error) {
+			if !onlyDir {
+				return &v115open.FileListResp{Count: 0}, nil
+			}
+			listDirCalls++
+			if parentID != "root" {
+				t.Errorf("意外目录列表请求：parentID=%q", parentID)
+			}
+			return &v115open.FileListResp{
+				Count:   0,
+				PathStr: "Library/Media",
+				Path: []v115open.FileParentPath{
+					{FileId: json.Number("0")},
+					{FileId: json.Number("root"), Name: "Library/Media"},
+				},
+			}, nil
+		}
+
+		pathLookups, mkdirCalls := 0, 0
+		client := v115open.NewClient(s.Account.ID, "fixture", "fixture-token", "")
+		client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			switch request.URL.Path {
+			case "/open/folder/get_info":
+				pathLookups++
+				return nil, fmt.Errorf("unexpected path lookup for sanitized root: %s", request.Form.Encode())
+			case "/open/folder/add":
+				mkdirCalls++
+				if request.Form.Get("pid") != "root" || request.Form.Get("file_name") != "extrafanart" {
+					t.Errorf("意外建目录参数：pid=%q file_name=%q", request.Form.Get("pid"), request.Form.Get("file_name"))
+				}
+				return map[string]any{"state": true, "data": map[string]any{"file_id": "new-extrafanart"}}, nil
+			default:
+				return nil, fmt.Errorf("unexpected 115 request: %s %s", request.Method, request.URL.Path)
+			}
+		}))
+		driver := NewOpen115Driver(client)
+		driver.SetSyncStrm(s)
+		s.SyncDriver = driver
+
+		s.Start115Sync()
+		if len(s.PathErrChan) != 0 {
+			t.Fatalf("Start115Sync() 返回错误：%v", <-s.PathErrChan)
+		}
+		if s.sync115.hasMappedPaths {
+			t.Fatal("total == 0 时不应提前设置 hasMappedPaths")
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		if pathLookups != 0 || listDirCalls != 1 || mkdirCalls != 1 || s.NewUpload != 3 {
+			t.Fatalf("请求或上传统计异常：pathLookups=%d listDirCalls=%d mkdirCalls=%d uploads=%d failures=%+v",
+				pathLookups, listDirCalls, mkdirCalls, s.NewUpload, s.scanResultSnapshot().Failures)
+		}
+		if status, err := s.scanOutcome(); status != models.SyncStatusCompleted || err != nil {
+			t.Fatalf("scanOutcome() = (%d, %v)，failures=%+v", status, err, s.scanResultSnapshot().Failures)
+		}
+		var uploads []models.DbUploadTask
+		if err := db.Db.Where("sync_path_id = ?", sp.ID).Order("file_name ASC").Find(&uploads).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(uploads) != 3 {
+			t.Fatalf("上传任务数 = %d，期望 3：%+v", len(uploads), uploads)
+		}
+		wantParentByFile := map[string]string{
+			"movie.nfo":   "root",
+			"fanart1.jpg": "new-extrafanart",
+			"fanart2.jpg": "new-extrafanart",
+		}
+		for _, task := range uploads {
+			if wantID := wantParentByFile[task.FileName]; task.RemotePathId != wantID {
+				t.Fatalf("文件 %s 上传父目录 ID = %q，期望 %q（remote=%q）", task.FileName, task.RemotePathId, wantID, task.RemoteFullPath)
+			}
+		}
+	})
+
+	t.Run("existing_empty_host_and_attachment_dir_on_empty_remote", func(t *testing.T) {
+		s, sp := newSanitizedUploadSync(t)
+		base := s.GetLocalBaseDir()
+		hostMeta := filepath.Join(base, "Empty", "movie.nfo")
+		attachMeta := filepath.Join(base, "Empty", "extrafanart", "fanart.jpg")
+		for _, local := range []string{hostMeta, attachMeta} {
+			writeScopeFile(t, local)
+		}
+
+		oldList := list115FilesPage
+		t.Cleanup(func() { list115FilesPage = oldList })
+		list115FilesPage = func(_ context.Context, _ *v115open.OpenClient, parentID string, _ bool, onlyDir bool, _ bool, _, _ int) (*v115open.FileListResp, error) {
+			if !onlyDir {
+				return &v115open.FileListResp{Count: 0}, nil
+			}
+			switch parentID {
+			case "root":
+				return &v115open.FileListResp{
+					Count:   1,
+					PathStr: "Library/Media",
+					Path: []v115open.FileParentPath{
+						{FileId: json.Number("0")},
+						{FileId: json.Number("root"), Name: "Library/Media"},
+					},
+					RespBaseBool: v115open.RespBaseBool[[]v115open.File]{
+						Data: []v115open.File{
+							{FileId: "empty-dir", Pid: "root", FileName: "Empty", FileCategory: v115open.TypeDir, Aid: "1"},
+						},
+					},
+				}, nil
+			case "empty-dir":
+				return &v115open.FileListResp{
+					Count:   0,
+					PathStr: "Library/Media/Empty",
+					Path: []v115open.FileParentPath{
+						{FileId: json.Number("0")},
+						{FileId: json.Number("root"), Name: "Library/Media"},
+						{FileId: json.Number("empty-dir"), Name: "Empty"},
+					},
+				}, nil
+			default:
+				return nil, fmt.Errorf("unexpected directory list parentID=%q", parentID)
+			}
+		}
+
+		pathLookups, mkdirCalls := 0, 0
+		client := v115open.NewClient(s.Account.ID, "fixture", "fixture-token", "")
+		client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+			if err := request.ParseForm(); err != nil {
+				return nil, err
+			}
+			switch request.URL.Path {
+			case "/open/folder/get_info":
+				pathLookups++
+				return nil, fmt.Errorf("unexpected path lookup for sanitized root: %s", request.Form.Encode())
+			case "/open/folder/add":
+				mkdirCalls++
+				if request.Form.Get("pid") != "empty-dir" || request.Form.Get("file_name") != "extrafanart" {
+					t.Errorf("意外建目录参数：pid=%q file_name=%q", request.Form.Get("pid"), request.Form.Get("file_name"))
+				}
+				return map[string]any{"state": true, "data": map[string]any{"file_id": "new-empty-ef"}}, nil
+			default:
+				return nil, fmt.Errorf("unexpected 115 request: %s %s", request.Method, request.URL.Path)
+			}
+		}))
+		driver := NewOpen115Driver(client)
+		driver.SetSyncStrm(s)
+		s.SyncDriver = driver
+
+		s.Start115Sync()
+		if len(s.PathErrChan) != 0 {
+			t.Fatalf("Start115Sync() 返回错误：%v", <-s.PathErrChan)
+		}
+		if err := s.compareLocalFilesWithTempTable(); err != nil {
+			t.Fatalf("compareLocalFilesWithTempTable() error = %v", err)
+		}
+		if pathLookups != 0 || mkdirCalls != 1 || s.NewUpload != 2 {
+			t.Fatalf("请求或上传统计异常：pathLookups=%d mkdirCalls=%d uploads=%d failures=%+v",
+				pathLookups, mkdirCalls, s.NewUpload, s.scanResultSnapshot().Failures)
+		}
+		if status, err := s.scanOutcome(); status != models.SyncStatusCompleted || err != nil {
+			t.Fatalf("scanOutcome() = (%d, %v)，failures=%+v", status, err, s.scanResultSnapshot().Failures)
+		}
+		var uploads []models.DbUploadTask
+		if err := db.Db.Where("sync_path_id = ?", sp.ID).Order("file_name ASC").Find(&uploads).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(uploads) != 2 {
+			t.Fatalf("上传任务数 = %d，期望 2：%+v", len(uploads), uploads)
+		}
+		wantParentByFile := map[string]string{
+			"movie.nfo":  "empty-dir",
+			"fanart.jpg": "new-empty-ef",
+		}
+		for _, task := range uploads {
+			if wantID := wantParentByFile[task.FileName]; task.RemotePathId != wantID {
+				t.Fatalf("文件 %s 上传父目录 ID = %q，期望 %q（remote=%q）", task.FileName, task.RemotePathId, wantID, task.RemoteFullPath)
+			}
+		}
+	})
+}
+
+func Test115ConfirmUploadParentEarlyReturnsWhenMappedChildProvenAbsent(t *testing.T) {
+	account, sp := setupStrmExclusionTestDB(t)
+	s := newSyncStrm(account, sp.ID, "Media", "10", t.TempDir(), SyncStrmConfig{
+		MetaExt:               []string{".nfo"},
+		EnableDownloadMeta:    1,
+		NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
+	}, false, 0, false, false)
+	t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
+	s.sync115 = &Sync115{
+		completeDirs: map[string]bool{"20": true},
+	}
+	if err := s.publish115Paths(s.Context, map[string]verified115Path{
+		"10": {path: "Media", name: "Media", parentID: "0", localPath: "Media", within: true, root: true},
+		"20": {path: "Media/A/B", name: "A/B", parentPath: "Media", parentID: "10", localPath: "Media/A／B", within: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apply115Paths(); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncDriver = &uploadParent115Driver{
+		lookup: func(context.Context, string) (string, error) {
+			t.Fatal("已证明缺席的映射子目录不应触发远端路径查询")
+			return "", nil
+		},
+		dirs: func(context.Context, string) ([]pathQueueItem, error) {
+			t.Fatal("已证明缺席的映射子目录不应重新列举父目录")
+			return nil, nil
+		},
+	}
+
+	// 目标目录故意不落盘：若未提前返回 nil，has115UploadCandidate 调 os.ReadDir 会立刻报 os.ErrNotExist。
+	missingDir := filepath.Join(s.TargetPath, "Media", "A／B", "MissingSub")
+	if err := s.confirm115LocalUploadParent(missingDir); err != nil {
+		t.Fatalf("已证明缺席的映射子目录应直接返回 nil，实际 err=%v", err)
+	}
+}
+
+func Test115ConfirmUploadHostResolvesUncachedMappedAndAmbiguousHostsByParentID(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		ambiguous    bool
+		hostPresent  bool
+		wantExists   bool
+		wantListCID  string
+		wantLocalRel string
+	}{
+		{
+			name:         "mapped_uncached_host_exists",
+			ambiguous:    false,
+			hostPresent:  true,
+			wantExists:   true,
+			wantListCID:  "20",
+			wantLocalRel: filepath.Join("Media", "A／B", "EmptyHost"),
+		},
+		{
+			name:         "mapped_uncached_host_absent",
+			ambiguous:    false,
+			hostPresent:  false,
+			wantExists:   false,
+			wantListCID:  "20",
+			wantLocalRel: filepath.Join("Media", "A／B", "EmptyHost"),
+		},
+		{
+			name:         "ambiguous_uncached_host_exists",
+			ambiguous:    true,
+			hostPresent:  true,
+			wantExists:   true,
+			wantListCID:  "20",
+			wantLocalRel: filepath.Join("Media", "A", "B"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account, sp := setupStrmExclusionTestDB(t)
+			s := newSyncStrm(account, sp.ID, "Media", "10", t.TempDir(), SyncStrmConfig{
+				MetaExt:               []string{".nfo", ".jpg"},
+				EnableDownloadMeta:    1,
+				NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
+			}, false, 0, false, false)
+			t.Cleanup(func() { s.Cancel(); s.Logger.Close() })
+			s.sync115 = &Sync115{}
+
+			facts := map[string]verified115Path{
+				"10": {path: "Media", name: "Media", parentID: "0", localPath: "Media", within: true, root: true},
+			}
+			if tc.ambiguous {
+				facts["20"] = verified115Path{path: "Media/A", name: "A", parentPath: "Media", parentID: "10", localPath: "Media/A", within: true}
+				facts["31"] = verified115Path{path: "Media/A/B", name: "A/B", parentPath: "Media", parentID: "10", localPath: "Media/A／B", within: true}
+			} else {
+				facts["20"] = verified115Path{path: "Media/A/B", name: "A/B", parentPath: "Media", parentID: "10", localPath: "Media/A／B", within: true}
+			}
+			if err := s.publish115Paths(s.Context, facts); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.apply115Paths(); err != nil {
+				t.Fatal(err)
+			}
+
+			hostLocal := filepath.Join(s.TargetPath, tc.wantLocalRel)
+			attachDir := filepath.Join(hostLocal, "extras")
+			writeScopeFile(t, filepath.Join(attachDir, "fanart.jpg"))
+
+			listCalls := 0
+			oldList := list115FilesPage
+			t.Cleanup(func() { list115FilesPage = oldList })
+			list115FilesPage = func(_ context.Context, _ *v115open.OpenClient, parentID string, _ bool, onlyDir bool, _ bool, _, _ int) (*v115open.FileListResp, error) {
+				if !onlyDir {
+					return nil, fmt.Errorf("unexpected file list for parentID=%q", parentID)
+				}
+				listCalls++
+				if parentID != tc.wantListCID {
+					return nil, fmt.Errorf("列举了错误父目录 ID=%q，期望 %q", parentID, tc.wantListCID)
+				}
+				var pathSegs []v115open.FileParentPath
+				var pathStr, childName string
+				if tc.ambiguous {
+					pathSegs = []v115open.FileParentPath{
+						{FileId: json.Number("0")},
+						{FileId: json.Number("10"), Name: "Media"},
+						{FileId: json.Number("20"), Name: "A"},
+					}
+					pathStr = "Media/A"
+					childName = "B"
+				} else {
+					pathSegs = []v115open.FileParentPath{
+						{FileId: json.Number("0")},
+						{FileId: json.Number("10"), Name: "Media"},
+						{FileId: json.Number("20"), Name: "A/B"},
+					}
+					pathStr = "Media/A/B"
+					childName = "EmptyHost"
+				}
+				var data []v115open.File
+				if tc.hostPresent {
+					data = []v115open.File{{FileId: "host-1", Pid: parentID, FileName: childName, FileCategory: v115open.TypeDir, Aid: "1"}}
+				}
+				return &v115open.FileListResp{
+					Count:        len(data),
+					PathStr:      pathStr,
+					Path:         pathSegs,
+					RespBaseBool: v115open.RespBaseBool[[]v115open.File]{State: true, Data: data},
+				}, nil
+			}
+
+			client := v115open.NewClient(account.ID, "fixture", "fixture-token", "")
+			client.SetTransport(open115DirectoryTransport(func(request *http.Request) (any, error) {
+				return nil, fmt.Errorf("不应回退到拼平路径查询：%s %s", request.Method, request.URL.Path)
+			}))
+			driver := NewOpen115Driver(client)
+			driver.SetSyncStrm(s)
+			s.SyncDriver = driver
+
+			exists, err := s.confirm115UploadHost(attachDir)
+			if err != nil {
+				t.Fatalf("confirm115UploadHost() error = %v", err)
+			}
+			if exists != tc.wantExists || listCalls != 1 || len(s.scanResultSnapshot().Failures) != 0 {
+				t.Fatalf("confirm115UploadHost() exists=%t want=%t listCalls=%d failures=%+v",
+					exists, tc.wantExists, listCalls, s.scanResultSnapshot().Failures)
+			}
+			cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(hostLocal))
+			if (cached != nil) != tc.wantExists {
+				t.Fatalf("宿主目录缓存状态异常：cached=%+v wantExists=%t", cached, tc.wantExists)
+			}
+		})
+	}
+}

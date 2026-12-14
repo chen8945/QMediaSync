@@ -2,6 +2,7 @@ package synccron
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -45,6 +46,9 @@ func InitScrapeCron() {
 
 // InitScrapeCronWithError 完整应用已保存的开关与表达式，慢读取不阻塞状态锁。
 func InitScrapeCronWithError() error {
+	if db.IsMaintenance(db.Db) {
+		return errors.New("数据库维护期间无法应用刮削目录定时任务")
+	}
 	scrapeCronState.Lock()
 	scrapeCronState.revision++
 	revision := scrapeCronState.revision
@@ -68,6 +72,10 @@ func InitScrapeCronWithError() error {
 	scrapeCronState.apply.Lock()
 	defer scrapeCronState.apply.Unlock()
 	scrapeCronState.Lock()
+	if db.IsMaintenance(db.Db) {
+		scrapeCronState.Unlock()
+		return errors.New("数据库维护期间无法应用刮削目录定时任务")
+	}
 	if revision != scrapeCronState.revision {
 		scrapeCronState.Unlock()
 		return fmt.Errorf("刮削定时应用已被后续重载或停止替代，请重新保存重试")
@@ -87,7 +95,7 @@ func InitScrapeCronWithError() error {
 			scrapeCronState.Lock()
 			current := scrapeCronState.current == plan && scrapeCronState.entries[id] == entry
 			scrapeCronState.Unlock()
-			if !current {
+			if !current || db.IsMaintenance(db.Db) {
 				return
 			}
 			task := &NewSyncTask{ID: id, AccountId: entry.accountID, SourceType: entry.sourceType, TaskType: SyncTaskTypeScrape}
@@ -98,6 +106,13 @@ func InitScrapeCronWithError() error {
 		added = append(added, entry.entryID)
 	}
 	scrapeCronState.Lock()
+	if db.IsMaintenance(db.Db) {
+		scrapeCronState.Unlock()
+		for _, id := range added {
+			plan.Remove(id)
+		}
+		return errors.New("数据库维护期间无法应用刮削目录定时任务")
+	}
 	if revision != scrapeCronState.revision {
 		scrapeCronState.Unlock()
 		for _, id := range added {
@@ -137,6 +152,9 @@ func StopScrapeCron() context.Context {
 
 // 开始刮削整理任务（通用定时任务）
 func startScrapeCron() {
+	if db.IsMaintenance(db.Db) {
+		return
+	}
 	// 查询所有刮削目录
 	scrapePaths := models.GetScrapePathes("")
 	if len(scrapePaths) == 0 {

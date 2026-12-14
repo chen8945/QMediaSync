@@ -41,7 +41,7 @@ func setupSyncDeleteTestDB(t *testing.T) {
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 }
 
-func TestDeleteSyncRecordById只允许删除已结束记录(t *testing.T) {
+func TestDeleteSyncRecordByIdOnlyDeletesFinishedRecords(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     SyncStatus
@@ -88,7 +88,7 @@ func TestDeleteSyncRecordById只允许删除已结束记录(t *testing.T) {
 	}
 }
 
-func TestDeleteSyncRecordById记录不存在时返回错误(t *testing.T) {
+func TestDeleteSyncRecordByIdReturnsErrorWhenMissing(t *testing.T) {
 	setupSyncDeleteTestDB(t)
 
 	err := DeleteSyncRecordById(404)
@@ -97,7 +97,7 @@ func TestDeleteSyncRecordById记录不存在时返回错误(t *testing.T) {
 	}
 }
 
-func TestDeleteTemporarySyncRecordById允许删除待处理记录(t *testing.T) {
+func TestDeleteTemporarySyncRecordByIdDeletesPendingRecord(t *testing.T) {
 	setupSyncDeleteTestDB(t)
 	sync := &Sync{SyncPathId: 1, Status: SyncStatusPending, LocalPath: "/local", RemotePath: "/remote"}
 	if err := db.Db.Create(sync).Error; err != nil {
@@ -117,7 +117,7 @@ func TestDeleteTemporarySyncRecordById允许删除待处理记录(t *testing.T) 
 	}
 }
 
-func TestClearExpiredSyncRecords仅清理过期终态记录并保留运行中记录(t *testing.T) {
+func TestClearExpiredSyncRecordsOnlyDeletesExpiredTerminalRecords(t *testing.T) {
 	setupSyncDeleteTestDB(t)
 	expiredAt := time.Now().AddDate(0, 0, -8).UTC().UnixMilli()
 	recentAt := time.Now().AddDate(0, 0, -2).UTC().UnixMilli()
@@ -167,7 +167,7 @@ func TestClearExpiredSyncRecords仅清理过期终态记录并保留运行中记
 	}
 }
 
-func TestGetSyncByID同步路径缺失时仍返回历史记录(t *testing.T) {
+func TestGetSyncByIDReturnsRecordWhenSyncPathMissing(t *testing.T) {
 	setupSyncDeleteTestDB(t)
 	sync := &Sync{SyncPathId: 99, Status: SyncStatusCompleted, LocalPath: "/local", RemotePath: "/remote"}
 	if err := db.Db.Create(sync).Error; err != nil {

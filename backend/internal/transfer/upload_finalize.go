@@ -42,7 +42,7 @@ func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTas
 	if err := MarkDirectoryUploadProcessedAfterUploadComplete(task); err != nil {
 		return fmt.Errorf("标记目录监控源文件上传完成失败：%w", err)
 	}
-	pureUpload, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, false)
+	notifyStrm, err := enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx, task, false)
 	if err != nil {
 		return fmt.Errorf("创建 STRM 生成任务失败：%w", err)
 	}
@@ -57,8 +57,11 @@ func FinalizeRemoteCompletedUpload(ctx context.Context, task *models.DbUploadTas
 	if err := task.CompleteUpload(); err != nil {
 		return fmt.Errorf("标记上传任务完成失败：%w", err)
 	}
-	if pureUpload && task != nil && task.ID > 0 {
-		triggerDirectoryUploadPureUploadCleanup(task.ID)
+	if notifyStrm {
+		models.NotifyStrmGenerationEnqueued()
+	}
+	if task != nil && task.ID > 0 && task.Source == models.UploadSourceDirectoryMonitor {
+		triggerDirectoryUploadCleanupAfterComplete(task.ID)
 	}
 	return nil
 }
@@ -203,7 +206,7 @@ func EnqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Conte
 	return err
 }
 
-func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask, triggerPureCleanupIfCompleted bool) (bool, error) {
+func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Context, task *models.DbUploadTask, triggerImmediatePostActions bool) (bool, error) {
 	if task != nil && task.Source == models.UploadSourceDirectoryMonitor && task.UploadResult != models.UploadResultSkippedAfterRapidWait {
 		rule, ruleErr := resolveDirectoryUploadRule(ctx, task)
 		if ruleErr != nil {
@@ -216,10 +219,10 @@ func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Conte
 			if err := MarkDirectoryUploadProcessedAfterStrmWithDB(db.Db.WithContext(ctx), task); err != nil {
 				return false, err
 			}
-			if triggerPureCleanupIfCompleted && task.Status == models.UploadStatusCompleted && task.ID > 0 {
-				triggerDirectoryUploadPureUploadCleanup(task.ID)
+			if triggerImmediatePostActions && task.Status == models.UploadStatusCompleted && task.ID > 0 {
+				triggerDirectoryUploadCleanupAfterComplete(task.ID)
 			}
-			return true, nil
+			return false, nil
 		}
 	}
 
@@ -243,18 +246,19 @@ func enqueueStrmGenerationAfterUploadAndMarkDirectoryProcessed(ctx context.Conte
 		}
 		return false, err
 	}
-	if strmTask != nil && !reused {
+	shouldNotify := strmTask != nil && !reused
+	if shouldNotify && triggerImmediatePostActions {
 		models.NotifyStrmGenerationEnqueued()
 	}
-	return false, nil
+	return shouldNotify, nil
 }
 
-func triggerDirectoryUploadPureUploadCleanup(uploadTaskID uint) {
+func triggerDirectoryUploadCleanupAfterComplete(uploadTaskID uint) {
 	if uploadTaskID == 0 {
 		return
 	}
 	if handled, err := models.InvokeDirectoryUploadPureUploadCleanupHook(uploadTaskID); handled && err != nil && helpers.AppLogger != nil {
-		helpers.AppLogger.Warnf("[目录上传] 纯上传完成后清理源文件未完成：task_id=%d err=%s", uploadTaskID, helpers.SafeLogError(err))
+		helpers.AppLogger.Warnf("[目录上传] 上传完成后清理源文件未完成：task_id=%d err=%s", uploadTaskID, helpers.SafeLogError(err))
 	}
 }
 

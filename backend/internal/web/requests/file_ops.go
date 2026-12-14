@@ -2,6 +2,7 @@ package requests
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"qmediasync/internal/models"
@@ -30,6 +31,8 @@ func (r *PathListRequest) Validate() error {
 		if err := validation.PositiveID("account_id", r.AccountID); err != nil {
 			return err
 		}
+	} else if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
 	}
 	if r.Refresh != 0 && r.Refresh != 1 {
 		return validation.New("refresh", "仅支持 0 或 1")
@@ -90,6 +93,8 @@ func (r CreateDirRequest) Validate() error {
 		if err := validation.PositiveID("account_id", r.AccountID); err != nil {
 			return err
 		}
+	} else if err := validation.OptionalID("account_id", r.AccountID); err != nil {
+		return err
 	}
 	return validateFolderName(r.Name)
 }
@@ -106,8 +111,8 @@ func (r DeleteDirRequest) Validate() error {
 	if err := validation.PositiveID("account_id", r.AccountID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(r.FileID) == "" || r.FileID == "0" {
-		return validation.New("file_id", "不能为空")
+	if isInvalidRemoteFileID(r.FileID) {
+		return validation.New("file_id", "文件 ID 无效")
 	}
 	return nil
 }
@@ -169,20 +174,67 @@ func (r RenameFileRequest) Validate() error {
 	if err := validation.PositiveID("account_id", r.AccountID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(r.FileID) == "" || r.FileID == "0" {
-		return validation.New("file_id", "不能为空")
+	if isInvalidRemoteFileID(r.FileID) {
+		return validation.New("file_id", "文件 ID 无效")
 	}
 	return validateFileEntryName("new_name", r.NewName, "文件名不合法")
 }
 
 // FNPathRequest 飞牛路径授权回调请求。
 type FNPathRequest struct {
-	Path string `json:"path" form:"path"`
+	Path *string `json:"path" form:"path"`
 }
 
-// Validate 校验飞牛路径授权回调请求。
+// Validate 校验飞牛路径授权回调请求；允许显式传入空字符串以清空授权目录，但拒绝缺失 path 字段。
 func (r FNPathRequest) Validate() error {
-	return validation.NonBlank("path", r.Path)
+	if r.Path == nil {
+		return validation.New("path", "不能为空")
+	}
+	return nil
+}
+
+// isInvalidRemoteFileID 判断远程文件/目录 ID 是否为空、零等价 115 根 ID（如 "0"/"00"/"+0"/"-0"）、
+// 包含 "."/".." 路径遍历段或规范化后的根路径 "/"。
+// 保留根目录下合法的纯空白名称（如 "/ "）以及百度网盘/OpenList 中带逗号的合法文件名。
+func isInvalidRemoteFileID(fileID string) bool {
+	trimmed := strings.TrimSpace(fileID)
+	if trimmed == "" || isZeroEquivalentBareID(trimmed) {
+		return true
+	}
+	normalized := strings.ReplaceAll(fileID, "\\", "/")
+	if hasDotPathSegment(normalized) {
+		return true
+	}
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
+	}
+	return path.Clean(normalized) == "/"
+}
+
+func hasDotPathSegment(raw string) bool {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	for segment := range strings.SplitSeq(normalized, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isZeroEquivalentBareID(trimmed string) bool {
+	s := trimmed
+	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 // validateFileIDs 校验批量文件 ID 列表：非空、不超上限且不含无效 ID。
@@ -194,8 +246,7 @@ func validateFileIDs(fileIDs []string) error {
 		return validation.New("file_ids", fmt.Sprintf("单次最多操作 %d 项", maxBatchFileIDs))
 	}
 	for _, fileID := range fileIDs {
-		trimmed := strings.TrimSpace(fileID)
-		if trimmed == "" || trimmed == "0" || fileID == "/" {
+		if isInvalidRemoteFileID(fileID) {
 			return validation.New("file_ids", "包含无效的文件 ID")
 		}
 	}
@@ -209,6 +260,9 @@ func validateFileTransferRequest(accountID uint, targetParentID string, fileIDs 
 	}
 	if strings.TrimSpace(targetParentID) == "" {
 		return validation.New("target_parent_id", "不能为空")
+	}
+	if hasDotPathSegment(targetParentID) {
+		return validation.New("target_parent_id", "目标目录路径无效")
 	}
 	return validateFileIDs(fileIDs)
 }

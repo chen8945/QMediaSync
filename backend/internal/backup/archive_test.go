@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"qmediasync/internal/models"
+	"qmediasync/internal/platform/testfs"
 )
 
 type archiveTestEntry struct {
@@ -237,9 +238,6 @@ func TestExtractBackupArchiveRejectsCorruptOrUnsupportedContent(t *testing.T) {
 }
 
 func TestExtractBackupArchiveRejectsDestinationSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires Windows privileges")
-	}
 	for _, leaf := range []bool{false, true} {
 		t.Run(map[bool]string{false: "parent", true: "file"}[leaf], func(t *testing.T) {
 			destination, outside := t.TempDir(), t.TempDir()
@@ -254,9 +252,7 @@ func TestExtractBackupArchiveRejectsDestinationSymlinks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := os.Symlink(outside, link); err != nil {
-				t.Fatal(err)
-			}
+			testfs.Symlink(t, outside, link)
 			archive := makeTestArchive(t, []archiveTestEntry{{name: "tables/User.json", content: "replace"}})
 			if err := extractBackupArchive(archive, destination); err == nil {
 				t.Fatal("destination symlink must be rejected")

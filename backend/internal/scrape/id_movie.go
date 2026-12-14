@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
@@ -19,29 +18,16 @@ type IdMovieImpl struct {
 	IdBase
 }
 
-// resolveDefaultAIModeFromTmdb 优先复用 newScrapeBase 捕获的单次设置快照，避免二次读取全局快照产生配置漂移。
-func resolveDefaultAIModeFromTmdb(tmdbImpl TmdbImpl) models.AiAction {
-	switch impl := tmdbImpl.(type) {
-	case *TmdbMovieImpl:
-		if impl != nil {
-			return impl.settings.EnableAi
-		}
-	case *TmdbTvShowImpl:
-		if impl != nil {
-			return impl.settings.EnableAi
-		}
-	}
-	return configsettings.GetScrapeSettingsSnapshot().EnableAi
-}
-
 func NewIdMovieImpl(scrapePath *models.ScrapePath, ctx context.Context, tmdbImpl TmdbImpl, aiClient *ai.Client, aiPrompt string) *IdMovieImpl {
+	settings := resolveSettingsFromTmdb(tmdbImpl)
 	return &IdMovieImpl{IdBase: IdBase{
 		tmdbImpl:      tmdbImpl,
 		scrapePath:    scrapePath,
 		ctx:           ctx,
 		aiClient:      aiClient,
 		aiPrompt:      aiPrompt,
-		defaultAIMode: resolveDefaultAIModeFromTmdb(tmdbImpl),
+		settings:      settings,
+		defaultAIMode: settings.EnableAi,
 	}}
 }
 
@@ -59,11 +45,10 @@ func (i *IdMovieImpl) Identify(mediaFile *models.ScrapeMediaFile) error {
 		mediaFile.Save()
 	}
 	if err != nil {
-		reason := err.Error()
 		if err.Error() == "多条记录" {
-			reason = "通过名称和年份查到多部电影，请手工重新识别并指定准确的 TMDB ID"
+			return errors.New("通过名称和年份查到多部电影，请手工重新识别并指定准确的 TMDB ID")
 		}
-		return fmt.Errorf("%s", reason)
+		return fmt.Errorf("%w", err)
 	}
 	if info.Name == "" || info.Year == 0 || info.TmdbId == 0 {
 		return errors.New("无法从文件名和文件夹名中提取到完整的电影信息")

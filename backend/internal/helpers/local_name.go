@@ -1,7 +1,6 @@
 package helpers
 
 import (
-	"path/filepath"
 	"runtime"
 	"strings"
 	"unicode"
@@ -65,7 +64,7 @@ func Join115RemotePath(parent, name string) string {
 
 // Local115Path 兼容仅有层级字符串的配置或旧任务；有原始组件时应逐组件调用 Local115Name。
 func Local115Path(value string) string {
-	parts := strings.Split(filepath.ToSlash(value), "/")
+	parts := strings.Split(value, "/")
 	changed := false
 	for i, part := range parts {
 		if part == "." || part == ".." {

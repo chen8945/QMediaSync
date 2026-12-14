@@ -202,7 +202,7 @@ func (t *tvShowScrapeImpl) ProcessTvShow(tt *tvshowTask) error {
 		err := t.ScrapeTvshow(mediaFile)
 		if err != nil {
 			// 将电视剧下所有集标记为失败
-			t.ScrapeFailedAllEdpisode(mediaFile, err.Error())
+			t.ScrapeFailedAllEdpisode(mediaFile, t.safeErrorReason(err))
 			return err
 		}
 		// 更新电视剧下的所有集的数据
@@ -217,14 +217,14 @@ func (t *tvShowScrapeImpl) ProcessTvShow(tt *tvshowTask) error {
 		// 将所有集加入处理队列
 		if err := t.MakeTvshowPath(mediaFile, t.categoryMap()); err != nil {
 			// 目标目录创建失败或目标路径不合法时不继续整理
-			t.RenamedFailedAllEdpisode(mediaFile, err.Error())
+			t.RenamedFailedAllEdpisode(mediaFile, t.safeErrorReason(err))
 			return err
 		}
 		// 上传所有刮削好的电视剧的元数据
 		if t.scrapePath.ScrapeType != models.ScrapeTypeOnlyRename {
 			if uerr := t.UploadTvshowScrapeFile(mediaFile); uerr != nil {
 				// 将电视剧下所有集标记为失败
-				t.RenamedFailedAllEdpisode(mediaFile, uerr.Error())
+				t.RenamedFailedAllEdpisode(mediaFile, t.safeErrorReason(uerr))
 				return uerr
 			}
 			// 将电视剧标记为已整理
@@ -392,7 +392,7 @@ func (t *tvShowScrapeImpl) UploadTvshowScrapeFile(mediaFile *models.ScrapeMediaF
 			helpers.AppLogger.Errorf("本地临时文件 %s 不存在，跳过上传", file.SourcePath)
 			continue
 		}
-		err := models.AddUploadTaskFromMediaFile(mediaFile, t.scrapePath, file.FileName, file.SourcePath, filepath.Join(file.DestPath, file.FileName), file.DestPathId, true)
+		err := models.AddUploadTaskFromMediaFile(mediaFile, t.scrapePath, file.FileName, file.SourcePath, joinRollbackPath(mediaFile.SourceType, file.DestPath, file.FileName), file.DestPathId, true)
 		if err != nil {
 			helpers.AppLogger.Errorf("添加上传任务 %s 失败，失败原因：%v", file.FileName, err)
 		}
@@ -635,6 +635,7 @@ func (t *tvShowScrapeImpl) UpdateNewPathIdToAllEpisode(mediaFile *models.ScrapeM
 }
 
 func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
+	failedReason = t.safeTextReason(failedReason)
 	// 将所有集标记为失败
 	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
 		"status":         models.ScrapeMediaStatusScrapeFailed,
@@ -649,6 +650,7 @@ func (t *tvShowScrapeImpl) ScrapeFailedAllEdpisode(mediaFile *models.ScrapeMedia
 }
 
 func (t *tvShowScrapeImpl) RenamedFailedAllEdpisode(mediaFile *models.ScrapeMediaFile, failedReason string) error {
+	failedReason = t.safeTextReason(failedReason)
 	// 将所有集标记为失败
 	err := db.Db.Table("scrape_media_files").Where("scrape_path_id = ? AND tvshow_path = ? AND batch_no = ?", mediaFile.ScrapePathId, mediaFile.TvshowPath, mediaFile.BatchNo).Updates(map[string]any{
 		"status":         models.ScrapeMediaStatusRenameFailed,
@@ -722,12 +724,12 @@ func (t *tvShowScrapeImpl) RollbackTvShow(mediaFile *models.ScrapeMediaFile) err
 		destPath := mediaFile.GetDestFullTvshowPath()
 		files := make([]models.WillDeleteFile, 0, 13)
 		files = append(files, models.WillDeleteFile{
-			FullFilePath: filepath.Join(destPath, t.GetTvshowRealName(mediaFile, "", "nfo")),
+			FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, t.GetTvshowRealName(mediaFile, "", "nfo")),
 		})
 		imageList := []string{"poster.jpg", "clearlogo.jpg", "clearart.jpg", "square.jpg", "logo.jpg", "fanart.jpg", "backdrop.jpg", "background.jpg", "4kbackground.jpg", "thumb.jpg", "banner.jpg", "disc.jpg"}
 		for _, im := range imageList {
 			files = append(files, models.WillDeleteFile{
-				FullFilePath: filepath.Join(destPath, t.GetTvshowRealName(mediaFile, im, "image")),
+				FullFilePath: joinRollbackPath(mediaFile.SourceType, destPath, t.GetTvshowRealName(mediaFile, im, "image")),
 			})
 		}
 		if err := t.renameImpl.CheckAndDeleteFiles(mediaFile, files); err != nil {
@@ -738,18 +740,19 @@ func (t *tvShowScrapeImpl) RollbackTvShow(mediaFile *models.ScrapeMediaFile) err
 	}
 	// 如果是刮削和整理或者仅整理
 	if mediaFile.ScrapeType == models.ScrapeTypeScrapeAndRename || mediaFile.ScrapeType == models.ScrapeTypeOnlyRename {
-		oldTvshowPath := mediaFile.TvshowPath
+		normSourcePath := normalizeScrapePath(mediaFile.SourceType, mediaFile.SourcePath)
+		oldTvshowPath := normalizeScrapePath(mediaFile.SourceType, mediaFile.TvshowPath)
 		oldTvshowPathId := mediaFile.TvshowPathId
-		parentPath := filepath.Dir(oldTvshowPath)
+		parentPath := scrapePathDir(mediaFile.SourceType, oldTvshowPath)
 		var newPath string
 		var pathId string
 		existsPathId := ""
-		isInSourceRoot := oldTvshowPath == "" || filepath.Clean(oldTvshowPath) == filepath.Clean(mediaFile.SourcePath)
+		isInSourceRoot := oldTvshowPath == "" || oldTvshowPath == normSourcePath
 		if isInSourceRoot {
-			newPath = mediaFile.SourcePath
+			newPath = normSourcePath
 			pathId = mediaFile.SourcePathId
 		} else {
-			newPath = filepath.Join(parentPath, newBaseName)
+			newPath = joinScrapePath(mediaFile.SourceType, parentPath, newBaseName)
 			if mediaFile.RenameType != models.RenameTypeMove && oldTvshowPathId != "" {
 				var eerr error
 				existsPathId, eerr = t.renameImpl.ExistsAndRename(oldTvshowPathId, newBaseName)
@@ -760,7 +763,7 @@ func (t *tvShowScrapeImpl) RollbackTvShow(mediaFile *models.ScrapeMediaFile) err
 			}
 			if existsPathId == "" {
 				var err error
-				pathId, err = t.renameImpl.CheckAndMkDir(newPath, mediaFile.SourcePath, mediaFile.SourcePathId)
+				pathId, err = t.renameImpl.CheckAndMkDir(newPath, normSourcePath, mediaFile.SourcePathId)
 				if err != nil {
 					helpers.AppLogger.Errorf("创建父文件夹 %s 失败：错误类型=%T", newPath, err)
 					return err

@@ -62,7 +62,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 #### 当前不是刷新入口的功能
 
 - 两端 `/api/{emby|jellyfin}/sync/start`、条目同步 Cron 与 `/{emby|jellyfin}/webhook` 属于链路 B（只维护本地索引，不调用刷新）。
-- 前端无独立“立即刷新媒体库”按钮或接口；废弃的直接请求函数 `RefreshEmbyLibraryBySyncPathId` 已无生产调用；`refresh_library` 仅作状态常量保留，协调器不写入 `media_server_configs.sync_mode`。
+- 前端无独立“立即刷新媒体库”按钮或接口；旧版直接刷新辅助函数已从代码库移除；`refresh_library` 仅作状态常量保留，协调器不写入 `media_server_configs.sync_mode`。
 
 #### 统一运行流程
 

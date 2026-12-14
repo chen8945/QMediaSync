@@ -52,7 +52,7 @@
           label="新密码"
           prop="password"
           :error="serverFieldErrors.password"
-          description="留空则不修改密码；如需修改，长度至少 6 个字符且不能是纯数字或纯字母"
+          description="留空则不修改密码；如需修改，长度至少 6 个字符且不超过 72 字节，不能是纯数字或纯字母"
         >
           <el-input
             v-model="formData.password"
@@ -62,7 +62,7 @@
             autocomplete="new-password"
             :disabled="formDisabled"
             show-password
-            maxlength="100"
+            maxlength="72"
             class="setting-text-input"
             @input="serverFieldErrors.password = ''"
           />
@@ -77,7 +77,7 @@
             autocomplete="new-password"
             :disabled="formDisabled"
             show-password
-            maxlength="100"
+            maxlength="72"
             class="setting-text-input"
           />
         </SettingRow>

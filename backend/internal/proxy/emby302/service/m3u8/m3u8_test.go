@@ -1,17 +1,25 @@
 package m3u8
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/config"
+	"qmediasync/internal/proxy/emby302/service/openlist"
 )
 
 func newPlaylistStore(t *testing.T) *Store {
@@ -171,5 +179,188 @@ func TestStopCancelsActualResourceRequests(t *testing.T) {
 				t.Fatal("remote request was not canceled")
 			}
 		})
+	}
+}
+
+func TestProxyTsLinkRedactsPresignedURLInLogs(t *testing.T) {
+	oldAppLogger := helpers.AppLogger
+	oldLogLevel := helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.AppLogger = oldAppLogger
+		helpers.SetGlobalLogLevel(oldLogLevel)
+	})
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+
+	store := newPlaylistStore(t)
+	presigned := "https://alice:ts-pass-secret@cdn.example/live/seg0.ts?sign=ts-sign-secret&auth_key=ts-auth-secret&X-Amz-Signature=ts-amz-secret"
+	store.loadInfo = func(_ context.Context, key playlistKey) (*Info, error) {
+		return &Info{
+			OpenlistPath:  key.path,
+			TemplateId:    key.template,
+			LastUpdate:    time.Now().UnixMilli(),
+			RemoteBase:    "",
+			RemoteTsInfos: []*TsInfo{{Url: presigned}},
+		}, nil
+	}
+
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/videos/proxy_ts?openlist_path=%2Fmovie&template_id=1&idx=0&api_key=k", nil)
+
+	store.ProxyTsLink(c)
+
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != presigned {
+		t.Fatalf("ProxyTsLink response mismatch: status=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "重定向 TS: https://cdn.example/live/seg0.ts") {
+		t.Fatalf("期望日志保留去敏后的基地址，实际：%s", logged)
+	}
+	for _, secret := range []string{"ts-pass-secret", "ts-sign-secret", "ts-auth-secret", "ts-amz-secret"} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("TS 重定向日志泄露了敏感参数 %q：%s", secret, logged)
+		}
+	}
+}
+
+type errRoundTripper struct {
+	err error
+}
+
+func (rt errRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, rt.err
+}
+
+func TestM3U8ProxyAndInfoRedactPresignedErrorsAndLogs(t *testing.T) {
+	oldAppLogger := helpers.AppLogger
+	oldLogLevel := helpers.ConfiguredLogLevel()
+	t.Cleanup(func() {
+		helpers.AppLogger = oldAppLogger
+		helpers.SetGlobalLogLevel(oldLogLevel)
+	})
+	helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+	var logBuf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&logBuf, "", 0)}
+
+	const (
+		subSign   = "sub-sign-secret-111"
+		subAuth   = "sub-auth-secret-222"
+		subAmz    = "sub-amz-secret-333"
+		subPass   = "sub-pass-secret-444"
+		m3u8Sign  = "m3u8-sign-secret-555"
+		m3u8Auth  = "m3u8-auth-secret-666"
+		m3u8Amz   = "m3u8-amz-secret-777"
+		subListTk = "sublist-ticket-secret-888"
+		loadTk    = "load-ticket-secret-999"
+	)
+
+	// 1. ProxySubtitle 网络错误不得泄露预签名参数或 userinfo。
+	failingClient := &http.Client{Transport: errRoundTripper{err: errors.New("connection refused")}}
+	store := NewStore(failingClient)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = store.Stop(ctx)
+	})
+	presignedSub := fmt.Sprintf("https://alice:%s@cdn.example/subs/zh.vtt?sign=%s&auth_key=%s&X-Amz-Signature=%s", subPass, subSign, subAuth, subAmz)
+	store.loadInfo = func(_ context.Context, key playlistKey) (*Info, error) {
+		return &Info{
+			OpenlistPath: key.path,
+			TemplateId:   key.template,
+			LastUpdate:   time.Now().UnixMilli(),
+			Subtitles:    []openlist.TranscodingSubtitleInfo{{Lang: "zh", Url: presignedSub}},
+		}, nil
+	}
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/videos/proxy_subtitle?openlist_path=%2Fmovie&template_id=1&sub_name=zh.vtt&api_key=k", nil)
+	store.ProxySubtitle(c)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("ProxySubtitle status = %d, want 500", rec.Code)
+	}
+
+	// 2. NewByRemote 无效地址与网络失败错误均脱敏。
+	invalidURL := fmt.Sprintf("noslash?sign=%s&auth_key=%s&X-Amz-Signature=%s", m3u8Sign, m3u8Auth, m3u8Amz)
+	_, errInvalid := NewByRemote(t.Context(), failingClient, invalidURL, nil)
+	if errInvalid == nil {
+		t.Fatal("NewByRemote(invalidURL) returned nil, want error")
+	}
+	presignedM3U8 := fmt.Sprintf("https://cdn.example/live/index.m3u8?sign=%s&auth_key=%s&X-Amz-Signature=%s", m3u8Sign, m3u8Auth, m3u8Amz)
+	_, errRemote := NewByRemote(t.Context(), failingClient, presignedM3U8, nil)
+	if errRemote == nil {
+		t.Fatal("NewByRemote(presignedM3U8) returned nil, want error")
+	}
+
+	// 3. Info.UpdateContent 失败不得格式化原始 res.Data（含 M3U8 与字幕预签名 URL），覆盖正常 HTTP 失败和畸形 URL 失败。
+	var returnMalformed atomic.Bool
+	openlistSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/fs/other" {
+			m3u8Target := "http://" + r.Host + "/fail/index.m3u8?sign=" + m3u8Sign + "&auth_key=" + m3u8Auth + "&X-Amz-Signature=" + m3u8Amz
+			if returnMalformed.Load() {
+				m3u8Target = r.Host + "/fail/index.m3u8?sign=" + m3u8Sign + "&auth_key=" + m3u8Auth + "&X-Amz-Signature=" + m3u8Amz
+			}
+			_, _ = fmt.Fprintf(w, `{"code":200,"data":{"video_preview_play_info":{"live_transcoding_task_list":[{"template_id":"1","url":%q}],"live_transcoding_subtitle_task_list":[{"language":"zh","url":"https://cdn.example/sub.vtt?ticket=%s&sign=%s"}]}}}`,
+				m3u8Target,
+				subListTk, subSign,
+			)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer openlistSrv.Close()
+	prevCfg := config.C
+	config.C = &config.Config{Openlist: &config.Openlist{Host: openlistSrv.URL, Token: "test-token"}}
+	t.Cleanup(func() { config.C = prevCfg })
+
+	info := &Info{OpenlistPath: "/movie", TemplateId: "1"}
+	errUpdate := info.UpdateContent(t.Context(), openlistSrv.Client())
+	if errUpdate == nil {
+		t.Fatal("UpdateContent() returned nil, want error")
+	}
+	returnMalformed.Store(true)
+	errUpdateMalformed := info.UpdateContent(t.Context(), openlistSrv.Client())
+	if errUpdateMalformed == nil {
+		t.Fatal("UpdateContent(malformed) returned nil, want error")
+	}
+
+	// 4. Store.startLoadLocked 记录 loadInfo 返回的 *url.Error 时必须剥离 URL 查询参数。
+	store2 := newPlaylistStore(t)
+	store2.loadInfo = func(_ context.Context, _ playlistKey) (*Info, error) {
+		return nil, &url.Error{
+			Op:  "Get",
+			URL: fmt.Sprintf("https://cdn.example/play?ticket=%s&url=https://origin.invalid/a.m3u8?sign=%s", loadTk, m3u8Sign),
+			Err: errors.New("dial timeout"),
+		}
+	}
+	if _, ok := store2.GetTsLink(t.Context(), "/fail-load", "1", 0); ok {
+		t.Fatal("expected load failure")
+	}
+	// 等待后台 worker 记录日志完成（Stop 会等待 workers.Wait）。
+	stopCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_ = store2.Stop(stopCtx)
+
+	allOutputs := map[string]string{
+		"logs":               logBuf.String(),
+		"errInvalid":         errInvalid.Error(),
+		"errRemote":          errRemote.Error(),
+		"errUpdate":          errUpdate.Error(),
+		"errUpdateMalformed": errUpdateMalformed.Error(),
+	}
+	for label, out := range allOutputs {
+		for _, secret := range []string{
+			subSign, subAuth, subAmz, subPass,
+			m3u8Sign, m3u8Auth, m3u8Amz,
+			subListTk, loadTk,
+			"sign=", "auth_key=", "X-Amz-Signature=", "ticket=", "url=",
+		} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("%s leaked %q in %q", label, secret, out)
+			}
+		}
 	}
 }

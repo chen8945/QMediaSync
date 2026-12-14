@@ -161,25 +161,40 @@ mainloop:
 }
 
 func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (pathId, remotePath string, err error) {
-	if d.s.sync115 != nil && d.s.sync115.hasMappedPaths {
+	if d.s == nil || d.s.TargetPath == "" {
+		return "", "", fmt.Errorf("115 目标根路径为空，无法创建目录：%s", path)
+	}
+	if d.s.has115MappedLocalPaths() {
 		return d.createMappedDirectories(ctx, path)
 	}
 	relPath, err := filepath.Rel(d.s.TargetPath, path)
 	if err != nil {
-		return "", "", fmt.Errorf("计算相对路径失败：%s，错误：%v", path, err)
+		return "", "", fmt.Errorf("计算相对路径失败：%s，错误：%w", path, err)
+	}
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
 	}
 	relPath = filepath.ToSlash(relPath)
-	// 如果不以 / 开头，则加上 /。
-	if !strings.HasPrefix(relPath, "/") {
-		relPath = "/" + relPath
+	if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, "../") {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
 	}
-	// 分隔
-	pathParts := strings.Split(relPath, "/")
+	rawParts := strings.Split(strings.TrimPrefix(relPath, "/"), "/")
+	pathParts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		if part == "" || part == "." || part == ".." {
+			return "", "", fmt.Errorf("目录路径包含非法路径段：%s", path)
+		}
+		pathParts = append(pathParts, part)
+	}
+	if len(pathParts) == 0 {
+		return "", "", fmt.Errorf("目录路径超出本地目标根目录：%s", path)
+	}
+	relPath = "/" + pathpkg.Join(pathParts...)
 	// 反向检查，找到哪一级不存在，再正向创建
 	notExistIndex := -1
 	lastExistsPathId := ""
 	for i := range slices.Backward(pathParts) {
-		dir := pathpkg.Join(pathParts[:i+1]...)
+		dir := "/" + pathpkg.Join(pathParts[:i+1]...)
 		if d.s.sync115 != nil {
 			id, absent, err := d.s.known115UploadDirectory(dir)
 			if err != nil {
@@ -199,6 +214,9 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 			continue
 		}
 		fsDetail, err := d.client.GetFsDetailByPath(ctx, dir)
+		if ctx != nil && ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
 		if isFatalSyncError(err) {
 			return "", "", fmt.Errorf("查询目录失败：%s，错误：%w", dir, err)
 		}
@@ -213,9 +231,21 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 	if notExistIndex == -1 {
 		return lastExistsPathId, relPath, nil
 	}
+	if lastExistsPathId == "" {
+		if normalizeStrmRemotePath(d.s.SourcePath) == "/" {
+			lastExistsPathId = d.s.SourcePathId
+			if lastExistsPathId == "" {
+				lastExistsPathId = "0"
+			}
+		} else if d.s.sync115 == nil {
+			lastExistsPathId = "0"
+		} else {
+			return "", "", fmt.Errorf("115 无法确认元数据所属目录的父目录身份：%s", relPath)
+		}
+	}
 	// 从 notExistIndex 开始，正向创建目录
-	for i := notExistIndex + 1; i <= len(pathParts); i++ {
-		dir := pathpkg.Join(pathParts[:i]...)
+	for i := notExistIndex; i < len(pathParts); i++ {
+		dir := "/" + pathpkg.Join(pathParts[:i+1]...)
 		var currentFileId string
 		currentFileId, err = d.client.MkDir(ctx, lastExistsPathId, pathpkg.Base(dir))
 		// 完整本地路径
@@ -228,20 +258,24 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 			}
 		}
 		// 将新添加的目录加入同步缓存
-		syncFileCache := &SyncFileCache{
-			FileId:     currentFileId,
-			ParentId:   lastExistsPathId,
-			Path:       pathpkg.Dir(dir),
-			FileName:   pathpkg.Base(dir),
-			FileType:   v115open.TypeDir,
-			IsVideo:    false,
-			IsMeta:     false,
-			SourceType: models.SourceType115,
+		if d.s.memSyncCache != nil {
+			syncFileCache := &SyncFileCache{
+				FileId:     currentFileId,
+				ParentId:   lastExistsPathId,
+				Path:       pathpkg.Dir(dir),
+				FileName:   pathpkg.Base(dir),
+				FileType:   v115open.TypeDir,
+				IsVideo:    false,
+				IsMeta:     false,
+				SourceType: models.SourceType115,
+			}
+			syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
+			_ = d.s.memSyncCache.Insert(syncFileCache)
 		}
-		syncFileCache.GetLocalFilePath(d.s.TargetPath, d.s.SourcePath)
-		d.s.memSyncCache.Insert(syncFileCache)
 		lastExistsPathId = currentFileId
-		d.s.Logger.Debugf("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
+		if d.s.Logger != nil {
+			d.s.Logger.Debugf("创建目录成功：%s，目录 ID：%s", dir, lastExistsPathId)
+		}
 	}
 	return lastExistsPathId, relPath, nil
 }
@@ -250,7 +284,10 @@ func (d *open115Driver) createMappedDirectories(ctx context.Context, local strin
 	root := normalizedScanPath(d.s.GetLocalBaseDir())
 	var suffix []string
 	for dir := normalizedScanPath(local); pathWithin(root, dir); dir = normalizedScanPath(filepath.Dir(dir)) {
-		cached, _ := d.s.memSyncCache.GetByLocalPath(dir)
+		var cached *SyncFileCache
+		if d.s.memSyncCache != nil {
+			cached, _ = d.s.memSyncCache.GetByLocalPath(dir)
+		}
 		id, remote := "", ""
 		if cached != nil && cached.FileType == v115open.TypeDir {
 			id, remote = cached.FileId, cached.GetFullRemotePath()

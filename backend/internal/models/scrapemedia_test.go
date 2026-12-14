@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -821,4 +822,256 @@ func TestScrapeMediaRemoveTvShowTmpFileGuards(t *testing.T) {
 			t.Fatalf("expected scrapeRoot to remain intact: %v", err)
 		}
 	})
+}
+
+func TestScrapeMediaFileFailureRedactsCredentialsInDBAndNotifications(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	prevHooks := registeredNotificationHooks.Load()
+	var (
+		mu      sync.Mutex
+		notices []*Notification
+	)
+	RegisterNotificationHooks(NotificationHooks{
+		Enqueue: func(notif *Notification) {
+			mu.Lock()
+			notices = append(notices, notif)
+			mu.Unlock()
+		},
+	})
+	t.Cleanup(func() {
+		registeredNotificationHooks.Store(prevHooks)
+	})
+
+	const (
+		tmdbKey     = "TMDB_SECRET_KEY_987654"
+		baiduToken  = "BAIDU_ACCESS_TOKEN_123456"
+		proxySecret = "proxyuser:proxypass999"
+	)
+	rawReason := fmt.Sprintf(
+		`Get "https://api.themoviedb.org/3/movie/1?api_key=%s": proxyconnect tcp: dial tcp http://%s@proxy.internal:8080; baidu="https://pan.baidu.com/rest/2.0/xpan/file?access_token=%s"`,
+		tmdbKey, proxySecret, baiduToken,
+	)
+
+	sm := &ScrapeMediaFile{
+		ScrapePathId: 1,
+		Name:         "脱敏测试影片",
+		Status:       ScrapeMediaStatusScraping,
+	}
+	if err := db.Db.Create(sm).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sm.Failed(rawReason)
+	var savedScrapeFail ScrapeMediaFile
+	if err := db.Db.First(&savedScrapeFail, sm.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	sm.RenameFailed(rawReason)
+	var savedRenameFail ScrapeMediaFile
+	if err := db.Db.First(&savedRenameFail, sm.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	captured := append([]*Notification(nil), notices...)
+	mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("captured notifications = %d, want 2", len(captured))
+	}
+
+	checks := map[string]string{
+		"db_failed":           savedScrapeFail.FailedReason,
+		"db_rename_failed":    savedRenameFail.FailedReason,
+		"notif_failed":        captured[0].Content,
+		"notif_rename_failed": captured[1].Content,
+	}
+	for label, text := range checks {
+		for _, secret := range []string{tmdbKey, baiduToken, proxySecret, "proxypass999"} {
+			if strings.Contains(text, secret) {
+				t.Fatalf("%s leaked secret %q in %q", label, secret, text)
+			}
+		}
+	}
+}
+
+func TestMediaEpisodeSaveAndDecodeJsonPersistsSubtitleFiles(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	media := &Media{Name: "测试剧集", MediaType: MediaTypeTvShow}
+	if err := db.Db.Create(media).Error; err != nil {
+		t.Fatal(err)
+	}
+	season := &MediaSeason{MediaId: media.ID, SeasonNumber: 1, SeasonName: "Season 1"}
+	if err := db.Db.Create(season).Error; err != nil {
+		t.Fatal(err)
+	}
+	ep := &MediaEpisode{
+		MediaId:       media.ID,
+		MediaSeasonId: season.ID,
+		SeasonNumber:  1,
+		EpisodeNumber: 1,
+		EpisodeName:   "Pilot",
+		SubtitleFiles: []*MediaMetaFiles{
+			{
+				FileName: "Show - S01E01.zh.srt",
+				FileId:   "/dest/Show/Season 01/Show - S01E01.zh.srt",
+				PickCode: "pc-sub-1",
+			},
+			{
+				FileName: "Show - S01E01.en.ass",
+				FileId:   "/dest/Show/Season 01/Show - S01E01.en.ass",
+				PickCode: "pc-sub-2",
+			},
+		},
+	}
+	ep.Save()
+	if ep.ID == 0 {
+		t.Fatal("MediaEpisode.Save() did not persist episode")
+	}
+	if ep.SubtitleFileJson == "" {
+		t.Fatal("MediaEpisode.Save() did not serialize SubtitleFiles into SubtitleFileJson")
+	}
+
+	// 1. 直接从 DB 重新加载并调用 DecodeJson() 验证往返一致性。
+	var reloaded MediaEpisode
+	if err := db.Db.First(&reloaded, ep.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.SubtitleFileJson == "" {
+		t.Fatal("reloaded MediaEpisode.SubtitleFileJson is empty in DB")
+	}
+	reloaded.DecodeJson()
+	if len(reloaded.SubtitleFiles) != 2 ||
+		reloaded.SubtitleFiles[0].FileName != "Show - S01E01.zh.srt" ||
+		reloaded.SubtitleFiles[0].FileId != "/dest/Show/Season 01/Show - S01E01.zh.srt" ||
+		reloaded.SubtitleFiles[0].PickCode != "pc-sub-1" ||
+		reloaded.SubtitleFiles[1].FileName != "Show - S01E01.en.ass" {
+		t.Fatalf("reloaded MediaEpisode.SubtitleFiles mismatch: %+v", reloaded.SubtitleFiles)
+	}
+
+	// 2. 通过 GetMediaEpisodeById 与 ScrapeMediaFile.QueryRelation() 校验重载路径。
+	byID, err := GetMediaEpisodeById(ep.ID)
+	if err != nil || byID == nil || len(byID.SubtitleFiles) != 2 || byID.SubtitleFiles[1].PickCode != "pc-sub-2" {
+		t.Fatalf("GetMediaEpisodeById() failed to decode SubtitleFiles: ep=%+v err=%v", byID, err)
+	}
+	sm := &ScrapeMediaFile{
+		ScrapePathId:   1,
+		MediaType:      MediaTypeTvShow,
+		MediaId:        media.ID,
+		MediaSeasonId:  season.ID,
+		MediaEpisodeId: ep.ID,
+		Name:           "Show S01E01",
+	}
+	if err := db.Db.Create(sm).Error; err != nil {
+		t.Fatal(err)
+	}
+	sm.QueryRelation()
+	if sm.MediaEpisode == nil || len(sm.MediaEpisode.SubtitleFiles) != 2 || sm.MediaEpisode.SubtitleFiles[0].FileId != "/dest/Show/Season 01/Show - S01E01.zh.srt" {
+		t.Fatalf("QueryRelation() failed to restore MediaEpisode.SubtitleFiles: %+v", sm.MediaEpisode)
+	}
+
+	// 3. 清空字幕后再次保存与非法 JSON 降级保护。
+	ep.SubtitleFiles = nil
+	ep.Save()
+	cleared, err := GetMediaEpisodeById(ep.ID)
+	if err != nil || cleared == nil || len(cleared.SubtitleFiles) != 0 {
+		t.Fatalf("clearing SubtitleFiles should persist empty list, got ep=%+v err=%v", cleared, err)
+	}
+	corrupted := MediaEpisode{SubtitleFileJson: "{invalid-json"}
+	corrupted.DecodeJson()
+	if corrupted.SubtitleFiles == nil || len(corrupted.SubtitleFiles) != 0 {
+		t.Fatalf("malformed SubtitleFileJson should fall back to empty slice, got %+v", corrupted.SubtitleFiles)
+	}
+}
+
+func TestScrapeMediaBatchOperationsChunkLargeIDLists(t *testing.T) {
+	setupScrapeMediaModelTestDB(t)
+
+	// 创建 600 条带关联元数据的记录（跨 500 条分片边界），并拼装 35,000 个 ID（超过 SQLite 32,766 变量上限）。
+	const realCount = 600
+	const totalIDs = 35000
+
+	medias := make([]*Media, realCount)
+	for i := range realCount {
+		medias[i] = &Media{Name: fmt.Sprintf("Movie %d", i+1), Status: MediaStatusScraped}
+	}
+	if err := db.Db.CreateInBatches(medias, 500).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	files := make([]*ScrapeMediaFile, realCount)
+	for i := range realCount {
+		files[i] = &ScrapeMediaFile{
+			ScrapePathId: 1,
+			MediaType:    MediaTypeMovie,
+			MediaId:      medias[i].ID,
+			Name:         fmt.Sprintf("Movie %d", i+1),
+			Status:       ScrapeMediaStatusRenameFailed,
+			FailedReason: "boom",
+		}
+	}
+	if err := db.Db.CreateInBatches(files, 500).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ids := make([]uint, 0, totalIDs)
+	for _, f := range files {
+		ids = append(ids, f.ID)
+	}
+	for i := realCount; i < totalIDs; i++ {
+		ids = append(ids, uint(100000+i))
+	}
+
+	// 1. GetScrapeMediaFilesByIds 必须分批查询主表与关联表，并维持 id DESC 排序。
+	loaded, err := GetScrapeMediaFilesByIds(t.Context(), ids)
+	if err != nil {
+		t.Fatalf("GetScrapeMediaFilesByIds(%d IDs) failed: %v", len(ids), err)
+	}
+	if len(loaded) != realCount {
+		t.Fatalf("GetScrapeMediaFilesByIds returned %d rows, want %d", len(loaded), realCount)
+	}
+	for i := 1; i < len(loaded); i++ {
+		if loaded[i-1].ID <= loaded[i].ID {
+			t.Fatalf("expected descending ID order at index %d: prev=%d curr=%d", i, loaded[i-1].ID, loaded[i].ID)
+		}
+	}
+	if loaded[0].Media == nil || loaded[len(loaded)-1].Media == nil {
+		t.Fatal("expected decoded Media relations on chunked result")
+	}
+
+	// 2. RenameFailedScrapeRecords 必须分批更新主表及关联 Media 状态。
+	if err := RenameFailedScrapeRecords(ids); err != nil {
+		t.Fatalf("RenameFailedScrapeRecords(%d IDs) failed: %v", len(ids), err)
+	}
+	var scannedCount int64
+	if err := db.Db.Model(&ScrapeMediaFile{}).Where("status = ? AND failure_reason = ''", ScrapeMediaStatusScanned).Count(&scannedCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if scannedCount != realCount {
+		t.Fatalf("scanned scrape_media_files count = %d, want %d", scannedCount, realCount)
+	}
+	var resetMediaCount int64
+	if err := db.Db.Model(&Media{}).Where("status = ?", MediaStatusUnScraped).Count(&resetMediaCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if resetMediaCount != realCount {
+		t.Fatalf("reset media count = %d, want %d", resetMediaCount, realCount)
+	}
+
+	// 3. ClearFailedScrapeRecords 必须分批查询并删除记录与孤儿元数据。
+	if err := ClearFailedScrapeRecords(ids); err != nil {
+		t.Fatalf("ClearFailedScrapeRecords(%d IDs) failed: %v", len(ids), err)
+	}
+	var remainingFiles, remainingMedia int64
+	if err := db.Db.Model(&ScrapeMediaFile{}).Count(&remainingFiles).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(&Media{}).Count(&remainingMedia).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remainingFiles != 0 || remainingMedia != 0 {
+		t.Fatalf("expected 0 remaining rows after ClearFailedScrapeRecords, got files=%d media=%d", remainingFiles, remainingMedia)
+	}
 }

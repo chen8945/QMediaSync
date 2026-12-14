@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,6 +54,20 @@ func pathWithin(root, value string) bool {
 	return value == root || strings.HasPrefix(value, strings.TrimSuffix(root, "/")+"/")
 }
 
+func (s *SyncStrm) sourceType() models.SourceType {
+	if s != nil && s.Account != nil && s.Account.SourceType != "" {
+		return s.Account.SourceType
+	}
+	return models.SourceTypeLocal
+}
+
+func (s *SyncStrm) normalizedFailureRemotePath(value string) string {
+	if s.sourceType() == models.SourceType115 {
+		return pathpkg.Clean(value)
+	}
+	return normalizedScanPath(value)
+}
+
 func (s *SyncStrm) recordScanFailure(remotePath string, err error) {
 	if err == nil {
 		return
@@ -64,7 +79,7 @@ func (s *SyncStrm) recordScanFailure(remotePath string, err error) {
 	if s.scanFailures == nil {
 		s.scanFailures = make(map[string]realtime.SyncScanFailure)
 	}
-	remotePath = normalizedScanPath(remotePath)
+	remotePath = s.normalizedFailureRemotePath(remotePath)
 	reason := helpers.SafeLogError(err)
 	// 保留同一目录的不同原因，快照仍按目录聚合，避免后续路径错误覆盖分页失败。
 	s.scanFailures["directory:"+remotePath+"\x00"+reason] = realtime.SyncScanFailure{Kind: "directory", Path: remotePath, Reason: reason}
@@ -210,7 +225,7 @@ func (s *SyncStrm) recordFileFailure(file *SyncFileCache, err error) {
 		s.protectedFileIDs[file.GetFileId()] = true
 	}
 	copy := *file
-	if local := copy.GetLocalFilePath(s.TargetPath, s.SourcePath); local != "" {
+	if local := s.pathResolver().ResolveFileLocalPath(&copy); local != "" {
 		s.protectedLocalPaths[normalizedScanPath(local)] = true
 	}
 	s.scanMu.Unlock()
@@ -344,8 +359,9 @@ func (s *SyncStrm) scanResultSnapshot() *realtime.SyncScanResult {
 	}
 	if len(result.Failures) > 0 && s.cleanupStarted && s.missingCleanupReason == "" {
 		result.CleanupStatus, result.CleanupReason = "partial", "失败文件和不完整目录保留，独立完整范围已核对"
+		sourceType := s.sourceType()
 		for _, failure := range result.Failures {
-			if failure.Kind == "directory" && pathWithin(failure.Path, s.SourcePath) {
+			if failure.Kind == "directory" && RemotePathWithinForSource(sourceType, s.SourcePath, failure.Path) {
 				result.CleanupStatus, result.CleanupReason = "skipped", "同步根扫描不完整，保留缺项文件和记录"
 			}
 		}
@@ -368,6 +384,28 @@ func (s *SyncStrm) scanOutcome() (models.SyncStatus, error) {
 	return status, fmt.Errorf("%s：成功 %d，失败文件 %d，不完整目录 %d", models.SyncStatusText[status], result.SucceededFiles, result.FailedFiles, len(result.Failures)-result.FailedFiles)
 }
 
+// raw115SuffixAfterNormalizedPrefix 在不破坏后缀中字面反斜杠的前提下，按归一化前缀切分 115 原始路径后缀。
+func raw115SuffixAfterNormalizedPrefix(remote, normalizedPrefix string) (string, bool) {
+	cleaned := pathpkg.Clean("/" + strings.TrimPrefix(remote, "/"))
+	if normalizedPrefix == "/" {
+		return strings.TrimPrefix(cleaned, "/"), true
+	}
+	if cleaned == normalizedPrefix {
+		return "", true
+	}
+	if trimmedPrefix := strings.TrimSuffix(normalizedPrefix, "/") + "/"; strings.HasPrefix(cleaned, trimmedPrefix) {
+		return strings.TrimPrefix(cleaned, trimmedPrefix), true
+	}
+	parts := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+	for i := range parts {
+		candidate := "/" + strings.Join(parts[:i+1], "/")
+		if NormalizeRemotePath(candidate) == normalizedPrefix {
+			return strings.Join(parts[i+1:], "/"), true
+		}
+	}
+	return "", false
+}
+
 func (s *SyncStrm) localDirectoryForRemote(remote string) string {
 	if s.sync115 != nil && s.sync115.hasMappedPaths {
 		key, prefix, local := normalizeStrmRemotePath(remote), "", ""
@@ -377,15 +415,22 @@ func (s *SyncStrm) localDirectoryForRemote(remote string) string {
 			}
 		}
 		if local != "" {
-			return normalizedScanPath(filepath.Join(local, strings.TrimPrefix(strings.TrimPrefix(key, prefix), "/")))
+			suffix, ok := raw115SuffixAfterNormalizedPrefix(remote, prefix)
+			if !ok {
+				suffix = strings.TrimPrefix(strings.TrimPrefix(key, prefix), "/")
+			}
+			return normalizedScanPath(filepath.Join(local, helpers.Local115Path(suffix)))
 		}
 	}
-	if s.Account.SourceType == models.SourceTypeLocal {
+	if s.Account != nil && s.Account.SourceType == models.SourceTypeLocal {
 		rel, err := filepath.Rel(s.SourcePath, remote)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return s.GetLocalBaseDir()
 		}
 		return normalizedScanPath(filepath.Join(s.TargetPath, rel))
+	}
+	if s.Account != nil && s.Account.SourceType == models.SourceType115 {
+		return normalizedScanPath(filepath.Join(s.TargetPath, s.local115ParentForRemote(remote)))
 	}
 	return normalizedScanPath(filepath.Join(s.TargetPath, remote))
 }
@@ -397,28 +442,32 @@ func (s *SyncStrm) cleanupProtected(local string, isDir bool) bool {
 	}
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	localKey := strmTargetKey(normalizedScanPath(local))
+	sourceType := s.sourceType()
 	for _, failure := range s.scanFailures {
 		if failure.Kind != "directory" {
 			continue
 		}
-		root := s.localDirectoryForRemote(failure.Path)
-		if pathWithin(root, local) || (isDir && pathWithin(local, root)) {
+		if RemotePathWithinForSource(sourceType, s.SourcePath, failure.Path) {
+			return true
+		}
+		rootKey := strmTargetKey(s.localDirectoryForRemote(failure.Path))
+		if pathWithin(rootKey, localKey) || (isDir && pathWithin(localKey, rootKey)) {
 			return true
 		}
 	}
 	if len(s.protectedLocalDirectories) == 0 && len(s.protectedLocalPaths) == 0 {
 		return false
 	}
-	local = strmTargetKey(local)
 	for root := range s.protectedLocalDirectories {
-		root = strmTargetKey(root)
-		if pathWithin(root, local) || (isDir && pathWithin(local, root)) {
+		rootKey := strmTargetKey(root)
+		if pathWithin(rootKey, localKey) || (isDir && pathWithin(localKey, rootKey)) {
 			return true
 		}
 	}
 	for target := range s.protectedLocalPaths {
-		target = strmTargetKey(target)
-		if local == target || (isDir && pathWithin(local, target)) {
+		targetKey := strmTargetKey(target)
+		if localKey == targetKey || (isDir && pathWithin(localKey, targetKey)) {
 			return true
 		}
 	}
@@ -429,11 +478,17 @@ func (s *SyncStrm) ledgerProtected(file *models.SyncFile) bool {
 	if s.isExcludedFile(&SyncFileCache{FileName: file.FileName, Path: file.RemoteDirPath, ParentId: file.ParentId, SourceType: file.SourceType}) {
 		return true
 	}
+	sourceType := s.sourceType()
+	fileSourceType := file.SourceType
+	if fileSourceType == "" {
+		fileSourceType = sourceType
+	}
+	fileRemotePath := JoinRemotePath(fileSourceType, file.RemoteDirPath, file.FileName)
 	s.scanMu.Lock()
 	for _, failure := range s.scanFailures {
-		if failure.Kind == "directory" && (pathWithin(failure.Path, s.SourcePath) ||
-			pathWithin(failure.Path, filepath.Join(file.RemoteDirPath, file.FileName)) ||
-			(file.SourceType == models.SourceTypeBaiduPan && pathWithin(failure.Path, file.FileId))) {
+		if failure.Kind == "directory" && (RemotePathWithinForSource(sourceType, s.SourcePath, failure.Path) ||
+			RemotePathWithinForSource(fileSourceType, fileRemotePath, failure.Path) ||
+			(fileSourceType == models.SourceTypeBaiduPan && RemotePathWithinForSource(fileSourceType, file.FileId, failure.Path))) {
 			s.scanMu.Unlock()
 			return true
 		}
@@ -567,7 +622,7 @@ func (s *SyncStrm) prepareCleanupProtection() error {
 }
 
 func (s *SyncStrm) mapped115LocalDirectory(local string) (*SyncFileCache, string) {
-	if s.sync115 != nil && s.sync115.hasMappedPaths {
+	if s.has115MappedLocalPaths() && s.memSyncCache != nil {
 		for dir := local; pathWithin(s.GetLocalBaseDir(), dir); dir = filepath.Dir(dir) {
 			if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(dir)); cached != nil && cached.FileType == v115open.TypeDir {
 				rel, err := filepath.Rel(dir, local)

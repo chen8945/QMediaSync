@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -536,21 +537,55 @@ type mirrorRoundTripper struct {
 	base         http.RoundTripper
 }
 
-// newNoEnvProxyTransport 从 http.DefaultTransport 克隆独立的 *http.Transport 并显式禁用进程环境代理。
-func newNoEnvProxyTransport() *http.Transport {
+func newBaseHTTPTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 		cloned := dt.Clone()
-		cloned.Proxy = nil
+		if cloned.DialContext == nil {
+			cloned.DialContext = (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext
+		}
+		if cloned.TLSHandshakeTimeout <= 0 {
+			cloned.TLSHandshakeTimeout = 10 * time.Second
+		}
+		if cloned.ResponseHeaderTimeout <= 0 {
+			cloned.ResponseHeaderTimeout = 30 * time.Second
+		}
+		if cloned.IdleConnTimeout <= 0 {
+			cloned.IdleConnTimeout = 90 * time.Second
+		}
+		if cloned.MaxIdleConns <= 0 {
+			cloned.MaxIdleConns = 100
+		}
 		return cloned
 	}
 	return &http.Transport{
-		Proxy:                 nil,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+}
+
+// newNoEnvProxyTransport 从 http.DefaultTransport 克隆独立的 *http.Transport 并显式禁用进程环境代理。
+func newNoEnvProxyTransport() *http.Transport {
+	tr := newBaseHTTPTransport()
+	tr.Proxy = nil
+	return tr
+}
+
+// newProxyTransport 从 http.DefaultTransport 克隆独立的 *http.Transport 并绑定出站代理与完整超时边界。
+func newProxyTransport(proxy *url.URL) *http.Transport {
+	tr := newBaseHTTPTransport()
+	tr.Proxy = http.ProxyURL(proxy)
+	return tr
 }
 
 // newNoEnvProxyRoundTripper 返回显式禁用进程环境代理的直连传输层；
@@ -717,9 +752,7 @@ func TestMirrorConnection(ctx context.Context, rawMirrorURL, httpProxy string) (
 		if proxyErr != nil {
 			return 0, fmt.Errorf("出站代理地址无效（%s）：%w", validation.RedactProxyURL(trimmedProxy), proxyErr)
 		}
-		baseTransport := &http.Transport{
-			Proxy: http.ProxyURL(parsedProxy),
-		}
+		baseTransport := newProxyTransport(parsedProxy)
 		defer baseTransport.CloseIdleConnections()
 		baseRoundTripper = baseTransport
 	}
@@ -773,9 +806,7 @@ func (m *Manager) probeTarget(connType ConnectionType, proxyURL, probeURL string
 			emitInfo("代理 URL 解析失败：%v", err)
 			return err
 		}
-		transport := &http.Transport{
-			Proxy: http.ProxyURL(proxy),
-		}
+		transport := newProxyTransport(proxy)
 		client.Transport = transport
 		defer transport.CloseIdleConnections()
 	case ConnectionTypeGitHubProxy:
@@ -953,7 +984,7 @@ func (m *Manager) probeAPIConnection(httpProxy, customMirrorURL string) (*GitHub
 					Type: ConnectionTypeProxy,
 					Client: &http.Client{
 						Timeout:   30 * time.Second,
-						Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
+						Transport: newProxyTransport(proxy),
 					},
 					// 只保留脱敏地址：该字段会被展示和写日志，拨号由上面的 Transport 承担
 					ProxyURL:   validation.RedactParsedProxyURL(proxy),
@@ -1073,7 +1104,7 @@ func (m *Manager) probeDownloadConnection(httpProxy, customMirrorURL string) (*G
 					Type: ConnectionTypeProxy,
 					Client: &http.Client{
 						Timeout:   30 * time.Second,
-						Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
+						Transport: newProxyTransport(proxy),
 					},
 					ProxyURL:   validation.RedactParsedProxyURL(proxy),
 					LastTested: time.Now(),

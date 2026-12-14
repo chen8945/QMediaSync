@@ -187,6 +187,7 @@ func (ms *MediaSeason) Save() {
 
 func (me *MediaEpisode) Save() {
 	me.ActorsJson = helpers.JsonString(me.Actors)
+	me.SubtitleFileJson = helpers.JsonString(me.SubtitleFiles)
 	// 保存到数据库
 	err := db.Db.Save(me).Error
 	if err != nil {
@@ -196,8 +197,18 @@ func (me *MediaEpisode) Save() {
 
 func (me *MediaEpisode) DecodeJson() {
 	// 解码 JSON 字符串
-	if err := json.Unmarshal([]byte(me.ActorsJson), &me.Actors); err != nil {
-		helpers.AppLogger.Errorf("解码 ActorsJson 失败：%v", err)
+	if me.ActorsJson != "" {
+		if err := json.Unmarshal([]byte(me.ActorsJson), &me.Actors); err != nil {
+			helpers.AppLogger.Errorf("解码 ActorsJson 失败：%v", err)
+		}
+	}
+	if me.SubtitleFileJson != "" {
+		if err := json.Unmarshal([]byte(me.SubtitleFileJson), &me.SubtitleFiles); err != nil {
+			helpers.AppLogger.Warnf("解码 SubtitleFileJson 失败：%v", err)
+			me.SubtitleFiles = []*MediaMetaFiles{}
+		}
+	} else {
+		me.SubtitleFiles = []*MediaMetaFiles{}
 	}
 }
 

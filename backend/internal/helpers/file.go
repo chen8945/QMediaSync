@@ -308,7 +308,7 @@ func readLinesBackward(file *os.File, fileSize, startPos int64, maxLines int) ([
 	if startPos >= fileSize {
 		return []string{}, fileSize, nil
 	}
-	if startPos == -1 {
+	if startPos < 0 {
 		startPos = 0
 	}
 

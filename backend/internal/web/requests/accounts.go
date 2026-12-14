@@ -149,6 +149,9 @@ type CreateOpenListAccountRequest struct {
 
 // Validate 校验 OpenList 账号请求。
 func (r *CreateOpenListAccountRequest) Validate() error {
+	if err := validation.OptionalID("id", r.ID); err != nil {
+		return err
+	}
 	r.BaseURL = strings.TrimSpace(r.BaseURL)
 	if r.BaseURL == "" {
 		return validation.New("base_url", "不能为空")

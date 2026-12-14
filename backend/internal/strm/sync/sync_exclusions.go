@@ -79,7 +79,7 @@ func (s *SyncStrm) protectExcludedSyncFile(file *models.SyncFile) {
 
 // localSourceExcluded 同时检查当前名称和旧源文件到本地目标的映射，如 movie.mkv → movie.strm。
 func (s *SyncStrm) localSourceExcluded(local string) bool {
-	if s.sync115 != nil && s.sync115.hasMappedPaths {
+	if s.sync115 != nil && s.sync115.hasMappedPaths && s.memSyncCache != nil {
 		if file, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(local)); file != nil {
 			return s.isExcludedFile(file) || file.FileType != cloudtypes.TypeDir && s.IsExcludeName(filepath.Base(local))
 		}

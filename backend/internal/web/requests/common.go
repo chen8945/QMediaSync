@@ -1,6 +1,8 @@
 package requests
 
 import (
+	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -9,6 +11,9 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/validation"
 )
+
+// MaxBatchIDCount 是单次批量 ID 请求允许的最大数量上限。
+const MaxBatchIDCount = 10000
 
 var versionPattern = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$`)
 
@@ -98,6 +103,9 @@ func (r IDListRequest) Validate() error {
 	if len(r.IDs) == 0 {
 		return validation.New("ids", "不能为空")
 	}
+	if len(r.IDs) > MaxBatchIDCount {
+		return validation.New("ids", fmt.Sprintf("单次最多操作 %d 项", MaxBatchIDCount))
+	}
 	for _, id := range r.IDs {
 		if err := validation.PositiveID("ids", id); err != nil {
 			return err
@@ -133,6 +141,9 @@ func (r *IDCSVRequest) Validate() error {
 		return validation.New("ids", "不能为空")
 	}
 	parts := strings.Split(rawIDs, ",")
+	if len(parts) > MaxBatchIDCount {
+		return validation.New("ids", fmt.Sprintf("单次最多操作 %d 项", MaxBatchIDCount))
+	}
 	ids := make([]uint, 0, len(parts))
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
@@ -191,6 +202,9 @@ func parsePositiveUint(field string, raw string) (uint, error) {
 	if err != nil {
 		return 0, validation.New(field, "格式不正确")
 	}
+	if id > math.MaxInt64 {
+		return 0, validation.New(field, "超出允许范围")
+	}
 	value := uint(id)
 	if err := validation.PositiveID(field, value); err != nil {
 		return 0, err
@@ -199,6 +213,9 @@ func parsePositiveUint(field string, raw string) (uint, error) {
 }
 
 func validateIDItems(field string, ids []uint) error {
+	if len(ids) > MaxBatchIDCount {
+		return validation.New(field, fmt.Sprintf("单次最多操作 %d 项", MaxBatchIDCount))
+	}
 	for _, id := range ids {
 		if err := validation.PositiveID(field, id); err != nil {
 			return err
