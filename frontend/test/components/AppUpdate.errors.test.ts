@@ -1,19 +1,45 @@
 import axios, { CanceledError } from 'axios'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppUpdate from '@/views/settings/AppUpdate.vue'
-import type { UpdateChannelStatus } from '@/api/update'
+import {
+  resetUpdateBadgeState,
+  syncUpdateStatusFromExternal,
+  useUpdateBadgeState,
+} from '@/composables/useUpdateBadge'
 import { httpKey } from '@/http/client'
 import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import type { APIResponse } from '@/api/types'
+import type { UpdateChannelStatus, UpdateSettings, UpdateStatusSummary } from '@/api/update'
 
 const defaultChannelStatus: UpdateChannelStatus = {
   mode: 'direct',
   label: 'GitHub 直连',
   mirror_url: '',
   proxy_configured: false,
+}
+
+const defaultStatusSummary: UpdateStatusSummary = {
+  auto_check_enabled: true,
+  has_update: true,
+  latest_version: 'v1.2.3',
+  current_version: 'v1.0.0',
+  is_prerelease_current: false,
+  checked_at: 1700000000000,
+  online_update_supported: true,
+  auto_update_eligible: true,
+}
+
+const defaultUpdateSettings: UpdateSettings = {
+  auto_check_update: true,
+  auto_update: false,
+  update_check_cron: '0 5 * * *',
+  online_update_supported: true,
+  is_prerelease_current: false,
+  auto_update_eligible: true,
 }
 
 const setup = async (
@@ -43,11 +69,23 @@ const setup = async (
       data = { status: 200, data: fnos }
     } else if (config.url.endsWith('/update/channel')) {
       data = { status: 200, data: channelStatus }
+    } else if (config.url.endsWith('/update/status')) {
+      data = { status: 200, data: defaultStatusSummary }
+    } else if (config.url.endsWith('/setting/update')) {
+      data = { status: 200, data: defaultUpdateSettings }
+    } else if (config.url.includes('/setting/cron')) {
+      data = { status: 200, data: ['2026-12-16 05:00:00'] }
     } else if (config.url.includes('/update/last')) {
       data = {
         status: 200,
         data: [
-          { version: 'v1.2.3', date: '', note: 'Release', url: 'https://example.test/update.zip' },
+          {
+            version: 'v1.2.3',
+            date: '',
+            note: 'Release',
+            url: 'https://example.test/update.zip',
+            has_update: true,
+          },
         ],
       }
     } else {
@@ -70,13 +108,13 @@ const setup = async (
     ? createRouter({
         history: createMemoryHistory(),
         routes: [
-          { path: '/settings/update', component: { template: '<div />' } },
+          { path: '/update', component: { template: '<div />' } },
           { path: '/settings/operations', component: { template: '<div />' } },
         ],
       })
     : undefined
   if (router) {
-    await router.push('/settings/update')
+    await router.push('/update')
     await router.isReady()
   }
   const wrapper = mount(AppUpdate, {
@@ -98,6 +136,7 @@ const setup = async (
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  resetUpdateBadgeState()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
@@ -106,6 +145,8 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(() => {
+  closeSettingsNotification()
+  resetUpdateBadgeState()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -251,6 +292,12 @@ describe('更新页面请求反馈', () => {
         data = { status: 200, data: false }
       } else if (config.url.endsWith('/update/channel')) {
         data = { status: 200, data: defaultChannelStatus }
+      } else if (config.url.endsWith('/update/status')) {
+        data = { status: 200, data: defaultStatusSummary }
+      } else if (config.url.endsWith('/setting/update')) {
+        data = { status: 200, data: defaultUpdateSettings }
+      } else if (config.url.includes('/setting/cron')) {
+        data = { status: 200, data: ['2026-12-16 05:00:00'] }
       } else if (config.url.includes('/update/last')) {
         data = { status: 200, data: releases }
       } else {
@@ -385,6 +432,33 @@ describe('更新页面请求反馈', () => {
           data: { status: 200, data: defaultChannelStatus },
         }
       }
+      if (config.url.endsWith('/update/status')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultStatusSummary },
+        }
+      }
+      if (config.url.endsWith('/setting/update')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultUpdateSettings },
+        }
+      }
+      if (config.url.includes('/setting/cron')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: ['2026-12-16 05:00:00'] },
+        }
+      }
       if (config.url.includes('/update/last')) {
         const data = await new Promise((resolve) => {
           resolveUpdates = resolve
@@ -412,5 +486,337 @@ describe('更新页面请求反馈', () => {
     await flushPromises()
 
     expect(wrapper.findAll('.el-empty')).toHaveLength(2)
+  })
+
+  it('更新设置支持联动禁用、保存提交，并在测试版面对同基线正式版时不误报发现新版本', async () => {
+    vi.spyOn(ElNotification, 'success').mockImplementation(() => ({ close: vi.fn() }))
+    let savedPayload: unknown
+    const adapter = vi.fn(async (config) => {
+      if (config.method === 'post' && config.url.endsWith('/setting/update')) {
+        savedPayload = JSON.parse(String(config.data))
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: {
+            status: 200,
+            message: '更新设置已保存',
+            data: {
+              ...defaultUpdateSettings,
+              ...(savedPayload as Record<string, unknown>),
+              is_prerelease_current: true,
+              auto_update_eligible: false,
+            },
+          },
+        }
+      }
+      let data: unknown
+      if (config.url.endsWith('/version')) {
+        data = {
+          status: 200,
+          data: {
+            version: '0.15.21-beta.20261207010815.g7730964',
+            date: '',
+            isWindows: false,
+            isRelease: false,
+          },
+        }
+      } else if (config.url.endsWith('/is-fn-os')) {
+        data = { status: 200, data: false }
+      } else if (config.url.endsWith('/update/channel')) {
+        data = { status: 200, data: defaultChannelStatus }
+      } else if (config.url.endsWith('/update/status')) {
+        data = {
+          status: 200,
+          data: {
+            ...defaultStatusSummary,
+            has_update: false,
+            latest_version: 'v0.15.21',
+            current_version: '0.15.21-beta.20261207010815.g7730964',
+            is_prerelease_current: true,
+            auto_update_eligible: false,
+          },
+        }
+      } else if (config.url.endsWith('/setting/update')) {
+        data = {
+          status: 200,
+          data: {
+            ...defaultUpdateSettings,
+            is_prerelease_current: true,
+            auto_update_eligible: false,
+          },
+        }
+      } else if (config.url.includes('/setting/cron')) {
+        data = { status: 200, data: ['2026-12-16 05:00:00'] }
+      } else if (config.url.includes('/update/last')) {
+        data = {
+          status: 200,
+          data: [
+            {
+              version: 'v0.15.21',
+              date: '',
+              note: 'Stable',
+              url: 'https://example.test/v0.15.21.zip',
+              latest: true,
+              current: false,
+              has_update: false,
+            },
+          ],
+        }
+      } else {
+        data = { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } }
+      }
+      return { config, status: 200, statusText: 'OK', headers: {}, data }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('测试版')
+    expect(wrapper.text()).not.toContain('发现新版本')
+
+    const autoCheckSwitch = wrapper.get('[aria-label="自动检查更新"]')
+    const autoUpdateSwitch = wrapper.get('[aria-label="自动更新"]')
+    await autoUpdateSwitch.trigger('click')
+    await flushPromises()
+
+    const cronInput = wrapper.get('input[placeholder*="Cron"]')
+    await cronInput.setValue(' 30 6 * * * ')
+    const saveBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '保存更新设置')!
+    await saveBtn.trigger('click')
+    await flushPromises()
+    expect(savedPayload).toEqual({
+      auto_check_update: true,
+      auto_update: true,
+      update_check_cron: '30 6 * * *',
+    })
+
+    // 关闭自动检查更新应联动禁用并关闭自动更新；即使 Cron 框为空或已改坏仍允许保存关闭
+    await cronInput.setValue('   ')
+    await autoCheckSwitch.trigger('click')
+    await flushPromises()
+    expect(autoUpdateSwitch.attributes('disabled')).toBeDefined()
+    await saveBtn.trigger('click')
+    await flushPromises()
+    expect(savedPayload).toEqual({
+      auto_check_update: false,
+      auto_update: false,
+    })
+  })
+
+  it('飞牛环境确认前不闪现更新区块且确认后不请求更新设置、通道、状态、列表与进度接口', async () => {
+    let resolveFnOS!: (val: boolean) => void
+    const requestedUrls: string[] = []
+    const adapter = vi.fn(async (config) => {
+      requestedUrls.push(config.url)
+      if (config.url.endsWith('/is-fn-os')) {
+        const fnos = await new Promise<boolean>((resolve) => {
+          resolveFnOS = resolve
+        })
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: fnos } }
+      }
+      if (config.url.endsWith('/version')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+        }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } },
+      }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    // 检测完成前不得闪现设置卡片、通道条、检查更新按钮与可用版本区
+    expect(wrapper.find('.update-settings-section').exists()).toBe(false)
+    expect(wrapper.find('.update-channel-banner').exists()).toBe(false)
+    expect(wrapper.find('.current-version-actions').exists()).toBe(false)
+    expect(wrapper.find('.update-section').exists()).toBe(false)
+
+    resolveFnOS(true)
+    await flushPromises()
+
+    expect(wrapper.find('.update-settings-section').exists()).toBe(false)
+    expect(wrapper.find('.update-channel-banner').exists()).toBe(false)
+    expect(wrapper.find('.current-version-actions').exists()).toBe(false)
+    expect(wrapper.find('.fnos-tip').exists()).toBe(true)
+    expect(requestedUrls.some((url) => url.endsWith('/setting/update'))).toBe(false)
+    expect(requestedUrls.some((url) => url.endsWith('/update/channel'))).toBe(false)
+    expect(requestedUrls.some((url) => url.endsWith('/update/status'))).toBe(false)
+    expect(requestedUrls.some((url) => url.includes('/update/last'))).toBe(false)
+    expect(requestedUrls.some((url) => url.includes('/update/progress'))).toBe(false)
+  })
+
+  it('更新页面迟到的 /update/status 响应不得覆盖期间到达的更新状态', async () => {
+    let resolvePageStatus!: () => void
+    const adapter = vi.fn(async (config) => {
+      if (config.url.endsWith('/update/status')) {
+        return new Promise((resolve) => {
+          resolvePageStatus = () =>
+            resolve({
+              config,
+              status: 200,
+              statusText: 'OK',
+              headers: {},
+              data: {
+                status: 200,
+                data: {
+                  ...defaultStatusSummary,
+                  has_update: false,
+                  latest_version: 'v1.0.0',
+                  checked_at: 1700000000000,
+                },
+              },
+            })
+        })
+      }
+      if (config.url.endsWith('/is-fn-os')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: false } }
+      }
+      if (config.url.endsWith('/version')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+        }
+      }
+      if (config.url.endsWith('/update/channel')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultChannelStatus } }
+      }
+      if (config.url.endsWith('/setting/update')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultUpdateSettings } }
+      }
+      if (config.url.includes('/setting/cron')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: ['2026-12-16 05:00:00'] } }
+      }
+      if (config.url.includes('/update/last')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } },
+      }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    // 页面 /update/status 在途期间，SSE 推送较新状态
+    syncUpdateStatusFromExternal({
+      ...defaultStatusSummary,
+      has_update: true,
+      latest_version: 'v1.9.9',
+      checked_at: 1700000099000,
+    })
+    await flushPromises()
+
+    // 较早发出的页面 HTTP 响应返回，不得回写覆盖为旧状态
+    resolvePageStatus()
+    await flushPromises()
+    const { updateStatus, hasUpdateBadge } = useUpdateBadgeState()
+    expect(hasUpdateBadge.value).toBe(true)
+    expect(updateStatus.value?.latest_version).toBe('v1.9.9')
+    expect(updateStatus.value?.checked_at).toBe(1700000099000)
+  })
+
+  it('更新设置首次加载失败时禁用保存并提供重试加载', async () => {
+    let settingsFail = true
+    const adapter = vi.fn(async (config) => {
+      if (config.url.endsWith('/setting/update')) {
+        if (settingsFail) {
+          return {
+            config,
+            status: 500,
+            statusText: 'Error',
+            headers: {},
+            data: { status: 500, message: '读取设置失败', data: null },
+          }
+        }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultUpdateSettings },
+        }
+      }
+      if (config.url.includes('/setting/cron')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: ['2026-12-16 05:00:00'] },
+        }
+      }
+      if (config.url.endsWith('/version')) {
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+        }
+      }
+      if (config.url.endsWith('/is-fn-os')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: false } }
+      }
+      if (config.url.endsWith('/update/channel')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultChannelStatus } }
+      }
+      if (config.url.endsWith('/update/status')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultStatusSummary } }
+      }
+      if (config.url.includes('/update/last')) {
+        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { status: 200, data: { status: 'idle', progress: 0, total_size: 0, downloaded: 0 } },
+      }
+    })
+
+    const wrapper = mount(AppUpdate, {
+      global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
+    })
+    await flushPromises()
+
+    const saveBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '保存更新设置')!
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+    const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重试加载')!
+    expect(retryBtn).toBeDefined()
+
+    settingsFail = false
+    await retryBtn.trigger('click')
+    await flushPromises()
+    expect(saveBtn.attributes('disabled')).toBeUndefined()
   })
 })

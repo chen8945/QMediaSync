@@ -74,7 +74,14 @@
           <el-icon>
             <component :is="menu.iconComponent" :key="menu.meta.icon" />
           </el-icon>
-          <span>{{ menu.meta.title }}</span>
+          <span class="qms-menu-item-label">{{ menu.meta.title }}</span>
+          <span
+            v-if="hasUpdate && menu.name === 'update'"
+            class="qms-menu-badge"
+            aria-label="有可用新版本"
+          >
+            新
+          </span>
         </el-menu-item>
       </template>
     </el-menu>
@@ -188,9 +195,11 @@ const props = withDefaults(
     isDark: boolean
     username: string
     loggingOut?: boolean
+    hasUpdate?: boolean
   }>(),
   {
     loggingOut: false,
+    hasUpdate: false,
   },
 )
 
@@ -728,6 +737,32 @@ defineExpose({ focusNavigation, containsElement })
 
 .el-aside .el-sub-menu .el-menu-item {
   font-size: 13px;
+}
+
+.qms-menu-item-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qms-menu-badge {
+  margin-left: 8px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--qms-radius-pill, 999px);
+  border: 1px solid var(--qms-success-border, var(--el-color-success-light-7));
+  background: var(--qms-success-soft, var(--el-color-success-light-9));
+  color: var(--qms-success, var(--el-color-success));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .el-aside .el-menu-item.is-active {

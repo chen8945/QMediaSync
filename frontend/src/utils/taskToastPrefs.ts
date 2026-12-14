@@ -5,11 +5,13 @@ export const TASK_TOAST_PREFS_STORAGE_KEY = 'qms:task-toast-prefs:v1'
 export interface TaskToastPrefs {
   onFailure: boolean
   onSuccess: boolean
+  showTabTaskTitle: boolean
 }
 
 export const DEFAULT_TASK_TOAST_PREFS: Readonly<TaskToastPrefs> = Object.freeze({
-  onFailure: true,
+  onFailure: false,
   onSuccess: false,
+  showTabTaskTitle: false,
 })
 
 const authClearHandlers = new Set<() => void>()
@@ -23,7 +25,7 @@ const safeGetLocalStorage = (): Storage | null => {
   }
 }
 
-/** 将任意反序列化对象收口为固定双布尔结构，防止存储膨胀或脏字段污染。 */
+/** 将任意反序列化对象收口为固定布尔开关结构，防止存储膨胀或脏字段污染。 */
 export function sanitizeTaskToastPrefs(raw: unknown): TaskToastPrefs {
   if (typeof raw !== 'object' || raw === null) {
     return { ...DEFAULT_TASK_TOAST_PREFS }
@@ -34,6 +36,10 @@ export function sanitizeTaskToastPrefs(raw: unknown): TaskToastPrefs {
       typeof record.onFailure === 'boolean' ? record.onFailure : DEFAULT_TASK_TOAST_PREFS.onFailure,
     onSuccess:
       typeof record.onSuccess === 'boolean' ? record.onSuccess : DEFAULT_TASK_TOAST_PREFS.onSuccess,
+    showTabTaskTitle:
+      typeof record.showTabTaskTitle === 'boolean'
+        ? record.showTabTaskTitle
+        : DEFAULT_TASK_TOAST_PREFS.showTabTaskTitle,
   }
 }
 
@@ -56,11 +62,15 @@ export function loadTaskToastPrefs(): TaskToastPrefs {
 
 const prefsState = ref<TaskToastPrefs>(loadTaskToastPrefs())
 
-/** 保存固定双布尔结构到浏览器 localStorage；隐私模式或配额受限时静默降级为内存态。 */
+/** 保存固定布尔开关结构到浏览器 localStorage；隐私模式或配额受限时静默降级为内存态。 */
 export function saveTaskToastPrefs(next: Partial<TaskToastPrefs>): TaskToastPrefs {
   const normalized: TaskToastPrefs = {
     onFailure: typeof next.onFailure === 'boolean' ? next.onFailure : prefsState.value.onFailure,
     onSuccess: typeof next.onSuccess === 'boolean' ? next.onSuccess : prefsState.value.onSuccess,
+    showTabTaskTitle:
+      typeof next.showTabTaskTitle === 'boolean'
+        ? next.showTabTaskTitle
+        : prefsState.value.showTabTaskTitle,
   }
   prefsState.value = normalized
 
@@ -88,6 +98,7 @@ export function useTaskToastPrefs() {
     prefs: readonly(prefsState),
     setOnFailure: (enabled: boolean) => saveTaskToastPrefs({ onFailure: enabled }),
     setOnSuccess: (enabled: boolean) => saveTaskToastPrefs({ onSuccess: enabled }),
+    setShowTabTaskTitle: (enabled: boolean) => saveTaskToastPrefs({ showTabTaskTitle: enabled }),
     updatePrefs: saveTaskToastPrefs,
   }
 }

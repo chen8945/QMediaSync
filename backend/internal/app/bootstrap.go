@@ -37,6 +37,7 @@ import (
 	syncstrm "qmediasync/internal/strm/sync"
 	directoryupload "qmediasync/internal/strm/upload"
 	"qmediasync/internal/transfer"
+	"qmediasync/internal/updater"
 	"qmediasync/internal/updater/github"
 	"qmediasync/internal/web/controllers"
 )
@@ -140,6 +141,27 @@ func registerCrossLayerHooks() {
 	openlist.SetTokenSaveCallback(clients.HandleOpenListTokenSaveSync)
 	synccron.SetBackupCronCallback(func() {
 		backup.Backup(models.BackupTypeAuto, "定时备份")
+	})
+	if updater.DefaultService != nil {
+		updater.DefaultService.SetAutoCheckEnabledProvider(func() bool {
+			return configsettings.GetUpdateSettingsState().AutoCheckUpdate
+		})
+		updater.DefaultService.SetOnStatusChanged(func(summary updater.UpdateStatusSummary) {
+			realtime.TryBroadcastEvent(realtime.EventUpdateStatusChanged, summary)
+		})
+	}
+	synccron.SetUpdateCronCallback(func(ctx context.Context) {
+		if updater.DefaultService == nil {
+			return
+		}
+		updater.DefaultService.RunScheduledCheckAndAutoUpdate(
+			ctx,
+			func() (bool, bool) {
+				state := configsettings.GetUpdateSettingsState()
+				return state.AutoCheckUpdate, state.AutoUpdate
+			},
+			isSystemBusyForAutoUpdate,
+		)
 	})
 	syncstrm.SetStrmSyncCompleteCallback(func(scrapePathIDs []uint) {
 		for _, scrapePathID := range scrapePathIDs {
@@ -358,6 +380,80 @@ func initEnv() bool {
 	notificationmanager.GlobalEnhancedNotificationManager.StartAll()
 	helpers.LogRuntime.Start(context.Background())
 	return true
+}
+
+func isSystemBusyForAutoUpdate() (bool, string) {
+	if db.IsMaintenance(db.Db) {
+		return true, "数据库正在维护"
+	}
+	if backup.IsRunning() {
+		return true, "备份或恢复任务运行中"
+	}
+	strmRun, strmWait := synccron.CountQueueTasksByType(synccron.SyncTaskTypeStrm)
+	if strmRun+strmWait > 0 {
+		return true, "STRM 同步队列存在活跃任务"
+	}
+	scrapeRun, scrapeWait := synccron.CountQueueTasksByType(synccron.SyncTaskTypeScrape)
+	if scrapeRun+scrapeWait > 0 {
+		return true, "刮削整理队列存在活跃任务"
+	}
+	if emby.IsMediaLibrarySyncRunning(models.MediaServerEmby) || emby.IsMediaLibrarySyncRunning(models.MediaServerJellyfin) {
+		return true, "媒体库同步正在运行"
+	}
+	if db.Db == nil {
+		return true, "数据库连接未就绪"
+	}
+	var count int64
+	if err := db.Db.Model(&models.DbUploadTask{}).
+		Where("status IN ?", []models.UploadStatus{
+			models.UploadStatusPending,
+			models.UploadStatusUploading,
+			models.UploadStatusRemoteCompletedPendingFinalize,
+			models.UploadStatusRemoteCompletedFinalizing,
+		}).
+		Limit(1).
+		Count(&count).Error; err != nil {
+		return true, "上传队列状态查询失败"
+	}
+	if count > 0 {
+		return true, "存在进行中的上传任务"
+	}
+	if err := db.Db.Model(&models.DbDownloadTask{}).
+		Where("status IN ?", []models.DownloadStatus{
+			models.DownloadStatusPending,
+			models.DownloadStatusDownloading,
+		}).
+		Limit(1).
+		Count(&count).Error; err != nil {
+		return true, "下载队列状态查询失败"
+	}
+	if count > 0 {
+		return true, "存在进行中的下载任务"
+	}
+	if err := db.Db.Model(&models.StrmGenerationTask{}).
+		Where("status IN ?", []models.StrmGenerationStatus{
+			models.StrmGenerationStatusPending,
+			models.StrmGenerationStatusRunning,
+			models.StrmGenerationStatusFinalizing,
+			models.StrmGenerationStatusWaitingChildren,
+		}).
+		Limit(1).
+		Count(&count).Error; err != nil {
+		return true, "STRM 生成任务状态查询失败"
+	}
+	if count > 0 {
+		return true, "存在进行中的 STRM 生成任务"
+	}
+	if err := db.Db.Model(&models.DirectoryOperation{}).
+		Where("status IN ?", []string{"pending", "running"}).
+		Limit(1).
+		Count(&count).Error; err != nil {
+		return true, "目录操作状态查询失败"
+	}
+	if count > 0 {
+		return true, "存在进行中的目录操作"
+	}
+	return false, ""
 }
 
 func recoverTransferQueues() error {

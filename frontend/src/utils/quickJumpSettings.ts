@@ -213,13 +213,22 @@ export const QUICK_JUMP_SETTINGS: readonly QuickJumpSettingItem[] = [
     settingLabel: '跟随系统外观',
   },
   {
+    id: 'setting:ops-tab-task-title',
+    title: '标签页显示运行中任务',
+    group: '系统运维 · 外观主题',
+    keywords: ['title', 'tab', 'task', '标签页', '标题', '运行中任务', '浏览器任务提示'],
+    routePath: '/settings/operations',
+    hash: 'appearance',
+    settingLabel: '标签页显示运行中任务（默认关）',
+  },
+  {
     id: 'setting:ops-task-toast-failure',
     title: '浏览器任务失败提示',
     group: '系统运维 · 外观主题',
     keywords: ['toast', 'notification', '浏览器任务提示', '失败提醒'],
     routePath: '/settings/operations',
     hash: 'appearance',
-    settingLabel: '失败提示（默认开）',
+    settingLabel: '失败提示（默认关）',
   },
   {
     id: 'setting:ops-task-toast-success',
@@ -617,5 +626,31 @@ export const QUICK_JUMP_SETTINGS: readonly QuickJumpSettingItem[] = [
     keywords: ['notify', 'telegram', 'webhook', 'bark', 'pushplus', '通知渠道', '推送'],
     routePath: '/settings/notification',
     settingLabel: '',
+  },
+
+  // 版本更新 (/update)
+  {
+    id: 'setting:update-auto-check',
+    title: '自动检查更新',
+    group: '版本更新 · 更新设置',
+    keywords: ['update', 'auto', 'check', '版本更新', '自动检查', '角标'],
+    routePath: '/update',
+    settingLabel: '自动检查更新',
+  },
+  {
+    id: 'setting:update-check-cron',
+    title: '检测时间',
+    group: '版本更新 · 更新设置',
+    keywords: ['update', 'cron', 'schedule', '检测时间', '检查更新', '定时'],
+    routePath: '/update',
+    settingLabel: '检测时间',
+  },
+  {
+    id: 'setting:update-auto-update',
+    title: '自动更新',
+    group: '版本更新 · 更新设置',
+    keywords: ['update', 'auto', 'install', '自动更新', '自动安装', '升级'],
+    routePath: '/update',
+    settingLabel: '自动更新',
   },
 ]

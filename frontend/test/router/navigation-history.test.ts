@@ -41,7 +41,7 @@ describe('router history behavior', () => {
 
     const removeBlocker = router.beforeEach(() => false)
     try {
-      await router.push('/settings/update')
+      await router.push('/update')
     } finally {
       removeBlocker()
     }

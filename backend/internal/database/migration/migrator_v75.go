@@ -154,6 +154,9 @@ type v75SettingsBackfill struct {
 	LogMaxAgeDays      int
 	TrustedOriginsJSON string
 	TrustedProxiesJSON string
+	AutoCheckUpdate    bool
+	AutoUpdate         bool
+	UpdateCheckCron    string
 }
 
 type v74DeprecatedSettingsRescue struct {
@@ -265,6 +268,9 @@ func inspectLegacyDiskInputsForV75() v75PreTxInputs {
 		LogMaxAgeDays:      defaults.LogMaxAgeDays,
 		TrustedOriginsJSON: defaults.TrustedOriginsJSON,
 		TrustedProxiesJSON: defaults.TrustedProxiesJSON,
+		AutoCheckUpdate:    defaults.AutoCheckUpdate,
+		AutoUpdate:         defaults.AutoUpdate,
+		UpdateCheckCron:    defaults.UpdateCheckCron,
 	}
 
 	if legacyCfg.HasLogLevel {
@@ -2130,6 +2136,9 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["log_max_age_days"] = b.LogMaxAgeDays
 		dst["trusted_origins_json"] = b.TrustedOriginsJSON
 		dst["trusted_proxies_json"] = b.TrustedProxiesJSON
+		dst["auto_check_update"] = b.AutoCheckUpdate
+		dst["auto_update"] = b.AutoUpdate
+		dst["update_check_cron"] = b.UpdateCheckCron
 		return nil
 	}); err != nil {
 		return err
@@ -2616,6 +2625,7 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 			dst["directory_upload_rule_id"] = nil
 		}
 		dst["remote_parent_id"] = toString(old["remote_path_id"])
+		dst["remote_task_id"] = ""
 		dst["error_message"] = toString(old["error"])
 		dst["started_at"] = startedAt
 		dst["ended_at"] = endedAt
@@ -3073,6 +3083,7 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"BaiduPanApiQPS", "GithubMirrorURL",
 			"LogLevel", "LogMaxSizeBytes", "LogMaxBackups", "LogMaxAgeDays",
 			"TrustedOriginsJSON", "TrustedProxiesJSON",
+			"AutoCheckUpdate", "AutoUpdate", "UpdateCheckCron",
 		} {
 			if !tx.Migrator().HasColumn(&models.Settings{}, field) {
 				if err := tx.Migrator().AddColumn(&models.Settings{}, field); err != nil {
@@ -3116,6 +3127,9 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"log_max_age_days":     b.LogMaxAgeDays,
 			"trusted_origins_json": b.TrustedOriginsJSON,
 			"trusted_proxies_json": b.TrustedProxiesJSON,
+			"auto_check_update":    b.AutoCheckUpdate,
+			"auto_update":          b.AutoUpdate,
+			"update_check_cron":    b.UpdateCheckCron,
 		}).Error; err != nil {
 			return fmt.Errorf("回填 settings 新增配置列失败：%w", err)
 		}
@@ -3618,6 +3632,11 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		if !tx.Migrator().HasColumn(&models.DbUploadTask{}, "DirectoryUploadRuleId") {
 			if err := tx.Migrator().AddColumn(&models.DbUploadTask{}, "DirectoryUploadRuleId"); err != nil {
+				return err
+			}
+		}
+		if !tx.Migrator().HasColumn(&models.DbUploadTask{}, "RemoteTaskId") {
+			if err := tx.Migrator().AddColumn(&models.DbUploadTask{}, "RemoteTaskId"); err != nil {
 				return err
 			}
 		}

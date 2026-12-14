@@ -110,23 +110,38 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
     vi.restoreAllMocks()
   })
 
-  it('偏好仅保存固定双布尔结构（<100B），异常存储自动降级为内存态', () => {
+  it('偏好仅保存固定布尔开关结构（<128B），默认均关闭且异常存储自动降级为内存态', () => {
+    expect(DEFAULT_TASK_TOAST_PREFS).toEqual({
+      onFailure: false,
+      onSuccess: false,
+      showTabTaskTitle: false,
+    })
     expect(useTaskToastPrefs().prefs.value).toEqual(DEFAULT_TASK_TOAST_PREFS)
 
-    saveTaskToastPrefs({ onFailure: true, onSuccess: true })
+    saveTaskToastPrefs({ onFailure: true, onSuccess: true, showTabTaskTitle: true })
     const raw = localStorage.getItem(TASK_TOAST_PREFS_STORAGE_KEY)
     expect(raw).not.toBeNull()
-    expect(raw!.length).toBeLessThan(100)
-    expect(JSON.parse(raw!)).toEqual({ onFailure: true, onSuccess: true })
+    expect(raw!.length).toBeLessThan(128)
+    expect(JSON.parse(raw!)).toEqual({
+      onFailure: true,
+      onSuccess: true,
+      showTabTaskTitle: true,
+    })
 
     // 写入脏字段时重新读取必须剔除非白名单键
     localStorage.setItem(
       TASK_TOAST_PREFS_STORAGE_KEY,
-      JSON.stringify({ onFailure: false, onSuccess: true, history: ['bad'], dedupIds: [1, 2] }),
+      JSON.stringify({
+        onFailure: true,
+        onSuccess: false,
+        showTabTaskTitle: true,
+        history: ['bad'],
+        dedupIds: [1, 2],
+      }),
     )
     const sanitized = reloadTaskToastPrefs()
-    expect(sanitized).toEqual({ onFailure: false, onSuccess: true })
-    expect(Object.keys(sanitized).sort()).toEqual(['onFailure', 'onSuccess'])
+    expect(sanitized).toEqual({ onFailure: true, onSuccess: false, showTabTaskTitle: true })
+    expect(Object.keys(sanitized).sort()).toEqual(['onFailure', 'onSuccess', 'showTabTaskTitle'])
 
     // localStorage 抛出 SecurityError 时优雅降级
     const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -138,7 +153,11 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
         },
       })
       expect(reloadTaskToastPrefs()).toEqual(DEFAULT_TASK_TOAST_PREFS)
-      expect(saveTaskToastPrefs({ onSuccess: true })).toEqual({ onFailure: true, onSuccess: true })
+      expect(saveTaskToastPrefs({ onSuccess: true })).toEqual({
+        onFailure: false,
+        onSuccess: true,
+        showTabTaskTitle: false,
+      })
     } finally {
       if (originalLocalStorage) {
         Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
@@ -242,14 +261,50 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
 
     const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    const source = MockEventSource.instances[0]!
+    const coalesceSource = MockEventSource.instances[0]!
+
+    // 默认失败提示与成功提示均关闭时不入桶
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 99,
+      sync_id: 199,
+      success: false,
+      status: 3,
+    })
+    expect(api.getPendingBucketCount()).toBe(0)
+
+    useTaskToastPrefs().setOnFailure(true)
 
     // 3 条不同同步失败 + 1 条重复 sync_id + 1 条成功（默认关闭）
-    source.emit('strm_sync_task_complete', { task_id: 1, sync_id: 101, success: false, status: 3 })
-    source.emit('strm_sync_task_complete', { task_id: 2, sync_id: 102, success: false, status: 3 })
-    source.emit('strm_sync_task_complete', { task_id: 2, sync_id: 102, success: false, status: 3 })
-    source.emit('strm_sync_task_complete', { task_id: 3, sync_id: 103, success: false, status: 3 })
-    source.emit('strm_sync_task_complete', { task_id: 4, sync_id: 104, success: true, status: 2 })
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 1,
+      sync_id: 101,
+      success: false,
+      status: 3,
+    })
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 2,
+      sync_id: 102,
+      success: false,
+      status: 3,
+    })
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 2,
+      sync_id: 102,
+      success: false,
+      status: 3,
+    })
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 3,
+      sync_id: 103,
+      success: false,
+      status: 3,
+    })
+    coalesceSource.emit('strm_sync_task_complete', {
+      task_id: 4,
+      sync_id: 104,
+      success: true,
+      status: 2,
+    })
 
     expect(api.getPendingBucketCount()).toBe(1)
     expect(notified).toHaveLength(0)
@@ -275,11 +330,13 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
     expect(router.currentRoute.value.fullPath).toBe('/sync-records?status=failed')
 
     // 严禁写入事件流水到 localStorage
-    expect(localStorage.getItem(TASK_TOAST_PREFS_STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem(TASK_TOAST_PREFS_STORAGE_KEY)).toBe(
+      JSON.stringify({ onFailure: true, onSuccess: false, showTabTaskTitle: false }),
+    )
 
     // 开启成功提示后接收成功事件
     useTaskToastPrefs().setOnSuccess(true)
-    source.emit('scraper_task_complete', { task_id: 8, success: true })
+    coalesceSource.emit('scraper_task_complete', { task_id: 8, success: true })
     await vi.advanceTimersByTimeAsync(TASK_TOAST_COALESCE_WINDOW_MS)
     expect(notified).toHaveLength(2)
     expect(notified[1]).toMatchObject({
@@ -315,12 +372,13 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
 
     const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    const source = MockEventSource.instances[0]!
+    useTaskToastPrefs().setOnFailure(true)
+    const bucketSource = MockEventSource.instances[0]!
 
     // 连续进入 3 个不同桶，超上限后淘汰最早的桶（sync）
-    source.emit('strm_sync_task_complete', { task_id: 1, sync_id: 1, success: false, status: 3 })
-    source.emit('scraper_task_complete', { task_id: 2, success: false })
-    source.emit('directory_operation_changed', { id: 3, status: 'failed' })
+    bucketSource.emit('strm_sync_task_complete', { task_id: 1, sync_id: 1, success: false, status: 3 })
+    bucketSource.emit('scraper_task_complete', { task_id: 2, success: false })
+    bucketSource.emit('directory_operation_changed', { id: 3, status: 'failed' })
     expect(api.getPendingBucketCount()).toBe(2)
 
     await vi.advanceTimersByTimeAsync(TASK_TOAST_COALESCE_WINDOW_MS)
@@ -328,7 +386,7 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
 
     // 登出 clearAuth() 必须立即清空在途桶与计时器，不再触发通知
     notified.length = 0
-    source.emit('strm_sync_task_complete', { task_id: 9, sync_id: 9, success: false, status: 3 })
+    bucketSource.emit('strm_sync_task_complete', { task_id: 9, sync_id: 9, success: false, status: 3 })
     expect(api.getPendingBucketCount()).toBe(1)
     authStore.clearAuth()
     await flushPromises()
@@ -387,17 +445,18 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
 
     const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
     await flushPromises()
-    const source = MockEventSource.instances[0]!
+    useTaskToastPrefs().setOnFailure(true)
+    const loaderSource = MockEventSource.instances[0]!
 
     // 首次加载失败应静默降级且不阻断下一次加载重试
-    source.emit('scraper_task_complete', { task_id: 1, success: false })
+    loaderSource.emit('scraper_task_complete', { task_id: 1, success: false })
     await vi.advanceTimersByTimeAsync(TASK_TOAST_COALESCE_WINDOW_MS)
     await flushPromises()
     expect(loadNotifier).toHaveBeenCalledTimes(1)
     expect(shown).toHaveLength(0)
 
     // 第二次开始加载后在返回前登出，晚到的分包绝不可再弹窗
-    source.emit('scraper_task_complete', { task_id: 2, success: false })
+    loaderSource.emit('scraper_task_complete', { task_id: 2, success: false })
     await vi.advanceTimersByTimeAsync(TASK_TOAST_COALESCE_WINDOW_MS)
     expect(loadNotifier).toHaveBeenCalledTimes(2)
 

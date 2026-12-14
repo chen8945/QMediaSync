@@ -207,6 +207,9 @@ API Key 认证表。
 |`log_max_age_days`|int,def:7|日志保留天数(v75)|
 |`trusted_origins_json`|text|可信跨源列表(v75)|
 |`trusted_proxies_json`|text|可信代理 CIDR(v75)|
+|`auto_check_update`|bool,nn,def:1|自动检查更新开关(v75)|
+|`auto_update`|bool,nn,def:0|自动安装更新开关(v75)|
+|`update_check_cron`|str,nn,def:'0 5 * * *'|自动检查更新 Cron(v75)|
 
 ### `fnos_proxy_configs`
 
@@ -997,6 +1000,7 @@ Webhook 早期观察派生索引表(←`emby_observed_evidence_indices`,恢复�
 |`relative_path`|text(1024)|相对监控根路径|
 |`source_fingerprint`|str(128),idx|`v1:size:mtime_ns`|
 |`remote_file_id`|str,idx|完成后远端文件 ID|
+|`remote_task_id`|text,nn,def:''|远端异步上传任务 ID（如 OpenList `tid`，暂停/重启后直接续等，v75）|
 |`remote_full_path`|str,idx|远端完整目标路径|
 |`remote_parent_id`|str|远端父目录 ID(←`remote_path_id`)|
 |`remote_pick_code`|str(128)|115 PickCode|
@@ -1311,6 +1315,6 @@ Server 酱渠道配置表。
 |71|72|`syncs` 新增可空 `net_file_duration_ms`、`local_file_duration_ms`、`generation_duration_ms`、`total_duration_ms`。|
 |72|73|`strm_generation_tasks.remote_paths_str`/`sync_paths.root_paths_str` 默认空串；重建活跃上传真实目标索引与 Windows 大小写索引。|
 |73|74|新增 `directory_operations` 表持久化目录操作待办与检查点。|
-|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；新增 `strm_webhook_requests`（含部分唯一索引 `idx_strm_webhook_requests_idem_hash`）；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`；既有 53 表 166 个旧时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大（新建 `strm_webhook_requests` 原生使用毫秒时间，全库共 54 表 168 个绝对时间戳列）；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 54 表/v75 索引(含 `idx_sync_files_directory_name`、`idx_upload_tasks_pending_source_cleanup`、`idx_dup_upload_task_rule`、`idx_strm_gen_active_path_name`、SQLite 外键检查与 PG 序列重置)。|
+|74|75|单事务升级：先执行时间戳与 MiB 转字节溢出前校验；18 表重命名(`account`→`accounts`、`backup_*`、`fnos_proxy_config`、`db_*_tasks`、`emby_*`→`media_server_*`)；合并 `emby_config`/`jellyfin_config` 为 `media_server_configs`；新增 `strm_webhook_requests`（含部分唯一索引 `idx_strm_webhook_requests_idem_hash`）；迁入旧 `config.yaml` Class A 字段(不含 env/`config/.env` 覆盖的 `AUTH_SERVER`/`NEW_AUTH_SERVER`/`BAIDUPAN_APP_ID`)及 `custom-js/`/`custom-css/` 并重写 `0600` 引导 YAML；规范化列名（`openlist_retry_delay_seconds`、`media.runtime_minutes`、`download_tasks.file_size`、`backup_records.duration_ms` 与 5 个字节阈值列）、删 8 个死列（`backup_records.{task_id,compressed,database_size,compression_ratio}` 与 `directory_upload_rules.{stability_*,rescan_interval_seconds}`）并拆分 `sync_files` 4-provider 列；解耦 `directory_upload_rules` 并回填 `upload_tasks`/`strm_generation_tasks`（含 `strm_generation_tasks.local_target_dir`）；`scrape_settings` 增 `ai_protocol`/`ai_enable_proxy`、`media_server_libraries` 增 `locations_json`、`settings` 增 `auto_check_update`/`auto_update`/`update_check_cron`、`upload_tasks` 增 `remote_task_id`；既有 53 表 166 个旧时间戳列（含 45 张业务表 142 列、7 张 `notification_*` 14 列、`scrape_paths` 2 列、`media_server_configs` 7 列及 `migrator.updated_at` 1 列）升级为 UTC Unix 毫秒 `int64` 并保持 `local_mtime_ns` 不放大（新建 `strm_webhook_requests` 原生使用毫秒时间，全库共 54 表 168 个绝对时间戳列）；同步升级 `upload_sessions.local_signature` 毫秒基准与 Emby v74 冻结证据 JSON/身份摘要（重写 6 张媒体表摘要键）；建 `idx_notification_rules_channel_event` 与补齐 54 表/v75 索引(含 `idx_sync_files_directory_name`、`idx_upload_tasks_pending_source_cleanup`、`idx_dup_upload_task_rule`、`idx_strm_gen_active_path_name`、SQLite 外键检查与 PG 序列重置)。|
 
 > **版本 61、62 升级与回退说明**：升级前须先备份；v61 删旧完成列且 v62 建部分唯一索引后，禁止回退混用不识别新约束的旧二进制。

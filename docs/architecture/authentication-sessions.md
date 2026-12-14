@@ -63,7 +63,7 @@
 ### API Key 与浏览器会话路由分层
 
 - **API Key 校验边界**：接受 `X-API-Key` 或 `?api_key=`，免除 CSRF；`JWTAuthMiddleware()` 校验 `key_hash` 后同步核验归属用户仍存在。创建时生成 `qms_` + 24 位随机串，仅创建响应返回一次明文，库内仅存 SHA-256 `key_hash` 与前 8 位 `key_prefix`。`/emby/webhook` 与 `/jellyfin/webhook` 保留查询参数兼容媒体服务器插件；`/api/strm/webhook/*` 与 `/api/strm/tasks*` 走主 `/api` 认证分组。鉴权通过后按 `(apiKeyID, keyHash)` 在进程内以 `30s` 时间窗节流异步刷新 `last_used_at`（首次立即异步写入，`30s` 内跳过重复 `UPDATE`，缓存上限 `1024` 项，满容先淘汰过期项再清空防无界增长，对齐浏览器会话 `last_seen_at` 的 `60s` 节流策略）。
-- **80 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）；手动同步触发 `POST /api/sync/manual` 及只读状态查询（如 `GET /api/account/list`、`GET /api/115/status`、`GET /api/baidupan/status` 等）留在 `/api` 组，继续允许 API Key 自动化调用：
+- **83 条高危路由隔离**：在 `JWTAuthMiddleware()` 之上叠加 `RequireSessionAuthMiddleware()`，API Key 访问一律返回 `403 / FORBIDDEN`（`Cache-Control: no-store, private`）；手动同步触发 `POST /api/sync/manual` 及只读状态查询（如 `GET /api/account/list`、`GET /api/115/status`、`GET /api/baidupan/status` 等）留在 `/api` 组，继续允许 API Key 自动化调用：
   - **退出与登录设备（4 条）**：`POST /api/logout`、`GET /api/user/sessions`、`DELETE /api/user/sessions/:session_id`、`POST /api/user/sessions/revoke-others`。
   - **凭据与两步验证（5 条）**：`POST /api/user/change`、`GET /api/user/two-factor/status`、`POST /api/user/two-factor/{setup,enable,disable}`。
   - **API Key 管理（4 条）**：`POST/GET /api/api-keys`、`PUT /api/api-keys/:id/status`、`DELETE /api/api-keys/:id`。
@@ -73,7 +73,7 @@
   - **刮削凭据与连接测试（6 条）**：`GET/POST /api/scrape/{tmdb,ai-settings}`、`POST /api/scrape/{tmdb-test,ai-test}`。
   - **数据库维护与危险操作（3 条）**：`POST /api/database/{delete-all-table,cleanup,repair}`。
   - **备份恢复（11 条）**：`GET /api/backup/{list,files,records/:id,download/:id,config,status}`、`POST /api/backup/{create,restore,upload-restore}`、`PUT /api/backup/config`、`DELETE /api/backup/records/:id`（`POST /api/backup/restart` 走独立恢复回执中间件）。
-  - **在线更新（5 条）**：`GET /api/update/{last,channel,progress}`、`POST /api/update/{to-version,cancel}`。
+  - **在线更新（8 条）**：`GET /api/update/{last,channel,progress,status}`、`GET/POST /api/setting/update`、`POST /api/update/{to-version,cancel}`。
 
 ### 可信来源、可信代理与下载代理
 
@@ -103,7 +103,7 @@
 ## 不变量
 
 - 浏览器认证以 HttpOnly Cookie 与服务端 `user_sessions` 为准；登录失败不区分账号、密码或 TOTP 错误，限流同时保留 `(IP, 规范化用户名)` 主表与跨 IP 兜底表。
-- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；TOTP 验证码须受 90 秒单次重放窗口约束；高危 80 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
+- 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；TOTP 验证码须受 90 秒单次重放窗口约束；高危 83 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
 - 全部 5 处 Gin 路由装配点在启动期必须设置 `SetTrustedProxies(nil)`；IP 与协议解析只能经 `httpapi` 读取 `configruntime` 预解析的 `trusted_proxies` 前缀，非受信任直连来源的转发头一律忽略。
 - 未认证 `/api/session` 必须返回 `200` 与 `authenticated=false`；API Key 明文只在创建响应出现一次；`User.Password` 与 `Account.{Token,RefreshToken,Password}` 不进入普通 JSON 序列化。
 - QMS 浏览器会话 Cookie 绝不经 `/proxy-115` 或 Emby 302 出站转发，上游亦不得覆盖 QMS Cookie；Emby 302 鉴权必须 fail-closed，百度 302 重定向必须签发 `ProxyTicketStore` 不透明票据，Emby `direct` 下载绝不绕过实时 `CanDownload` 校验。
@@ -111,5 +111,5 @@
 ## 验证方式
 
 - **下载代理与不透明票据**：运行 `(cd backend && go test -race ./internal/web/controllers ./internal/proxy/playback)`，覆盖 `/proxy-115` 域名白名单、重定向校验、QMS Cookie 隔离、百度 `ProxyTicketStore` 不透明票据签发与过期淘汰；Emby 代理下载完整验证命令见 [改动范围与最小验证](../engineering/verification.md#改动范围与最小验证)。
-- **认证、CSRF、路由分层、可信代理与恢复**：运行 `(cd backend && go test -race ./internal/httpapi ./internal/config/runtime ./internal/helpers ./internal/web/controllers ./internal/app)`，覆盖登录限流、时序防护、浏览器会话与 CSRF 双重提交、TOTP 90 秒单次重放防护、80 条 `sessionAPI` 路由分层、`trusted_proxies` / `trusted_origins` 解析、飞牛 `UpdateFNPath` 环回与路径约束及本地管理员离线恢复契约。
+- **认证、CSRF、路由分层、可信代理与恢复**：运行 `(cd backend && go test -race ./internal/httpapi ./internal/config/runtime ./internal/helpers ./internal/web/controllers ./internal/app)`，覆盖登录限流、时序防护、浏览器会话与 CSRF 双重提交、TOTP 90 秒单次重放防护、83 条 `sessionAPI` 路由分层、`trusted_proxies` / `trusted_origins` 解析、飞牛 `UpdateFNPath` 环回与路径约束及本地管理员离线恢复契约。
 - **Emby 302 鉴权隔离与旧备份兼容**：运行 `(cd backend && go test ./internal/proxy/emby302/service/emby ./internal/proxy/emby302/web/cache ./internal/proxy/emby302/util/https ./internal/backup)`；前端认证改动按 [验证说明](../engineering/verification.md) 执行定向检查，HTTPS 反代下须人工核验 `Set-Cookie` 与 `X-Forwarded-*` 行为。

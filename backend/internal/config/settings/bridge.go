@@ -162,6 +162,11 @@ func BuildConfigRuntimeSnapshot(s models.Settings) configruntime.AppSettingsSnap
 			OutboundProxyURL: s.HttpProxy,
 			GitHubMirrorURL:  s.GithubMirrorURL,
 		},
+		UpdatePolicy: configruntime.UpdatePolicySnapshot{
+			AutoCheckUpdate: s.AutoCheckUpdate,
+			AutoUpdate:      s.AutoCheckUpdate && s.AutoUpdate,
+			UpdateCheckCron: normalizeUpdateCheckCronOrDefault(s.UpdateCheckCron),
+		},
 	}
 }
 
@@ -724,4 +729,125 @@ func SaveAccessSecuritySettings(ctx context.Context, update AccessSecuritySettin
 		return AccessSecuritySettingsState{}, err
 	}
 	return GetAccessSecuritySettingsState(), nil
+}
+
+func normalizeUpdateCheckCronOrDefault(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return models.DefaultUpdateCheckCron
+	}
+	return trimmed
+}
+
+// UpdateSettingsUpdate 表示自动检查与自动更新策略的可选补丁。
+type UpdateSettingsUpdate struct {
+	AutoCheckUpdate *bool
+	AutoUpdate      *bool
+	UpdateCheckCron *string
+}
+
+// UpdateSettingsState 表示当前生效的更新策略配置。
+type UpdateSettingsState struct {
+	AutoCheckUpdate bool   `json:"auto_check_update"`
+	AutoUpdate      bool   `json:"auto_update"`
+	UpdateCheckCron string `json:"update_check_cron"`
+}
+
+func getUpdateSettingsStateLocked() UpdateSettingsState {
+	if SettingsGlobal != nil && SettingsGlobal.ID != 0 {
+		return UpdateSettingsState{
+			AutoCheckUpdate: SettingsGlobal.AutoCheckUpdate,
+			AutoUpdate:      SettingsGlobal.AutoCheckUpdate && SettingsGlobal.AutoUpdate,
+			UpdateCheckCron: normalizeUpdateCheckCronOrDefault(SettingsGlobal.UpdateCheckCron),
+		}
+	}
+	return UpdateSettingsState{
+		AutoCheckUpdate: true,
+		AutoUpdate:      false,
+		UpdateCheckCron: models.DefaultUpdateCheckCron,
+	}
+}
+
+// GetUpdateSettingsState 无锁读取当前生效的自动检查更新与自动更新配置。
+func GetUpdateSettingsState() UpdateSettingsState {
+	if snap := configruntime.Current(); snap.Generation > 0 {
+		return UpdateSettingsState{
+			AutoCheckUpdate: snap.UpdatePolicy.AutoCheckUpdate,
+			AutoUpdate:      snap.UpdatePolicy.AutoCheckUpdate && snap.UpdatePolicy.AutoUpdate,
+			UpdateCheckCron: normalizeUpdateCheckCronOrDefault(snap.UpdatePolicy.UpdateCheckCron),
+		}
+	}
+	settingsWriteMu.RLock()
+	defer settingsWriteMu.RUnlock()
+	return getUpdateSettingsStateLocked()
+}
+
+// SaveUpdateSettings 在统一设置写锁内持久化更新策略并热发布到运行时快照。
+func SaveUpdateSettings(ctx context.Context, update UpdateSettingsUpdate) (UpdateSettingsState, error) {
+	if update.UpdateCheckCron != nil && strings.TrimSpace(*update.UpdateCheckCron) == "" {
+		return UpdateSettingsState{}, errors.New("检查更新定时表达式不能为空")
+	}
+
+	var saved UpdateSettingsState
+	_, err := runWithSettingsAdmission(ctx, func(admitCtx context.Context) ([]string, error) {
+		writeErr := withSettingsWriteLock(func() error {
+			id, err := resolveSettingsRowIDLocked()
+			if err != nil {
+				return err
+			}
+			current := getUpdateSettingsStateLocked()
+
+			nextAutoCheck := current.AutoCheckUpdate
+			if update.AutoCheckUpdate != nil {
+				nextAutoCheck = *update.AutoCheckUpdate
+			}
+			nextAutoUpdate := current.AutoUpdate
+			if update.AutoUpdate != nil {
+				nextAutoUpdate = *update.AutoUpdate
+			}
+			if !nextAutoCheck {
+				nextAutoUpdate = false
+			}
+			nextCron := current.UpdateCheckCron
+			if update.UpdateCheckCron != nil {
+				nextCron = strings.TrimSpace(*update.UpdateCheckCron)
+			}
+			if nextCron == "" {
+				nextCron = models.DefaultUpdateCheckCron
+			}
+
+			fields := map[string]any{
+				"auto_check_update": nextAutoCheck,
+				"auto_update":       nextAutoUpdate,
+				"update_check_cron": nextCron,
+			}
+			result := db.Db.WithContext(admitCtx).Model(&models.Settings{}).Where("id = ?", id).Updates(fields)
+			if result.Error != nil {
+				return errors.Join(result.Error, admitCtx.Err())
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("没有找到要更新的设置记录")
+			}
+			if SettingsGlobal == nil {
+				SettingsGlobal = &models.Settings{}
+			}
+			SettingsGlobal.ID = id
+			SettingsGlobal.AutoCheckUpdate = nextAutoCheck
+			SettingsGlobal.AutoUpdate = nextAutoUpdate
+			SettingsGlobal.UpdateCheckCron = nextCron
+			publishCurrentConfigRuntimeSnapshotLocked()
+
+			saved = UpdateSettingsState{
+				AutoCheckUpdate: nextAutoCheck,
+				AutoUpdate:      nextAutoUpdate,
+				UpdateCheckCron: nextCron,
+			}
+			return nil
+		})
+		return nil, writeErr
+	})
+	if err != nil {
+		return UpdateSettingsState{}, err
+	}
+	return saved, nil
 }

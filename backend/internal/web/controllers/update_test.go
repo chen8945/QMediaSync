@@ -24,9 +24,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	"qmediasync/internal/models"
+	synccron "qmediasync/internal/scheduler/cron"
 	"qmediasync/internal/updater"
 	"qmediasync/internal/updater/github"
 )
@@ -1188,6 +1192,116 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 		}
 		if svc.Snapshot() != nil {
 			t.Fatal("镜像预检缺少 checksums.txt 时不应启动更新任务")
+		}
+	})
+}
+
+func TestUpdateStatusAndSettingsEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldSettings := configsettings.SettingsGlobal
+	oldLogger := helpers.AppLogger
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() {
+		configsettings.SettingsGlobal = oldSettings
+		configruntime.Reset()
+		helpers.AppLogger = oldLogger
+	})
+
+	setupControllerTestDB(t, &models.Settings{})
+	def := models.DefaultV75Settings()
+	if err := db.Db.Create(&def).Error; err != nil {
+		t.Fatal(err)
+	}
+	configsettings.LoadSettings()
+
+	opts := newStubUpdateServiceOptions(t)
+	opts.CurrentVersion = func() string { return "0.15.21-beta.20261207010815.g7730964" }
+	opts.ListStableReleases = func(ctx context.Context, limit int) ([]updater.ReleaseInfo, error) {
+		return []updater.ReleaseInfo{{Version: "v0.15.21"}}, nil
+	}
+	svc := useTestUpdateService(t, opts)
+	_, _ = svc.GetLastReleases(t.Context(), "github", true)
+
+	r := gin.New()
+	r.GET("/api/update/status", GetUpdateStatus)
+	r.GET("/api/setting/update", GetUpdateSettings)
+	r.POST("/api/setting/update", UpdateUpdateSettings)
+
+	t.Run("GetUpdateStatus_Beta面对同基线正式版不误报has_update", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/update/status", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp httpapi.APIResponse[updater.UpdateStatusSummary]
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data.HasUpdate || !resp.Data.IsPrereleaseCurrent || resp.Data.AutoUpdateEligible || !resp.Data.OnlineUpdateSupported {
+			t.Fatalf("Beta 状态摘要异常：%+v", resp.Data)
+		}
+	})
+
+	t.Run("UpdateSettings读写与Cron校验", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/setting/update", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET HTTP = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var getResp httpapi.APIResponse[UpdateSettingsResponse]
+		if err := json.Unmarshal(rec.Body.Bytes(), &getResp); err != nil {
+			t.Fatal(err)
+		}
+		if !getResp.Data.AutoCheckUpdate || getResp.Data.AutoUpdate || getResp.Data.UpdateCheckCron != models.DefaultUpdateCheckCron {
+			t.Fatalf("默认更新设置响应异常：%+v", getResp.Data)
+		}
+
+		badReq := httptest.NewRequest(http.MethodPost, "/api/setting/update", strings.NewReader(`{"auto_check_update":true,"auto_update":false,"update_check_cron":"invalid-cron"}`))
+		badReq.Header.Set("Content-Type", "application/json")
+		badRec := httptest.NewRecorder()
+		r.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("非法 cron 应返回 400，实际 %d body=%s", badRec.Code, badRec.Body.String())
+		}
+
+		goodReq := httptest.NewRequest(http.MethodPost, "/api/setting/update", strings.NewReader(`{"auto_check_update":true,"auto_update":true,"update_check_cron":"15 6 * * *"}`))
+		goodReq.Header.Set("Content-Type", "application/json")
+		goodRec := httptest.NewRecorder()
+		r.ServeHTTP(goodRec, goodReq)
+		if goodRec.Code != http.StatusOK {
+			t.Fatalf("保存更新设置失败 %d body=%s", goodRec.Code, goodRec.Body.String())
+		}
+		var saveResp httpapi.APIResponse[UpdateSettingsResponse]
+		if err := json.Unmarshal(goodRec.Body.Bytes(), &saveResp); err != nil {
+			t.Fatal(err)
+		}
+		if !saveResp.Data.AutoCheckUpdate || !saveResp.Data.AutoUpdate || saveResp.Data.UpdateCheckCron != "15 6 * * *" {
+			t.Fatalf("保存响应异常：%+v", saveResp.Data)
+		}
+		_ = synccron.UpdateAutoUpdateCron()
+	})
+
+	t.Run("不支持在线更新的环境允许检查并拒绝自动更新", func(t *testing.T) {
+		unsupportedOpts := newStubUpdateServiceOptions(t)
+		unsupportedOpts.DetectPlatform = func() updater.PlatformMode { return updater.PlatformUnsupported }
+		useTestUpdateService(t, unsupportedOpts)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/setting/update", nil))
+		var getResp httpapi.APIResponse[UpdateSettingsResponse]
+		if err := json.Unmarshal(rec.Body.Bytes(), &getResp); err != nil {
+			t.Fatal(err)
+		}
+		if getResp.Data.OnlineUpdateSupported || getResp.Data.AutoUpdate || getResp.Data.AutoUpdateEligible {
+			t.Fatalf("不支持环境不应报告可自动更新：%+v", getResp.Data)
+		}
+
+		badReq := httptest.NewRequest(http.MethodPost, "/api/setting/update", strings.NewReader(`{"auto_check_update":true,"auto_update":true,"update_check_cron":"0 5 * * *"}`))
+		badReq.Header.Set("Content-Type", "application/json")
+		badRec := httptest.NewRecorder()
+		r.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("不支持环境开启 auto_update 应返回 400，实际 %d body=%s", badRec.Code, badRec.Body.String())
 		}
 	})
 }

@@ -21,6 +21,9 @@ var defaultTrustedProxyCIDRs = []string{
 	"fc00::/7",
 }
 
+// DefaultUpdateCheckCron 定义自动检查更新的默认定时计划（排在 03:00 自动备份与 04:00 数据库维护之后）。
+const DefaultUpdateCheckCron = "0 5 * * *"
+
 // DefaultTrustedProxyCIDRs 定义默认受信任的反向代理网段（回环与私网地址）。
 var DefaultTrustedProxyCIDRs = slices.Clone(defaultTrustedProxyCIDRs)
 
@@ -179,6 +182,13 @@ type AdvancedSnapshot struct {
 	GitHubMirrorURL  string
 }
 
+// UpdatePolicySnapshot 表示自动检查更新与自动更新策略的不可变快照。
+type UpdatePolicySnapshot struct {
+	AutoCheckUpdate bool
+	AutoUpdate      bool
+	UpdateCheckCron string
+}
+
 // AppSettingsSnapshot 表示进程内统一的不可变应用设置快照。
 type AppSettingsSnapshot struct {
 	Generation     uint64
@@ -188,6 +198,7 @@ type AppSettingsSnapshot struct {
 	Playback       PlaybackSnapshot
 	Transfer       TransferSnapshot
 	Advanced       AdvancedSnapshot
+	UpdatePolicy   UpdatePolicySnapshot
 }
 
 // BatchConfigSnapshot 表示长任务进入执行边界时捕获的只读值快照。
@@ -244,6 +255,11 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 			UploadRapidWaitIntervalSeconds: 60,
 		},
 		Advanced: AdvancedSnapshot{},
+		UpdatePolicy: UpdatePolicySnapshot{
+			AutoCheckUpdate: true,
+			AutoUpdate:      false,
+			UpdateCheckCron: DefaultUpdateCheckCron,
+		},
 	}
 }
 

@@ -22,6 +22,7 @@ const (
 	EventDownloadQueueStatusChanged = "download_queue_status_changed"
 	EventUploadQueueChanged         = "upload_queue_changed"
 	EventDownloadQueueChanged       = "download_queue_changed"
+	EventUpdateStatusChanged        = "update_status_changed"
 )
 
 // RealtimeEvent 是全局业务事件载荷。

@@ -6,7 +6,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	configsettings "qmediasync/internal/config/settings"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
+	synccron "qmediasync/internal/scheduler/cron"
 	"qmediasync/internal/updater"
 	"qmediasync/internal/validation"
 	"qmediasync/internal/web/requests"
@@ -17,6 +20,98 @@ func currentUpdateService() *updater.Service {
 		return updater.NewService(updater.ServiceOptions{})
 	}
 	return updater.DefaultService
+}
+
+// UpdateSettingsResponse 返回自动检查更新与自动更新配置及运行环境支持状态。
+type UpdateSettingsResponse struct {
+	AutoCheckUpdate       bool   `json:"auto_check_update"`
+	AutoUpdate            bool   `json:"auto_update"`
+	UpdateCheckCron       string `json:"update_check_cron"`
+	OnlineUpdateSupported bool   `json:"online_update_supported"`
+	IsPrereleaseCurrent   bool   `json:"is_prerelease_current"`
+	AutoUpdateEligible    bool   `json:"auto_update_eligible"`
+}
+
+func buildUpdateSettingsResponse(svc *updater.Service, state configsettings.UpdateSettingsState) UpdateSettingsResponse {
+	summary := svc.StatusSummary(state.AutoCheckUpdate)
+	onlineSupported := summary.OnlineUpdateSupported
+	autoUpdate := state.AutoCheckUpdate && state.AutoUpdate && onlineSupported
+	return UpdateSettingsResponse{
+		AutoCheckUpdate:       state.AutoCheckUpdate,
+		AutoUpdate:            autoUpdate,
+		UpdateCheckCron:       state.UpdateCheckCron,
+		OnlineUpdateSupported: onlineSupported,
+		IsPrereleaseCurrent:   summary.IsPrereleaseCurrent,
+		AutoUpdateEligible:    onlineSupported && !summary.IsPrereleaseCurrent,
+	}
+}
+
+// GetUpdateStatus 返回轻量版本状态摘要，并在开启自动检查且超过补查间隔时异步单飞补查。
+func GetUpdateStatus(c *gin.Context) {
+	svc := currentUpdateService()
+	settingsState := configsettings.GetUpdateSettingsState()
+	summary := svc.GetStatusAndMaybeCheck(settingsState.AutoCheckUpdate)
+	httpapi.Success(c, http.StatusOK, summary, "获取更新状态成功")
+}
+
+// GetUpdateSettings 获取自动检查与自动更新策略配置。
+func GetUpdateSettings(c *gin.Context) {
+	svc := currentUpdateService()
+	state := configsettings.GetUpdateSettingsState()
+	httpapi.Success(c, http.StatusOK, buildUpdateSettingsResponse(svc, state), "获取更新设置成功")
+}
+
+// UpdateUpdateSettings 保存自动检查与自动更新策略配置，并热更新定时计划。
+func UpdateUpdateSettings(c *gin.Context) {
+	var req requests.UpdateUpdateSettingsRequest
+	if err := c.ShouldBind(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+
+	svc := currentUpdateService()
+	currentState := configsettings.GetUpdateSettingsState()
+	effectiveAutoCheck := currentState.AutoCheckUpdate
+	if req.AutoCheckUpdate != nil {
+		effectiveAutoCheck = *req.AutoCheckUpdate
+	}
+	effectiveAutoUpdate := currentState.AutoUpdate
+	if req.AutoUpdate != nil {
+		effectiveAutoUpdate = *req.AutoUpdate
+	}
+	if !effectiveAutoCheck {
+		effectiveAutoUpdate = false
+	}
+	if req.AutoUpdate != nil && *req.AutoUpdate && effectiveAutoUpdate {
+		if err := svc.CanOnlineUpdate(); err != nil {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(validation.New("auto_update", err.Error())))
+			return
+		}
+	}
+
+	saved, err := configsettings.SaveUpdateSettings(c.Request.Context(), req.ToUpdate())
+	if err != nil {
+		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "保存更新设置失败", Cause: err})
+		return
+	}
+
+	var warnings []string
+	if err := synccron.UpdateAutoUpdateCron(); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("更新设置已保存，但自动检查定时任务应用失败：%v", err)
+		}
+		warnings = append(warnings, "更新设置已保存，但自动检查定时任务未更新，请重新保存重试")
+	}
+	latest := configsettings.GetUpdateSettingsState()
+	svc.NotifyStatusChanged(latest.AutoCheckUpdate)
+	if latest.AutoCheckUpdate {
+		svc.MaybeTriggerBackgroundCheck(true)
+	}
+	httpapi.Success(c, http.StatusOK, buildUpdateSettingsResponse(svc, saved), "更新设置已保存", warnings...)
 }
 
 // GetLastRelease 获取最新版本列表。

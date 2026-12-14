@@ -139,7 +139,7 @@ func TestOpenListMetadataUploadPreservesPaths(t *testing.T) {
 			if err != nil || sourceErr != nil || string(body) != string(original) {
 				t.Errorf("上传内容 = %q，错误 = %v，源文件错误 = %v", body, err, sourceErr)
 			}
-			_, _ = io.WriteString(w, `{"code":200,"data":{"task":{"id":"uploaded"}}}`)
+			_, _ = io.WriteString(w, `{"code":200,"data":{"task":{"id":"uploaded","state":2,"status":"succeeded"}}}`)
 		case "/api/fs/get":
 			var request struct {
 				Path string `json:"path"`

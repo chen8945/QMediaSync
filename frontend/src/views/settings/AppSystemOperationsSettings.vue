@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import SettingsTabShell from '@/components/common/SettingsTabShell.vue'
 import type { HashTabItem } from '@/composables/useHashTabs'
 import AppNetworkSettings from './tabs/AppNetworkSettings.vue'
@@ -14,25 +12,6 @@ const tabOptions: readonly HashTabItem<SystemOperationsTab>[] = [
   { label: '日志设置', value: 'log' },
   { label: '外观主题', value: 'appearance' },
 ]
-
-const route = useRoute()
-const router = useRouter()
-const redirectingUpdate = ref(false)
-
-watch(
-  () => [route.path, route.hash] as const,
-  ([path, hash]) => {
-    if (hash === '#update') {
-      redirectingUpdate.value = true
-      void router.replace({ path: '/settings/update', query: route.query })
-      return
-    }
-    if (path !== '/settings/update') {
-      redirectingUpdate.value = false
-    }
-  },
-  { immediate: true },
-)
 </script>
 
 <template>
@@ -41,7 +20,6 @@ watch(
     :tabs="tabOptions"
     default-tab="network"
     tabs-aria-label="系统运维分组"
-    :suppress-panels="redirectingUpdate"
   >
     <template #network="{ active }">
       <AppNetworkSettings :embedded="true" :active="active" />

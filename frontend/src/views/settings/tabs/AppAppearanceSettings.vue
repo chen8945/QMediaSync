@@ -50,6 +50,7 @@ const {
   prefs: taskToastPrefs,
   setOnFailure: setTaskToastOnFailure,
   setOnSuccess: setTaskToastOnSuccess,
+  setShowTabTaskTitle: setTaskShowTabTitle,
 } = useTaskToastPrefs()
 
 const draftCss = ref(customCss.value)
@@ -81,6 +82,13 @@ const customCssSwitch = computed({
   get: () => customCssEnabled.value,
   set: (enabled: boolean) => {
     setCustomCssEnabled(enabled)
+  },
+})
+
+const showTabTaskTitleSwitch = computed({
+  get: () => taskToastPrefs.value.showTabTaskTitle,
+  set: (enabled: boolean) => {
+    setTaskShowTabTitle(enabled)
   },
 })
 
@@ -314,10 +322,19 @@ const handleExitSafeMode = () => {
 
       <SettingSection title="浏览器任务提示">
         <SettingRow
-          label="失败提示（默认开）"
+          label="标签页显示运行中任务（默认关）"
+          description="有后台同步、刮削、目录操作或传输任务运行时，在浏览器标签页标题显示活跃任务数与状态摘要"
+        >
+          <el-switch
+            v-model="showTabTaskTitleSwitch"
+            aria-label="标签页显示运行中任务（默认关）"
+          />
+        </SettingRow>
+        <SettingRow
+          label="失败提示（默认关）"
           description="后台同步、刮削、目录操作或传输任务失败时在右上角提示，同类结果 3 秒内自动合并"
         >
-          <el-switch v-model="taskToastFailureSwitch" aria-label="失败提示（默认开）" />
+          <el-switch v-model="taskToastFailureSwitch" aria-label="失败提示（默认关）" />
         </SettingRow>
         <SettingRow
           label="成功提示（默认关）"

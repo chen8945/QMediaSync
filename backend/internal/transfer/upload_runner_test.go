@@ -210,7 +210,7 @@ func TestDirectoryMonitorUploadBaiduAndOpenListFillResultAndFinalize(t *testing.
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/api/fs/put" {
 				_, _ = io.Copy(io.Discard, r.Body)
-				_, _ = w.Write([]byte(`{"code":200,"data":{"task":{"id":"ol-task"}}}`))
+				_, _ = w.Write([]byte(`{"code":200,"data":{"task":{"id":"ol-task","state":2,"status":"succeeded"}}}`))
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)

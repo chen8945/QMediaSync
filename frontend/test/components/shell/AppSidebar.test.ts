@@ -71,6 +71,36 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(settingsSubMenu.findAll('.el-menu-item .el-icon')).toHaveLength(0)
   })
 
+  it('版本更新作为独立一级菜单展示，有更新时显示柔和绿色「新」角标且无更新时隐藏', async () => {
+    const router = await createTestRouter('/accounts')
+    const wrapperWithBadge = mount(AppSidebar, {
+      global: {
+        plugins: [createPinia(), router, ElementPlus],
+      },
+      props: {
+        isMobile: false,
+        isMenuOpen: false,
+        isDark: false,
+        username: 'admin',
+        hasUpdate: true,
+      },
+    })
+
+    const settingsSubMenu = wrapperWithBadge
+      .findAll('.el-sub-menu')
+      .find((subMenu) => subMenu.find('.el-sub-menu__title').text().includes('系统设置'))
+    expect(settingsSubMenu).toBeDefined()
+    expect(settingsSubMenu!.text()).not.toContain('版本更新')
+
+    const allMenuItems = wrapperWithBadge.findAll('.el-menu-item')
+    const updateMenuItem = allMenuItems.find((item) => item.text().includes('版本更新'))
+    expect(updateMenuItem).toBeDefined()
+    expect(updateMenuItem!.find('.qms-menu-badge').text()).toBe('新')
+
+    await wrapperWithBadge.setProps({ hasUpdate: false })
+    expect(updateMenuItem!.find('.qms-menu-badge').exists()).toBe(false)
+  })
+
   it('App 通过 el-config-provider 注入中文语言包，分页展示中文文案', async () => {
     const router = createRouter({
       history: createMemoryHistory(),

@@ -89,12 +89,11 @@ describe('旧路径重定向与未知路径兜底', () => {
     expect(document.title).toBe('系统运维 - QMediaSync')
   })
 
-  it('历史链接 /settings/operations#update 重定向到 /settings/update 并保留 query 与标题', async () => {
+  it('正式历史路径 /settings/update 重定向到 /update 并保留 query 与标题', async () => {
     signIn()
-    await router.push('/settings/operations?keep=1#update')
-    expect(router.currentRoute.value.name).toBe('settings-update')
-    expect(router.currentRoute.value.path).toBe('/settings/update')
-    expect(router.currentRoute.value.hash).toBe('')
+    await router.push('/settings/update?keep=1')
+    expect(router.currentRoute.value.name).toBe('update')
+    expect(router.currentRoute.value.path).toBe('/update')
     expect(router.currentRoute.value.query).toEqual({ keep: '1' })
     expect(document.title).toBe('版本更新 - QMediaSync')
   })
@@ -127,7 +126,7 @@ describe('旧路径重定向与未知路径兜底', () => {
     expect(router.currentRoute.value.hash).toBe('#list')
   })
 
-  it('系统设置菜单包含 6 个一级子菜单（含独立版本更新），STRM 同步按既定顺序排列', () => {
+  it('系统设置菜单包含 5 个二级菜单，版本更新作为独立一级菜单且 STRM 同步按既定顺序排列', () => {
     const settingsChildren = router.options.routes
       .filter((route) => route.meta?.parent === 'settings' && route.meta?.showInMenu)
       .map((route) => route.name)
@@ -137,8 +136,12 @@ describe('旧路径重定向与未知路径兜底', () => {
       'settings-transfer-providers',
       'settings-notification',
       'settings-operations',
-      'settings-update',
     ])
+
+    const topMenus = router.options.routes
+      .filter((route) => !route.meta?.parent && route.meta?.showInMenu)
+      .map((route) => route.name)
+    expect(topMenus.at(-1)).toBe('update')
 
     const syncChildren = router.options.routes
       .filter((route) => route.meta?.parent === 'sync' && route.meta?.showInMenu)

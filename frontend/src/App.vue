@@ -17,6 +17,7 @@
           :is-dark="isDark"
           :username="authStore.user?.username || ''"
           :logging-out="authStore.isLoggingOut"
+          :has-update="hasUpdateBadge"
           @toggle-menu="toggleMenu"
           @close-menu="closeMenu"
           @toggle-dark="toggleDark"
@@ -89,6 +90,7 @@ import { provideMobileHeaderTarget } from '@/composables/useMobileHeaderTarget'
 import { useQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
 import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 import { useTaskResultToasts } from '@/composables/useTaskResultToasts'
+import { useUpdateBadge } from '@/composables/useUpdateBadge'
 import { http } from '@/http/client'
 import { useAuthStore } from '@/stores/auth'
 import { setAppearanceRoute } from '@/theme/appearance'
@@ -131,6 +133,7 @@ provideQuickJumpTrigger(openQuickJump, canUseGlobalShortcuts)
 useSettingFocusOnRoute()
 useGlobalTaskActivity()
 useTaskResultToasts()
+const { hasUpdateBadge } = useUpdateBadge()
 useQuickJumpShortcut({
   enabled: canUseGlobalShortcuts,
   onTrigger: () => {

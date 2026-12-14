@@ -16,7 +16,7 @@ QMediaSync 使用 Server-Sent Events（SSE）向浏览器单向推送实时状�
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /api/events/stream` | 全局队列、刮削、目录操作和同步记录事件 |
+| `GET /api/events/stream` | 全局队列、刮削、目录操作、同步记录与版本更新状态事件 |
 | `GET /api/logs/stream?path=...&cursor=...&file_id=...` | 指定日志文件的批次增量与恢复提示 |
 | `GET /api/logs/catch-up?path=...&cursor=...&file_id=...` | 按完整行分页补读断线缺口（每页 `≤ 500` 条、软预算 `64 KiB`） |
 | `GET /api/logs/old?pos=...&direction=...` | 静态历史日志翻页与初始 EOF 快照 |
@@ -30,7 +30,7 @@ QMediaSync 使用 Server-Sent Events（SSE）向浏览器单向推送实时状�
 ## 全局业务事件
 
 - **消息结构与收敛语义**：payload 保留 `event_type`、`timestamp`、`data`，语义为**至多一次通知 + HTTP snapshot 最终收敛**。收到结构性事件或原生 `EventSource` 非首次 `open` 时触发页内 HTTP 加载函数收敛（后台重连待页面重新可见后收敛；同步目录与同步记录页面收敛前重置本地 `sequence` 水位以防后端重启后被旧水位丢弃）。
-- **局部补丁例外与过期防护**：`upload_queue_changed` 的 `progress` 与 `source_cleanup_changed`（含 `source_cleanup_status`/`source_cleanup_error`/`source_deleted_at`）原地合并到已有行；同步记录在 HTTP 列表在途期间暂存事件于响应返回后按序合并，旧快照不得将已收到的生成或后台终态退回处理中；目录操作事件 `directory_operation_changed` 只携带已落库 `{id, status}` 并由 [后台目录操作](../reference/sync-path-api.md#后台目录操作) 接口收敛（不携带敏感命令）。
+- **局部补丁例外与过期防护**：`upload_queue_changed` 的 `progress` 与 `source_cleanup_changed`（含 `source_cleanup_status`/`source_cleanup_error`/`source_deleted_at`）原地合并到已有行；同步记录在 HTTP 列表在途期间暂存事件于响应返回后按序合并，旧快照不得将已收到的生成或后台终态退回处理中；目录操作事件 `directory_operation_changed` 只携带已落库 `{id, status}` 并由 [后台目录操作](../reference/sync-path-api.md#后台目录操作) 接口收敛（不携带敏感命令）；版本更新状态事件 `update_status_changed` 推送轻量 `UpdateStatusSummary`（驱动侧栏「新」角标与最近检查时间），前端 `useUpdateBadge` 与 `AppUpdate` 共用 `fetchGeneration` 代次门控，防止更早发出的 `/api/update/status` HTTP 响应迟到覆盖最新 SSE 状态。
 - **连接状态机与退避边界**：前端状态为 `idle` → `connecting` → `connected` → `reconnecting` → `disconnected`。仅原生 `error` 进入重连提示；若 `error` 时 `readyState === CLOSED`，立即释放 source 进入 `disconnected` 并等待下一次显式订阅；注销最后一个监听或登出清理关闭全部 source。不支持 `EventSource` 时仅提示手动刷新，不建立全局轮询。前端并发合并与提示规则见 [前端开发约定](../engineering/frontend-development.md#http-客户端响应与设置反馈)。
 
 ## 通用日志

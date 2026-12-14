@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -751,6 +753,220 @@ func TestOpenListMutatingOperationsValidatePathsAndNamesWithoutHTTP(t *testing.T
 		}
 		if calls != 5 {
 			t.Fatalf("valid OpenList mutations triggered %d requests, want 5", calls)
+		}
+	})
+}
+
+func TestWaitUploadTaskContextLifecycleAndErrors(t *testing.T) {
+	previous := helpers.OpenListLog
+	helpers.OpenListLog = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
+	t.Cleanup(func() { helpers.OpenListLog = previous })
+
+	t.Run("空任务ID立即返回ErrUploadTaskIDMissing", func(t *testing.T) {
+		c := NewTemporaryClient("http://openlist.invalid", "", "", "token")
+		defer c.Close()
+		if _, err := c.WaitUploadTaskContext(t.Context(), "   "); !errors.Is(err, ErrUploadTaskIDMissing) {
+			t.Fatalf("err = %v, want ErrUploadTaskIDMissing", err)
+		}
+	})
+
+	t.Run("pending到running与浮点进度再到errored重试后succeeded", func(t *testing.T) {
+		var attempts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/task/upload/info" || r.URL.Query().Get("tid") != "tid-1" {
+				t.Errorf("意外任务查询：%s %s", r.Method, r.URL.String())
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch attempts.Add(1) {
+			case 1:
+				_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-1","state":0,"status":"pending","progress":0}}`)
+			case 2:
+				_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-1","state":1,"status":"uploading","progress":12.5}}`)
+			case 3:
+				// tache StateErrored(5) 为可重试过渡态，不得提前判失败。
+				_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-1","state":5,"status":"retrying","progress":12.5}}`)
+			default:
+				_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-1","state":2,"status":"succeeded","progress":100}}`)
+			}
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond, time.Millisecond})
+
+		res, err := c.WaitUploadTaskContext(t.Context(), "tid-1")
+		if err != nil || res == nil || res.State != UploadTaskStateSucceeded {
+			t.Fatalf("WaitUploadTaskContext 失败：res=%+v err=%v", res, err)
+		}
+		if attempts.Load() != 4 {
+			t.Fatalf("期望轮询 4 次，实际 %d 次", attempts.Load())
+		}
+	})
+
+	t.Run("任务failed(7)或canceled(4)终态立即报错即使status仍为uploading", func(t *testing.T) {
+		for _, tc := range []struct {
+			tid  string
+			body string
+		}{
+			{tid: "tid-f", body: `{"code":200,"data":{"id":"tid-f","state":7,"status":"uploading","progress":42.75,"error":"upstream checksum mismatch"}}`},
+			{tid: "tid-c", body: `{"code":200,"data":{"id":"tid-c","state":4,"status":"uploading"}}`},
+		} {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			c := NewTemporaryClient(server.URL, "", "", "token")
+			c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond})
+			_, err := c.WaitUploadTaskContext(t.Context(), tc.tid)
+			c.Close()
+			server.Close()
+			if !errors.Is(err, ErrUploadTaskFailed) {
+				t.Fatalf("body=%s err = %v, want ErrUploadTaskFailed", tc.body, err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("终态失败应立即退出，实际轮询 %d 次", calls.Load())
+			}
+		}
+	})
+
+	t.Run("返回任务ID不一致时拒绝接受结果", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-other","state":2,"status":"succeeded"}}`)
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond})
+
+		_, err := c.WaitUploadTaskContext(t.Context(), "tid-expected")
+		if !errors.Is(err, ErrUploadTaskIDMismatch) {
+			t.Fatalf("err = %v, want ErrUploadTaskIDMismatch", err)
+		}
+	})
+
+	t.Run("任务长期无进度变化触发停滞超时，有进度推进则刷新不超时", func(t *testing.T) {
+		stalledServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-stall","state":1,"status":"uploading","progress":15.5}}`)
+		}))
+		defer stalledServer.Close()
+
+		c := NewTemporaryClient(stalledServer.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{2 * time.Millisecond})
+		c.SetUploadTaskStallTimeout(15 * time.Millisecond)
+
+		if _, err := c.WaitUploadTaskContext(t.Context(), "tid-stall"); !errors.Is(err, ErrUploadTaskStalled) {
+			t.Fatalf("err = %v, want ErrUploadTaskStalled", err)
+		}
+
+		var step atomic.Int32
+		progressServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			n := step.Add(1)
+			if n >= 5 {
+				_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-move","state":2,"status":"succeeded","progress":100}}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"code":200,"data":{"id":"tid-move","state":1,"status":"uploading","progress":%.1f}}`, float64(n)*10.5)
+		}))
+		defer progressServer.Close()
+
+		c2 := NewTemporaryClient(progressServer.URL, "", "", "token")
+		defer c2.Close()
+		c2.SetUploadTaskPollIntervals([]time.Duration{6 * time.Millisecond})
+		c2.SetUploadTaskStallTimeout(20 * time.Millisecond)
+
+		if res, err := c2.WaitUploadTaskContext(t.Context(), "tid-move"); err != nil || res == nil || res.State != UploadTaskStateSucceeded {
+			t.Fatalf("持续有进度推进的任务不应触发停滞超时：res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("403权限不足快速失败且不重试", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"code":403,"message":"permission denied"}`)
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond})
+
+		_, err := c.WaitUploadTaskContext(t.Context(), "tid-403")
+		if !errors.Is(err, ErrUploadTaskPermissionDenied) {
+			t.Fatalf("err = %v, want ErrUploadTaskPermissionDenied", err)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("403 应只请求 1 次，实际 %d", calls.Load())
+		}
+	})
+
+	t.Run("连续404达到阈值失败", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":404,"message":"task not found"}`)
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond})
+
+		_, err := c.WaitUploadTaskContext(t.Context(), "tid-404")
+		if !errors.Is(err, ErrUploadTaskNotFound) {
+			t.Fatalf("err = %v, want ErrUploadTaskNotFound", err)
+		}
+		if calls.Load() != 3 {
+			t.Fatalf("连续 404 应在 3 次后返回错误，实际请求 %d 次", calls.Load())
+		}
+	})
+
+	t.Run("429限流按退避重试直至成功", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"code":429,"message":"too many requests"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"code":200,"data":{"id":"tid-429","state":2,"status":"succeeded"}}`)
+		}))
+		defer server.Close()
+
+		c := NewTemporaryClient(server.URL, "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{time.Millisecond, time.Millisecond})
+
+		res, err := c.WaitUploadTaskContext(t.Context(), "tid-429")
+		if err != nil || res == nil || res.State != UploadTaskStateSucceeded {
+			t.Fatalf("429 重试恢复失败：res=%+v err=%v", res, err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("429 应退避重试并在第 2 次成功，实际请求 %d 次", calls.Load())
+		}
+	})
+
+	t.Run("等待期间取消context立即退出", func(t *testing.T) {
+		c := NewTemporaryClient("http://openlist.invalid", "", "", "token")
+		defer c.Close()
+		c.SetUploadTaskPollIntervals([]time.Duration{5 * time.Second})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := c.WaitUploadTaskContext(ctx, "tid-cancel")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 }

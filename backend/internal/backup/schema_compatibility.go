@@ -1204,6 +1204,9 @@ func v74ToV75RowTransform(
 			dst["log_max_age_days"] = int64(defaultSettings.LogMaxAgeDays)
 			dst["trusted_origins_json"] = defaultSettings.TrustedOriginsJSON
 			dst["trusted_proxies_json"] = defaultSettings.TrustedProxiesJSON
+			dst["auto_check_update"] = defaultSettings.AutoCheckUpdate
+			dst["auto_update"] = defaultSettings.AutoUpdate
+			dst["update_check_cron"] = defaultSettings.UpdateCheckCron
 			return nil
 		}
 	case "syncs":
@@ -1776,6 +1779,7 @@ func v74ToV75RowTransform(
 				}
 			}
 			dst["remote_parent_id"] = compatToString(old["remote_path_id"])
+			dst["remote_task_id"] = ""
 			dst["error_message"] = compatToString(old["error"])
 			return nil
 		}

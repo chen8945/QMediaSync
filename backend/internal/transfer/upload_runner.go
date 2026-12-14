@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"qmediasync/internal/cloud/baidupan"
@@ -265,10 +266,44 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %s OpenList 客户端不存在", account.Name))
 		return false
 	}
-	_, err := client.UploadContext(ctx, task.LocalFullPath, task.RemoteFullPath)
-	if err != nil {
-		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 上传文件 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
-		return false
+	taskID := strings.TrimSpace(task.RemoteTaskId)
+	if taskID == "" {
+		captureLocalFileSnapshotBeforeOpenListUpload(task)
+		uploadRes, err := client.UploadContext(ctx, task.LocalFullPath, task.RemoteFullPath)
+		if err != nil {
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 上传文件 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
+			return false
+		}
+		if uploadRes == nil || strings.TrimSpace(uploadRes.ID) == "" {
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 上传文件 %s 失败：%v", task.FileName, openlist.ErrUploadTaskIDMissing))
+			return false
+		}
+		taskID = strings.TrimSpace(uploadRes.ID)
+		succeeded, taskErr := openlist.IsUploadTaskSucceeded(uploadRes)
+		if taskErr != nil {
+			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 上传任务 %s 失败：%s", task.FileName, helpers.SafeLogError(taskErr, account.Token, account.Password, account.Username)))
+			return false
+		}
+		task.RemoteTaskId = taskID
+		if !succeeded || task.Source == models.UploadSourceStrm {
+			// PUT 已在远端创建异步任务，使用独立短超时持久化 taskID 及源文件快照，避免紧随其后的取消丢失任务身份或误覆写新文件时间戳。
+			if err := persistUploadRemoteTaskSnapshot(task); err != nil {
+				task.RemoteTaskId = ""
+				failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("保存 OpenList 上传任务 ID %s 失败：%w", taskID, err))
+				return false
+			}
+		}
+		if !succeeded {
+			if _, err := client.WaitUploadTaskContext(ctx, taskID); err != nil {
+				handleOpenListWaitFailure(ctx, task, account, err)
+				return false
+			}
+		}
+	} else {
+		if _, err := client.WaitUploadTaskContext(ctx, taskID); err != nil {
+			handleOpenListWaitFailure(ctx, task, account, err)
+			return false
+		}
 	}
 	var remoteSize *int64
 	if task.Source == models.UploadSourceStrm {
@@ -288,9 +323,11 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		t, err := time.Parse(time.RFC3339, detail.Modified)
 		if err != nil {
 			helpers.AppLogger.Warnf("解析时间格式失败：%v, 时间字符串：%s", err, detail.Modified)
-		} else if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
-			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
-			return false
+		} else if shouldSyncLocalMtimeAfterOpenListUpload(task) {
+			if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
+				failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
+				return false
+			}
 		}
 	}
 	task.UploadResult = models.UploadResultMultipartUploaded
@@ -300,6 +337,7 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 	}
 	if err := db.Db.Model(task).Updates(map[string]any{
 		"remote_file_id": task.RemoteFileId,
+		"remote_task_id": task.RemoteTaskId,
 		"remote_sha1":    task.RemoteSha1,
 		"remote_md5":     task.RemoteMd5,
 		"upload_result":  task.UploadResult,
@@ -309,6 +347,80 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		helpers.AppLogger.Warnf("[上传] 保存 OpenList 上传结果失败：%s", err.Error())
 	}
 	return true
+}
+
+func captureLocalFileSnapshotBeforeOpenListUpload(task *models.DbUploadTask) {
+	if task == nil || task.LocalFullPath == "" {
+		return
+	}
+	info, err := os.Stat(task.LocalFullPath)
+	if err != nil || info.IsDir() {
+		return
+	}
+	// STRM 元数据任务建单时未必携带纳秒指纹，在 PUT 提交前补齐快照，避免续等收尾时用旧远端时间覆盖本地新修改。
+	if task.Source == models.UploadSourceStrm || task.LocalMtimeNs == 0 {
+		task.FileSize = info.Size()
+		task.LocalMtime = info.ModTime().UTC().UnixMilli()
+		task.LocalMtimeNs = info.ModTime().UnixNano()
+	}
+}
+
+func shouldSyncLocalMtimeAfterOpenListUpload(task *models.DbUploadTask) bool {
+	if task == nil || task.LocalFullPath == "" {
+		return false
+	}
+	if task.LocalMtimeNs == 0 {
+		return true
+	}
+	info, err := os.Stat(task.LocalFullPath)
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("[上传] 检查本地文件 %s 状态失败，跳过回写远端修改时间：%v", task.LocalFullPath, err)
+		}
+		return false
+	}
+	if info.Size() != task.FileSize || info.ModTime().UnixNano() != task.LocalMtimeNs {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("[上传] 本地文件 %s 在 OpenList 异步上传期间已变更，跳过回写远端修改时间以保留本地新版本", task.LocalFullPath)
+		}
+		return false
+	}
+	return true
+}
+
+func persistUploadRemoteTaskSnapshot(task *models.DbUploadTask) error {
+	if task == nil || task.ID == 0 || db.Db == nil {
+		return nil
+	}
+	saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fields := map[string]any{
+		"remote_task_id": task.RemoteTaskId,
+	}
+	if task.LocalMtimeNs > 0 {
+		fields["file_size"] = task.FileSize
+		fields["local_mtime"] = task.LocalMtime
+		fields["local_mtime_ns"] = task.LocalMtimeNs
+	}
+	return db.Db.WithContext(saveCtx).
+		Model(&models.DbUploadTask{}).
+		Where("id = ?", task.ID).
+		Updates(fields).Error
+}
+
+func handleOpenListWaitFailure(ctx context.Context, task *models.DbUploadTask, account *models.Account, err error) {
+	if ctx != nil && ctx.Err() != nil {
+		// 暂停或停机取消时保留 remote_task_id，待恢复后直接续等而不重复 PUT。
+		return
+	}
+	if errors.Is(err, openlist.ErrUploadTaskFailed) ||
+		errors.Is(err, openlist.ErrUploadTaskNotFound) ||
+		errors.Is(err, openlist.ErrUploadTaskStalled) ||
+		errors.Is(err, openlist.ErrUploadTaskIDMismatch) {
+		// 上游任务明确失败、不存在、长期停滞僵尸或 ID 错配时清空 remote_task_id，以便后续重试重新发起上传。
+		task.RemoteTaskId = ""
+	}
+	failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 等待上传任务完成 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
 }
 
 func resolveUploadedBytes(task *models.DbUploadTask, remoteSize *int64) int64 {

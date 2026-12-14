@@ -79,6 +79,7 @@ type DbUploadTask struct {
 	RelativePath          string                    `json:"relative_path" gorm:"type:text;size:1024"`                                        // 目录监控源文件相对路径
 	SourceFingerprint     string                    `json:"source_fingerprint" gorm:"size:128;index"`                                        // 目录监控源文件签名
 	RemoteFileId          string                    `json:"remote_file_id" gorm:"index:idx_remote_file_id"`                                  // 上传完成后远端返回的稳定文件 ID
+	RemoteTaskId          string                    `json:"remote_task_id" gorm:"column:remote_task_id;type:text;not null;default:''"`        // 远端异步上传任务 ID（如 OpenList tid），用于暂停/重启后直接续等避免重复上传
 	RemoteFullPath        string                    `json:"remote_full_path" gorm:"index:idx_remote_full_path"`                              // 创建任务时确定的远端完整目标路径
 	RemotePathId          string                    `json:"remote_path_id" gorm:"column:remote_parent_id"`                                   // 远端父目录 ID，仅来源实际提供时填写
 	RemotePickCode        string                    `json:"remote_pick_code" gorm:"size:128"`                                                // 115 上传完成后返回的 PickCode
@@ -325,6 +326,7 @@ func (task *DbUploadTask) executionUpdateFields() map[string]any {
 		"resume_state":            task.ResumeState,
 		"uploaded_bytes":          task.UploadedBytes,
 		"remote_file_id":          task.RemoteFileId,
+		"remote_task_id":          task.RemoteTaskId,
 		"remote_pick_code":        task.RemotePickCode,
 		"remote_sha1":             task.RemoteSha1,
 		"remote_md5":              task.RemoteMd5,

@@ -17,6 +17,7 @@ export type RealtimeEventType =
   | 'download_queue_status_changed'
   | 'upload_queue_changed'
   | 'download_queue_changed'
+  | 'update_status_changed'
 
 export interface RealtimeEvent {
   event_type: RealtimeEventType

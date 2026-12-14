@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/db"
@@ -32,6 +33,12 @@ const (
 	ReleaseCacheTTLSeconds = 3600
 	// DefaultReleaseLimit 是默认拉取的最新稳定版数量上限。
 	DefaultReleaseLimit = 5
+	// AutoCheckStaleInterval 是前端低频补查的最小间隔（1 小时）。
+	AutoCheckStaleInterval = 1 * time.Hour
+	// AutoCheckFailureCooldown 是版本检查失败后的冷却时间（30 分钟）。
+	AutoCheckFailureCooldown = 30 * time.Minute
+	// onlineSupportCacheTTL 是只读状态摘要中 systemd 安装目录可写性探测的缓存时长。
+	onlineSupportCacheTTL = 30 * time.Second
 
 	// PublicFailureMessage 是对外更新进度快照使用的脱敏失败文案。
 	PublicFailureMessage = "更新失败，请查看日志后重试"
@@ -66,6 +73,7 @@ var (
 	ErrChecksumMissing      = errors.New("该版本未发布校验文件，无法在线更新，请手动下载安装")
 	ErrSignatureMissing     = errors.New("该版本未发布签名文件，无法校验发布签名，请手动下载安装")
 	ErrSigningKeyMissing    = errors.New("当前构建未内置发布签名公钥，无法执行在线更新，请手动下载安装")
+	errAutoUpdateAborted    = errors.New("自动更新策略或系统空闲条件已变化，跳过本轮自动更新")
 )
 
 // OperationError 描述在线更新编排失败的结构化业务错误。
@@ -148,6 +156,19 @@ type ReleaseVersion struct {
 	URL         string `json:"url"`
 	Current     bool   `json:"current"`
 	Latest      bool   `json:"latest"`
+	HasUpdate   bool   `json:"has_update"`
+}
+
+// UpdateStatusSummary 描述供侧栏角标与页面摘要使用的轻量更新状态。
+type UpdateStatusSummary struct {
+	AutoCheckEnabled      bool   `json:"auto_check_enabled"`
+	HasUpdate             bool   `json:"has_update"`
+	LatestVersion         string `json:"latest_version"`
+	CurrentVersion        string `json:"current_version"`
+	IsPrereleaseCurrent   bool   `json:"is_prerelease_current"`
+	CheckedAt             int64  `json:"checked_at"` // 最近成功检查时间戳（Unix 毫秒，0 表示尚未检查）
+	OnlineUpdateSupported bool   `json:"online_update_supported"`
+	AutoUpdateEligible    bool   `json:"auto_update_eligible"`
 }
 
 // UpdateProgress 描述对外可安全序列化的更新进度快照。
@@ -176,6 +197,8 @@ type ServiceOptions struct {
 	ReleaseLimit       int
 	UserAgent          string
 	CurrentVersion     func() string
+	Now                func() time.Time
+	AutoCheckEnabled   func() bool
 	ConfigDir          func() string
 	RootDir            func() string
 	BaseContext        func() context.Context
@@ -195,6 +218,7 @@ type ServiceOptions struct {
 	InstallSystemd     func(archivePath, rootDir string) error
 	StopForRestart     func()
 	OnPhaseChange      func(phase UpdatePhase, progress UpdateProgress)
+	OnStatusChanged    func(summary UpdateStatusSummary)
 }
 
 type updateTask struct {
@@ -212,6 +236,14 @@ type updateTask struct {
 	done        chan struct{}
 }
 
+type statusChangedHook struct {
+	fn func(UpdateStatusSummary)
+}
+
+type autoCheckEnabledHook struct {
+	fn func() bool
+}
+
 // Service 负责在线更新的版本查询、单飞并发防护、下载校验状态机及平台安装交接。
 type Service struct {
 	opts ServiceOptions
@@ -220,6 +252,23 @@ type Service struct {
 	baseCtx context.Context
 	current *updateTask
 	cancel  context.CancelFunc
+
+	checkMu                sync.Mutex
+	checkInFlight          bool
+	lastLatestVersion      string
+	lastCheckedAt          int64
+	lastSuccessAt          time.Time
+	lastFailureAt          time.Time
+	onlineSupportCached    bool
+	onlineSupportCachedDir string
+	onlineSupportValue     bool
+	onlineSupportCachedAt  time.Time
+
+	bgCheckActive         int
+	bgCheckIdle           chan struct{}
+	scheduledCheckRunning atomic.Bool
+	onStatusChangedHook   atomic.Pointer[statusChangedHook]
+	autoCheckEnabledHook  atomic.Pointer[autoCheckEnabledHook]
 }
 
 // DefaultService 是应用共享的默认在线更新编排服务。
@@ -227,9 +276,34 @@ var DefaultService = NewService(ServiceOptions{})
 
 // NewService 创建独立的在线更新编排服务实例。
 func NewService(opts ServiceOptions) *Service {
-	return &Service{
+	svc := &Service{
 		opts: opts,
 	}
+	if opts.OnStatusChanged != nil {
+		svc.SetOnStatusChanged(opts.OnStatusChanged)
+	}
+	if opts.AutoCheckEnabled != nil {
+		svc.SetAutoCheckEnabledProvider(opts.AutoCheckEnabled)
+	}
+	return svc
+}
+
+// SetOnStatusChanged 注册轻量更新状态变更回调（例如发布全局 SSE 事件）；回调在锁外执行。
+func (s *Service) SetOnStatusChanged(fn func(UpdateStatusSummary)) {
+	if fn == nil {
+		s.onStatusChangedHook.Store(nil)
+		return
+	}
+	s.onStatusChangedHook.Store(&statusChangedHook{fn: fn})
+}
+
+// SetAutoCheckEnabledProvider 注册自动检查更新开关状态提供者，保持 updater 包对 config 包零导入。
+func (s *Service) SetAutoCheckEnabledProvider(fn func() bool) {
+	if fn == nil {
+		s.autoCheckEnabledHook.Store(nil)
+		return
+	}
+	s.autoCheckEnabledHook.Store(&autoCheckEnabledHook{fn: fn})
 }
 
 // SupportsOnlineUpdate 判断当前运行方式是否支持在线下载并替换程序文件；飞牛由应用商店更新。
@@ -312,6 +386,27 @@ func (s *Service) userAgent() string {
 		return s.opts.UserAgent
 	}
 	return defaultUpdaterUserAgent
+}
+
+func (s *Service) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) autoCheckEnabled() bool {
+	if hook := s.autoCheckEnabledHook.Load(); hook != nil && hook.fn != nil {
+		return hook.fn()
+	}
+	if s.opts.AutoCheckEnabled != nil {
+		return s.opts.AutoCheckEnabled()
+	}
+	return true
+}
+
+func (s *Service) isFnOSEnv() bool {
+	return helpers.IsFnOS
 }
 
 func (s *Service) currentVersion() string {
@@ -403,15 +498,26 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 	cache := s.cache()
 	if !force && cache != nil {
 		if cached := cache.Get(ReleaseCacheKey); cached != nil {
-			helpers.AppLogger.Debugf("使用缓存的最新版本列表（channel：%s）", normalizedChannel)
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Debugf("使用缓存的最新版本列表（channel：%s）", normalizedChannel)
+			}
 			var versionList []ReleaseVersion
 			if err := json.Unmarshal(cached, &versionList); err == nil {
 				fillCachedPublishedAt(versionList)
 				if versionList == nil {
 					versionList = []ReleaseVersion{}
 				}
+				currentVer := s.currentVersion()
+				for i := range versionList {
+					versionList[i].Current = IsSameExactVersion(currentVer, versionList[i].Version)
+					versionList[i].Latest = i == 0
+					versionList[i].HasUpdate = IsUpgradeAvailable(currentVer, versionList[i].Version)
+				}
+				if len(versionList) > 0 {
+					s.seedLatestVersionIfEmpty(versionList[0].Version, versionList[0].PublishedAt)
+				}
 				return versionList, nil
-			} else {
+			} else if helpers.AppLogger != nil {
 				helpers.AppLogger.Warnf("解析缓存的最新版本列表失败：%v", err)
 			}
 		}
@@ -429,6 +535,7 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 		releases, err = ghUpdater.GetLatestStableReleasesContext(ctx, s.releaseLimit())
 	}
 	if err != nil {
+		s.recordCheckFailure()
 		return nil, &OperationError{
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       ErrCodeReleaseLookupFail,
@@ -439,12 +546,18 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 	}
 
 	if len(releases) == 0 {
-		helpers.AppLogger.Infof("未找到最新版本")
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("未找到最新版本")
+		}
+		s.recordCheckSuccess("")
+		s.NotifyStatusChanged(s.autoCheckEnabled())
 		return []ReleaseVersion{}, nil
 	}
 
 	currentVer := s.currentVersion()
-	helpers.AppLogger.Infof("找到 %s/%s 的 %d 个最新版本（channel：%s）", s.owner(), s.repo(), len(releases), normalizedChannel)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("找到 %s/%s 的 %d 个最新版本（channel：%s）", s.owner(), s.repo(), len(releases), normalizedChannel)
+	}
 	versionList := make([]ReleaseVersion, 0, len(releases))
 	for i, release := range releases {
 		versionList = append(versionList, ReleaseVersion{
@@ -453,8 +566,9 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 			Date:        release.PublishedAt.Format("2006-01-02 15:04:05"),
 			Note:        release.ReleaseNotes,
 			URL:         release.PageURL,
-			Current:     release.Version == currentVer,
+			Current:     IsSameExactVersion(currentVer, release.Version),
 			Latest:      i == 0,
+			HasUpdate:   IsUpgradeAvailable(currentVer, release.Version),
 		})
 	}
 	if cache != nil {
@@ -462,7 +576,291 @@ func (s *Service) GetLastReleases(ctx context.Context, channel string, force boo
 			_ = cache.Set(ReleaseCacheKey, encoded, ReleaseCacheTTLSeconds)
 		}
 	}
+	s.recordCheckSuccess(releases[0].Version)
+	s.NotifyStatusChanged(s.autoCheckEnabled())
 	return versionList, nil
+}
+
+func (s *Service) seedLatestVersionIfEmpty(latestVersion string, _ int64) {
+	s.checkMu.Lock()
+	if s.lastLatestVersion == "" && latestVersion != "" {
+		s.lastLatestVersion = latestVersion
+	}
+	s.checkMu.Unlock()
+}
+
+func (s *Service) recordCheckSuccess(latestVersion string) {
+	now := s.now()
+	s.checkMu.Lock()
+	s.lastLatestVersion = latestVersion
+	s.lastCheckedAt = now.UTC().UnixMilli()
+	s.lastSuccessAt = now
+	s.lastFailureAt = time.Time{}
+	s.checkMu.Unlock()
+}
+
+func (s *Service) recordCheckFailure() {
+	now := s.now()
+	s.checkMu.Lock()
+	s.lastFailureAt = now
+	s.checkMu.Unlock()
+}
+
+func (s *Service) cachedOnlineUpdateSupported() bool {
+	if s.isFnOSEnv() {
+		return false
+	}
+	platform := s.detectPlatform()
+	if platform != PlatformSystemd {
+		return platform != PlatformUnsupported
+	}
+	rootDir := s.rootDir()
+	now := s.now()
+
+	s.checkMu.Lock()
+	if s.onlineSupportCached && s.onlineSupportCachedDir == rootDir && now.Sub(s.onlineSupportCachedAt) < onlineSupportCacheTTL {
+		supported := s.onlineSupportValue
+		s.checkMu.Unlock()
+		return supported
+	}
+	s.checkMu.Unlock()
+
+	supported := s.isDirWritable(rootDir) && s.runsInstalledBinary(rootDir)
+	s.checkMu.Lock()
+	s.onlineSupportCached = true
+	s.onlineSupportCachedDir = rootDir
+	s.onlineSupportValue = supported
+	s.onlineSupportCachedAt = now
+	s.checkMu.Unlock()
+	return supported
+}
+
+// StatusSummary 无阻塞返回当前轻量版本状态摘要。
+func (s *Service) StatusSummary(autoCheckEnabled bool) UpdateStatusSummary {
+	currentVer := s.currentVersion()
+	isPre := IsPrereleaseVersion(currentVer)
+	onlineSupported := s.cachedOnlineUpdateSupported()
+
+	s.checkMu.Lock()
+	latestVer := s.lastLatestVersion
+	checkedAt := s.lastCheckedAt
+	s.checkMu.Unlock()
+
+	hasUpdate := false
+	if !s.isFnOSEnv() && latestVer != "" {
+		hasUpdate = IsUpgradeAvailable(currentVer, latestVer)
+	}
+	return UpdateStatusSummary{
+		AutoCheckEnabled:      autoCheckEnabled,
+		HasUpdate:             hasUpdate,
+		LatestVersion:         latestVer,
+		CurrentVersion:        currentVer,
+		IsPrereleaseCurrent:   isPre,
+		CheckedAt:             checkedAt,
+		OnlineUpdateSupported: onlineSupported,
+		AutoUpdateEligible:    onlineSupported && !isPre,
+	}
+}
+
+// NotifyStatusChanged 在锁外构建并向订阅方广播最新轻量更新状态。
+func (s *Service) NotifyStatusChanged(autoCheckEnabled bool) {
+	hook := s.onStatusChangedHook.Load()
+	if hook == nil || hook.fn == nil {
+		return
+	}
+	hook.fn(s.StatusSummary(autoCheckEnabled))
+}
+
+// GetStatusAndMaybeCheck 返回当前摘要，并在开启自动检查且距上次检查超过 1 小时时异步单飞补查。
+func (s *Service) GetStatusAndMaybeCheck(autoCheckEnabled bool) UpdateStatusSummary {
+	summary := s.StatusSummary(autoCheckEnabled)
+	s.MaybeTriggerBackgroundCheck(autoCheckEnabled)
+	return summary
+}
+
+// MaybeTriggerBackgroundCheck 以单飞和失败冷却保护发起低频异步补查，绝不阻塞调用方。
+func (s *Service) MaybeTriggerBackgroundCheck(autoCheckEnabled bool) bool {
+	if !autoCheckEnabled || s.isFnOSEnv() {
+		return false
+	}
+
+	now := s.now()
+	s.checkMu.Lock()
+	if s.checkInFlight {
+		s.checkMu.Unlock()
+		return false
+	}
+	if !s.lastSuccessAt.IsZero() && now.Sub(s.lastSuccessAt) < AutoCheckStaleInterval {
+		s.checkMu.Unlock()
+		return false
+	}
+	if !s.lastFailureAt.IsZero() && now.Sub(s.lastFailureAt) < AutoCheckFailureCooldown {
+		s.checkMu.Unlock()
+		return false
+	}
+	s.checkInFlight = true
+	s.checkMu.Unlock()
+
+	s.mu.Lock()
+	baseCtx := s.baseContextLocked()
+	if baseCtx.Err() != nil {
+		s.mu.Unlock()
+		s.checkMu.Lock()
+		s.checkInFlight = false
+		s.checkMu.Unlock()
+		return false
+	}
+	if s.bgCheckActive == 0 {
+		s.bgCheckIdle = make(chan struct{})
+	}
+	s.bgCheckActive++
+	s.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.bgCheckActive--
+			if s.bgCheckActive == 0 && s.bgCheckIdle != nil {
+				close(s.bgCheckIdle)
+				s.bgCheckIdle = nil
+			}
+			s.mu.Unlock()
+		}()
+		defer func() {
+			s.checkMu.Lock()
+			s.checkInFlight = false
+			s.checkMu.Unlock()
+		}()
+
+		checkCtx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
+		defer cancel()
+
+		if _, err := s.GetLastReleases(checkCtx, DefaultReleaseChannel, true); err != nil {
+			if checkCtx.Err() == nil && helpers.AppLogger != nil {
+				helpers.AppLogger.Warnf("后台检查版本更新失败，将在冷却期后重试：%s", helpers.SafeLogError(err))
+			}
+		}
+	}()
+	return true
+}
+
+// RunScheduledCheckAndAutoUpdate 是唯一允许触发无人值守自动安装的后台定时入口。
+// 通过 getPolicy 实时读取自动检查与自动更新开关，防止检查期间用户关闭自动更新仍误触发安装；
+// 内部以无锁单飞防护避免高频 Cron 重入。
+func (s *Service) RunScheduledCheckAndAutoUpdate(
+	ctx context.Context,
+	getPolicy func() (autoCheckEnabled bool, autoUpdateEnabled bool),
+	isSystemBusy func() (bool, string),
+) {
+	if s.isFnOSEnv() || getPolicy == nil {
+		return
+	}
+	autoCheckEnabled, _ := getPolicy()
+	if !autoCheckEnabled {
+		return
+	}
+	if !s.scheduledCheckRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.scheduledCheckRunning.Store(false)
+
+	s.mu.RLock()
+	baseCtx := s.baseContextLocked()
+	s.mu.RUnlock()
+	if baseCtx.Err() != nil {
+		return
+	}
+	if ctx == nil {
+		ctx = baseCtx
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	runCtx, cancelRun := context.WithCancel(ctx)
+	stopBaseWatch := context.AfterFunc(baseCtx, cancelRun)
+	defer func() {
+		stopBaseWatch()
+		cancelRun()
+	}()
+
+	checkCtx, cancelCheck := context.WithTimeout(runCtx, 45*time.Second)
+	defer cancelCheck()
+
+	releases, err := s.GetLastReleases(checkCtx, DefaultReleaseChannel, true)
+	if err != nil {
+		if checkCtx.Err() == nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("定时检查版本更新失败：%s", helpers.SafeLogError(err))
+		}
+		return
+	}
+	// 拉取版本列表可能耗时数十秒，启动无人值守更新前必须重读最新开关快照。
+	latestAutoCheck, latestAutoUpdate := getPolicy()
+	if baseCtx.Err() != nil || runCtx.Err() != nil || !latestAutoCheck || !latestAutoUpdate || len(releases) == 0 {
+		return
+	}
+
+	currentVer := s.currentVersion()
+	if IsPrereleaseVersion(currentVer) {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("当前运行测试版（%s），已跳过无人值守自动更新，请确认后手动更新", currentVer)
+		}
+		return
+	}
+
+	latest := releases[0]
+	if !IsUpgradeAvailable(currentVer, latest.Version) {
+		return
+	}
+	if err := s.PreflightOnlineUpdate(); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("跳过本轮自动更新（目标版本 %s）：%v", latest.Version, err)
+		}
+		return
+	}
+	if isSystemBusy != nil {
+		if busy, reason := isSystemBusy(); busy {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("系统当前存在运行中任务（%s），跳过本轮自动更新（目标版本 %s）", reason, latest.Version)
+			}
+			return
+		}
+	}
+
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("检测到可自动升级的新版本 %s（当前 %s），开始后台自动更新", latest.Version, currentVer)
+	}
+	startCtx, cancelStart := context.WithTimeout(runCtx, 45*time.Second)
+	defer cancelStart()
+	beforeCommit := func() error {
+		if baseCtx.Err() != nil || runCtx.Err() != nil {
+			return errAutoUpdateAborted
+		}
+		checkNow, updateNow := getPolicy()
+		if !checkNow || !updateNow {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("自动更新预检期间策略已关闭，跳过本轮自动更新（目标版本 %s）", latest.Version)
+			}
+			return errAutoUpdateAborted
+		}
+		if isSystemBusy != nil {
+			if busy, reason := isSystemBusy(); busy {
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Infof("自动更新预检期间系统进入繁忙状态（%s），跳过本轮自动更新（目标版本 %s）", reason, latest.Version)
+				}
+				return errAutoUpdateAborted
+			}
+		}
+		return nil
+	}
+	if _, err := s.startUpdate(startCtx, latest.Version, DefaultReleaseChannel, beforeCommit); err != nil {
+		if errors.Is(err, errAutoUpdateAborted) {
+			return
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("自动更新启动失败（目标版本 %s）：%s", latest.Version, helpers.SafeLogError(err))
+		}
+	}
 }
 
 func fillCachedPublishedAt(versionList []ReleaseVersion) {
@@ -476,6 +874,12 @@ func fillCachedPublishedAt(versionList []ReleaseVersion) {
 		}
 		versionList[i].PublishedAt = publishedAt.UTC().UnixMilli()
 	}
+}
+
+// CanOnlineUpdate 检查当前运行方式和安装目录是否满足在线更新前提（不检查是否有进行中的更新任务）。
+func (s *Service) CanOnlineUpdate() error {
+	_, err := s.preflightPlatform()
+	return err
 }
 
 // PreflightOnlineUpdate 检查当前运行环境、目录可写性及是否存在运行中的更新任务。
@@ -529,6 +933,10 @@ func (s *Service) preflightPlatform() (PlatformMode, error) {
 
 // StartUpdate 校验运行环境、目标版本、校验签名要求和下载通道，并以单飞方式启动后台更新任务。
 func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (*UpdateProgress, error) {
+	return s.startUpdate(ctx, versionTag, channel, nil)
+}
+
+func (s *Service) startUpdate(ctx context.Context, versionTag, channel string, beforeCommit func() error) (*UpdateProgress, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -677,7 +1085,23 @@ func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (
 		}
 	}
 
+	if beforeCommit != nil {
+		// 在网络预检完成、正式持锁登记任务前于锁外复核策略与系统繁忙状态，避免长锁且收窄竞态窗口。
+		if err := beforeCommit(); err != nil {
+			return nil, err
+		}
+	}
+
 	s.mu.Lock()
+	baseCtx := s.baseContextLocked()
+	if baseCtx.Err() != nil {
+		s.mu.Unlock()
+		return nil, baseCtx.Err()
+	}
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil, ctx.Err()
+	}
 	if isTaskRunningLocked(s.current) {
 		s.mu.Unlock()
 		return nil, &OperationError{
@@ -687,7 +1111,7 @@ func (s *Service) StartUpdate(ctx context.Context, versionTag, channel string) (
 			Sentinel:   ErrUpdateInProgress,
 		}
 	}
-	taskCtx, cancel := context.WithCancel(s.baseContextLocked())
+	taskCtx, cancel := context.WithCancel(baseCtx)
 	task := &updateTask{
 		version:     versionTag,
 		downloadURL: downloadURL,
@@ -1051,26 +1475,37 @@ func (s *Service) Wait() {
 	_ = s.WaitContext(context.Background())
 }
 
-// WaitContext 等待当前更新任务后台协程退出，或在 ctx 取消时提前返回。
+// WaitContext 等待当前更新任务与后台补查协程退出，或在 ctx 取消时提前返回。
 func (s *Service) WaitContext(ctx context.Context) error {
-	s.mu.RLock()
-	var done <-chan struct{}
-	if s.current != nil {
-		done = s.current.done
-	}
-	s.mu.RUnlock()
-	if done == nil {
-		return nil
-	}
-	if ctx == nil {
-		<-done
-		return nil
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		s.mu.Lock()
+		var done <-chan struct{}
+		if s.current != nil {
+			select {
+			case <-s.current.done:
+			default:
+				done = s.current.done
+			}
+		}
+		bgIdle := s.bgCheckIdle
+		s.mu.Unlock()
+
+		if done == nil && bgIdle == nil {
+			return nil
+		}
+		waitCh := done
+		if waitCh == nil {
+			waitCh = bgIdle
+		}
+		if ctx == nil {
+			<-waitCh
+			continue
+		}
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 

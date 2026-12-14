@@ -127,7 +127,7 @@ func TestUploadQueueOpenListConcurrency(t *testing.T) {
 				case <-ctx.Done():
 					return
 				}
-				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"uploaded"}}}`)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"uploaded","state":2,"status":"succeeded"}}}`)
 			}))
 			t.Cleanup(server.Close)
 
@@ -267,7 +267,7 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 					if phase == "upload" {
 						writeOpenListResponse(w, `{"code":401,"message":"expired"}`)
 					} else {
-						writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"uploaded"}}}`)
+						writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"uploaded","state":2,"status":"succeeded"}}}`)
 					}
 				case "/api/fs/get":
 					writeOpenListResponse(w, `{"code":401,"message":"expired"}`)
@@ -352,4 +352,431 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUploadOpenListDirectoryMonitorTaskGateSourceCleanup(t *testing.T) {
+	setupFixture := func(t *testing.T, handler http.HandlerFunc) (*models.DbUploadTask, *models.DirectoryUploadProcessedFile, string, *[]uint) {
+		t.Helper()
+		oldOpenListLog := helpers.OpenListLog
+		t.Cleanup(func() { helpers.OpenListLog = oldOpenListLog })
+		setupTransferTestDB(t)
+		helpers.OpenListLog = helpers.AppLogger
+
+		server := httptest.NewServer(handler)
+		t.Cleanup(server.Close)
+
+		account := &models.Account{
+			BaseModel:  models.BaseModel{ID: uint(2_600_000 + openListQueueAccountID.Add(1))},
+			SourceType: models.SourceTypeOpenList,
+			Name:       "ol-task-gate",
+			BaseUrl:    server.URL,
+			Token:      "ol-token",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		watchRoot := t.TempDir()
+		srcFile := filepath.Join(watchRoot, "episode.mkv")
+		if err := os.WriteFile(srcFile, []byte("openlist-async-payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(srcFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			AccountId:                account.ID,
+			SourceType:               models.SourceTypeOpenList,
+			Enabled:                  true,
+			MonitorPath:              watchRoot,
+			RemoteRootPath:           "/alist/pure",
+			Recursive:                true,
+			StrmEnabled:              false,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+		scopeHash := models.BuildDirectoryUploadScopeHash(rule)
+		fp := models.BuildDirectoryUploadSourceFingerprint(info.Size(), info.ModTime().UnixNano())
+		task := &models.DbUploadTask{
+			Source:                models.UploadSourceDirectoryMonitor,
+			AccountId:             account.ID,
+			DirectoryUploadRuleId: models.UintPtr(rule.ID),
+			SourceType:            models.SourceTypeOpenList,
+			LocalFullPath:         srcFile,
+			RelativePath:          "episode.mkv",
+			SourceFingerprint:     fp,
+			RemoteFullPath:        "/alist/pure/episode.mkv",
+			FileName:              "episode.mkv",
+			FileSize:              info.Size(),
+			LocalMtime:            info.ModTime().UTC().UnixMilli(),
+			LocalMtimeNs:          info.ModTime().UnixNano(),
+			Status:                models.UploadStatusPending,
+			SourceCleanupStatus:   models.UploadSourceCleanupStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		processed := &models.DirectoryUploadProcessedFile{
+			RuleId:            rule.ID,
+			AccountId:         account.ID,
+			ScopeHash:         scopeHash,
+			SourceKey:         models.BuildDirectoryUploadSourceKey(scopeHash, "episode.mkv"),
+			RelativePath:      "episode.mkv",
+			LocalFullPath:     srcFile,
+			SourceFingerprint: fp,
+			FileSize:          info.Size(),
+			LocalMtimeNs:      info.ModTime().UnixNano(),
+			Result:            models.DirectoryUploadProcessedResultQueued,
+			UploadTaskId:      task.ID,
+		}
+		if err := db.Db.Create(processed).Error; err != nil {
+			t.Fatal(err)
+		}
+		var hookCalls []uint
+		models.SetDirectoryUploadPureUploadCleanupHook(func(uploadTaskID uint) error {
+			hookCalls = append(hookCalls, uploadTaskID)
+			return nil
+		})
+		t.Cleanup(func() { models.SetDirectoryUploadPureUploadCleanupHook(nil) })
+		return task, processed, srcFile, &hookCalls
+	}
+
+	t.Run("异步上传任务失败时不标记完成且不触发删源", func(t *testing.T) {
+		task, _, srcFile, hookCalls := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/put":
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-fail","state":0,"status":"pending"}}}`)
+			case "/api/task/upload/info":
+				writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-fail","state":7,"status":"uploading","error":"upstream disk full"}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		ExecuteUploadTask(t.Context(), task)
+
+		var got models.DbUploadTask
+		if err := db.Db.First(&got, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != models.UploadStatusFailed || len(*hookCalls) != 0 {
+			t.Fatalf("上游任务失败时不得成功收尾或触发删源：status=%s hooks=%v", got.Status.String(), *hookCalls)
+		}
+		if _, err := os.Stat(srcFile); err != nil {
+			t.Fatalf("本地源文件必须保留：%v", err)
+		}
+	})
+
+	t.Run("查询任务接口返回403或缺少任务ID时不误删本地源文件", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			put  string
+			info int
+		}{
+			{name: "403权限不足", put: `{"code":200,"data":{"task":{"id":"tid-403","state":1,"status":"running"}}}`, info: http.StatusForbidden},
+			{name: "缺失任务ID", put: `{"code":200,"data":{"task":{"id":"","state":0,"status":"pending"}}}`, info: http.StatusOK},
+			{name: "无任务ID但state为2不得绕过", put: `{"code":200,"data":{"task":{"id":"","state":2,"status":"succeeded"}}}`, info: http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task, _, srcFile, hookCalls := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/fs/put":
+						_, _ = io.Copy(io.Discard, r.Body)
+						writeOpenListResponse(w, tc.put)
+					case "/api/task/upload/info":
+						w.WriteHeader(tc.info)
+						writeOpenListResponse(w, `{"code":403,"message":"forbidden"}`)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				})
+				ExecuteUploadTask(t.Context(), task)
+				var got models.DbUploadTask
+				if err := db.Db.First(&got, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != models.UploadStatusFailed || len(*hookCalls) != 0 {
+					t.Fatalf("异常终态不得完成或触发删源：status=%s hooks=%v", got.Status.String(), *hookCalls)
+				}
+				if _, err := os.Stat(srcFile); err != nil {
+					t.Fatalf("本地源文件必须保留：%v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("等待异步任务进入succeeded后才完成任务并触发删源收尾", func(t *testing.T) {
+		var polls atomic.Int32
+		task, processed, _, hookCalls := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/put":
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-ok","state":0,"status":"pending"}}}`)
+			case "/api/task/upload/info":
+				if polls.Add(1) == 1 {
+					writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-ok","state":1,"status":"running"}}`)
+					return
+				}
+				writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-ok","state":2,"status":"succeeded"}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		ExecuteUploadTask(t.Context(), task)
+
+		if polls.Load() < 2 {
+			t.Fatalf("应轮询等待上游任务从 running 转入 succeeded，实际查询 %d 次", polls.Load())
+		}
+		var got models.DbUploadTask
+		if err := db.Db.First(&got, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != models.UploadStatusCompleted || len(*hookCalls) != 1 || (*hookCalls)[0] != task.ID {
+			t.Fatalf("确认 succeeded 后应完成任务并触发删源收尾：status=%s hooks=%v err=%q", got.Status.String(), *hookCalls, got.Error)
+		}
+		var gotProcessed models.DirectoryUploadProcessedFile
+		if err := db.Db.First(&gotProcessed, processed.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if gotProcessed.Result != models.DirectoryUploadProcessedResultUploaded {
+			t.Fatalf("processed.Result = %q, want uploaded", gotProcessed.Result)
+		}
+	})
+
+	t.Run("异步等待期间取消保留remote_task_id恢复后直接续等不重复上传，终态失败后清空以便重试", func(t *testing.T) {
+		var putCalls atomic.Int32
+		var infoCalls atomic.Int32
+		pollEntered := make(chan struct{}, 1)
+		var returnState atomic.Int32
+		returnState.Store(openlist.UploadTaskStateRunning)
+
+		task, _, _, hookCalls := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/put":
+				putCalls.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-resume","state":0,"status":"pending"}}}`)
+			case "/api/task/upload/info":
+				infoCalls.Add(1)
+				select {
+				case pollEntered <- struct{}{}:
+				default:
+				}
+				switch returnState.Load() {
+				case openlist.UploadTaskStateSucceeded:
+					writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-resume","state":2,"status":"succeeded","progress":100}}`)
+				case openlist.UploadTaskStateFailed:
+					writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-resume","state":7,"status":"uploading","error":"upstream failed"}}`)
+				default:
+					writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-resume","state":1,"status":"uploading","progress":33.5}}`)
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		// 1. 首次执行进入轮询后取消，任务回退 Pending 且持久化保留 remote_task_id。
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		done1 := make(chan struct{})
+		go func() {
+			ExecuteUploadTask(ctx1, task)
+			close(done1)
+		}()
+		select {
+		case <-pollEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("等待进入任务轮询超时")
+		}
+		cancel1()
+		<-done1
+
+		var afterCancel models.DbUploadTask
+		if err := db.Db.First(&afterCancel, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterCancel.Status != models.UploadStatusPending || afterCancel.RemoteTaskId != "tid-resume" {
+			t.Fatalf("取消后应回退 Pending 并保留 remote_task_id：status=%s remote_task_id=%q", afterCancel.Status.String(), afterCancel.RemoteTaskId)
+		}
+		if putCalls.Load() != 1 || len(*hookCalls) != 0 {
+			t.Fatalf("取消前应只 PUT 一次且未删源：put=%d hooks=%v", putCalls.Load(), *hookCalls)
+		}
+
+		// 2. 恢复执行应直接续等而不重复 PUT；遇到终态失败后清空 remote_task_id。
+		returnState.Store(openlist.UploadTaskStateFailed)
+		ExecuteUploadTask(t.Context(), &afterCancel)
+		var afterFail models.DbUploadTask
+		if err := db.Db.First(&afterFail, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if putCalls.Load() != 1 {
+			t.Fatalf("恢复续等不得重复 PUT：put=%d", putCalls.Load())
+		}
+		if afterFail.Status != models.UploadStatusFailed || afterFail.RemoteTaskId != "" || len(*hookCalls) != 0 {
+			t.Fatalf("续等失败应清空 remote_task_id 且不删源：status=%s remote_task_id=%q hooks=%v", afterFail.Status.String(), afterFail.RemoteTaskId, *hookCalls)
+		}
+
+		// 3. 重新置回 Pending 重试应重新 PUT 并等待成功收尾。
+		if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Update("status", models.UploadStatusPending).Error; err != nil {
+			t.Fatal(err)
+		}
+		afterFail.Status = models.UploadStatusPending
+		returnState.Store(openlist.UploadTaskStateSucceeded)
+		ExecuteUploadTask(t.Context(), &afterFail)
+		var afterRetry models.DbUploadTask
+		if err := db.Db.First(&afterRetry, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if putCalls.Load() != 2 || afterRetry.Status != models.UploadStatusCompleted || len(*hookCalls) != 1 {
+			t.Fatalf("清空后重试应重新 PUT 并成功删源：put=%d status=%s hooks=%v err=%q", putCalls.Load(), afterRetry.Status.String(), *hookCalls, afterRetry.Error)
+		}
+		if infoCalls.Load() < 3 {
+			t.Fatalf("续等与重试期间应持续查询任务接口，infoCalls=%d", infoCalls.Load())
+		}
+	})
+
+	t.Run("停滞超时清空remote_task_id以便重试重新上传", func(t *testing.T) {
+		var putCalls atomic.Int32
+		task, _, _, _ := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/put":
+				putCalls.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-zombie","state":0,"status":"pending"}}}`)
+			case "/api/task/upload/info":
+				writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-zombie","state":1,"status":"uploading","progress":10.5}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		account, err := models.GetAccountById(task.AccountId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := clients.GetOpenListClient(account)
+		client.SetUploadTaskPollIntervals([]time.Duration{2 * time.Millisecond})
+		client.SetUploadTaskStallTimeout(10 * time.Millisecond)
+
+		ExecuteUploadTask(t.Context(), task)
+
+		var afterStall models.DbUploadTask
+		if err := db.Db.First(&afterStall, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterStall.Status != models.UploadStatusFailed || afterStall.RemoteTaskId != "" {
+			t.Fatalf("停滞超时应标记失败并清空 remote_task_id：status=%s remote_task_id=%q", afterStall.Status.String(), afterStall.RemoteTaskId)
+		}
+		if putCalls.Load() != 1 {
+			t.Fatalf("期望 1 次 PUT，实际 %d", putCalls.Load())
+		}
+	})
+
+	t.Run("STRM元数据续等期间本地文件被修改则跳过os.Chtimes保留新修改时间", func(t *testing.T) {
+		oldOpenListLog := helpers.OpenListLog
+		t.Cleanup(func() { helpers.OpenListLog = oldOpenListLog })
+		setupTransferTestDB(t)
+		helpers.OpenListLog = helpers.AppLogger
+
+		var phase atomic.Int32
+		pollEntered := make(chan struct{}, 1)
+		remoteModified := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/put":
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-strm-nfo","state":0,"status":"pending"}}}`)
+			case "/api/task/upload/info":
+				select {
+				case pollEntered <- struct{}{}:
+				default:
+				}
+				if phase.Load() == 0 {
+					writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-strm-nfo","state":1,"status":"uploading","progress":25.5}}`)
+					return
+				}
+				writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-strm-nfo","state":2,"status":"succeeded","progress":100}}`)
+			case "/api/fs/get":
+				writeOpenListResponse(w, fmt.Sprintf(`{"code":200,"data":{"id":"f-nfo","name":"movie.nfo","size":12,"modified":"%s"}}`, remoteModified.Format(time.RFC3339)))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		account := &models.Account{
+			BaseModel:  models.BaseModel{ID: uint(2_600_000 + openListQueueAccountID.Add(1))},
+			SourceType: models.SourceTypeOpenList,
+			Name:       "ol-strm-nfo",
+			BaseUrl:    server.URL,
+			Token:      "ol-token",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		nfoPath := filepath.Join(t.TempDir(), "movie.nfo")
+		if err := os.WriteFile(nfoPath, []byte("<old-nfo/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			Source:         models.UploadSourceStrm,
+			AccountId:      account.ID,
+			SourceType:     models.SourceTypeOpenList,
+			LocalFullPath:  nfoPath,
+			RemoteFullPath: "/media/movie.nfo",
+			FileName:       "movie.nfo",
+			Status:         models.UploadStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		done1 := make(chan struct{})
+		go func() {
+			ExecuteUploadTask(ctx1, task)
+			close(done1)
+		}()
+		select {
+		case <-pollEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("等待进入任务轮询超时")
+		}
+		cancel1()
+		<-done1
+
+		// 暂停期间用户修改了本地 movie.nfo，修改时间晚于旧远端时间。
+		newerMtime := time.Date(2026, 12, 15, 8, 30, 0, 0, time.UTC)
+		if err := os.WriteFile(nfoPath, []byte("<updated-new-nfo-content/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(nfoPath, newerMtime, newerMtime); err != nil {
+			t.Fatal(err)
+		}
+
+		var reloaded models.DbUploadTask
+		if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		phase.Store(1)
+		ExecuteUploadTask(t.Context(), &reloaded)
+
+		infoAfter, err := os.Stat(nfoPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !infoAfter.ModTime().UTC().Equal(newerMtime) {
+			t.Fatalf("本地已修改的 STRM 元数据文件不得被旧远端时间覆盖：got=%v want=%v", infoAfter.ModTime().UTC(), newerMtime)
+		}
+	})
+
+	t.Run("remoteParentPathForStrmTask保留前导与尾随空格文件名", func(t *testing.T) {
+		if got := remoteParentPathForStrmTask("/Movies/ Movie.mkv", " Movie.mkv"); got != "/Movies" {
+			t.Fatalf("got=%q, want=/Movies", got)
+		}
+		if got := remoteParentPathForStrmTask("/ Movies / Movie.mkv ", " Movie.mkv "); got != "/ Movies " {
+			t.Fatalf("got=%q, want=/ Movies ", got)
+		}
+	})
 }

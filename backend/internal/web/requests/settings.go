@@ -584,3 +584,32 @@ func (r TestNetworkSettingsRequest) Validate() error {
 	}
 	return nil
 }
+
+// UpdateUpdateSettingsRequest 更新自动检查与自动更新策略配置请求。
+type UpdateUpdateSettingsRequest struct {
+	AutoCheckUpdate *bool   `form:"auto_check_update" json:"auto_check_update"`
+	AutoUpdate      *bool   `form:"auto_update" json:"auto_update"`
+	UpdateCheckCron *string `form:"update_check_cron" json:"update_check_cron"`
+}
+
+// Validate 校验自动检查与自动更新策略请求。
+func (r UpdateUpdateSettingsRequest) Validate() error {
+	if r.UpdateCheckCron != nil {
+		if err := validation.Cron("update_check_cron", *r.UpdateCheckCron, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ToUpdate 转换为版本更新策略配置更新补丁。
+func (r UpdateUpdateSettingsRequest) ToUpdate() configsettings.UpdateSettingsUpdate {
+	var update configsettings.UpdateSettingsUpdate
+	update.AutoCheckUpdate = r.AutoCheckUpdate
+	update.AutoUpdate = r.AutoUpdate
+	if r.UpdateCheckCron != nil {
+		trimmed := strings.TrimSpace(*r.UpdateCheckCron)
+		update.UpdateCheckCron = &trimmed
+	}
+	return update
+}

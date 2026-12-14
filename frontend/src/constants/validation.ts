@@ -24,6 +24,8 @@ export const BACKUP_LIMITS = {
 
 export const BACKUP_DEFAULT_CRON = '0 3 * * *'
 
+export const UPDATE_DEFAULT_CHECK_CRON = '0 5 * * *'
+
 export const BACKUP_MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 
 const LOG_BYTES_PER_MIB = 1024 * 1024

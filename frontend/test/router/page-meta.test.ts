@@ -70,15 +70,15 @@ describe('页面展示元信息', () => {
       showInMenu: true,
     })
 
-    const updateRoute = router.resolve('/settings/update')
-    expect(updateRoute.name).toBe('settings-update')
+    const updateRoute = router.resolve('/update')
+    expect(updateRoute.name).toBe('update')
     expect(updateRoute.meta).toMatchObject({
       title: '版本更新',
       requiresAuth: true,
-      parent: 'settings',
       icon: 'Refresh',
       showInMenu: true,
     })
+    expect(updateRoute.meta.parent).toBeUndefined()
     expect(updateRoute.meta.page?.variant).toBe('management')
     expect(updateRoute.meta.page?.icon).toBe('Refresh')
 

@@ -16,7 +16,7 @@
 - **限流与参数快照**：上传请求复用网盘全局限流器（上传并发不倍增 115 QPS 额度）；秒传等待和校验参数在操作入口捕获同一不可变快照。
 - **多网盘并发与认证恢复**：
   - **百度网盘**：共用按账号缓存客户端与请求级 Token 快照，同账号上传可并发传输。
-  - **OpenList**：共用按账号缓存客户端并在锁外传输与保存 Token；并发 `401` 按 `(客户端, 地址, 凭据)` 去重刷新（登录接口本身返回业务码 `401` 直接判凭据失效，不再重试）。OpenList 普通网络错误或超时重试预算保持 `0`；仅业务码 `401` 允许 `1` 次认证恢复重发（重新读取完整文件并保留 multipart 文件名、目标路径与原选项），任务退出须等待已触发的刷新与 Token 回写完成，边界见 [账号授权与更换](../reference/account-authorization.md#openlist-登录与-token-回写)。
+  - **OpenList**：共用按账号缓存客户端并在锁外传输与保存 Token；并发 `401` 按 `(客户端, 地址, 凭据)` 去重刷新（登录接口本身返回业务码 `401` 直接判凭据失效，不再重试）。OpenList 普通网络错误或超时重试预算保持 `0`；仅业务码 `401` 允许 `1` 次认证恢复重发（重新读取完整文件并保留 multipart 文件名、目标路径与原选项），任务退出须等待已触发的刷新与 Token 回写完成，边界见 [账号授权与更换](../reference/account-authorization.md#openlist-登录与-token-回写)。`As-Task: true` 异步上传提交后强制要求返回非空任务 ID 并持久化至 `upload_tasks.remote_task_id`（同源文件目录重扫替代 403/5xx 失败任务时继承既有 `remote_task_id`，暂停或停机恢复时直接续等而不重复 PUT；STRM 来源提交前记录源文件大小与纳秒修改时间，收尾前若本地已变更则跳过 `os.Chtimes` 以免掩盖本地新修改）。若提交响应尚未到达成功终态，全部 `UploadOpenListFile` 来源必须经 `/api/task/upload/info?tid=<id>` 严格核对任务 ID 一致、解析浮点 `progress` 并按上游 `tache` 状态机确认达到成功终态（`state=2`；`state=4/7` 为失败终态、`state=5` 为可重试过渡态）后才标记上传完成、进入 STRM 收尾或删除本地源文件；上游任务失败、取消、长时间无进度停滞、`403` 无权限、`404` 缺失、ID 不一致或缺失任务 ID 均按上传失败处理且绝不删源（明确失败、缺失、停滞超时或 ID 错配时清空 `remote_task_id` 以便重试重传）。
 - **历史任务留存**：`upload_tasks`、`download_tasks`、`upload_sessions` 与 `strm_generation_tasks` 的定时留存与安全保护规则统一由 [历史数据自动留存与手动清理](../operations/database.md#历史数据自动留存与手动清理) 维护；手动清空队列只作用于对应目标状态，不受定时留存窗口约束。
 
 ### 下载队列与共同生命周期
@@ -71,7 +71,7 @@ STRM 元数据回传的根目录识别与层级保留见 [同步记录与执行�
    - **内存 TTL 去重**：fsnotify 候选按 `rule_id + relative_path + source_fingerprint` 做 `recently queued` 缓存；已确认终态按同键做终态缓存，均复用 `processed_cache_ttl_seconds` 减少事件风暴（强制重扫绕过内存缓存）。
    - **持久化账本（`directory_upload_processed_files`）**：`scope_hash` 采用 `v2` 摘要（仅含 `rule_id + account_id + monitor_path + remote_root_path + remote_root_id`，不含 `sync_path_id`，保证绑定／解绑切换零重复上传并兼容 `v1` 回填）。
    - **DB 活跃查询 + 部分唯一索引**：创建上传任务前按调用方 context 检查 `source=directory_monitor + local_full_path + active`（`pending`/`uploading`/`remote_completed_*`）的本地活跃上传，DB 查询失败或取消时必须返回错误停止入队，绝不可将查询失败解释为“无活跃任务”；表级部分唯一索引按 `source + source_type + account_id + 真实目标身份`（115 优先父 ID + 原名，其余按完整路径）兜底防并发重插。
-2. **远端同名处理**：先检查同目录同名文件，在大小一致基础上兼容明确可靠的 `SHA1`/`MD5` 校验，确认一致时创建已完成态任务（`upload_result=remote_exists`）并直接进入 STRM 后处理；无可靠哈希（含百度云端非真实 MD5 与 OpenList 缺失 `hash_info`）或校验不一致时不判相同，统一交由 `overwrite_mode` 决策：`skip_same` 跳过并记 `skipped_existing`、`fail_conflict` 报错停止、`replace_conflict` 先写账本 `pending_replace` → 删除远端旧文件（仅成功后写 `replaced_remote_file_id`）→ 创建上传任务并推进为 `queued`。执行上传前复核当前源文件 fingerprint，变化则取消以防过期上传。
+2. **远端同名处理**：先检查同目录同名文件（查找、删除与上传统一保留原始文件名与路径段，不对文件名执行 `strings.TrimSpace`，避免仅含前/后导空格的同名差异导致 `replace_conflict` 误删无关远端文件），在大小一致基础上兼容明确可靠的 `SHA1`/`MD5` 校验，确认一致时创建已完成态任务（`upload_result=remote_exists`）并直接进入 STRM 后处理；无可靠哈希（含百度云端非真实 MD5 与 OpenList 缺失 `hash_info`）或校验不一致时不判相同，统一交由 `overwrite_mode` 决策：`skip_same` 跳过并记 `skipped_existing`、`fail_conflict` 报错停止、`replace_conflict` 先写账本 `pending_replace` → 删除远端旧文件（仅成功后写 `replaced_remote_file_id`）→ 创建上传任务并推进为 `queued`。执行上传前复核当前源文件 fingerprint，变化则取消以防过期上传。
 
 ```text
 discovery/stability ─▶ [replace_conflict: pending_replace] ─▶ queued (待上传/上传中)

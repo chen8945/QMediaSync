@@ -27,6 +27,7 @@ const (
 	DefaultURLValidityCheckTimeoutSeconds = 3
 	MaxURLValidityCheckTimeoutSeconds     = 9
 	DEFAULT_LOCAL_MAX_THREADS             = 5
+	DefaultUpdateCheckCron                = "0 5 * * *"
 )
 
 var defaultTrustedProxyCIDRs = []string{
@@ -139,17 +140,20 @@ type Settings struct {
 	SettingStrm
 	SettingUploadRapidWait
 	SettingURLValidityCheck
-	MultiPlaybackEnabled int    `json:"multi_playback_enabled" gorm:"default:0"`                              // 是否启用 115 多端直链播放，仅作用于全局设置
-	StrmPreloadEnabled   int    `json:"strm_preload_enabled" gorm:"default:0"`                                // 是否提前准备 STRM 播放链接，仅作用于全局设置
-	HttpProxy            string `json:"http_proxy" gorm:"column:outbound_proxy_url;type:text"`                // 出站代理地址，支持 http、https、socks5 和 socks5h
-	BaiduPanApiQPS       int    `json:"baidupan_api_qps" gorm:"column:baidupan_api_qps;default:3"`            // 百度网盘接口 QPS
-	GithubMirrorURL      string `json:"github_mirror_url" gorm:"column:github_mirror_url;type:text"`          // 用户自定义 GitHub 更新加速镜像地址
-	LogLevel             string `json:"log_level" gorm:"column:log_level;default:'info'"`                     // 运行期日志等级
-	LogMaxSizeBytes      int64  `json:"log_max_size_bytes" gorm:"column:log_max_size_bytes;default:10485760"` // 单个日志文件上限（字节）
-	LogMaxBackups        int    `json:"log_max_backups" gorm:"column:log_max_backups;default:15"`             // 日志保留历史份数
-	LogMaxAgeDays        int    `json:"log_max_age_days" gorm:"column:log_max_age_days;default:7"`            // 日志保留天数
-	TrustedOriginsJSON   string `json:"trusted_origins_json" gorm:"column:trusted_origins_json;type:text"`    // 受信任来源列表 JSON
-	TrustedProxiesJSON   string `json:"trusted_proxies_json" gorm:"column:trusted_proxies_json;type:text"`    // 受信任代理网段列表 JSON
+	MultiPlaybackEnabled int    `json:"multi_playback_enabled" gorm:"default:0"`                                                  // 是否启用 115 多端直链播放，仅作用于全局设置
+	StrmPreloadEnabled   int    `json:"strm_preload_enabled" gorm:"default:0"`                                                    // 是否提前准备 STRM 播放链接，仅作用于全局设置
+	HttpProxy            string `json:"http_proxy" gorm:"column:outbound_proxy_url;type:text"`                                    // 出站代理地址，支持 http、https、socks5 和 socks5h
+	BaiduPanApiQPS       int    `json:"baidupan_api_qps" gorm:"column:baidupan_api_qps;default:3"`                                // 百度网盘接口 QPS
+	GithubMirrorURL      string `json:"github_mirror_url" gorm:"column:github_mirror_url;type:text"`                              // 用户自定义 GitHub 更新加速镜像地址
+	LogLevel             string `json:"log_level" gorm:"column:log_level;default:'info'"`                                         // 运行期日志等级
+	LogMaxSizeBytes      int64  `json:"log_max_size_bytes" gorm:"column:log_max_size_bytes;default:10485760"`                     // 单个日志文件上限（字节）
+	LogMaxBackups        int    `json:"log_max_backups" gorm:"column:log_max_backups;default:15"`                                 // 日志保留历史份数
+	LogMaxAgeDays        int    `json:"log_max_age_days" gorm:"column:log_max_age_days;default:7"`                                // 日志保留天数
+	TrustedOriginsJSON   string `json:"trusted_origins_json" gorm:"column:trusted_origins_json;type:text"`                        // 受信任来源列表 JSON
+	TrustedProxiesJSON   string `json:"trusted_proxies_json" gorm:"column:trusted_proxies_json;type:text"`                        // 受信任代理网段列表 JSON
+	AutoCheckUpdate      bool   `json:"auto_check_update" gorm:"column:auto_check_update;not null;default:true"`                  // 是否开启自动检查版本更新
+	AutoUpdate           bool   `json:"auto_update" gorm:"column:auto_update;not null;default:false"`                             // 是否开启自动下载安装更新
+	UpdateCheckCron      string `json:"update_check_cron" gorm:"column:update_check_cron;type:text;not null;default:'0 5 * * *'"` // 自动检查更新 Cron 表达式
 }
 
 // DefaultV75Settings 返回 v75 全新安装与 74->75 迁移等价的默认全局设置。
@@ -198,6 +202,9 @@ func DefaultV75Settings() Settings {
 		LogMaxAgeDays:      logging.DefaultMaxAgeDays,
 		TrustedOriginsJSON: "[]",
 		TrustedProxiesJSON: string(trustedProxiesBytes),
+		AutoCheckUpdate:    true,
+		AutoUpdate:         false,
+		UpdateCheckCron:    DefaultUpdateCheckCron,
 	}
 }
 

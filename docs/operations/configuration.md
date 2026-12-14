@@ -21,7 +21,7 @@
 
 ### 数据库热生效配置汇总
 
-下表覆盖全部 `/api/setting/*` **6 个设置域**（外加位于刮削页面的 `/api/scrape/*` 设置与通知渠道 `/api/setting/notification/*`）：
+下表覆盖全部 `/api/setting/*` **6 个设置域**（外加位于刮削页面的 `/api/scrape/*` 设置、通知渠道 `/api/setting/notification/*` 与版本更新页 `/api/setting/update`）：
 
 | 设置域 | 持久化表与列 | 接口入口（均含相应网页设置入口） | 默认值、范围与热生效行为 |
 | --- | --- | --- | --- |
@@ -31,6 +31,7 @@
 | 4. 媒体服务器与代理 | `media_server_configs.*`（`proxy_options_json`、`custom_assets_json`、`path_mappings_json`）；`fnos_proxy_configs.*` | `GET/POST /api/setting/{emby-config,jellyfin-config}`（读写均仅浏览器会话）、`GET/POST /api/setting/fnos-proxy`（写接口仅浏览器会话） | Emby/Jellyfin 双端独立；Emby 302 `proxy_options` 与 `custom_assets` 经 `emby302.Service.Apply()` 热生效；飞牛反代保存即时重应用（不重启主站／Emby） |
 | 5. 传输并发与网盘速率 | `settings.{download_qps, upload_threads, v115_api_qps, openlist_*, baidupan_api_qps, file_list_page_size, upload_rapid_wait_*}` | `GET/POST /api/setting/transfer-providers` | 控制下载并发与 QPS、上传并发（`1–10`）、115 QPS（`2–10`）与分页（`100–1150`）、OpenList 并发／重试（`openlist_retry_delay_seconds`）、百度 QPS（`1–10`，调 `baidupan.SetAPIRateLimit`）与秒传等待 |
 | 6. STRM 默认与播放加速 | `settings.*`（`min_video_size_bytes` 默认 `104857600` 即 `100 MiB` 等 STRM 默认规则、扩展名、排除项 + `local_proxy_enabled`、`multi_playback_enabled`、`strm_preload_enabled`、`url_validity_check_*`） | `GET/POST /api/setting/strm-defaults`、`GET/POST /api/setting/playback` | 保存更新 `configruntime`、播放原子快照与全局 Cron；多端播放、预加载与 115 链接 HEAD 检查（`1–9s`，默认 `3s`）即时切换 |
+| 补充：版本更新策略 | `settings.{auto_check_update, auto_update, update_check_cron}` | `GET/POST /api/setting/update`、`GET /api/update/status` | 默认 `true` / `false` / `0 5 * * *`；关闭自动检查联动关闭自动更新；保存热更新全局更新检查 Cron，触发 SSE `update_status_changed` 并由定时回调执行系统空闲门禁下的无人值守升级 |
 | 补充：刮削与 AI 多协议 | `scrape_settings.*`（`ai_protocol`、`ai_enable_proxy`、`ai_timeout_seconds` 等） | `/api/scrape/tmdb`、`/api/scrape/ai-settings`、`POST /api/scrape/ai-test` | 支持 `openai_chat`/`openai_responses`/`anthropic_messages`/`gemini` 四协议与出站代理开关，单次任务／测试按快照热生效 |
 
 ### 已有 HTTPS 监听的 TLS 证书热重载

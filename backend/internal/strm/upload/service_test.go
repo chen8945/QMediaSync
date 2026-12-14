@@ -2171,6 +2171,98 @@ func TestRemoteExistsWritesPreciseInitialProcessedResult(t *testing.T) {
 	}
 }
 
+func TestDirectoryUploadRescanInheritsOpenListRemoteTaskID(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+
+	watchDir := t.TempDir()
+	filePath := filepath.Join(watchDir, "episode.mkv")
+	if err := os.WriteFile(filePath, []byte("openlist-rescan-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	account := &models.Account{
+		BaseModel:  models.BaseModel{ID: 101},
+		SourceType: models.SourceTypeOpenList,
+		Name:       "ol-rescan",
+		BaseUrl:    "http://openlist.invalid",
+	}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := &models.DirectoryUploadRule{
+		AccountId:      account.ID,
+		SourceType:     models.SourceTypeOpenList,
+		Enabled:        true,
+		MonitorPath:    watchDir,
+		RemoteRootPath: "/alist/media",
+		Recursive:      true,
+	}
+	if err := models.CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatal(err)
+	}
+
+	state := buildProcessedSourceState(rule, "episode.mkv", info)
+	oldFailed := &models.DbUploadTask{
+		Source:                models.UploadSourceDirectoryMonitor,
+		AccountId:             rule.AccountId,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		SourceType:            models.SourceTypeOpenList,
+		LocalFullPath:         filePath,
+		RelativePath:          "episode.mkv",
+		SourceFingerprint:     state.sourceFingerprint,
+		RemoteFullPath:        "/alist/media/episode.mkv",
+		RemoteTaskId:          "tid-keep-403",
+		FileName:              "episode.mkv",
+		Status:                models.UploadStatusFailed,
+		FileSize:              info.Size(),
+	}
+	if err := db.Db.Create(oldFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+	processed := &models.DirectoryUploadProcessedFile{
+		RuleId:            rule.ID,
+		AccountId:         rule.AccountId,
+		ScopeHash:         state.scopeHash,
+		SourceKey:         state.sourceKey,
+		RelativePath:      "episode.mkv",
+		LocalFullPath:     filePath,
+		SourceFingerprint: state.sourceFingerprint,
+		FileSize:          info.Size(),
+		LocalMtimeNs:      state.mtimeNs,
+		Result:            models.DirectoryUploadProcessedResultQueued,
+		UploadTaskId:      oldFailed.ID,
+	}
+	if err := db.Db.Create(processed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(ServiceOptions{})
+	newTask := &models.DbUploadTask{
+		Source:                models.UploadSourceDirectoryMonitor,
+		AccountId:             rule.AccountId,
+		DirectoryUploadRuleId: models.UintPtr(rule.ID),
+		SourceType:            models.SourceTypeOpenList,
+		LocalFullPath:         filePath,
+		RelativePath:          "episode.mkv",
+		SourceFingerprint:     state.sourceFingerprint,
+		RemoteFullPath:        "/alist/media/episode.mkv",
+		FileName:              "episode.mkv",
+		Status:                models.UploadStatusPending,
+		FileSize:              info.Size(),
+	}
+	created, err := service.createDirectoryUploadTaskWithProcessedClaim(newTask, rule, "episode.mkv", filePath, state)
+	if err != nil || !created {
+		t.Fatalf("重扫建单失败：created=%v err=%v", created, err)
+	}
+	if newTask.RemoteTaskId != "tid-keep-403" {
+		t.Fatalf("同指纹目录重扫应继承旧失败任务的 remote_task_id，实际=%q", newTask.RemoteTaskId)
+	}
+}
+
 type stub115RoundTripper func(*http.Request) (any, error)
 
 func (fn stub115RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {

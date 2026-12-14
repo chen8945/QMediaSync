@@ -107,18 +107,51 @@ var (
 // Client OpenList 客户端。
 // 共享后通过 NewClient / GetCachedClient 和 Token 方法读写配置，避免直接访问可变字段。
 type Client struct {
-	AccountId         uint
-	BaseUrl           string
-	Username          string
-	Password          string
-	AccessToken       string
-	httpClient        *cloudkit.Client
-	ownedTransport    *http.Transport
-	stateMu           sync.RWMutex
-	limiter           *rate.Limiter
-	defaultMaxRetries int
-	defaultRetryDelay time.Duration
-	refreshGroup      singleflight.Group
+	AccountId               uint
+	BaseUrl                 string
+	Username                string
+	Password                string
+	AccessToken             string
+	httpClient              *cloudkit.Client
+	ownedTransport          *http.Transport
+	stateMu                 sync.RWMutex
+	limiter                 *rate.Limiter
+	defaultMaxRetries       int
+	defaultRetryDelay       time.Duration
+	uploadTaskPollIntervals []time.Duration
+	uploadTaskStallTimeout  time.Duration
+	refreshGroup            singleflight.Group
+}
+
+// APIStatusError 表示 OpenList 返回了非 2xx HTTP 状态码或非 200 业务码。
+type APIStatusError struct {
+	HTTPStatus   int
+	BusinessCode int
+	Message      string
+}
+
+// Error 返回可读的状态异常说明，保持既有错误日志格式。
+func (e *APIStatusError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.BusinessCode != 0 {
+		return fmt.Sprintf("OpenList 业务状态异常：%d", e.BusinessCode)
+	}
+	return fmt.Sprintf("OpenList HTTP 状态异常：%d", e.HTTPStatus)
+}
+
+// IsForbidden 判断是否为 OpenList 权限不足错误（HTTP 403 或业务码 403）。
+func (e *APIStatusError) IsForbidden() bool {
+	return e != nil && (e.HTTPStatus == http.StatusForbidden || e.BusinessCode == http.StatusForbidden)
+}
+
+// IsNotFound 判断是否为 OpenList 资源或任务不存在错误（HTTP 404 或业务码 404）。
+func (e *APIStatusError) IsNotFound() bool {
+	return e != nil && (e.HTTPStatus == http.StatusNotFound || e.BusinessCode == http.StatusNotFound)
 }
 
 // 全局账号客户端缓存
@@ -624,7 +657,10 @@ func (c *Client) request(
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		canRetry := response.StatusCode >= http.StatusInternalServerError
-		return response, status, nil, canRetry, 0, fmt.Errorf("OpenList HTTP 状态异常：%d", response.StatusCode)
+		return response, status, nil, canRetry, 0, &APIStatusError{
+			HTTPStatus: response.StatusCode,
+			Message:    fmt.Sprintf("OpenList HTTP 状态异常：%d", response.StatusCode),
+		}
 	}
 
 	var envelope struct {
@@ -651,10 +687,11 @@ func (c *Client) request(
 		if *envelope.Code == http.StatusTooManyRequests {
 			wait = cloudkit.ParseRetryAfter(response.Header.Get("Retry-After"), time.Now())
 		}
-		if envelope.Message != "" {
-			return response, status, envelope.Code, canRetry, wait, fmt.Errorf("%s", envelope.Message)
+		return response, status, envelope.Code, canRetry, wait, &APIStatusError{
+			HTTPStatus:   response.StatusCode,
+			BusinessCode: *envelope.Code,
+			Message:      envelope.Message,
 		}
-		return response, status, envelope.Code, canRetry, wait, fmt.Errorf("OpenList 业务状态异常：%d", *envelope.Code)
 	}
 
 	if req.result != nil {

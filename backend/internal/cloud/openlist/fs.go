@@ -3,13 +3,17 @@ package openlist
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	posixpath "path"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"qmediasync/internal/helpers"
 )
@@ -69,13 +73,52 @@ func KnownHashes(hashInfo map[string]string) (sha1 string, md5 string) {
 }
 
 type UploadResult struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	State    int    `json:"state"`
-	Status   string `json:"status"`
-	Progress int    `json:"progress"`
-	Error    string `json:"error"`
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	State    int     `json:"state"`
+	Status   string  `json:"status"`
+	Progress float64 `json:"progress"`
+	Error    string  `json:"error"`
 }
+
+// 与 OpenList 上游依赖 OpenListTeam/tache 的 state.go iota 定义保持严格一致。
+const (
+	UploadTaskStatePending      = 0
+	UploadTaskStateRunning      = 1
+	UploadTaskStateSucceeded    = 2
+	UploadTaskStateCanceling    = 3
+	UploadTaskStateCanceled     = 4
+	UploadTaskStateErrored      = 5
+	UploadTaskStateFailing      = 6
+	UploadTaskStateFailed       = 7
+	UploadTaskStateWaitingRetry = 8
+	UploadTaskStateBeforeRetry  = 9
+)
+
+var (
+	// ErrUploadTaskIDMissing 表示 OpenList 接受异步上传但未返回任务 ID。
+	ErrUploadTaskIDMissing = errors.New("OpenList 未返回有效的上传任务 ID")
+	// ErrUploadTaskIDMismatch 表示 OpenList 返回的任务 ID 与请求查询的任务 ID 不一致。
+	ErrUploadTaskIDMismatch = errors.New("OpenList 返回的上传任务 ID 与请求不一致")
+	// ErrUploadTaskPermissionDenied 表示当前 OpenList 账号缺少任务查询权限，无法确认上传完成。
+	ErrUploadTaskPermissionDenied = errors.New("OpenList 账号缺少上传任务查询权限（403），无法确认远端落盘完成")
+	// ErrUploadTaskNotFound 表示 OpenList 任务队列中未找到对应任务。
+	ErrUploadTaskNotFound = errors.New("OpenList 上传任务不存在，无法确认远端落盘完成")
+	// ErrUploadTaskFailed 表示 OpenList 后台上传任务未成功完成。
+	ErrUploadTaskFailed = errors.New("OpenList 后台上传任务失败")
+	// ErrUploadTaskStalled 表示 OpenList 后台上传任务长时间无进度变化，避免永久占用上传槽位。
+	ErrUploadTaskStalled = errors.New("OpenList 后台上传任务长时间无进度")
+)
+
+var defaultUploadTaskPollIntervals = []time.Duration{
+	200 * time.Millisecond,
+	1 * time.Second,
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+}
+
+const defaultUploadTaskStallTimeout = 30 * time.Minute
 
 type UploadTask struct {
 	Task UploadResult `json:"task"`
@@ -332,6 +375,229 @@ func (c *Client) UploadContext(ctx context.Context, localFile string, remotePath
 		helpers.OpenListLog.Infof("OpenList 上传文件成功，上游任务 ID=%q", result.Data.Task.ID)
 	}
 	return &result.Data.Task, nil
+}
+
+// SetUploadTaskPollIntervals 覆盖当前客户端实例等待异步上传任务的轮询退避序列（主要用于测试）。
+func (c *Client) SetUploadTaskPollIntervals(intervals []time.Duration) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.uploadTaskPollIntervals = slices.Clone(intervals)
+	c.stateMu.Unlock()
+}
+
+func (c *Client) uploadTaskPollSchedule() []time.Duration {
+	if c != nil {
+		c.stateMu.RLock()
+		custom := slices.Clone(c.uploadTaskPollIntervals)
+		c.stateMu.RUnlock()
+		if len(custom) > 0 {
+			return custom
+		}
+	}
+	return defaultUploadTaskPollIntervals
+}
+
+// SetUploadTaskStallTimeout 覆盖当前客户端实例等待异步上传任务的无进度停滞超时（主要用于测试）。
+func (c *Client) SetUploadTaskStallTimeout(timeout time.Duration) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.uploadTaskStallTimeout = timeout
+	c.stateMu.Unlock()
+}
+
+func (c *Client) uploadTaskStallTimeoutValue() time.Duration {
+	if c != nil {
+		c.stateMu.RLock()
+		custom := c.uploadTaskStallTimeout
+		c.stateMu.RUnlock()
+		if custom > 0 {
+			return custom
+		}
+	}
+	return defaultUploadTaskStallTimeout
+}
+
+// IsUploadTaskSucceeded 判断上传任务响应是否已处于明确成功终态；若为明确失败/取消终态则返回错误。
+// 遵循 tache 状态机：仅 StateSucceeded(2) 为成功终态，仅 StateCanceled(4) 与 StateFailed(7) 为失败终态；
+// StateErrored(5)、StateFailing(6)、StateCanceling(3)、StateWaitingRetry(8)、StateBeforeRetry(9) 均为中间过渡态。
+func IsUploadTaskSucceeded(res *UploadResult) (bool, error) {
+	if res == nil {
+		return false, nil
+	}
+	errMsg := strings.TrimSpace(res.Error)
+	statusLower := strings.ToLower(strings.TrimSpace(res.Status))
+	switch res.State {
+	case UploadTaskStateSucceeded:
+		if errMsg != "" {
+			return false, fmt.Errorf("%w：%s", ErrUploadTaskFailed, errMsg)
+		}
+		return true, nil
+	case UploadTaskStateCanceled, UploadTaskStateFailed:
+		detail := errMsg
+		if detail == "" {
+			detail = statusLower
+		}
+		if detail == "" {
+			detail = fmt.Sprintf("state=%d", res.State)
+		}
+		return false, fmt.Errorf("%w：%s", ErrUploadTaskFailed, detail)
+	case UploadTaskStateRunning, UploadTaskStateCanceling, UploadTaskStateErrored, UploadTaskStateFailing, UploadTaskStateWaitingRetry, UploadTaskStateBeforeRetry:
+		return false, nil
+	case UploadTaskStatePending:
+		// 仅当未返回有效非零 state（0 为零值）时，兼容以明确终态 status 文本表达的结果。
+		if statusLower == "succeeded" {
+			if errMsg != "" {
+				return false, fmt.Errorf("%w：%s", ErrUploadTaskFailed, errMsg)
+			}
+			return true, nil
+		}
+		switch statusLower {
+		case "canceled", "cancelled", "failed":
+			detail := errMsg
+			if detail == "" {
+				detail = statusLower
+			}
+			return false, fmt.Errorf("%w：%s", ErrUploadTaskFailed, detail)
+		}
+		return false, nil
+	default:
+		switch statusLower {
+		case "canceled", "cancelled", "failed":
+			detail := errMsg
+			if detail == "" {
+				detail = statusLower
+			}
+			return false, fmt.Errorf("%w：%s", ErrUploadTaskFailed, detail)
+		}
+		return false, nil
+	}
+}
+
+// GetUploadTaskInfoContext 查询 OpenList 后台上传任务状态（POST /api/task/upload/info?tid=<id>）。
+func (c *Client) GetUploadTaskInfoContext(ctx context.Context, taskID string) (*UploadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, ErrUploadTaskIDMissing
+	}
+	result := &Resp[UploadResult]{}
+	req := &openlistRequest{
+		ctx:    ctx,
+		method: http.MethodPost,
+		query:  url.Values{"tid": []string{taskID}},
+		result: result,
+	}
+	options := MakeRequestConfig(0, 1, 30)
+	options.waitAuthRefresh = true
+	if _, err := c.doRequest("/api/task/upload/info", req, options); err != nil {
+		return nil, err
+	}
+	return &result.Data, nil
+}
+
+// WaitUploadTaskContext 轮询等待 OpenList 后台上传任务达到成功终态，响应 ctx 取消并在无查询权限或任务失败时报错。
+func (c *Client) WaitUploadTaskContext(ctx context.Context, taskID string) (*UploadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, ErrUploadTaskIDMissing
+	}
+	schedule := c.uploadTaskPollSchedule()
+	stallTimeout := c.uploadTaskStallTimeoutValue()
+	const (
+		maxConsecutiveTransientErrs = 5
+		maxConsecutiveNotFoundErrs  = 3
+	)
+	consecutiveErrs := 0
+	notFoundErrs := 0
+	var (
+		hasProgressSnapshot bool
+		lastState           int
+		lastProgress        float64
+		lastStatus          string
+		lastProgressAt      time.Time
+	)
+
+	for attempt := 0; ; attempt++ {
+		wait := schedule[min(attempt, len(schedule)-1)]
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		} else if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		info, err := c.GetUploadTaskInfoContext(ctx, taskID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(err, ErrTokenExpired) {
+				return nil, err
+			}
+			if apiErr, ok := errors.AsType[*APIStatusError](err); ok {
+				if apiErr.IsForbidden() {
+					return nil, fmt.Errorf("%w：%w", ErrUploadTaskPermissionDenied, err)
+				}
+				if apiErr.IsNotFound() {
+					notFoundErrs++
+					if notFoundErrs >= maxConsecutiveNotFoundErrs {
+						return nil, fmt.Errorf("%w：%w", ErrUploadTaskNotFound, err)
+					}
+					continue
+				}
+				isHTTP4xxFatal := apiErr.HTTPStatus >= 400 && apiErr.HTTPStatus < 500 && apiErr.HTTPStatus != http.StatusTooManyRequests
+				isBiz4xxFatal := apiErr.BusinessCode >= 400 && apiErr.BusinessCode < 500 && apiErr.BusinessCode != http.StatusTooManyRequests
+				if isHTTP4xxFatal || isBiz4xxFatal {
+					return nil, err
+				}
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= maxConsecutiveTransientErrs {
+				return nil, fmt.Errorf("查询 OpenList 上传任务状态连续失败（%d 次）：%w", consecutiveErrs, err)
+			}
+			continue
+		}
+
+		returnedID := strings.TrimSpace(info.ID)
+		if returnedID != taskID {
+			return info, fmt.Errorf("%w：期望=%q，实际=%q", ErrUploadTaskIDMismatch, taskID, returnedID)
+		}
+
+		consecutiveErrs = 0
+		notFoundErrs = 0
+		succeeded, terminalErr := IsUploadTaskSucceeded(info)
+		if terminalErr != nil {
+			return info, terminalErr
+		}
+		if succeeded {
+			return info, nil
+		}
+
+		now := time.Now()
+		if !hasProgressSnapshot || info.State != lastState || info.Progress != lastProgress || info.Status != lastStatus {
+			hasProgressSnapshot = true
+			lastState = info.State
+			lastProgress = info.Progress
+			lastStatus = info.Status
+			lastProgressAt = now
+		} else if stallTimeout > 0 && now.Sub(lastProgressAt) >= stallTimeout {
+			return info, fmt.Errorf("%w（任务 %s 已连续 %s 无状态或进度变化，state=%d，progress=%.2f）", ErrUploadTaskStalled, taskID, stallTimeout, info.State, info.Progress)
+		}
+	}
 }
 
 // GetRawUrl 获取文件直链；需要响应取消时请使用 GetRawUrlContext。

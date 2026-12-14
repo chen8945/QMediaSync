@@ -394,12 +394,15 @@ func TestRouterPermissionTieringUpdateChannelAndRemovedRateLimit(t *testing.T) {
 		{http.MethodGet, "/api/backup/status"},
 		{http.MethodGet, "/api/update/last"},
 		{http.MethodGet, "/api/update/channel"},
+		{http.MethodGet, "/api/update/status"},
+		{http.MethodGet, "/api/setting/update"},
+		{http.MethodPost, "/api/setting/update"},
 		{http.MethodPost, "/api/update/to-version"},
 		{http.MethodGet, "/api/update/progress"},
 		{http.MethodPost, "/api/update/cancel"},
 	}
-	if len(sessionOnlyRoutes) != 80 {
-		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 80", len(sessionOnlyRoutes))
+	if len(sessionOnlyRoutes) != 83 {
+		t.Fatalf("sessionOnlyRoutes 计数 = %d，期望 83", len(sessionOnlyRoutes))
 	}
 	for _, tc := range sessionOnlyRoutes {
 		t.Run("api-key forbidden on "+tc.method+" "+tc.path, func(t *testing.T) {

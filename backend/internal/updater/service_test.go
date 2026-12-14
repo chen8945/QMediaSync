@@ -1470,3 +1470,397 @@ func TestServiceMandatorySignatureEnforcementAllChannels(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceBackgroundCheckSingleflightCooldownAndBetaAutoUpdateGuard(t *testing.T) {
+	silenceUpdaterLogger(t)
+
+	t.Run("后台补查单飞_1小时间隔_失败冷却保留旧结果", func(t *testing.T) {
+		clockNow := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+		var clockMu sync.Mutex
+		nowFn := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return clockNow
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			clockNow = clockNow.Add(d)
+			clockMu.Unlock()
+		}
+
+		var upstreamCalls atomic.Int32
+		var shouldFail atomic.Bool
+		var statusEvents atomic.Int32
+		gate := make(chan struct{})
+		entered := make(chan struct{}, 4)
+
+		svc := NewService(ServiceOptions{
+			CurrentVersion: func() string { return "0.15.21-beta.20261207010815.g7730964" },
+			DetectPlatform: func() PlatformMode { return PlatformSystemd },
+			Now:            nowFn,
+			ListStableReleases: func(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+				callIdx := upstreamCalls.Add(1)
+				if callIdx == 1 {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					<-gate
+				}
+				if shouldFail.Load() {
+					return nil, errors.New("mock network error")
+				}
+				return []ReleaseInfo{
+					{
+						Version:     "v0.15.21",
+						PublishedAt: clockNow,
+						PageURL:     "https://github.com/chen8945/QMediaSync/releases/tag/v0.15.21",
+					},
+				}, nil
+			},
+		})
+		svc.SetOnStatusChanged(func(summary UpdateStatusSummary) {
+			statusEvents.Add(1)
+		})
+
+		// 关闭自动检查时不触发请求
+		if svc.MaybeTriggerBackgroundCheck(false) {
+			t.Fatal("自动检查关闭时不应触发后台补查")
+		}
+		if upstreamCalls.Load() != 0 {
+			t.Fatalf("期望 0 次上游请求，实际 %d", upstreamCalls.Load())
+		}
+
+		// 并发触发单飞补查仅发出 1 次上游请求
+		if !svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("首次开启自动检查应触发后台补查")
+		}
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("首次后台补查未进入上游请求")
+		}
+		if svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("在途补查期间应被单飞拦截")
+		}
+		close(gate)
+		svc.Wait()
+
+		if upstreamCalls.Load() != 1 || statusEvents.Load() != 1 {
+			t.Fatalf("单飞统计异常：calls=%d events=%d", upstreamCalls.Load(), statusEvents.Load())
+		}
+		summary := svc.StatusSummary(true)
+		if summary.HasUpdate || !summary.IsPrereleaseCurrent || summary.AutoUpdateEligible {
+			t.Fatalf("同基线测试版面对 v0.15.21 状态异常：%+v", summary)
+		}
+
+		// 1 小时内不重复补查
+		advance(50 * time.Minute)
+		if svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("距离上次成功检查不足 1 小时不应补查")
+		}
+
+		// 超过 1 小时后触发，若失败应保留上次结果并进入 30 分钟冷却
+		advance(20 * time.Minute)
+		shouldFail.Store(true)
+		if !svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("超过 1 小时后应允许发起补查")
+		}
+		svc.Wait()
+		if upstreamCalls.Load() != 2 {
+			t.Fatalf("期望第 2 次补查执行，calls=%d", upstreamCalls.Load())
+		}
+		if afterFail := svc.StatusSummary(true); afterFail.LatestVersion != "v0.15.21" {
+			t.Fatalf("失败后应保留上次成功摘要版本，实际：%q", afterFail.LatestVersion)
+		}
+
+		advance(10 * time.Minute)
+		if svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("失败冷却期内不应重复补查")
+		}
+
+		// 超过 30 分钟冷却后可重试并切回成功
+		advance(25 * time.Minute)
+		shouldFail.Store(false)
+		if !svc.MaybeTriggerBackgroundCheck(true) {
+			t.Fatal("失败冷却结束后应允许再次补查")
+		}
+		svc.Wait()
+		if upstreamCalls.Load() != 3 {
+			t.Fatalf("期望冷却后执行第 3 次补查，calls=%d", upstreamCalls.Load())
+		}
+	})
+
+	t.Run("定时检查与无人值守自动更新严格门禁", func(t *testing.T) {
+		_, pubHex := useTestReleaseSigningKey(t)
+		_ = pubHex
+
+		makeSvc := func(currentVer string, platform PlatformMode, busy bool, installCount *atomic.Int32) *Service {
+			rootDir := t.TempDir()
+			return NewService(ServiceOptions{
+				CurrentVersion:   func() string { return currentVer },
+				ConfigDir:        func() string { return t.TempDir() },
+				RootDir:          func() string { return rootDir },
+				DetectPlatform:   func() PlatformMode { return platform },
+				IsDirWritable:    func(string) bool { return true },
+				RunsInstalledBin: func(string) bool { return true },
+				ListStableReleases: func(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+					return []ReleaseInfo{
+						{
+							Version:        "v2.0.0",
+							PublishedAt:    time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC),
+							DownloadURL:    testOfficialArchiveURL,
+							ChecksumURL:    testOfficialChecksumURL,
+							ChecksumSigURL: testOfficialChecksumSigURL,
+						},
+					}, nil
+				},
+				ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+					return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+						Version:        versionTag,
+						DownloadURL:    testOfficialArchiveURL,
+						ChecksumURL:    testOfficialChecksumURL,
+						ChecksumSigURL: testOfficialChecksumSigURL,
+					}, nil
+				},
+				GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+					installCount.Add(1)
+					return nil, errors.New("stop before real download")
+				},
+			})
+		}
+
+		cases := []struct {
+			name       string
+			currentVer string
+			platform   PlatformMode
+			autoCheck  bool
+			autoUpdate bool
+			busy       bool
+			wantAuto   bool
+		}{
+			{name: "Beta测试版跳过自动更新只点亮摘要", currentVer: "0.15.21-beta.20261207010815.g7730964", platform: PlatformSystemd, autoCheck: true, autoUpdate: true, wantAuto: false},
+			{name: "关闭自动更新仅检查不安装", currentVer: "v1.0.0", platform: PlatformSystemd, autoCheck: true, autoUpdate: false, wantAuto: false},
+			{name: "关闭自动检查不执行", currentVer: "v1.0.0", platform: PlatformSystemd, autoCheck: false, autoUpdate: true, wantAuto: false},
+			{name: "系统繁忙跳过本轮自动更新", currentVer: "v1.0.0", platform: PlatformSystemd, autoCheck: true, autoUpdate: true, busy: true, wantAuto: false},
+			{name: "不支持在线安装的环境跳过自动更新", currentVer: "v1.0.0", platform: PlatformUnsupported, autoCheck: true, autoUpdate: true, wantAuto: false},
+			{name: "满足全部条件时正式版触发自动更新", currentVer: "v1.0.0", platform: PlatformSystemd, autoCheck: true, autoUpdate: true, wantAuto: true},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var startCalls atomic.Int32
+				svc := makeSvc(tc.currentVer, tc.platform, tc.busy, &startCalls)
+				svc.RunScheduledCheckAndAutoUpdate(t.Context(), func() (bool, bool) {
+					return tc.autoCheck, tc.autoUpdate
+				}, func() (bool, string) {
+					if tc.busy {
+						return true, "同步队列繁忙"
+					}
+					return false, ""
+				})
+				svc.Wait()
+				got := startCalls.Load() > 0
+				if got != tc.wantAuto {
+					t.Fatalf("触发自动更新 = %v, want %v (summary=%+v)", got, tc.wantAuto, svc.StatusSummary(tc.autoCheck))
+				}
+			})
+		}
+
+		t.Run("systemd目录不可写时StatusSummary与CanOnlineUpdate保持一致且停机后不再启动更新", func(t *testing.T) {
+			readOnlySvc := NewService(ServiceOptions{
+				CurrentVersion:   func() string { return "v1.0.0" },
+				DetectPlatform:   func() PlatformMode { return PlatformSystemd },
+				IsDirWritable:    func(string) bool { return false },
+				RunsInstalledBin: func(string) bool { return true },
+			})
+			sum := readOnlySvc.StatusSummary(true)
+			if sum.OnlineUpdateSupported || sum.AutoUpdateEligible {
+				t.Fatalf("不可写 systemd 环境 StatusSummary 应报告不支持在线更新：%+v", sum)
+			}
+
+			baseCtx, baseCancel := context.WithCancel(t.Context())
+			baseCancel()
+			var startCalls atomic.Int32
+			stoppedSvc := NewService(ServiceOptions{
+				CurrentVersion:   func() string { return "v1.0.0" },
+				BaseContext:      func() context.Context { return baseCtx },
+				DetectPlatform:   func() PlatformMode { return PlatformSystemd },
+				IsDirWritable:    func(string) bool { return true },
+				RunsInstalledBin: func(string) bool { return true },
+				ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+					return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+						Version:        versionTag,
+						DownloadURL:    testOfficialArchiveURL,
+						ChecksumURL:    testOfficialChecksumURL,
+						ChecksumSigURL: testOfficialChecksumSigURL,
+					}, nil
+				},
+				GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+					return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
+				},
+				DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+					startCalls.Add(1)
+					return nil
+				},
+			})
+			if _, err := stoppedSvc.StartUpdate(t.Context(), "v2.0.0", "github"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("BaseContext 已取消时 StartUpdate err = %v, want context.Canceled", err)
+			}
+			stoppedSvc.RunScheduledCheckAndAutoUpdate(t.Context(), func() (bool, bool) { return true, true }, nil)
+			stoppedSvc.Wait()
+			if startCalls.Load() != 0 {
+				t.Fatalf("停机后不应触发后台下载，calls=%d", startCalls.Load())
+			}
+		})
+
+		t.Run("定时拉取期间关闭自动更新不触发安装且并发定时调用单飞不重入", func(t *testing.T) {
+			var autoUpdateOn atomic.Bool
+			autoUpdateOn.Store(true)
+			var listCalls atomic.Int32
+			var startCalls atomic.Int32
+			entered := make(chan struct{}, 2)
+			release := make(chan struct{})
+
+			svc := NewService(ServiceOptions{
+				CurrentVersion:   func() string { return "v1.0.0" },
+				ConfigDir:        func() string { return t.TempDir() },
+				RootDir:          func() string { return t.TempDir() },
+				DetectPlatform:   func() PlatformMode { return PlatformSystemd },
+				IsDirWritable:    func(string) bool { return true },
+				RunsInstalledBin: func(string) bool { return true },
+				ListStableReleases: func(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+					listCalls.Add(1)
+					entered <- struct{}{}
+					<-release
+					return []ReleaseInfo{
+						{
+							Version:        "v2.0.0",
+							PublishedAt:    time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC),
+							DownloadURL:    testOfficialArchiveURL,
+							ChecksumURL:    testOfficialChecksumURL,
+							ChecksumSigURL: testOfficialChecksumSigURL,
+						},
+					}, nil
+				},
+				ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+					return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+						Version:        versionTag,
+						DownloadURL:    testOfficialArchiveURL,
+						ChecksumURL:    testOfficialChecksumURL,
+						ChecksumSigURL: testOfficialChecksumSigURL,
+					}, nil
+				},
+				GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+					startCalls.Add(1)
+					return nil, errors.New("stop before real download")
+				},
+			})
+
+			policy := func() (bool, bool) {
+				return true, autoUpdateOn.Load()
+			}
+
+			done := make(chan struct{})
+			go func() {
+				svc.RunScheduledCheckAndAutoUpdate(t.Context(), policy, nil)
+				close(done)
+			}()
+
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("定时检查未进入 ListStableReleases")
+			}
+
+			// 并发重入必须被无锁单飞立即拦截，不发起第二次上游请求。
+			svc.RunScheduledCheckAndAutoUpdate(t.Context(), policy, nil)
+			// 模拟用户在拉取期间关闭自动更新，放行后不得触发 StartUpdate。
+			autoUpdateOn.Store(false)
+			close(release)
+			<-done
+			svc.Wait()
+
+			if listCalls.Load() != 1 {
+				t.Fatalf("并发定时检查应单飞仅调用 1 次，实际 %d 次", listCalls.Load())
+			}
+			if startCalls.Load() != 0 {
+				t.Fatalf("拉取期间关闭自动更新后不得触发 StartUpdate，实际 %d 次", startCalls.Load())
+			}
+		})
+
+		t.Run("StartUpdate网络预检期间关闭自动更新或系统变忙则中止启动下载", func(t *testing.T) {
+			for _, tc := range []struct {
+				name        string
+				disableAuto bool
+				turnBusy    bool
+			}{
+				{name: "预检期间关闭自动更新", disableAuto: true},
+				{name: "预检期间系统变忙", turnBusy: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var autoUpdateOn atomic.Bool
+					autoUpdateOn.Store(true)
+					var systemBusy atomic.Bool
+					var downloadCalls atomic.Int32
+
+					svc := NewService(ServiceOptions{
+						CurrentVersion:   func() string { return "v1.0.0" },
+						ConfigDir:        func() string { return t.TempDir() },
+						RootDir:          func() string { return t.TempDir() },
+						DetectPlatform:   func() PlatformMode { return PlatformSystemd },
+						IsDirWritable:    func(string) bool { return true },
+						RunsInstalledBin: func(string) bool { return true },
+						ListStableReleases: func(ctx context.Context, limit int) ([]ReleaseInfo, error) {
+							return []ReleaseInfo{
+								{
+									Version:        "v2.0.0",
+									PublishedAt:    time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC),
+									DownloadURL:    testOfficialArchiveURL,
+									ChecksumURL:    testOfficialChecksumURL,
+									ChecksumSigURL: testOfficialChecksumSigURL,
+								},
+							}, nil
+						},
+						ResolveRelease: func(ctx context.Context, versionTag string) (string, string, *ReleaseInfo, error) {
+							return testOfficialArchiveURL, testOfficialChecksumURL, &ReleaseInfo{
+								Version:        versionTag,
+								DownloadURL:    testOfficialArchiveURL,
+								ChecksumURL:    testOfficialChecksumURL,
+								ChecksumSigURL: testOfficialChecksumSigURL,
+							}, nil
+						},
+						GetDownloadAccess: func(ctx context.Context) (*github.GitHubAccess, error) {
+							if tc.disableAuto {
+								autoUpdateOn.Store(false)
+							}
+							if tc.turnBusy {
+								systemBusy.Store(true)
+							}
+							return &github.GitHubAccess{Type: github.ConnectionTypeDirect, Client: &http.Client{}}, nil
+						},
+						DownloadAsset: func(ctx context.Context, client *http.Client, downloadURL, fileName, userAgent string, callback func(bytesRead, totalBytes int64)) error {
+							downloadCalls.Add(1)
+							return nil
+						},
+					})
+
+					svc.RunScheduledCheckAndAutoUpdate(
+						t.Context(),
+						func() (bool, bool) { return true, autoUpdateOn.Load() },
+						func() (bool, string) {
+							if systemBusy.Load() {
+								return true, "自动备份启动"
+							}
+							return false, ""
+						},
+					)
+					svc.Wait()
+					if downloadCalls.Load() != 0 {
+						t.Fatalf("预检期间条件变更不得启动后台下载，downloadCalls=%d", downloadCalls.Load())
+					}
+				})
+			}
+		})
+	})
+}

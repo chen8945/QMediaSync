@@ -888,6 +888,10 @@ func InitCron() {
 	if err := updateBackupCronLocked(backupConfig); err != nil {
 		helpers.AppLogger.Errorf("应用自动备份定时设置失败：%v", err)
 	}
+	updateState := configsettings.GetUpdateSettingsState()
+	if err := updateAutoUpdateCronLocked(updateState.AutoCheckUpdate, updateState.UpdateCheckCron); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Errorf("应用自动检查更新定时设置失败：%v", err)
+	}
 
 	GlobalCron.Start()
 }

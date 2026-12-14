@@ -24,7 +24,12 @@ export function isUpdateRunningStatus(
   return status === 'downloading' || status === 'install'
 }
 
-export function useUpdate() {
+export interface UseUpdateOptions {
+  /** 是否在组件挂载时自动拉取版本列表与更新进度，默认 true；飞牛等需前置环境判断的页面可设为 false 后按需触发。 */
+  autoLoad?: boolean
+}
+
+export function useUpdate(options: UseUpdateOptions = {}) {
   const http = useHttpClient()
 
   const updateList = ref<UpdateInfo[]>([])
@@ -437,11 +442,16 @@ export function useUpdate() {
     }
   }
 
+  const initializeUpdateState = async () => {
+    await loadUpdateList()
+    await checkUpdateStatusOnLoad()
+  }
+
   onMounted(() => {
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    loadUpdateList().then(() => {
-      checkUpdateStatusOnLoad()
-    })
+    if (options.autoLoad !== false) {
+      void initializeUpdateState()
+    }
   })
 
   onBeforeUnmount(() => {
@@ -460,6 +470,7 @@ export function useUpdate() {
     showUpdateCompleteDialog,
     countdown,
     updateChannel,
+    initializeUpdateState,
     loadUpdateList,
     updateToVersion,
     cancelUpdate,

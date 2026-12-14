@@ -11,11 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
-
-	"github.com/hashicorp/go-version"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/updater/github"
@@ -114,18 +112,14 @@ func (g *GitHubUpdater) CheckForUpdate() (*UpdateInfo, error) {
 
 	latestRelease := releases[0]
 
-	// 比较版本
-	currentVer, err := version.NewVersion(g.CurrentVersion)
-	if err != nil {
-		return nil, fmt.Errorf("当前版本号无效：%w", err)
+	if _, ok := parseVersionInfo(g.CurrentVersion); !ok {
+		return nil, fmt.Errorf("当前版本号无效：%s", g.CurrentVersion)
+	}
+	if _, ok := parseVersionInfo(latestRelease.Version); !ok {
+		return nil, fmt.Errorf("最新版本号无效：%s", latestRelease.Version)
 	}
 
-	latestVer, err := version.NewVersion(latestRelease.Version)
-	if err != nil {
-		return nil, fmt.Errorf("最新版本号无效：%w", err)
-	}
-
-	hasUpdate := latestVer.GreaterThan(currentVer)
+	hasUpdate := IsUpgradeAvailable(g.CurrentVersion, latestRelease.Version)
 
 	// 获取完整的 release 信息来查找资源文件
 	fullReleases, err := g.getReleases()
@@ -308,19 +302,46 @@ func (g *GitHubUpdater) filterAndSortReleasesWithPreRelease(releases []GitHubRel
 			continue
 		}
 
-		// 根据设置决定是否包含预发布版本
-		if !includePreRelease && release.Prerelease {
+		// 根据设置决定是否包含预发布版本（同步校验 tag 预发布标识，防止 GitHub 漏勾 Pre-release 遮蔽正式版）
+		if !includePreRelease && (release.Prerelease || IsPrereleaseVersion(release.TagName)) {
 			continue
 		}
 
 		filtered = append(filtered, release)
 	}
 
-	// 按发布时间降序排序（最新的在前）
-	sort.Slice(filtered, func(i, j int) bool {
-		timeI, _ := time.Parse(time.RFC3339, filtered[i].PublishedAt)
-		timeJ, _ := time.Parse(time.RFC3339, filtered[j].PublishedAt)
-		return timeI.After(timeJ)
+	// 优先按语义版本号降序排序（同核心版本正式版在预发布前），再以发布时间降序兜底。
+	slices.SortStableFunc(filtered, func(a, b GitHubRelease) int {
+		infoA, okA := parseVersionInfo(a.TagName)
+		infoB, okB := parseVersionInfo(b.TagName)
+		if okA && okB {
+			if cmpCore := compareSegmentSlices(infoB.segments, infoA.segments); cmpCore != 0 {
+				return cmpCore
+			}
+			if infoA.isPrerelease != infoB.isPrerelease {
+				if infoA.isPrerelease {
+					return 1
+				}
+				return -1
+			}
+			if cmpVer := infoB.ver.Compare(infoA.ver); cmpVer != 0 {
+				return cmpVer
+			}
+		} else if okA != okB {
+			if okA {
+				return -1
+			}
+			return 1
+		}
+		timeA, _ := time.Parse(time.RFC3339, a.PublishedAt)
+		timeB, _ := time.Parse(time.RFC3339, b.PublishedAt)
+		if timeA.After(timeB) {
+			return -1
+		}
+		if timeB.After(timeA) {
+			return 1
+		}
+		return 0
 	})
 
 	// 限制返回数量

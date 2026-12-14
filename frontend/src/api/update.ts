@@ -12,6 +12,37 @@ export interface UpdateInfo {
   url: string
   latest?: boolean
   current?: boolean
+  has_update?: boolean
+}
+
+export interface UpdateStatusSummary {
+  auto_check_enabled: boolean
+  has_update: boolean
+  latest_version: string
+  current_version: string
+  is_prerelease_current: boolean
+  checked_at: number
+  online_update_supported: boolean
+  auto_update_eligible: boolean
+}
+
+export interface UpdateSettings {
+  auto_check_update: boolean
+  auto_update: boolean
+  update_check_cron: string
+  online_update_supported: boolean
+  is_prerelease_current: boolean
+  auto_update_eligible: boolean
+}
+
+export interface UpdateSettingsPayload {
+  auto_check_update: boolean
+  auto_update: boolean
+  update_check_cron?: string
+}
+
+export interface SaveUpdateSettingsResult extends SettingsSaveResult {
+  settings: UpdateSettings
 }
 
 export type UpdateChannel = 'github'
@@ -40,6 +71,35 @@ export const updatePublicMessages: Readonly<Record<string, string>> = {
   'version：不能为空': '请选择更新版本',
   'version：版本号格式不正确': '版本号格式不正确',
   'channel：不是允许的取值': '更新渠道无效',
+}
+
+export function isValidUpdateStatusSummary(raw: unknown): raw is UpdateStatusSummary {
+  if (!raw || typeof raw !== 'object') return false
+  const record = raw as Record<string, unknown>
+  return (
+    typeof record.auto_check_enabled === 'boolean' &&
+    typeof record.has_update === 'boolean' &&
+    typeof record.latest_version === 'string' &&
+    typeof record.current_version === 'string' &&
+    typeof record.is_prerelease_current === 'boolean' &&
+    typeof record.checked_at === 'number' &&
+    Number.isFinite(record.checked_at) &&
+    typeof record.online_update_supported === 'boolean' &&
+    typeof record.auto_update_eligible === 'boolean'
+  )
+}
+
+function isValidUpdateSettings(raw: unknown): raw is UpdateSettings {
+  if (!raw || typeof raw !== 'object') return false
+  const record = raw as Record<string, unknown>
+  return (
+    typeof record.auto_check_update === 'boolean' &&
+    typeof record.auto_update === 'boolean' &&
+    typeof record.update_check_cron === 'string' &&
+    typeof record.online_update_supported === 'boolean' &&
+    typeof record.is_prerelease_current === 'boolean' &&
+    typeof record.auto_update_eligible === 'boolean'
+  )
 }
 
 export async function fetchUpdateList(
@@ -97,4 +157,40 @@ export async function cancelUpdate(http: AxiosInstance): Promise<SettingsSaveRes
 
 export async function fetchIsFnOS(http: AxiosInstance): Promise<boolean> {
   return unwrapResponse(await http.get<APIResponse<boolean>>(`${SERVER_URL}/path/is-fn-os`)).data
+}
+
+export async function fetchUpdateStatus(http: AxiosInstance): Promise<UpdateStatusSummary> {
+  const response = await http.get<APIResponse<UpdateStatusSummary>>(`${SERVER_URL}/update/status`)
+  const data = unwrapResponse(response).data
+  if (!isValidUpdateStatusSummary(data)) {
+    throw new HttpResponseError(response)
+  }
+  return data
+}
+
+export async function fetchUpdateSettings(http: AxiosInstance): Promise<UpdateSettings> {
+  const response = await http.get<APIResponse<UpdateSettings>>(`${SERVER_URL}/setting/update`)
+  const data = unwrapResponse(response).data
+  if (!isValidUpdateSettings(data)) {
+    throw new HttpResponseError(response)
+  }
+  return data
+}
+
+export async function saveUpdateSettings(
+  http: AxiosInstance,
+  payload: UpdateSettingsPayload,
+): Promise<SaveUpdateSettingsResult> {
+  const response = await http.post<APIResponse<UpdateSettings>>(
+    `${SERVER_URL}/setting/update`,
+    payload,
+  )
+  const { data, warnings, message } = unwrapResponse(response)
+  if (!isValidUpdateSettings(data)) {
+    throw new HttpResponseError(response)
+  }
+  const result: SaveUpdateSettingsResult = message?.trim()
+    ? { settings: data, warnings, message }
+    : { settings: data, warnings }
+  return result
 }

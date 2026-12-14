@@ -1238,6 +1238,9 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 		if err != nil || !claimed {
 			return err
 		}
+		if err := inheritSupersededOpenListRemoteTaskIDWithDB(tx, supersededUploadTaskID, task); err != nil {
+			return err
+		}
 		if err := models.SaveDirectoryMonitorUploadTaskWithDB(tx, task); err != nil {
 			return err
 		}
@@ -1365,6 +1368,37 @@ func (service *Service) claimDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *m
 		return false, 0, nil
 	}
 	return false, 0, nil
+}
+
+func inheritSupersededOpenListRemoteTaskIDWithDB(tx *gorm.DB, oldUploadTaskID uint, task *models.DbUploadTask) error {
+	if tx == nil || oldUploadTaskID == 0 || task == nil ||
+		task.SourceType != models.SourceTypeOpenList ||
+		strings.TrimSpace(task.RemoteTaskId) != "" ||
+		task.UploadResult == models.UploadResultRemoteExists ||
+		task.SourceFingerprint == "" {
+		return nil
+	}
+	var oldTask models.DbUploadTask
+	err := tx.Select("id", "source_type", "account_id", "remote_full_path", "source_fingerprint", "remote_task_id").
+		Where("id = ? AND source = ? AND status = ?", oldUploadTaskID, models.UploadSourceDirectoryMonitor, models.UploadStatusFailed).
+		First(&oldTask).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	remoteTaskID := strings.TrimSpace(oldTask.RemoteTaskId)
+	if remoteTaskID == "" {
+		return nil
+	}
+	if oldTask.SourceType == models.SourceTypeOpenList &&
+		oldTask.AccountId == task.AccountId &&
+		oldTask.RemoteFullPath == task.RemoteFullPath &&
+		oldTask.SourceFingerprint == task.SourceFingerprint {
+		task.RemoteTaskId = remoteTaskID
+	}
+	return nil
 }
 
 func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldUploadTaskID uint, newUploadTaskID uint) error {
@@ -1734,14 +1768,19 @@ func cleanupInitialStatus(rule *models.DirectoryUploadRule) models.UploadSourceC
 }
 
 func cleanRemoteFilePath(rootPath string, rel string) string {
-	rootPath = strings.ReplaceAll(strings.TrimSpace(rootPath), "\\", "/")
-	if rootPath == "" {
-		rootPath = "/"
+	return joinRemoteFilePath(strings.TrimSpace(rootPath), rel)
+}
+
+func joinRemoteFilePath(parentPath string, rel string) string {
+	if strings.TrimSpace(parentPath) == "" {
+		parentPath = "/"
+	} else {
+		parentPath = strings.ReplaceAll(parentPath, "\\", "/")
+		if !strings.HasPrefix(parentPath, "/") {
+			parentPath = "/" + parentPath
+		}
 	}
-	if !strings.HasPrefix(rootPath, "/") {
-		rootPath = "/" + rootPath
-	}
-	parts := []string{rootPath}
+	parts := []string{parentPath}
 	for part := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
 		if part != "" && part != "." {
 			parts = append(parts, part)
@@ -2013,15 +2052,15 @@ func hasRemoteFile(remoteFile *RemoteFile) bool {
 func remoteFileDeleteTarget(sourceType models.SourceType, remoteFile *RemoteFile, remoteFilePath string, fileName string) string {
 	switch sourceType {
 	case models.SourceTypeBaiduPan:
-		if remoteFile != nil && strings.TrimSpace(remoteFile.Path) != "" {
-			return strings.TrimSpace(remoteFile.Path)
+		if remoteFile != nil && remoteFile.Path != "" {
+			return remoteFile.Path
 		}
-		return strings.TrimSpace(remoteFilePath)
+		return remoteFilePath
 	case models.SourceTypeOpenList:
-		if remoteFile != nil && strings.TrimSpace(remoteFile.Name) != "" {
-			return strings.TrimSpace(remoteFile.Name)
+		if remoteFile != nil && remoteFile.Name != "" {
+			return remoteFile.Name
 		}
-		return strings.TrimSpace(fileName)
+		return fileName
 	default:
 		if remoteFile != nil {
 			return strings.TrimSpace(remoteFile.ID)
@@ -2142,11 +2181,10 @@ func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.D
 		currentPath = "/"
 	}
 	for segment := range strings.SplitSeq(relativeDir, "/") {
-		segment = strings.TrimSpace(segment)
 		if segment == "" || segment == "." {
 			continue
 		}
-		nextPath := cleanRemoteFilePath(currentPath, segment)
+		nextPath := joinRemoteFilePath(currentPath, segment)
 		if cachedID, ok := client.cache.Get(rule.AccountId, nextPath); ok {
 			parentID = cachedID
 			currentPath = nextPath
@@ -2286,9 +2324,7 @@ func (client *baiduPanRemoteClient) FindFile(ctx context.Context, parentPath str
 	if client == nil || client.client == nil {
 		return nil, errors.New("百度网盘远端客户端为空")
 	}
-	parentPath = strings.TrimSpace(parentPath)
-	fileName = strings.TrimSpace(fileName)
-	if parentPath == "" || fileName == "" {
+	if strings.TrimSpace(parentPath) == "" || fileName == "" {
 		return nil, nil
 	}
 	const pageSize = 1000
@@ -2311,9 +2347,9 @@ func (client *baiduPanRemoteClient) FindFile(ctx context.Context, parentPath str
 			if item.FsId > 0 {
 				fileID = strconv.FormatUint(item.FsId, 10)
 			}
-			filePath := strings.TrimSpace(item.Path)
+			filePath := item.Path
 			if filePath == "" {
-				filePath = cleanRemoteFilePath(parentPath, fileName)
+				filePath = joinRemoteFilePath(parentPath, fileName)
 			}
 			sizeBytes, err := baidupan.SafeFileSize(item.Size)
 			if err != nil {
@@ -2341,16 +2377,15 @@ func (client *baiduPanRemoteClient) DeleteFile(ctx context.Context, parentPath s
 	if client == nil || client.client == nil {
 		return errors.New("百度网盘远端客户端为空")
 	}
-	targetPath := strings.TrimSpace(fileTarget)
-	if targetPath == "" {
+	targetPath := fileTarget
+	if targetPath == "" || strings.TrimSpace(targetPath) == "" {
 		return errors.New("远端文件信息为空")
 	}
 	if !strings.HasPrefix(targetPath, "/") {
-		parentPath = strings.TrimSpace(parentPath)
-		if parentPath == "" {
+		if strings.TrimSpace(parentPath) == "" {
 			return errors.New("远端文件信息为空")
 		}
-		targetPath = cleanRemoteFilePath(parentPath, targetPath)
+		targetPath = joinRemoteFilePath(parentPath, targetPath)
 	}
 	return client.client.Del(ctx, []string{targetPath})
 }
@@ -2394,7 +2429,7 @@ func (client *openListRemoteClient) EnsureDir(ctx context.Context, rule *models.
 		return RemoteDirectory{}, errors.New("远端上传根目录不能为空")
 	}
 	rootPath := cleanRemoteFilePath(rule.RemoteRootPath, "")
-	targetPath := cleanRemoteFilePath(rootPath, relativeDir)
+	targetPath := joinRemoteFilePath(rootPath, relativeDir)
 	if cachedPath, ok := client.cache.Get(rule.AccountId, targetPath); ok {
 		return RemoteDirectory{ID: cachedPath, Path: cachedPath}, nil
 	}
@@ -2419,11 +2454,10 @@ func (client *openListRemoteClient) EnsureDir(ctx context.Context, rule *models.
 	cleanRel := strings.Trim(filepath.ToSlash(relativeDir), "/")
 	if cleanRel != "" && cleanRel != "." {
 		for segment := range strings.SplitSeq(cleanRel, "/") {
-			segment = strings.TrimSpace(segment)
 			if segment == "" || segment == "." {
 				continue
 			}
-			nextPath := cleanRemoteFilePath(currentPath, segment)
+			nextPath := joinRemoteFilePath(currentPath, segment)
 			if err := client.ensureSingleDir(ctx, rule.AccountId, nextPath); err != nil {
 				return RemoteDirectory{}, err
 			}
@@ -2480,9 +2514,7 @@ func (client *openListRemoteClient) FindFile(ctx context.Context, parentPath str
 	if client == nil || client.client == nil {
 		return nil, errors.New("OpenList 远端客户端为空")
 	}
-	parentPath = strings.TrimSpace(parentPath)
-	fileName = strings.TrimSpace(fileName)
-	if parentPath == "" || fileName == "" {
+	if strings.TrimSpace(parentPath) == "" || fileName == "" {
 		return nil, nil
 	}
 	const pageSize = 200
@@ -2506,7 +2538,7 @@ func (client *openListRemoteClient) FindFile(ctx context.Context, parentPath str
 			return &RemoteFile{
 				ID:    strings.TrimSpace(item.ID),
 				Name:  item.Name,
-				Path:  cleanRemoteFilePath(parentPath, item.Name),
+				Path:  joinRemoteFilePath(parentPath, item.Name),
 				SHA1:  sha1,
 				MD5:   md5Sum,
 				Size:  item.Size,
@@ -2523,12 +2555,11 @@ func (client *openListRemoteClient) DeleteFile(ctx context.Context, parentPath s
 	if client == nil || client.client == nil {
 		return errors.New("OpenList 远端客户端为空")
 	}
-	parentPath = strings.TrimSpace(parentPath)
-	fileName := strings.TrimSpace(fileTarget)
+	fileName := fileTarget
 	if strings.Contains(fileName, "/") {
 		fileName = pathpkg.Base(fileName)
 	}
-	if parentPath == "" || fileName == "" || fileName == "." || fileName == "/" {
+	if strings.TrimSpace(parentPath) == "" || fileName == "" || strings.TrimSpace(fileName) == "" || fileName == "." || fileName == "/" {
 		return errors.New("远端文件信息为空")
 	}
 	return client.client.DelContext(ctx, parentPath, []string{fileName})

@@ -16,6 +16,7 @@ import {
   setRouteDocumentTitle,
   syncDocumentTitle,
 } from '@/utils/documentTitle'
+import { reloadTaskToastPrefs, saveTaskToastPrefs } from '@/utils/taskToastPrefs'
 
 enableAutoUnmount(afterEach)
 
@@ -65,6 +66,8 @@ describe('documentTitle 统一标题管理', () => {
   const originalRealtimeSupported = realtimeSupported.value
 
   beforeEach(() => {
+    localStorage.clear()
+    reloadTaskToastPrefs()
     resetDocumentTitleState()
     document.title = 'QMediaSync'
     MockEventSource.instances = []
@@ -73,6 +76,8 @@ describe('documentTitle 统一标题管理', () => {
   })
 
   afterEach(() => {
+    localStorage.clear()
+    reloadTaskToastPrefs()
     resetDocumentTitleState()
     realtimeSupported.value = originalRealtimeSupported
     vi.unstubAllGlobals()
@@ -158,7 +163,14 @@ describe('documentTitle 统一标题管理', () => {
     // 未登录不建立 SSE 订阅
     expect(MockEventSource.instances).toHaveLength(0)
 
+    // 默认关闭标签页任务显示：登录后也不订阅 SSE 标题统计
     authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+    await flushPromises()
+    expect(MockEventSource.instances).toHaveLength(0)
+    expect(document.title).toBe('首页 - QMediaSync')
+
+    // 开启开关后建立订阅并同步标题
+    saveTaskToastPrefs({ showTabTaskTitle: true })
     await flushPromises()
     expect(MockEventSource.instances).toHaveLength(1)
 
@@ -170,22 +182,44 @@ describe('documentTitle 统一标题管理', () => {
     source.emit('scraper_task_start', { task_id: 11, path_name: '/media' })
     expect(document.title).toBe('(2) 运行中 · 首页 - QMediaSync')
 
-    source.emit('upload_queue_status_changed', { running: true })
+    // 关闭开关后立即取消标题订阅并恢复干净标题
+    saveTaskToastPrefs({ showTabTaskTitle: false })
+    await flushPromises()
+    expect(document.title).toBe('首页 - QMediaSync')
+    expect(source.closed).toBe(true)
+
+    // 重新开启开关继续追踪
+    saveTaskToastPrefs({ showTabTaskTitle: true })
+    await flushPromises()
+    const activeSource = MockEventSource.instances.at(-1)!
+
+    activeSource.emit('strm_sync_task_start', { task_id: 101, sync_id: 201 })
+    expect(document.title).toBe('(1) 同步中 · 首页 - QMediaSync')
+
+    activeSource.emit('scraper_task_start', { task_id: 11, path_name: '/media' })
+    expect(document.title).toBe('(2) 运行中 · 首页 - QMediaSync')
+
+    activeSource.emit('upload_queue_status_changed', { running: true })
     expect(document.title).toBe('(3) 运行中 · 首页 - QMediaSync')
 
-    source.emit('directory_operation_changed', { id: 88, status: 'running' })
+    activeSource.emit('directory_operation_changed', { id: 88, status: 'running' })
     expect(document.title).toBe('(4) 运行中 · 首页 - QMediaSync')
 
-    source.emit('strm_sync_task_complete', { task_id: 101, sync_id: 201, success: true, status: 2 })
-    source.emit('scraper_task_complete', { task_id: 11, success: true })
-    source.emit('directory_operation_changed', { id: 88, status: 'completed' })
+    activeSource.emit('strm_sync_task_complete', {
+      task_id: 101,
+      sync_id: 201,
+      success: true,
+      status: 2,
+    })
+    activeSource.emit('scraper_task_complete', { task_id: 11, success: true })
+    activeSource.emit('directory_operation_changed', { id: 88, status: 'completed' })
     expect(document.title).toBe('(1) 上传中 · 首页 - QMediaSync')
 
     // 登出清理立即复原标题并断开订阅
     authStore.clearAuth()
     await flushPromises()
     expect(document.title).toBe('首页 - QMediaSync')
-    expect(source.closed).toBe(true)
+    expect(activeSource.closed).toBe(true)
 
     // 重新登录并进入隔离路由 setup 时不订阅、不展示计数
     authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf-2' })
@@ -218,6 +252,7 @@ describe('documentTitle 统一标题管理', () => {
     })
 
     const wrapper = mount(Host, { global: { plugins: [pinia, router] } })
+    saveTaskToastPrefs({ showTabTaskTitle: true })
     await flushPromises()
     const source = MockEventSource.instances[0]!
 

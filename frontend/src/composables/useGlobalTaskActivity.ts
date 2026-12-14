@@ -7,7 +7,7 @@ import {
   isAuthIsolatedRoute,
   setActiveTaskTitleCount,
 } from '@/utils/documentTitle'
-import { registerGlobalTaskAuthClearHandler } from '@/utils/taskToastPrefs'
+import { registerGlobalTaskAuthClearHandler, useTaskToastPrefs } from '@/utils/taskToastPrefs'
 
 const MAX_TRACKED_ACTIVE_TASKS = 64
 
@@ -56,6 +56,7 @@ const resolveDirectoryOpKey = (data: Record<string, unknown>): string | null => 
 export function useGlobalTaskActivity() {
   const route = useRoute()
   const authStore = useAuthStore()
+  const { prefs: taskToastPrefs } = useTaskToastPrefs()
 
   const activeSyncTasks = new Set<string>()
   const activeScrapeTasks = new Set<string>()
@@ -158,7 +159,10 @@ export function useGlobalTaskActivity() {
     ]
   }
 
-  const shouldTrack = () => authStore.isAuthenticated && !isAuthIsolatedRoute(route.name)
+  const shouldTrack = () =>
+    authStore.isAuthenticated &&
+    !isAuthIsolatedRoute(route.name) &&
+    taskToastPrefs.value.showTabTaskTitle
 
   watch(
     shouldTrack,

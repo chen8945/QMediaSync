@@ -69,7 +69,6 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     ['/settings/account-security', '系统设置'],
     ['/settings/transfer-providers', '系统设置'],
     ['/settings/operations', '系统设置'],
-    ['/settings/update', '系统设置'],
     ['/directory-uploads', 'STRM 同步'],
     ['/scrape-paths', '刮削整理'],
     ['/database/repair', '备份与恢复'],
@@ -91,13 +90,16 @@ describe('侧边栏子菜单按 meta.parent 展开', () => {
     wrapper.unmount()
   })
 
-  it('没有 meta.parent 的一级页面不展开任何子菜单', async () => {
-    const { wrapper } = await createMenuHarness('/accounts')
+  it.each([['/accounts'], ['/update']])(
+    '没有 meta.parent 的一级页面 %s 不展开任何子菜单',
+    async (path) => {
+      const { wrapper } = await createMenuHarness(path)
 
-    expect(openedSubMenuTitles(wrapper)).toEqual([])
+      expect(openedSubMenuTitles(wrapper)).toEqual([])
 
-    wrapper.unmount()
-  })
+      wrapper.unmount()
+    },
+  )
 
   // el-menu 只在初始化时读取一次 default-openeds，SPA 内跳转必须由菜单实例的 open() 兜底。
   it('SPA 内跳转到其他一级菜单下的页面时展开目标子菜单', async () => {

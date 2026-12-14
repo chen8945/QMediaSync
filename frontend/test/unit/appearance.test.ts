@@ -20,6 +20,7 @@ import {
   type AppearanceStorageAdapter,
 } from '@/theme/appearance'
 import { BUILTIN_THEMES } from '@/theme/registry'
+import { reloadTaskToastPrefs } from '@/utils/taskToastPrefs'
 import AppAppearanceSettings from '@/views/settings/tabs/AppAppearanceSettings.vue'
 
 interface MockMediaQueryController {
@@ -816,5 +817,18 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     expect(wrapper.find('.el-alert--warning').exists()).toBe(true)
     expect(warningSpy).not.toHaveBeenCalled()
     expect(successSpy).not.toHaveBeenCalled()
+
+    // 浏览器任务提示三个开关默认均为关闭，且支持就地切换
+    const tabTitleSwitch = wrapper.get('[aria-label="标签页显示运行中任务（默认关）"]')
+    const failureSwitch = wrapper.get('[aria-label="失败提示（默认关）"]')
+    const successSwitch = wrapper.get('[aria-label="成功提示（默认关）"]')
+    expect((tabTitleSwitch.element as HTMLInputElement).checked).toBe(false)
+    expect((failureSwitch.element as HTMLInputElement).checked).toBe(false)
+    expect((successSwitch.element as HTMLInputElement).checked).toBe(false)
+
+    await tabTitleSwitch.trigger('click')
+    expect((tabTitleSwitch.element as HTMLInputElement).checked).toBe(true)
+    localStorage.clear()
+    reloadTaskToastPrefs()
   })
 })

@@ -167,11 +167,14 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		sessionAPI.POST("/baidupan/oauth-confirm", controllers.ConfirmBaiDuPanOAuthCode) // 确认百度网盘 OAuth 登录
 		api.GET("/baidupan/status", controllers.GetBaiDuPanStatus)                       // 查询百度网盘状态
 
-		sessionAPI.GET("/update/last", controllers.GetLastRelease)         // 获取最新版本
-		sessionAPI.GET("/update/channel", controllers.GetUpdateChannel)    // 获取当前生效的 GitHub 更新通道状态
-		sessionAPI.POST("/update/to-version", controllers.UpdateToVersion) // 获取更新版本
-		sessionAPI.GET("/update/progress", controllers.UpdateProgress)     // 获取更新进度
-		sessionAPI.POST("/update/cancel", controllers.CancelUpdate)        // 取消更新
+		sessionAPI.GET("/update/status", controllers.GetUpdateStatus)        // 获取轻量更新状态摘要
+		sessionAPI.GET("/update/last", controllers.GetLastRelease)           // 获取最新版本
+		sessionAPI.GET("/update/channel", controllers.GetUpdateChannel)      // 获取当前生效的 GitHub 更新通道状态
+		sessionAPI.POST("/update/to-version", controllers.UpdateToVersion)   // 获取更新版本
+		sessionAPI.GET("/update/progress", controllers.UpdateProgress)       // 获取更新进度
+		sessionAPI.POST("/update/cancel", controllers.CancelUpdate)          // 取消更新
+		sessionAPI.GET("/setting/update", controllers.GetUpdateSettings)     // 获取自动检查与自动更新设置
+		sessionAPI.POST("/setting/update", controllers.UpdateUpdateSettings) // 更新自动检查与自动更新设置
 
 		api.GET("/user/info", controllers.GetUserInfo)                                             // 获取当前用户信息
 		sessionAPI.POST("/logout", controllers.LogoutAction)                                       // 退出当前登录会话

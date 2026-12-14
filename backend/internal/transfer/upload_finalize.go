@@ -611,9 +611,7 @@ func remoteParentPathForStrmTask(remoteFilePath string, fileName string) string 
 		}
 		return parent
 	}
-	remoteFilePath = strings.TrimSpace(remoteFilePath)
-	fileName = strings.TrimSpace(fileName)
-	if remoteFilePath == "" || fileName == "" {
+	if strings.TrimSpace(remoteFilePath) == "" || fileName == "" || strings.TrimSpace(fileName) == "" {
 		return remoteFilePath
 	}
 	cleaned := path.Clean(remoteFilePath)

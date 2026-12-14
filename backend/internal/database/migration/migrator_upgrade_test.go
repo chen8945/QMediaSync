@@ -1698,8 +1698,11 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 		t.Fatalf("rule 3（sync_path_id=0）应归一化为 NULL：%+v err=%v", r3, err)
 	}
 	var ut1, ut2 models.DbUploadTask
-	if err := conn.First(&ut1, 1).Error; err != nil || ut1.DirectoryUploadRuleId == nil || *ut1.DirectoryUploadRuleId != 1 || ut1.RemotePathId != "up-1" || ut1.Error != "err-u1" || ut1.StartTime != 10000 || ut1.EndTime != 20000 || ut1.LastRetryTime != 15000 {
+	if err := conn.First(&ut1, 1).Error; err != nil || ut1.DirectoryUploadRuleId == nil || *ut1.DirectoryUploadRuleId != 1 || ut1.RemotePathId != "up-1" || ut1.RemoteTaskId != "" || ut1.Error != "err-u1" || ut1.StartTime != 10000 || ut1.EndTime != 20000 || ut1.LastRetryTime != 15000 {
 		t.Fatalf("upload_tasks 1 回填异常：%+v err=%v", ut1, err)
+	}
+	if !conn.Migrator().HasColumn(&models.DbUploadTask{}, "remote_task_id") {
+		t.Fatal("upload_tasks 升级后缺少 remote_task_id 列")
 	}
 	if err := conn.First(&ut2, 2).Error; err != nil || ut2.DirectoryUploadRuleId == nil || *ut2.DirectoryUploadRuleId != 1 {
 		t.Fatalf("upload_tasks 2 按单规则回填异常：%+v err=%v", ut2, err)
@@ -2115,7 +2118,10 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
-		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON {
+		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON ||
+		freshSettings.AutoCheckUpdate != upgradedSettings.AutoCheckUpdate ||
+		freshSettings.AutoUpdate != upgradedSettings.AutoUpdate ||
+		freshSettings.UpdateCheckCron != upgradedSettings.UpdateCheckCron {
 		t.Fatalf("Settings 新增默认值不等价：\nfresh:    %+v\nupgraded: %+v", freshSettings, upgradedSettings)
 	}
 

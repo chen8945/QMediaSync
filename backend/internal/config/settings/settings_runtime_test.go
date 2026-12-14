@@ -650,3 +650,78 @@ func TestLoadSettingsPreserves100MiBMinVideoSizeBytes(t *testing.T) {
 		t.Fatalf("数据库 min_video_size_bytes = %d，期望原样保留 %d", reloaded.MinVideoSizeBytes, wantMinVideoSizeBytes)
 	}
 }
+
+func TestUpdateSettingsDefaultsSyncAndPersist(t *testing.T) {
+	t.Cleanup(configruntime.Reset)
+	setupHttpProxyTest(t)
+
+	if models.DefaultUpdateCheckCron != configruntime.DefaultUpdateCheckCron {
+		t.Fatalf("DefaultUpdateCheckCron 不一致：models=%q configruntime=%q", models.DefaultUpdateCheckCron, configruntime.DefaultUpdateCheckCron)
+	}
+	def := models.DefaultV75Settings()
+	if !def.AutoCheckUpdate || def.AutoUpdate || def.UpdateCheckCron != models.DefaultUpdateCheckCron {
+		t.Fatalf("DefaultV75Settings 更新策略默认值异常：%+v", def)
+	}
+
+	initState := GetUpdateSettingsState()
+	if !initState.AutoCheckUpdate || initState.AutoUpdate || initState.UpdateCheckCron != models.DefaultUpdateCheckCron {
+		t.Fatalf("初始 GetUpdateSettingsState 异常：%+v", initState)
+	}
+
+	autoCheck := true
+	autoUpdate := true
+	cronExpr := "30 6 * * *"
+	saved, err := SaveUpdateSettings(t.Context(), UpdateSettingsUpdate{
+		AutoCheckUpdate: &autoCheck,
+		AutoUpdate:      &autoUpdate,
+		UpdateCheckCron: &cronExpr,
+	})
+	if err != nil {
+		t.Fatalf("SaveUpdateSettings() error = %v", err)
+	}
+	if !saved.AutoCheckUpdate || !saved.AutoUpdate || saved.UpdateCheckCron != cronExpr {
+		t.Fatalf("保存返回值异常：%+v", saved)
+	}
+	if snap := configruntime.Current().UpdatePolicy; snap != (configruntime.UpdatePolicySnapshot{
+		AutoCheckUpdate: true,
+		AutoUpdate:      true,
+		UpdateCheckCron: cronExpr,
+	}) {
+		t.Fatalf("configruntime.Current().UpdatePolicy = %+v", snap)
+	}
+
+	// 关闭自动检查时必须联动关闭自动更新
+	disableCheck := false
+	saved2, err := SaveUpdateSettings(t.Context(), UpdateSettingsUpdate{
+		AutoCheckUpdate: &disableCheck,
+	})
+	if err != nil {
+		t.Fatalf("关闭自动检查失败：%v", err)
+	}
+	if saved2.AutoCheckUpdate || saved2.AutoUpdate {
+		t.Fatalf("关闭自动检查后未联动关闭自动更新：%+v", saved2)
+	}
+
+	var stored models.Settings
+	if err := db.Db.First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.AutoCheckUpdate || stored.AutoUpdate || stored.UpdateCheckCron != cronExpr {
+		t.Fatalf("持久化数据库字段异常：%+v", stored)
+	}
+
+	// 运行时快照被重置（Generation == 0）时写入不得发生自死锁
+	configruntime.Reset()
+	cron2 := "45 5 * * *"
+	reEnable := true
+	saved3, err := SaveUpdateSettings(t.Context(), UpdateSettingsUpdate{
+		AutoCheckUpdate: &reEnable,
+		UpdateCheckCron: &cron2,
+	})
+	if err != nil {
+		t.Fatalf("Generation==0 时保存更新设置失败：%v", err)
+	}
+	if !saved3.AutoCheckUpdate || saved3.AutoUpdate || saved3.UpdateCheckCron != cron2 {
+		t.Fatalf("Generation==0 时保存响应异常：%+v", saved3)
+	}
+}

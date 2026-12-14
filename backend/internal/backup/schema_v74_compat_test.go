@@ -654,7 +654,9 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 	if settings.DownloadThreads != 5 || settings.FileDetailThreads != 4 || settings.OpenlistRetryDelaySeconds != 30 || settings.HttpProxy != "http://proxy.v74.invalid:7890" ||
 		settings.MinVideoSizeBytes != 104857600 || settings.BaiduPanApiQPS != 3 ||
 		settings.LogLevel != "info" || settings.LogMaxSizeBytes != 10*1024*1024 || settings.LogMaxBackups != 15 || settings.LogMaxAgeDays != 7 ||
-		settings.TrustedProxiesJSON != wantDefaults.TrustedProxiesJSON || settings.GithubMirrorURL != "" {
+		settings.TrustedProxiesJSON != wantDefaults.TrustedProxiesJSON || settings.GithubMirrorURL != "" ||
+		settings.AutoCheckUpdate != wantDefaults.AutoCheckUpdate || settings.AutoUpdate != wantDefaults.AutoUpdate ||
+		settings.UpdateCheckCron != wantDefaults.UpdateCheckCron {
 		t.Fatalf("settings v74 -> v75 conversion mismatch: %+v", settings)
 	}
 
@@ -680,7 +682,7 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 	if err := conn.Order("id").Find(&upTasks).Error; err != nil || len(upTasks) != 3 {
 		t.Fatalf("upload_tasks count=%d err=%v", len(upTasks), err)
 	}
-	if upTasks[0].DirectoryUploadRuleId == nil || *upTasks[0].DirectoryUploadRuleId != 1 || upTasks[0].RemotePathId != "parent-100" || upTasks[0].Error != "up-err" || upTasks[0].StartTime != 2001000 || upTasks[0].EndTime != 2009000 || upTasks[0].LastRetryTime != 2005000 {
+	if upTasks[0].DirectoryUploadRuleId == nil || *upTasks[0].DirectoryUploadRuleId != 1 || upTasks[0].RemotePathId != "parent-100" || upTasks[0].RemoteTaskId != "" || upTasks[0].Error != "up-err" || upTasks[0].StartTime != 2001000 || upTasks[0].EndTime != 2009000 || upTasks[0].LastRetryTime != 2005000 {
 		t.Fatalf("upload task 100 mismatch: %+v", upTasks[0])
 	}
 	if upTasks[1].DirectoryUploadRuleId == nil || *upTasks[1].DirectoryUploadRuleId != 2 {

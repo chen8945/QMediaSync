@@ -752,8 +752,8 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '系统运维', requiresAuth: true, showInMenu: false },
   })),
   {
-    path: '/settings/update',
-    name: 'settings-update',
+    path: '/update',
+    name: 'update',
     component: AppUpdate,
     meta: {
       title: '版本更新',
@@ -763,12 +763,18 @@ const routes: RouteRecordRaw[] = [
         variant: 'management',
       },
       requiresAuth: true,
-      parent: 'settings',
       icon: 'Refresh',
       showInMenu: true,
     },
   },
   // 旧路径重定向：保持外部书签、历史记录和旧文档链接可用
+  {
+    path: '/settings/update',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: '/update',
+      query: to.query,
+    }),
+  },
   {
     path: '/proxy',
     redirect: (to: RouteLocationGeneric) => ({
@@ -799,14 +805,6 @@ const router = createRouter({
 
 // 路由守卫
 router.beforeEach(async (to) => {
-  if (to.name === 'settings-operations' && to.hash === '#update') {
-    return {
-      path: '/settings/update',
-      query: to.query,
-      replace: true,
-    }
-  }
-
   const authStore = useAuthStore()
 
   if (!authStore.hasInitialized && authStore.authStatus === 'checking') {
