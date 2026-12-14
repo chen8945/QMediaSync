@@ -21,6 +21,13 @@ const dispatchAnimationEnd = (el: HTMLElement, animationName: string, bubbles = 
   el.dispatchEvent(event)
 }
 
+const advanceTwoFrames = async () => {
+  vi.advanceTimersToNextFrame()
+  await flushPromises()
+  vi.advanceTimersToNextFrame()
+  await flushPromises()
+}
+
 const mockReducedMotion = (matches: boolean) => {
   vi.stubGlobal(
     'matchMedia',
@@ -74,7 +81,7 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     document.body.innerHTML = ''
   })
 
-  it('立即剥离 query.setting（保留 hash 与其他 query），滚动居中、通过 animationend 精准清理高亮并忽略无关动画', async () => {
+  it('双帧稳定后滚动居中并聚焦，错峰剥离 query.setting，且通过 animationend 精准清理高亮', async () => {
     const router = await createTestRouter('/settings/operations?tab=1&setting=出站代理地址#network')
 
     const row = document.createElement('div')
@@ -95,12 +102,17 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     expect(handle).not.toBeNull()
     await flushPromises()
 
-    // query.setting 被立即剥离，同时保留 hash 与其他 query 参数
+    // 错峰剥离：首帧定位阶段尚未调用 router.replace 抢占并发渲染
+    expect(router.currentRoute.value.query.setting).toBe('出站代理地址')
+    expect(scrollIntoView).not.toHaveBeenCalled()
+
+    await advanceTwoFrames()
+    await expect(handle!.done).resolves.toBe(true)
+    await flushPromises()
+
     expect(router.currentRoute.value.query.setting).toBeUndefined()
     expect(router.currentRoute.value.query.tab).toBe('1')
     expect(router.currentRoute.value.hash).toBe('#network')
-
-    await expect(handle!.done).resolves.toBe(true)
     expect(scrollIntoView).toHaveBeenCalledWith({
       behavior: 'smooth',
       block: 'center',
@@ -122,9 +134,9 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('未触发 animationend 时在 2600ms + 500ms 兜底定时器到期后清理高亮与监听', async () => {
+  it('支持 2600ms+500ms 兜底清理与减弱动效模式（auto 滚动并按 2600ms 定时清理）', async () => {
+    // 1. 兜底定时器保护（未触发 animationend 时）
     const router = await createTestRouter('/settings/operations?setting=出站代理地址#network')
-
     const row = document.createElement('div')
     row.dataset.settingLabel = '出站代理地址'
     row.scrollIntoView = vi.fn()
@@ -133,36 +145,32 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     const removeListenerSpy = vi.spyOn(row, 'removeEventListener')
     const handle = focusSettingByQuery(router, router.currentRoute.value)
     await flushPromises()
+    await advanceTwoFrames()
     await expect(handle!.done).resolves.toBe(true)
 
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
-
-    // 2600ms 时仍由兜底窗口保护，尚未提前强拆
     vi.advanceTimersByTime(SETTING_HIGHLIGHT_DURATION_MS)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
 
-    // 兜底缓冲到期后清理类名与 animationend 监听
     vi.advanceTimersByTime(SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
     expect(removeListenerSpy).toHaveBeenCalledWith('animationend', expect.any(Function))
-  })
 
-  it('减弱动效模式使用 auto 滚动并在 2600ms 定时清理高亮（不依赖 animationend）', async () => {
+    // 2. 减弱动效模式
     mockReducedMotion(true)
-    const router = await createTestRouter('/settings/operations?setting=出站代理地址#network')
-
-    const row = document.createElement('div')
-    row.dataset.settingLabel = '出站代理地址'
-    const scrollIntoView = vi.fn()
-    row.scrollIntoView = scrollIntoView
-    document.body.appendChild(row)
-
+    const reducedRouter = await createTestRouter(
+      '/settings/operations?setting=出站代理地址#network',
+    )
+    const reducedScroll = vi.fn()
+    row.scrollIntoView = reducedScroll
     const addListenerSpy = vi.spyOn(row, 'addEventListener')
-    const handle = focusSettingByQuery(router, router.currentRoute.value)
-    await flushPromises()
-    await expect(handle!.done).resolves.toBe(true)
 
-    expect(scrollIntoView).toHaveBeenCalledWith({
+    const reducedHandle = focusSettingByQuery(reducedRouter, reducedRouter.currentRoute.value)
+    await flushPromises()
+    await advanceTwoFrames()
+    await expect(reducedHandle!.done).resolves.toBe(true)
+
+    expect(reducedScroll).toHaveBeenCalledWith({
       behavior: 'auto',
       block: 'center',
     })
@@ -171,75 +179,11 @@ describe('settingFocus 定位、高亮与聚焦', () => {
 
     vi.advanceTimersByTime(SETTING_HIGHLIGHT_DURATION_MS - 1)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
-
     vi.advanceTimersByTime(1)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
   })
 
-  it('取消进行中的设置定位高亮时同步解绑 animationend 监听并清除兜底定时器', async () => {
-    const router = await createTestRouter('/settings/operations?setting=出站代理地址#network')
-
-    const row = document.createElement('div')
-    row.dataset.settingLabel = '出站代理地址'
-    row.scrollIntoView = vi.fn()
-    document.body.appendChild(row)
-
-    const removeListenerSpy = vi.spyOn(row, 'removeEventListener')
-    const handle = focusSettingByQuery(router, router.currentRoute.value)
-    await flushPromises()
-    await expect(handle!.done).resolves.toBe(true)
-
-    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
-    expect(vi.getTimerCount()).toBe(1)
-
-    handle!.cancel()
-    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
-    expect(removeListenerSpy).toHaveBeenCalledWith('animationend', expect.any(Function))
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('跳过 v-show 隐藏标签页中的同名设置行，命中当前可见面板并支持异步挂载重试', async () => {
-    const router = await createTestRouter(
-      '/settings/media-library?setting=同步后刷新媒体库#jellyfin',
-    )
-
-    // 隐藏的 Emby 面板已存在于 DOM
-    const hiddenPanel = document.createElement('div')
-    hiddenPanel.style.display = 'none'
-    const hiddenRow = document.createElement('div')
-    hiddenRow.dataset.settingLabel = '同步后刷新媒体库'
-    hiddenPanel.appendChild(hiddenRow)
-    document.body.appendChild(hiddenPanel)
-
-    const handle = focusSettingByQuery(router, router.currentRoute.value)
-    expect(handle).not.toBeNull()
-    await flushPromises()
-
-    // 100ms 后异步渲染出可见的 Jellyfin 面板
-    vi.advanceTimersByTime(50)
-    const visiblePanel = document.createElement('div')
-    const visibleRow = document.createElement('div')
-    visibleRow.dataset.settingLabel = '同步后刷新媒体库'
-    const switchBtn = document.createElement('button')
-    switchBtn.type = 'button'
-    switchBtn.setAttribute('role', 'switch')
-    visibleRow.appendChild(switchBtn)
-    visiblePanel.appendChild(visibleRow)
-    document.body.appendChild(visiblePanel)
-
-    const scrollIntoView = vi.fn()
-    visibleRow.scrollIntoView = scrollIntoView
-
-    vi.advanceTimersByTime(50)
-    await expect(handle!.done).resolves.toBe(true)
-
-    expect(hiddenRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
-    expect(visibleRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
-    expect(scrollIntoView).toHaveBeenCalledTimes(1)
-    expect(document.activeElement).toBe(switchBtn)
-  })
-
-  it('行内无可用交互控件时临时赋予 tabindex=-1 聚焦，且组件卸载时清理进行中的高亮', async () => {
+  it('取消定位或宿主组件卸载时彻底清理监听、临时 tabindex 与定时器', async () => {
     const router = await createTestRouter('/settings/operations')
 
     const Host = defineComponent({
@@ -251,6 +195,7 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     const wrapper = mount(Host, {
       global: { plugins: [router] },
     })
+    const baselineTimers = vi.getTimerCount()
 
     const readonlyRow = document.createElement('div')
     readonlyRow.dataset.settingKey = 'readonly-info'
@@ -263,13 +208,154 @@ describe('settingFocus 定位、高亮与聚焦', () => {
       query: { setting: 'readonly-info' },
     })
     await flushPromises()
+    await advanceTwoFrames()
 
     expect(readonlyRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
     expect(readonlyRow.getAttribute('tabindex')).toBe('-1')
     expect(document.activeElement).toBe(readonlyRow)
+    expect(vi.getTimerCount()).toBe(baselineTimers + 1)
 
     wrapper.unmount()
     expect(readonlyRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
     expect(readonlyRow.hasAttribute('tabindex')).toBe(false)
+    expect(vi.getTimerCount()).toBe(baselineTimers)
+
+    // 显式取消同样不残留定时器或监听
+    const cancelRouter = await createTestRouter('/settings/operations?setting=readonly-info#log')
+    const removeListenerSpy = vi.spyOn(readonlyRow, 'removeEventListener')
+    const cancelHandle = focusSettingByQuery(cancelRouter, cancelRouter.currentRoute.value)
+    await flushPromises()
+    await advanceTwoFrames()
+    await expect(cancelHandle!.done).resolves.toBe(true)
+
+    cancelHandle!.cancel()
+    expect(readonlyRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+    expect(removeListenerSpy).toHaveBeenCalledWith('animationend', expect.any(Function))
+    expect(vi.getTimerCount()).toBe(baselineTimers)
+  })
+
+  it('跳过 v-show 隐藏面板同名项，通过 MutationObserver 捕获超 600ms 的跨页异步渲染并聚焦', async () => {
+    const router = await createTestRouter(
+      '/settings/media-library?setting=同步后刷新媒体库#jellyfin',
+    )
+
+    const hiddenPanel = document.createElement('div')
+    hiddenPanel.style.display = 'none'
+    const hiddenRow = document.createElement('div')
+    hiddenRow.dataset.settingLabel = '同步后刷新媒体库'
+    hiddenPanel.appendChild(hiddenRow)
+    document.body.appendChild(hiddenPanel)
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    expect(handle).not.toBeNull()
+    await flushPromises()
+
+    // 超过原 600ms 轮询上限，模拟跨页分包加载或懒挂载标签页于 900ms 才渲染完成
+    vi.advanceTimersByTime(900)
+    await flushPromises()
+
+    const visiblePanel = document.createElement('div')
+    const visibleRow = document.createElement('div')
+    visibleRow.dataset.settingLabel = '同步后刷新媒体库'
+    const switchBtn = document.createElement('button')
+    switchBtn.type = 'button'
+    switchBtn.setAttribute('role', 'switch')
+    visibleRow.appendChild(switchBtn)
+    visiblePanel.appendChild(visibleRow)
+    const scrollIntoView = vi.fn()
+    visibleRow.scrollIntoView = scrollIntoView
+    document.body.appendChild(visiblePanel)
+
+    await flushPromises()
+    // 1 帧 MutationObserver 合帧查找 + 2 帧布局稳定
+    vi.advanceTimersToNextFrame()
+    await flushPromises()
+    await advanceTwoFrames()
+
+    await expect(handle!.done).resolves.toBe(true)
+    expect(hiddenRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+    expect(visibleRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(switchBtn)
+  })
+
+  it('视口外靠下设置项等待入视口后点亮高亮，且上方异步撑高导致再次偏出视口时自动补滚一次', async () => {
+    const router = await createTestRouter('/settings/media-library?setting=联动删除网盘#emby')
+
+    const row = document.createElement('div')
+    row.dataset.settingLabel = '联动删除网盘'
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    row.appendChild(toggle)
+    document.body.appendChild(row)
+
+    let rowRect: DOMRect = {
+      x: 0,
+      y: 1200,
+      top: 1200,
+      bottom: 1260,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 60,
+      toJSON: () => ({}),
+    } as DOMRect
+    row.getBoundingClientRect = vi.fn(() => rowRect)
+    const scrollIntoView = vi.fn()
+    row.scrollIntoView = scrollIntoView
+
+    let ioCallback: IntersectionObserverCallback | null = null
+    const observeSpy = vi.fn()
+    const disconnectSpy = vi.fn()
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb
+      }
+      observe = observeSpy
+      disconnect = disconnectSpy
+      unobserve = vi.fn()
+      takeRecords = () => []
+      root = null
+      rootMargin = ''
+      thresholds = [0.15]
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    await flushPromises()
+    await advanceTwoFrames()
+
+    // 初次滚向靠下项，但尚未进入视口时不提前空播高亮
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(observeSpy).toHaveBeenCalledWith(row)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+
+    // 模拟滚动进入视口
+    rowRect = {
+      ...rowRect,
+      y: 260,
+      top: 260,
+      bottom: 320,
+    } as DOMRect
+    ioCallback!(
+      [{ isIntersecting: true, target: row } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    )
+
+    await expect(handle!.done).resolves.toBe(true)
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+
+    // 模拟 260ms 后上方异步内容加载把目标行重新顶出视口
+    rowRect = {
+      ...rowRect,
+      y: 1180,
+      top: 1180,
+      bottom: 1240,
+    } as DOMRect
+    vi.advanceTimersByTime(260)
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
   })
 })

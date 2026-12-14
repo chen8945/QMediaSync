@@ -207,8 +207,8 @@ OAuth 回调参数收集：
 
 设置项深链参数 `?setting=` 的消费、滚动居中、高亮提示与控件聚焦：
 
-- `SETTING_HIGHLIGHT_CLASS`（`qms-setting-highlight`）、`SETTING_HIGHLIGHT_DURATION_MS`（`1400`）
-- `focusSettingByQuery(router, route)`：立即通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数），在异步路由或懒挂载标签页完成渲染的短窗口内重试定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏面板），居中滚动（尊重 `prefers-reduced-motion`）、施加 `1400ms` 高亮并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`）。
+- `SETTING_HIGHLIGHT_CLASS`（`qms-setting-highlight`）、`SETTING_HIGHLIGHT_DURATION_MS`（`2600`）、`SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS`（`500`）
+- `focusSettingByQuery(router, route)`：通过 `MutationObserver`（`2600ms` 超时兜底）定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏面板），双帧布局稳定后居中滚动（尊重 `prefers-reduced-motion`）并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`），经 `IntersectionObserver` 等待入视口后施加 `2600ms` 高亮（含 `260ms` 单次异步撑高校准补滚与 `animationend` + 兜底定时器清理），收尾阶段错峰通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数）。
 - `cancelActiveSettingFocus()`、`useSettingFocusOnRoute()`：在 `App.vue` 监听路由变化触发定位，并在再次导航或卸载时清理计时器与临时属性。
 
 ## queueStatusUtils.ts

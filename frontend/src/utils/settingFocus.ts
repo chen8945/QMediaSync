@@ -4,8 +4,10 @@ import { useRoute, useRouter, type RouteLocationNormalizedLoaded, type Router } 
 export const SETTING_HIGHLIGHT_CLASS = 'qms-setting-highlight'
 export const SETTING_HIGHLIGHT_DURATION_MS = 2600
 export const SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS = 500
-const SETTING_LOOKUP_INTERVAL_MS = 50
-const SETTING_LOOKUP_MAX_RETRIES = 12
+const SETTING_LOOKUP_TIMEOUT_MS = 2600
+const SETTING_INTERSECTION_FALLBACK_MS = 700
+const SETTING_LAYOUT_RECHECK_DELAY_MS = 260
+const SETTING_MUTATION_FALLBACK_INTERVAL_MS = 100
 
 const FOCUSABLE_CONTROL_SELECTOR = [
   'input:not([type="hidden"]):not(:disabled)',
@@ -24,7 +26,15 @@ export interface SettingFocusHandle {
 
 interface ActiveSettingFocusState {
   generation: number
-  retryTimer: ReturnType<typeof setTimeout> | null
+  lookupObserver: MutationObserver | null
+  lookupRafId: number | null
+  lookupRafTimer: ReturnType<typeof setTimeout> | null
+  lookupTimeoutTimer: ReturnType<typeof setTimeout> | null
+  lookupFallbackIntervalTimer: ReturnType<typeof setInterval> | null
+  settleRafIds: number[]
+  intersectionObserver: IntersectionObserver | null
+  intersectionFallbackTimer: ReturnType<typeof setTimeout> | null
+  layoutRecheckTimer: ReturnType<typeof setTimeout> | null
   highlightTimer: ReturnType<typeof setTimeout> | null
   highlightedEl: HTMLElement | null
   highlightedAnimationEndHandler: ((event: AnimationEvent) => void) | null
@@ -34,7 +44,15 @@ interface ActiveSettingFocusState {
 
 const activeState: ActiveSettingFocusState = {
   generation: 0,
-  retryTimer: null,
+  lookupObserver: null,
+  lookupRafId: null,
+  lookupRafTimer: null,
+  lookupTimeoutTimer: null,
+  lookupFallbackIntervalTimer: null,
+  settleRafIds: [],
+  intersectionObserver: null,
+  intersectionFallbackTimer: null,
+  layoutRecheckTimer: null,
   highlightTimer: null,
   highlightedEl: null,
   highlightedAnimationEndHandler: null,
@@ -53,7 +71,60 @@ const clearTempTabIndex = () => {
   activeState.tempBlurHandler = null
 }
 
+const clearLookupSchedulers = () => {
+  if (activeState.lookupObserver) {
+    activeState.lookupObserver.disconnect()
+    activeState.lookupObserver = null
+  }
+  if (activeState.lookupRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(activeState.lookupRafId)
+    }
+    activeState.lookupRafId = null
+  }
+  if (activeState.lookupRafTimer !== null) {
+    clearTimeout(activeState.lookupRafTimer)
+    activeState.lookupRafTimer = null
+  }
+  if (activeState.lookupTimeoutTimer !== null) {
+    clearTimeout(activeState.lookupTimeoutTimer)
+    activeState.lookupTimeoutTimer = null
+  }
+  if (activeState.lookupFallbackIntervalTimer !== null) {
+    clearInterval(activeState.lookupFallbackIntervalTimer)
+    activeState.lookupFallbackIntervalTimer = null
+  }
+}
+
+const clearViewportWatchers = () => {
+  if (activeState.settleRafIds.length > 0) {
+    if (typeof cancelAnimationFrame === 'function') {
+      for (const id of activeState.settleRafIds) {
+        cancelAnimationFrame(id)
+      }
+    }
+    activeState.settleRafIds = []
+  }
+  if (activeState.intersectionObserver) {
+    activeState.intersectionObserver.disconnect()
+    activeState.intersectionObserver = null
+  }
+  if (activeState.intersectionFallbackTimer !== null) {
+    clearTimeout(activeState.intersectionFallbackTimer)
+    activeState.intersectionFallbackTimer = null
+  }
+}
+
+const clearPendingLookupAndScroll = () => {
+  clearLookupSchedulers()
+  clearViewportWatchers()
+}
+
 const clearHighlightEffect = () => {
+  if (activeState.layoutRecheckTimer !== null) {
+    clearTimeout(activeState.layoutRecheckTimer)
+    activeState.layoutRecheckTimer = null
+  }
   if (activeState.highlightTimer !== null) {
     clearTimeout(activeState.highlightTimer)
     activeState.highlightTimer = null
@@ -78,13 +149,10 @@ const clearActiveHighlight = () => {
   clearTempTabIndex()
 }
 
-/** 取消当前进行中的设置项定位轮询与高亮计时器。 */
+/** 取消当前进行中的设置项定位观察、视口等待与高亮计时器。 */
 export function cancelActiveSettingFocus() {
   activeState.generation += 1
-  if (activeState.retryTimer !== null) {
-    clearTimeout(activeState.retryTimer)
-    activeState.retryTimer = null
-  }
+  clearPendingLookupAndScroll()
   clearActiveHighlight()
 }
 
@@ -106,15 +174,23 @@ const isElementVisible = (el: HTMLElement): boolean => {
   if (!el.isConnected) return false
   let current: HTMLElement | null = el
   while (current) {
-    if (current.hidden) return false
-    if (current.style.display === 'none') return false
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    if (current.hidden || current.style.display === 'none') {
+      return false
+    }
+    current = current.parentElement
+  }
+  if (typeof el.getClientRects === 'function' && el.getClientRects().length > 0) {
+    return true
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    current = el
+    while (current) {
       const style = window.getComputedStyle(current)
       if (style.display === 'none' || style.visibility === 'hidden') {
         return false
       }
+      current = current.parentElement
     }
-    current = current.parentElement
   }
   return true
 }
@@ -135,6 +211,26 @@ const findVisibleSettingRow = (target: string): HTMLElement | null => {
   }
 
   return labelMatch
+}
+
+const getScrollContainer = (row: HTMLElement): HTMLElement | null => {
+  if (typeof document === 'undefined') return null
+  const main = document.querySelector<HTMLElement>('.main-content')
+  return main && main.contains(row) ? main : null
+}
+
+const hasLayoutBox = (el: HTMLElement): boolean => {
+  const rect = el.getBoundingClientRect?.()
+  return Boolean(rect && (rect.width > 0 || rect.height > 0))
+}
+
+const isRowInViewport = (row: HTMLElement, root: HTMLElement | null): boolean => {
+  if (!hasLayoutBox(row)) return true
+  const rect = row.getBoundingClientRect()
+  const bounds = root
+    ? root.getBoundingClientRect()
+    : { top: 0, bottom: typeof window !== 'undefined' ? window.innerHeight || 0 : 0 }
+  return rect.bottom > bounds.top + 8 && rect.top < bounds.bottom - 8
 }
 
 const isInteractiveEnabled = (el: HTMLElement): boolean => {
@@ -169,52 +265,30 @@ const focusRowControl = (row: HTMLElement) => {
   }
 }
 
-const applyFocusAndHighlight = (row: HTMLElement, generation: number) => {
-  if (generation !== activeState.generation) return
-
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
-  row.scrollIntoView?.({
-    behavior: prefersReducedMotion ? 'auto' : 'smooth',
-    block: 'center',
+const waitTwoFrames = (callback: () => void) => {
+  if (typeof requestAnimationFrame !== 'function') {
+    callback()
+    return
+  }
+  const firstId = requestAnimationFrame(() => {
+    const secondId = requestAnimationFrame(() => {
+      activeState.settleRafIds = []
+      callback()
+    })
+    activeState.settleRafIds = [secondId]
   })
-
-  clearActiveHighlight()
-  row.classList.remove(SETTING_HIGHLIGHT_CLASS)
-  // 连续两次跳到同一设置行时触发回流，确保高亮动画重新播放。
-  void row.offsetWidth
-  row.classList.add(SETTING_HIGHLIGHT_CLASS)
-  activeState.highlightedEl = row
-
-  const cleanupHighlight = () => {
-    if (generation !== activeState.generation) return
-    clearHighlightEffect()
-  }
-
-  if (prefersReducedMotion) {
-    activeState.highlightTimer = setTimeout(cleanupHighlight, SETTING_HIGHLIGHT_DURATION_MS)
-  } else {
-    const onAnimationEnd = (event: AnimationEvent) => {
-      if (event.target !== row || event.animationName !== SETTING_HIGHLIGHT_CLASS) return
-      cleanupHighlight()
-    }
-    row.addEventListener('animationend', onAnimationEnd)
-    activeState.highlightedAnimationEndHandler = onAnimationEnd
-    activeState.highlightTimer = setTimeout(
-      cleanupHighlight,
-      SETTING_HIGHLIGHT_DURATION_MS + SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS,
-    )
-  }
-
-  focusRowControl(row)
+  activeState.settleRafIds = [firstId]
 }
 
+const prefersReducedMotion = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
 /**
- * 消费 route.query.setting：立即剥离 URL 参数（保留 hash 与其他 query，不触发重建），
- * 等待异步路由或懒挂载标签页渲染出目标 SettingRow 后滚动居中、高亮并聚焦首个可用控件。
+ * 消费 route.query.setting：通过 MutationObserver 事件驱动等待异步路由或懒挂载标签页渲染出目标
+ * SettingRow（跳过 v-show 隐藏面板），双帧布局稳定后滚动居中，经 IntersectionObserver 在进入视口后
+ * 点亮高亮（含单次异步撑高校准与聚焦），并在收尾阶段通过 router.replace 错峰剥离 setting 参数。
  */
 export function focusSettingByQuery(
   router: Router,
@@ -228,31 +302,11 @@ export function focusSettingByQuery(
   const targetPath = route.path
   const targetHash = route.hash
 
-  const nextQuery = { ...route.query }
-  delete nextQuery.setting
-  void router
-    .replace({
-      path: targetPath,
-      hash: targetHash,
-      query: nextQuery,
-    })
-    .catch(() => {})
-
   let settled = false
   let resolveDone!: (found: boolean) => void
   const done = new Promise<boolean>((resolve) => {
     resolveDone = resolve
   })
-
-  const finish = (found: boolean) => {
-    if (settled) return
-    settled = true
-    if (activeState.retryTimer !== null && generation === activeState.generation) {
-      clearTimeout(activeState.retryTimer)
-      activeState.retryTimer = null
-    }
-    resolveDone(found)
-  }
 
   const isStale = () => {
     if (generation !== activeState.generation) return true
@@ -260,32 +314,213 @@ export function focusSettingByQuery(
     return current.path !== targetPath || current.hash !== targetHash
   }
 
-  const attempt = (retryCount: number) => {
+  const stripSettingQuery = () => {
+    const current = router.currentRoute.value
+    if (
+      current.path !== targetPath ||
+      current.hash !== targetHash ||
+      extractSettingQuery(current.query.setting) !== target
+    ) {
+      return
+    }
+    const nextQuery = { ...current.query }
+    delete nextQuery.setting
+    void router
+      .replace({
+        path: targetPath,
+        hash: targetHash,
+        query: nextQuery,
+      })
+      .catch(() => {})
+  }
+
+  const finish = (found: boolean) => {
+    if (settled) return
+    settled = true
+    if (generation === activeState.generation) {
+      clearPendingLookupAndScroll()
+    }
+    stripSettingQuery()
+    resolveDone(found)
+  }
+
+  const startHighlight = (row: HTMLElement, scheduleRecheck: boolean) => {
+    if (isStale()) return
+
+    const reducedMotion = prefersReducedMotion()
+    clearHighlightEffect()
+    row.classList.remove(SETTING_HIGHLIGHT_CLASS)
+    // 连续两次跳到同一设置行时触发回流，确保高亮动画重新播放。
+    void row.offsetWidth
+    row.classList.add(SETTING_HIGHLIGHT_CLASS)
+    activeState.highlightedEl = row
+
+    const cleanupHighlight = () => {
+      if (generation !== activeState.generation) return
+      clearHighlightEffect()
+    }
+
+    if (reducedMotion) {
+      activeState.highlightTimer = setTimeout(cleanupHighlight, SETTING_HIGHLIGHT_DURATION_MS)
+    } else {
+      const onAnimationEnd = (event: AnimationEvent) => {
+        if (event.target !== row || event.animationName !== SETTING_HIGHLIGHT_CLASS) return
+        cleanupHighlight()
+      }
+      row.addEventListener('animationend', onAnimationEnd)
+      activeState.highlightedAnimationEndHandler = onAnimationEnd
+      activeState.highlightTimer = setTimeout(
+        cleanupHighlight,
+        SETTING_HIGHLIGHT_DURATION_MS + SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS,
+      )
+    }
+
+    if (scheduleRecheck && !reducedMotion && hasLayoutBox(row)) {
+      activeState.layoutRecheckTimer = setTimeout(() => {
+        activeState.layoutRecheckTimer = null
+        if (isStale() || !isElementVisible(row)) return
+        if (!isRowInViewport(row, getScrollContainer(row))) {
+          row.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+          startHighlight(row, false)
+        }
+      }, SETTING_LAYOUT_RECHECK_DELAY_MS)
+    }
+  }
+
+  const settleAndApply = (row: HTMLElement) => {
+    clearLookupSchedulers()
+    waitTwoFrames(() => {
+      if (isStale() || !isElementVisible(row)) {
+        finish(false)
+        return
+      }
+
+      const reducedMotion = prefersReducedMotion()
+      row.scrollIntoView?.({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      })
+      focusRowControl(row)
+
+      const scrollContainer = getScrollContainer(row)
+      if (
+        reducedMotion ||
+        isRowInViewport(row, scrollContainer) ||
+        typeof IntersectionObserver !== 'function'
+      ) {
+        startHighlight(row, true)
+        finish(true)
+        return
+      }
+
+      let activated = false
+      const activateWhenVisible = () => {
+        if (activated) return
+        activated = true
+        if (activeState.intersectionObserver) {
+          activeState.intersectionObserver.disconnect()
+          activeState.intersectionObserver = null
+        }
+        if (activeState.intersectionFallbackTimer !== null) {
+          clearTimeout(activeState.intersectionFallbackTimer)
+          activeState.intersectionFallbackTimer = null
+        }
+        if (isStale() || !isElementVisible(row)) {
+          finish(false)
+          return
+        }
+        startHighlight(row, true)
+        finish(true)
+      }
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            activateWhenVisible()
+          }
+        },
+        { root: scrollContainer, threshold: 0.15 },
+      )
+      activeState.intersectionObserver = observer
+      observer.observe(row)
+
+      activeState.intersectionFallbackTimer = setTimeout(() => {
+        activeState.intersectionFallbackTimer = null
+        activateWhenVisible()
+      }, SETTING_INTERSECTION_FALLBACK_MS)
+    })
+  }
+
+  const tryLocateRow = (): boolean => {
+    if (isStale()) {
+      finish(false)
+      return true
+    }
+    const row = findVisibleSettingRow(target)
+    if (!row) return false
+    settleAndApply(row)
+    return true
+  }
+
+  const startLookupObservers = () => {
+    if (tryLocateRow()) return
+
+    const scheduleLookupCheck = () => {
+      if (isStale()) {
+        finish(false)
+        return
+      }
+      if (activeState.lookupRafId !== null || activeState.lookupRafTimer !== null) return
+
+      if (typeof requestAnimationFrame === 'function') {
+        activeState.lookupRafId = requestAnimationFrame(() => {
+          activeState.lookupRafId = null
+          tryLocateRow()
+        })
+      } else {
+        activeState.lookupRafTimer = setTimeout(() => {
+          activeState.lookupRafTimer = null
+          tryLocateRow()
+        }, 16)
+      }
+    }
+
+    const observeTarget =
+      typeof document !== 'undefined'
+        ? (document.querySelector<HTMLElement>('.main-content') ?? document.body)
+        : null
+
+    if (observeTarget && typeof MutationObserver === 'function') {
+      const observer = new MutationObserver(() => {
+        scheduleLookupCheck()
+      })
+      observer.observe(observeTarget, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'hidden', 'class'],
+      })
+      activeState.lookupObserver = observer
+    } else {
+      activeState.lookupFallbackIntervalTimer = setInterval(() => {
+        tryLocateRow()
+      }, SETTING_MUTATION_FALLBACK_INTERVAL_MS)
+    }
+
+    activeState.lookupTimeoutTimer = setTimeout(() => {
+      activeState.lookupTimeoutTimer = null
+      if (!tryLocateRow()) {
+        finish(false)
+      }
+    }, SETTING_LOOKUP_TIMEOUT_MS)
+  }
+
+  void nextTick(() => {
     if (isStale()) {
       finish(false)
       return
     }
-
-    const row = findVisibleSettingRow(target)
-    if (row) {
-      applyFocusAndHighlight(row, generation)
-      finish(true)
-      return
-    }
-
-    if (retryCount >= SETTING_LOOKUP_MAX_RETRIES) {
-      finish(false)
-      return
-    }
-
-    activeState.retryTimer = setTimeout(() => {
-      activeState.retryTimer = null
-      attempt(retryCount + 1)
-    }, SETTING_LOOKUP_INTERVAL_MS)
-  }
-
-  void nextTick(() => {
-    attempt(0)
+    startLookupObservers()
   })
 
   return {
