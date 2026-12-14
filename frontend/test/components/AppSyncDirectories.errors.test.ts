@@ -65,6 +65,7 @@ const mountDirectories = async (
   options?: {
     customDirectories?: Array<Record<string, unknown>>
     customRules?: Array<Record<string, unknown>>
+    renderHeaderActions?: boolean
   },
 ) => {
   const getReply = vi.fn(async (url: string): Promise<APIResponse<unknown>> => {
@@ -137,7 +138,13 @@ const mountDirectories = async (
     global: {
       plugins: [router],
       provide: { [httpKey]: axios.create({ adapter }) },
-      stubs: { PageHeader: true, PageStats: true, ElDialog: DialogStub },
+      stubs: {
+        PageHeader: options?.renderHeaderActions
+          ? { template: '<div><slot name="actions" /><slot name="stats" /></div>' }
+          : true,
+        PageStats: true,
+        ElDialog: DialogStub,
+      },
     },
   })
   await flushPromises()
@@ -1617,5 +1624,18 @@ describe('同步目录关联窗口请求归属', () => {
 
     expect(cards[1]!.text()).not.toContain('下次运行')
     expect(cards[1]!.text()).toContain('从未同步')
+  })
+
+  it('页头后处理结果入口为圆形图标按钮并附带 fixed 容器约束 Tooltip', async () => {
+    const { wrapper } = await mountDirectories(0, [12], { renderHeaderActions: true })
+    const strmResultsBtn = wrapper.get('button[aria-label="查看 STRM 后处理结果"]')
+    expect(strmResultsBtn.classes()).toContain('is-circle')
+
+    const strmResultsTooltip = wrapper
+      .findAllComponents(ElTooltip)
+      .find((t) => t.props('content') === '查看 STRM 后处理结果（Webhook / 上传触发）')
+    expect(strmResultsTooltip).toBeDefined()
+    expect(strmResultsTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(strmResultsTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
   })
 })

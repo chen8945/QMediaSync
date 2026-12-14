@@ -1,5 +1,22 @@
 package dashboard
 
+import "errors"
+
+// 首页只读聚合总览支持按子域按需查询的合法 section 名称常量。
+const (
+	SectionAccounts         = "accounts"
+	SectionSync             = "sync"
+	SectionQueues           = "queues"
+	SectionScrape           = "scrape"
+	SectionMediaLibrary     = "media_library"
+	SectionBackup           = "backup"
+	SectionRecentActivities = "recent_activities"
+	SectionOnboarding       = "onboarding"
+)
+
+// ErrInvalidDashboardSection 表示 sections 查询参数包含不支持或空的子域名称。
+var ErrInvalidDashboardSection = errors.New("无效的首页聚合子域")
+
 // Summary 描述首页只读聚合总览接口的完整响应结构。
 type Summary struct {
 	Accounts         AccountsSummary         `json:"accounts"`

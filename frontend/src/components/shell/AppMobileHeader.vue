@@ -18,7 +18,21 @@
     </div>
 
     <div class="right-section">
-      <div ref="actionsSlotRef" class="mobile-header-actions" />
+      <div ref="actionsSlotRef" class="mobile-header-actions">
+        <button
+          v-if="canOpenQuickJump && openQuickJump"
+          type="button"
+          class="qms-mobile-header-action qms-mobile-header-search"
+          aria-label="快速跳转与设置搜索"
+          data-testid="mobile-header-quick-jump"
+          @click="openQuickJump"
+        >
+          <el-icon :size="14" aria-hidden="true">
+            <Search />
+          </el-icon>
+          <span class="qms-mobile-header-search__label">搜索</span>
+        </button>
+      </div>
       <div ref="userMenuRef" class="user-menu">
         <button
           ref="userBtnRef"
@@ -85,8 +99,9 @@
 import { inject, nextTick, onBeforeUnmount, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { ButtonInstance } from 'element-plus'
-import { Menu, User } from '@element-plus/icons-vue'
+import { Menu, Search, User } from '@element-plus/icons-vue'
 import { mobileHeaderActionsKey } from '@/composables/useMobileHeaderTarget'
+import { useQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 
 const props = withDefaults(
   defineProps<{
@@ -106,6 +121,7 @@ const emit = defineEmits<{
 }>()
 
 const route = useRoute()
+const { canOpenQuickJump, openQuickJump } = useQuickJumpTrigger()
 const actionsSlotRef = useTemplateRef<HTMLElement>('actionsSlotRef')
 const injectedHeaderActionsTarget = inject(mobileHeaderActionsKey, null)
 const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
@@ -484,6 +500,17 @@ defineExpose({ focusMenuToggle })
   .mobile-header {
     padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
       8px max(12px, env(safe-area-inset-left, 0px));
+  }
+}
+
+@media (max-width: 360px) {
+  .mobile-header-actions .qms-mobile-header-search {
+    width: 36px;
+    padding: 0;
+  }
+
+  .qms-mobile-header-search__label {
+    display: none;
   }
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Clock } from '@element-plus/icons-vue'
+import { computed, ref } from 'vue'
+import { ArrowDown, ArrowUp, Clock } from '@element-plus/icons-vue'
 import type {
   DashboardRecentActivitiesSummary,
   DashboardRecentActivityItem,
@@ -8,6 +8,8 @@ import type {
 } from '@/api/dashboard'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
+
+const DEFAULT_VISIBLE_COUNT = 5
 
 const props = withDefaults(
   defineProps<{
@@ -24,11 +26,18 @@ const emit = defineEmits<{
 }>()
 
 const relativeNowMs = useRelativeTimeNow()
+const expanded = ref(false)
 
 const items = computed<DashboardRecentActivityItem[]>(() => {
   if (!props.activities?.available) return []
   return (props.activities.items ?? []).slice(0, 10)
 })
+
+const hasMore = computed(() => items.value.length > DEFAULT_VISIBLE_COUNT)
+
+const visibleItems = computed<DashboardRecentActivityItem[]>(() =>
+  expanded.value ? items.value : items.value.slice(0, DEFAULT_VISIBLE_COUNT),
+)
 
 const getKindLabel = (kind: DashboardRecentActivityKind): string => {
   switch (kind) {
@@ -147,58 +156,75 @@ const getStatusLabel = (status: string): string => {
         <span class="activities-icon" aria-hidden="true">
           <el-icon><Clock /></el-icon>
         </span>
-        <div>
-          <h2 class="activities-title">最近活动</h2>
-          <p class="activities-sub">近期已结束的同步、刮削、上传与备份任务</p>
-        </div>
+        <h2 class="activities-title">最近活动</h2>
       </div>
+      <span v-if="items.length > 0" class="activities-count qms-tabular">
+        共 {{ items.length }} 条
+      </span>
     </header>
 
     <div v-if="activities && !activities.available" class="activities-unavailable">
       最近活动暂不可用
     </div>
 
-    <div v-else-if="items.length > 0" class="qms-grouped-list activities-list">
-      <button
-        v-for="item in items"
-        :key="`${item.kind}-${item.id}`"
-        type="button"
-        class="qms-grouped-row activity-row"
-        @click="emit('navigate', resolveActivityRoute(item))"
-      >
-        <div class="activity-main">
-          <span class="activity-kind" :class="`kind-${item.kind}`">{{
-            getKindLabel(item.kind)
-          }}</span>
-          <span class="activity-title" :title="item.title">{{ item.title }}</span>
-        </div>
-        <div class="activity-meta">
-          <el-tag :type="getStatusTagType(item.status)" size="small" effect="light">
-            {{ getStatusLabel(item.status) }}
-          </el-tag>
-          <time
-            v-if="item.finished_at > 0"
-            class="activity-time qms-tabular"
-            :title="formatDateTime(item.finished_at)"
-          >
-            {{ formatRelativeTime(item.finished_at, relativeNowMs) }}
-          </time>
-        </div>
-      </button>
-    </div>
+    <template v-else-if="items.length > 0">
+      <div class="qms-grouped-list activities-list">
+        <button
+          v-for="item in visibleItems"
+          :key="`${item.kind}-${item.id}`"
+          type="button"
+          class="qms-grouped-row activity-row"
+          @click="emit('navigate', resolveActivityRoute(item))"
+        >
+          <div class="activity-main">
+            <span class="activity-kind" :class="`kind-${item.kind}`">{{
+              getKindLabel(item.kind)
+            }}</span>
+            <span class="activity-title" :title="item.title">{{ item.title }}</span>
+          </div>
+          <div class="activity-meta">
+            <el-tag :type="getStatusTagType(item.status)" size="small" effect="light">
+              {{ getStatusLabel(item.status) }}
+            </el-tag>
+            <time
+              v-if="item.finished_at > 0"
+              class="activity-time qms-tabular"
+              :title="formatDateTime(item.finished_at)"
+            >
+              {{ formatRelativeTime(item.finished_at, relativeNowMs) }}
+            </time>
+          </div>
+        </button>
+      </div>
+
+      <div v-if="hasMore" class="activities-footer">
+        <el-button
+          link
+          type="primary"
+          size="small"
+          class="activities-toggle-btn"
+          :icon="expanded ? ArrowUp : ArrowDown"
+          :aria-expanded="expanded"
+          @click="expanded = !expanded"
+        >
+          {{ expanded ? '收起' : `展开更多（共 ${items.length} 条）` }}
+        </el-button>
+      </div>
+    </template>
 
     <div v-else-if="!loading" class="activities-empty">
-      <el-empty description="暂无最近活动" :image-size="48" />
+      <el-empty description="暂无最近活动" :image-size="40" />
     </div>
   </section>
 </template>
 
 <style scoped>
 .activities-card {
-  padding: 20px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  height: 100%;
 }
 
 .activities-header {
@@ -206,13 +232,13 @@ const getStatusLabel = (status: string): string => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
 .activities-title-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -220,12 +246,12 @@ const getStatusLabel = (status: string): string => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   color: var(--qms-brand, var(--el-color-primary));
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 
@@ -237,10 +263,10 @@ const getStatusLabel = (status: string): string => {
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
-.activities-sub {
-  margin: 2px 0 0;
+.activities-count {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  white-space: nowrap;
 }
 
 .activities-list {
@@ -259,8 +285,8 @@ const getStatusLabel = (status: string): string => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 10px;
+  padding: 7px 12px;
   transition: background-color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
@@ -276,7 +302,7 @@ const getStatusLabel = (status: string): string => {
 .activity-main {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -285,7 +311,7 @@ const getStatusLabel = (status: string): string => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 7px;
+  padding: 1px 6px;
   border-radius: var(--qms-radius-xs, 4px);
   font-size: 11px;
   font-weight: 600;
@@ -336,9 +362,19 @@ const getStatusLabel = (status: string): string => {
   white-space: nowrap;
 }
 
+.activities-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.activities-toggle-btn {
+  font-weight: 500;
+}
+
 .activities-empty,
 .activities-unavailable {
-  padding: 20px 12px;
+  padding: 14px 12px;
   text-align: center;
   font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -346,14 +382,14 @@ const getStatusLabel = (status: string): string => {
 
 @media (max-width: 768px) {
   .activities-card {
-    padding: 16px;
+    padding: 14px 16px;
   }
 
   .activity-row {
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
-    padding: 10px 12px;
+    gap: 5px;
+    padding: 8px 10px;
   }
 
   .activity-main {

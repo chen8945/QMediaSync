@@ -12,16 +12,26 @@ import {
   provideMobileHeaderTarget,
 } from '@/composables/useMobileHeaderTarget'
 import { httpKey } from '@/http/client'
+import { HOME_LAYOUT_STORAGE_KEY, saveHomeLayoutPrefs } from '@/utils/homeLayoutPrefs'
 import AppHome from '@/views/dashboard/AppHome.vue'
 
-const { disconnect, logViewerMounts, queueStatsMounts, hourlyStatsMounts, realtimeHandlers } =
-  vi.hoisted(() => ({
-    disconnect: vi.fn(),
-    logViewerMounts: vi.fn(),
-    queueStatsMounts: vi.fn(),
-    hourlyStatsMounts: vi.fn(),
-    realtimeHandlers: new Map<string, { cb: () => void; onReconnect?: () => void }>(),
-  }))
+const {
+  disconnect,
+  logViewerMounts,
+  queueStatsMounts,
+  hourlyStatsMounts,
+  announcementMounts,
+  versionMounts,
+  realtimeHandlers,
+} = vi.hoisted(() => ({
+  disconnect: vi.fn(),
+  logViewerMounts: vi.fn(),
+  queueStatsMounts: vi.fn(),
+  hourlyStatsMounts: vi.fn(),
+  announcementMounts: vi.fn(),
+  versionMounts: vi.fn(),
+  realtimeHandlers: new Map<string, { cb: () => void; onReconnect?: () => void }>(),
+}))
 
 vi.mock('@/composables/useRealtimeEvents', async () => {
   const { shallowRef: vueShallowRef } = await import('vue')
@@ -157,7 +167,15 @@ const mountHome = (http = createMockHttp()) =>
         // 保留真实 Transition，让 ElDialog 关闭时正常触发生命周期钩子 beforeLeave/afterLeave。
         transition: false,
         PageHeader: { template: '<header><slot name="actions" /></header>' },
-        AnnouncementCard: true,
+        AnnouncementCard: defineComponent({
+          name: 'AnnouncementCard',
+          setup() {
+            onMounted(() => {
+              announcementMounts()
+            })
+            return () => h('div', { class: 'announcement-double' })
+          },
+        }),
         QueueStatsCard: defineComponent({
           name: 'QueueStatsCard',
           setup() {
@@ -167,12 +185,20 @@ const mountHome = (http = createMockHttp()) =>
             return () => h('div', { class: 'queue-stats-double' })
           },
         }),
-        VersionManager: true,
+        VersionManager: defineComponent({
+          name: 'VersionManager',
+          setup() {
+            onMounted(() => {
+              versionMounts()
+            })
+            return () => h('div', { class: 'version-double' })
+          },
+        }),
       },
     },
   })
 
-describe('首页总览与运行日志弹窗', () => {
+describe('首页总览、自定义布局与运行日志弹窗', () => {
   beforeEach(() => {
     window.localStorage.clear()
     realtimeHandlers.clear()
@@ -184,6 +210,8 @@ describe('首页总览与运行日志弹窗', () => {
     logViewerMounts.mockClear()
     queueStatsMounts.mockClear()
     hourlyStatsMounts.mockClear()
+    announcementMounts.mockClear()
+    versionMounts.mockClear()
     document.body.innerHTML = ''
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -233,7 +261,7 @@ describe('首页总览与运行日志弹窗', () => {
     }
   })
 
-  it('使用提示卡片暴露稳定 .qms-usage-tips 类钩子，支持折叠/关闭/恢复并持久化偏好', async () => {
+  it('使用提示卡片保留稳定 .qms-usage-tips 地标、默认展开且不再渲染收起或关闭按钮', async () => {
     const wrapper = mountHome()
     await flushPromises()
 
@@ -244,34 +272,13 @@ describe('首页总览与运行日志弹窗', () => {
       expect(badge.classes()).not.toContain('qms-tabular')
     })
 
-    const collapseBtn = tipsCard.findAll('button').find((btn) => btn.text().trim() === '收起')!
-    await collapseBtn.trigger('click')
-    expect(tipsCard.find('.notice-list').exists()).toBe(false)
-    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
-      collapsed: true,
-      dismissed: false,
-    })
-
-    const dismissBtn = tipsCard.findAll('button').find((btn) => btn.text().trim() === '不再显示')!
-    await dismissBtn.trigger('click')
-    expect(wrapper.find('section.qms-usage-tips').exists()).toBe(false)
-    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
-      collapsed: true,
-      dismissed: true,
-    })
-
-    const restoreBtn = wrapper
-      .findAll('button')
-      .find((btn) => btn.text().trim() === '重新显示使用提示')!
-    await restoreBtn.trigger('click')
-    expect(wrapper.find('section.qms-usage-tips .notice-list').exists()).toBe(true)
-    expect(JSON.parse(window.localStorage.getItem('qms:home-tips:v1') || '{}')).toEqual({
-      collapsed: false,
-      dismissed: false,
-    })
+    expect(tipsCard.find('.notice-list').exists()).toBe(true)
+    expect(tipsCard.findAll('button')).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('不再显示')
+    expect(wrapper.text()).not.toContain('重新显示使用提示')
   })
 
-  it('首屏仅发一次 /dashboard/summary，无 115 账号时折叠 115 监控且支持手动展开与收起', async () => {
+  it('首屏按可见卡片携带 sections 参数仅发一次 /dashboard/summary，无 115 账号时折叠 115 监控且支持手动展开与收起', async () => {
     const http = createMockHttp(
       makeSummary({
         accounts: {
@@ -296,6 +303,11 @@ describe('首页总览与运行日志弹窗', () => {
 
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(http.get.mock.calls[0]?.[0]).toBe('/api/dashboard/summary')
+    expect(http.get.mock.calls[0]?.[1]).toMatchObject({
+      params: {
+        sections: 'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync',
+      },
+    })
     expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(true)
     expect(wrapper.find('.v115-collapsed-notice').exists()).toBe(true)
     expect(queueStatsMounts).not.toHaveBeenCalled()
@@ -318,6 +330,165 @@ describe('首页总览与运行日志弹窗', () => {
     await collapseBtn.trigger('click')
     await flushPromises()
     expect(wrapper.find('.v115-collapsed-notice').exists()).toBe(true)
+  })
+
+  it('隐藏全部依赖接口的卡片时发 0 次请求且暂停 SSE 补读，隐藏单张卡片时精准裁剪 sections 并在重新显示时补读', async () => {
+    vi.useFakeTimers()
+    saveHomeLayoutPrefs({
+      order: [
+        'announcement',
+        'action-required',
+        'business-overview',
+        'v115-monitor',
+        'recent-activities',
+        'version',
+        'usage-tips',
+      ],
+      hidden: [
+        'announcement',
+        'action-required',
+        'business-overview',
+        'v115-monitor',
+        'recent-activities',
+        'version',
+      ],
+    })
+
+    const zeroHttp = createMockHttp()
+    const zeroWrapper = mountHome(zeroHttp)
+    await flushPromises()
+
+    expect(zeroHttp.get).not.toHaveBeenCalled()
+    expect(announcementMounts).not.toHaveBeenCalled()
+    expect(versionMounts).not.toHaveBeenCalled()
+    expect(queueStatsMounts).not.toHaveBeenCalled()
+    expect(hourlyStatsMounts).not.toHaveBeenCalled()
+
+    realtimeHandlers.get('strm_sync_task_complete')?.cb()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(zeroHttp.get).not.toHaveBeenCalled()
+    zeroWrapper.unmount()
+    vi.useRealTimers()
+
+    // 仅隐藏「最近活动」时，初始请求不带 recent_activities；编辑态重新显示后自动补读一次
+    saveHomeLayoutPrefs({
+      order: [
+        'announcement',
+        'action-required',
+        'business-overview',
+        'v115-monitor',
+        'recent-activities',
+        'version',
+        'usage-tips',
+      ],
+      hidden: ['recent-activities'],
+    })
+
+    const partialHttp = createMockHttp()
+    const partialWrapper = mountHome(partialHttp)
+    await flushPromises()
+
+    expect(partialHttp.get).toHaveBeenCalledTimes(1)
+    expect(partialHttp.get.mock.calls[0]?.[1]).toMatchObject({
+      params: {
+        sections: 'accounts,backup,media_library,onboarding,queues,scrape,sync',
+      },
+    })
+
+    const editBtn = partialWrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '自定义布局')!
+    await editBtn.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    const recentChip = partialWrapper
+      .findAll('.editor-card-chip')
+      .find((btn) => btn.text().includes('最近活动'))!
+    await recentChip.trigger('click')
+    await flushPromises()
+
+    expect(partialHttp.get).toHaveBeenCalledTimes(2)
+    expect(partialHttp.get.mock.calls[1]?.[1]).toMatchObject({
+      params: {
+        sections: 'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync',
+      },
+    })
+  })
+
+  it('非编辑态零编辑 DOM 与零指针监听，编辑态支持上下排序、显隐切换、持久化、恢复默认并清理指针监听', async () => {
+    const addListenerSpy = vi.spyOn(window, 'addEventListener')
+    const removeListenerSpy = vi.spyOn(window, 'removeEventListener')
+    const wrapper = mountHome()
+    await flushPromises()
+
+    // 正常浏览态零编辑外壳、零拖拽手柄、零编辑条、零 pointermove 监听
+    expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(false)
+    expect(wrapper.find('.home-card-chrome').exists()).toBe(false)
+    expect(wrapper.find('.home-drag-handle').exists()).toBe(false)
+    expect(addListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(false)
+
+    const editBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '自定义布局')!
+    await editBtn.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(true)
+    expect(wrapper.findAll('.home-card-chrome')).toHaveLength(7)
+    // 仅进入编辑态但未按下拖拽手柄时，仍不绑定 window pointermove 监听
+    expect(addListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(false)
+
+    // 按下拖拽手柄才绑定 window pointermove/pointerup，松开后立即解绑
+    const firstHandle = wrapper.get('.home-drag-handle')
+    await firstHandle.trigger('pointerdown', {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientY: 100,
+    })
+    expect(addListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(true)
+    expect(wrapper.find('.home-card-slot.is-dragging').exists()).toBe(true)
+
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }))
+    await nextTick()
+    expect(removeListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(true)
+    expect(wrapper.find('.home-card-slot.is-dragging').exists()).toBe(false)
+
+    // 点击「下移 系统公告」调整顺序并持久化到 localStorage
+    const moveDownAnnouncement = wrapper.get('button[aria-label="下移 系统公告"]')
+    await moveDownAnnouncement.trigger('click')
+    await nextTick()
+
+    const renderedOrder = wrapper
+      .findAll('.home-card-slot')
+      .map((slot) => slot.attributes('data-home-card-id'))
+    expect(renderedOrder.slice(0, 2)).toEqual(['action-required', 'announcement'])
+
+    const persisted = JSON.parse(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY) || '{}')
+    expect(persisted.order.slice(0, 2)).toEqual(['action-required', 'announcement'])
+
+    // 点击「恢复默认」恢复顺序并清空持久化
+    const resetBtn = wrapper
+      .get('.home-layout-editor-bar')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '恢复默认')!
+    await resetBtn.trigger('click')
+    await nextTick()
+    expect(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY)).toBeNull()
+    expect(
+      wrapper.findAll('.home-card-slot').map((slot) => slot.attributes('data-home-card-id'))[0],
+    ).toBe('announcement')
+
+    // 点击「完成」退出编辑态，编辑条与手柄全部卸载
+    const doneBtn = wrapper
+      .get('.home-layout-editor-bar')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '完成')!
+    await doneBtn.trigger('click')
+    await nextTick()
+    expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(false)
+    expect(wrapper.find('.home-card-chrome').exists()).toBe(false)
   })
 
   it('SSE 终态事件触发防抖失效补读，页面隐藏时暂停并在恢复可见后补读一次', async () => {

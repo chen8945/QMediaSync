@@ -134,6 +134,16 @@ export interface DashboardOnboardingSummary {
   all_done: boolean
 }
 
+export type DashboardSummarySection =
+  | 'accounts'
+  | 'sync'
+  | 'queues'
+  | 'scrape'
+  | 'media_library'
+  | 'backup'
+  | 'recent_activities'
+  | 'onboarding'
+
 export interface DashboardSummary {
   accounts: DashboardAccountsSummary
   sync: DashboardSyncSummary
@@ -162,12 +172,18 @@ export async function fetchAnnouncements(http: AxiosInstance): Promise<Announcem
 export async function fetchDashboardSummary(
   http: AxiosInstance,
   signal?: AbortSignal,
+  sections?: readonly DashboardSummarySection[],
 ): Promise<DashboardSummary> {
+  const params = sections && sections.length > 0 ? { sections: sections.join(',') } : undefined
+  const config =
+    params || signal
+      ? {
+          ...(params ? { params } : {}),
+          ...(signal ? { signal } : {}),
+        }
+      : undefined
   return unwrapResponse(
-    await http.get<APIResponse<DashboardSummary>>(
-      `${SERVER_URL}/dashboard/summary`,
-      signal ? { signal } : undefined,
-    ),
+    await http.get<APIResponse<DashboardSummary>>(`${SERVER_URL}/dashboard/summary`, config),
   ).data
 }
 

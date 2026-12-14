@@ -109,14 +109,36 @@ describe('首页总览子卡片', () => {
     expect(wrapper.emitted('navigate')).toEqual([['/sync-directories'], ['/settings/strm']])
   })
 
-  it('ActionRequiredCard 无异常时折叠为单行「一切正常」，有异常时逐项跳转并支持断连刷新', async () => {
+  it('ActionRequiredCard 正常浏览无异常时不渲染占位，编辑态展示占位，有异常时以紧凑告警条展示并支持展开跳转与刷新', async () => {
     const healthyWrapper = mount(ActionRequiredCard, {
       props: { summary: baseSummary(), realtimeState: 'connected' },
       global: { plugins: [ElementPlus] },
     })
-    expect(healthyWrapper.get('.healthy-title').text()).toBe('一切正常')
-    expect(healthyWrapper.findAll('.attention-row')).toHaveLength(0)
+    expect(healthyWrapper.find('section').exists()).toBe(false)
 
+    const editingHealthyWrapper = mount(ActionRequiredCard, {
+      props: { summary: baseSummary(), realtimeState: 'connected', editing: true },
+      global: { plugins: [ElementPlus] },
+    })
+    expect(editingHealthyWrapper.get('section').text()).toContain(
+      '需要处理（当前一切正常，有异常时自动出现）',
+    )
+
+    // 单项异常渲染单行紧凑条
+    const singleIssueWrapper = mount(ActionRequiredCard, {
+      props: {
+        summary: baseSummary({
+          accounts: { available: true, total: 2, unauthorized: 1, by_source_type: { '115': 1 } },
+        }),
+        realtimeState: 'connected',
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    expect(singleIssueWrapper.find('.attention-single-strip').exists()).toBe(true)
+    await singleIssueWrapper.get('.attention-action').trigger('click')
+    expect(singleIssueWrapper.emitted('navigate')).toEqual([['/accounts?status=unauthorized']])
+
+    // 多项异常默认折叠为紧凑汇总条 + 快捷胶囊，点击「展开详情」查看全部并逐项操作
     const summaryWithIssues = baseSummary({
       accounts: { available: true, total: 2, unauthorized: 1, by_source_type: { '115': 1 } },
       sync: { available: true, total: 2, running: 0, waiting: 0, cron_enabled: 1, failed_24h: 2 },
@@ -151,6 +173,10 @@ describe('首页总览子卡片', () => {
       props: { summary: summaryWithIssues, realtimeState: 'disconnected' },
       global: { plugins: [ElementPlus] },
     })
+    expect(wrapper.findAll('.attention-pill')).toHaveLength(8)
+    expect(wrapper.findAll('.attention-row')).toHaveLength(0)
+
+    await wrapper.get('.attention-toggle').trigger('click')
     expect(wrapper.findAll('.attention-row')).toHaveLength(8)
 
     for (const btn of wrapper.findAll('.attention-action')) {
@@ -169,7 +195,7 @@ describe('首页总览子卡片', () => {
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 
-  it('BusinessOverviewCard 使用 .qms-value-in 呈现指标，并优雅降级不可用子域', async () => {
+  it('BusinessOverviewCard 以紧凑单行指标条使用 .qms-value-in 呈现指标，并优雅降级不可用子域', async () => {
     const summary = baseSummary({
       scrape: { available: false, total: 0, running: 0, failed_24h: 0, failed_total: 0 },
     })
@@ -191,7 +217,7 @@ describe('首页总览子卡片', () => {
     ])
   })
 
-  it('RecentActivitiesCard 渲染终态活动相对时间与绝对时间 title，覆盖备份类型与终态标签', async () => {
+  it('RecentActivitiesCard 默认展示 5 条并支持展开更多/收起，渲染相对时间、绝对时间 title 与终态标签', async () => {
     const nowMs = Date.UTC(2026, 11, 14, 10, 0, 0)
     const finishedAt = nowMs - 15 * 60 * 1000
     vi.useFakeTimers()
@@ -226,20 +252,55 @@ describe('首页总览子卡片', () => {
               finished_at: finishedAt,
               route_path: '',
             },
+            {
+              id: 104,
+              kind: 'scrape',
+              title: '剧集刮削 #1',
+              status: 'completed',
+              finished_at: finishedAt,
+              route_path: '/scrape-records',
+            },
+            {
+              id: 105,
+              kind: 'sync',
+              title: '/纪录片 -> /strm/docs',
+              status: 'completed',
+              finished_at: finishedAt,
+              route_path: '/sync-records/105',
+            },
+            {
+              id: 106,
+              kind: 'sync',
+              title: '/动画 -> /strm/anime',
+              status: 'completed',
+              finished_at: finishedAt,
+              route_path: '/sync-records/106',
+            },
           ],
         },
       },
       global: { plugins: [ElementPlus] },
     })
 
+    // 默认折叠仅渲染前 5 条，底部提供「展开更多（共 6 条）」按钮
+    expect(wrapper.findAll('.activity-row')).toHaveLength(5)
+    const toggleBtn = wrapper.get('.activities-toggle-btn')
+    expect(toggleBtn.text()).toContain('展开更多（共 6 条）')
+
     const rows = wrapper.findAll('.activity-row')
-    expect(rows).toHaveLength(3)
     expect(rows[0]!.get('time').text()).toBe('15 分钟前')
     expect(rows[0]!.get('time').attributes('title')).toBe(formatDateTime(finishedAt))
     expect(rows[0]!.text()).toContain('未完成')
     expect(rows[1]!.text()).toContain('已超时')
     expect(rows[2]!.get('.activity-kind.kind-backup').text()).toBe('备份')
     expect(rows[2]!.text()).toContain('待确认')
+
+    await toggleBtn.trigger('click')
+    expect(wrapper.findAll('.activity-row')).toHaveLength(6)
+    expect(wrapper.get('.activities-toggle-btn').text()).toContain('收起')
+
+    await wrapper.get('.activities-toggle-btn').trigger('click')
+    expect(wrapper.findAll('.activity-row')).toHaveLength(5)
 
     await rows[0]!.trigger('click')
     await rows[1]!.trigger('click')

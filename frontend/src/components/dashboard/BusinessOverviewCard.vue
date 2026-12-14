@@ -222,97 +222,104 @@ const tiles = computed<OverviewTile[]>(() => {
 </script>
 
 <template>
-  <section v-loading="loading && !summary" class="overview-grid" aria-label="业务总览">
+  <section v-loading="loading && !summary" class="qms-card-sm overview-strip" aria-label="业务总览">
     <button
       v-for="tile in tiles"
       :key="tile.key"
       type="button"
-      class="qms-card-sm overview-tile"
+      class="overview-tile"
       :class="`tone-${tile.tone}`"
       @click="emit('navigate', tile.routePath)"
     >
-      <div class="tile-top">
-        <span class="tile-label">{{ tile.label }}</span>
-        <span class="tile-icon" aria-hidden="true">
-          <el-icon><component :is="tile.icon" /></el-icon>
+      <div class="tile-main-row">
+        <span class="tile-heading">
+          <span class="tile-icon" aria-hidden="true">
+            <el-icon><component :is="tile.icon" /></el-icon>
+          </span>
+          <span class="tile-label">{{ tile.label }}</span>
+        </span>
+        <span class="tile-value-row">
+          <span
+            :key="String(tile.value)"
+            class="tile-value qms-value-in qms-tabular"
+            :class="{ 'is-unavailable': !tile.available }"
+          >
+            {{ tile.value }}
+          </span>
+          <span v-if="tile.unit && tile.available" class="tile-unit">{{ tile.unit }}</span>
         </span>
       </div>
-      <div class="tile-value-row">
-        <span
-          :key="String(tile.value)"
-          class="tile-value qms-value-in qms-tabular"
-          :class="{ 'is-unavailable': !tile.available }"
-        >
-          {{ tile.value }}
-        </span>
-        <span v-if="tile.unit && tile.available" class="tile-unit">{{ tile.unit }}</span>
-      </div>
-      <div class="tile-meta">{{ tile.meta }}</div>
+      <div class="tile-meta" :title="tile.meta">{{ tile.meta }}</div>
     </button>
   </section>
 </template>
 
 <style scoped>
-.overview-grid {
+.overview-strip {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
+  padding: 0;
+  overflow: hidden;
 }
 
 .overview-tile {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 14px 16px;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 14px;
+  border: 0;
+  border-right: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  background: transparent;
   text-align: left;
   cursor: pointer;
-  min-width: 0;
   font: inherit;
   color: inherit;
-  transition:
-    border-color var(--qms-duration-fast) var(--qms-ease-out),
-    background-color var(--qms-duration-fast) var(--qms-ease-out),
-    transform var(--qms-duration-fast) var(--qms-ease-out);
+  transition: background-color var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.overview-tile:last-child {
+  border-right: 0;
 }
 
 @media (hover: hover) {
   .overview-tile:hover {
-    border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
-    transform: translateY(-1px);
+    background: var(--qms-bg-grouped, var(--el-fill-color-light));
   }
 }
 
 .overview-tile:focus-visible {
   outline: 2px solid var(--qms-brand, var(--el-color-primary));
-  outline-offset: 2px;
+  outline-offset: -2px;
+  z-index: 1;
 }
 
-.tile-top {
+.tile-main-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
+  min-width: 0;
 }
 
-.tile-label {
-  font-size: var(--qms-font-size-sub, 13px);
-  font-weight: 500;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.tile-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .tile-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  font-size: 15px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--qms-radius-xs, 6px);
+  font-size: 13px;
   flex-shrink: 0;
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -338,66 +345,119 @@ const tiles = computed<OverviewTile[]>(() => {
   color: var(--qms-danger, var(--el-color-danger));
 }
 
+.tile-label {
+  font-size: var(--qms-font-size-caption, 12.5px);
+  font-weight: 500;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tile-value-row {
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
-  gap: 4px;
-  min-width: 0;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
 .tile-value {
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
   letter-spacing: -0.02em;
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .tile-value.is-unavailable {
-  font-size: var(--qms-font-size-body, 14px);
+  font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .tile-unit {
-  font-size: var(--qms-font-size-micro, 12px);
+  font-size: 11px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  white-space: nowrap;
 }
 
 .tile-meta {
   width: 100%;
-  font-size: var(--qms-font-size-micro, 12px);
+  font-size: 11.5px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  line-height: 1.4;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 @media (max-width: 1024px) {
-  .overview-grid {
+  .overview-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .overview-tile {
+    border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  }
+
+  .overview-tile:nth-child(3n) {
+    border-right: 0;
+  }
+
+  .overview-tile:nth-child(n + 4) {
+    border-bottom: 0;
   }
 }
 
 @media (max-width: 768px) {
-  .overview-grid {
+  .overview-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
   }
 
   .overview-tile {
-    padding: 12px 14px;
+    padding: 10px 12px;
+    border-right: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+    border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  }
+
+  .overview-tile:nth-child(3n) {
+    border-right: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  }
+
+  .overview-tile:nth-child(2n),
+  .overview-tile:last-child {
+    border-right: 0;
+  }
+
+  .overview-tile:nth-child(n + 4) {
+    border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  }
+
+  .overview-tile:last-child {
+    grid-column: 1 / -1;
+    border-bottom: 0;
   }
 
   .tile-value {
-    font-size: 19px;
+    font-size: 17px;
   }
 }
 
 @media (max-width: 360px) {
-  .overview-grid {
+  .overview-strip {
     grid-template-columns: 1fr;
+  }
+
+  .overview-tile,
+  .overview-tile:nth-child(3n),
+  .overview-tile:nth-child(2n) {
+    grid-column: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  }
+
+  .overview-tile:last-child {
+    border-bottom: 0;
   }
 }
 </style>

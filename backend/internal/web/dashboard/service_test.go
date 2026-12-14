@@ -3,8 +3,10 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -316,4 +318,239 @@ func TestBuildSummaryBackupOverdueThresholdBySchedule(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseSections(t *testing.T) {
+	validCases := []struct {
+		name string
+		raw  string
+		want map[string]bool
+	}{
+		{
+			name: "空字符串返回 nil 表示全部子域",
+			raw:  "",
+			want: nil,
+		},
+		{
+			name: "纯空白返回 nil 表示全部子域",
+			raw:  "   \t ",
+			want: nil,
+		},
+		{
+			name: "单个合法子域",
+			raw:  "accounts",
+			want: map[string]bool{SectionAccounts: true},
+		},
+		{
+			name: "多子域去空白去重并忽略尾部空段",
+			raw:  " sync , queues , sync , ",
+			want: map[string]bool{SectionSync: true, SectionQueues: true},
+		},
+		{
+			name: "全部 8 个合法子域",
+			raw:  "accounts,sync,queues,scrape,media_library,backup,recent_activities,onboarding",
+			want: map[string]bool{
+				SectionAccounts:         true,
+				SectionSync:             true,
+				SectionQueues:           true,
+				SectionScrape:           true,
+				SectionMediaLibrary:     true,
+				SectionBackup:           true,
+				SectionRecentActivities: true,
+				SectionOnboarding:       true,
+			},
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSections(tc.raw)
+			if err != nil {
+				t.Fatalf("ParseSections(%q) 意外失败：%v", tc.raw, err)
+			}
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("ParseSections(%q) = %v，期望 nil", tc.raw, got)
+				}
+				return
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("ParseSections(%q) = %v，期望 %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "仅包含逗号无有效子域", raw: ","},
+		{name: "仅包含逗号与空白", raw: " , , "},
+		{name: "未知子域名称", raw: "unknown"},
+		{name: "合法与未知子域混传", raw: "sync,unknown"},
+		{name: "大小写不匹配应拒绝", raw: "Accounts"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSections(tc.raw)
+			if !errors.Is(err, ErrInvalidDashboardSection) {
+				t.Fatalf("ParseSections(%q) err = %v，期望 ErrInvalidDashboardSection", tc.raw, err)
+			}
+			if got != nil {
+				t.Fatalf("ParseSections(%q) 失败时应返回 nil，实际 %v", tc.raw, got)
+			}
+		})
+	}
+}
+
+func TestBuildSummarySelectiveSectionsSkipsUnrequestedQueries(t *testing.T) {
+	conn := setupDashboardTestDB(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	nowMs := now.UTC().UnixMilli()
+
+	// 向全部相关表写入数据，验证未请求子块即使库内有数据也不会被查询或填充。
+	account := models.Account{Name: "115-main", SourceType: models.SourceType115, UserId: "u1", Token: "tok"}
+	if err := conn.Create(&account).Error; err != nil {
+		t.Fatalf("创建账号失败：%v", err)
+	}
+	syncPath := models.SyncPath{BaseCid: "cid-1", LocalPath: "/strm", RemotePath: "/Movies", SourceType: models.SourceType115, AccountId: account.ID, EnableCron: true}
+	if err := conn.Create(&syncPath).Error; err != nil {
+		t.Fatalf("创建同步目录失败：%v", err)
+	}
+	syncRec := models.Sync{SyncPathId: syncPath.ID, Status: models.SyncStatusCompleted, FinishAt: nowMs - 60_000, LocalPath: "/strm", RemotePath: "/Movies"}
+	if err := conn.Create(&syncRec).Error; err != nil {
+		t.Fatalf("创建同步记录失败：%v", err)
+	}
+	uploadTask := models.DbUploadTask{Status: models.UploadStatusUploading, FileName: "movie.mkv", LocalFullPath: "/in/movie.mkv"}
+	if err := conn.Create(&uploadTask).Error; err != nil {
+		t.Fatalf("创建上传任务失败：%v", err)
+	}
+	downloadTask := models.DbDownloadTask{Status: models.DownloadStatusFailed, LocalFullPath: "/in/sub.srt"}
+	if err := conn.Create(&downloadTask).Error; err != nil {
+		t.Fatalf("创建下载任务失败：%v", err)
+	}
+	scrapePath := models.ScrapePath{SourceType: models.SourceTypeLocal, MediaType: models.MediaTypeMovie, SourcePath: "/src", DestPath: "/dst", VideoExt: `[".mkv"]`}
+	if err := conn.Create(&scrapePath).Error; err != nil {
+		t.Fatalf("创建刮削目录失败：%v", err)
+	}
+	scrapeFile := models.ScrapeMediaFile{ScrapePathId: scrapePath.ID, Name: "Matrix", Status: models.ScrapeMediaStatusScrapeFailed, ScrapeTime: nowMs - 60_000}
+	if err := conn.Create(&scrapeFile).Error; err != nil {
+		t.Fatalf("创建刮削记录失败：%v", err)
+	}
+	mediaCfg := models.MediaServerConfig{MediaServerType: models.MediaServerEmby, ServerURL: "http://127.0.0.1:8096", APIKey: "k", Enabled: true, LastSyncedAt: nowMs - 60_000}
+	if err := conn.Create(&mediaCfg).Error; err != nil {
+		t.Fatalf("创建媒体库配置失败：%v", err)
+	}
+	if err := conn.Create(&models.BackupConfig{BackupEnabled: 1, BackupCron: "0 3 * * *"}).Error; err != nil {
+		t.Fatalf("创建备份配置失败：%v", err)
+	}
+	if err := conn.Create(&models.BackupRecord{Status: models.BackupStatusCompleted, BackupType: models.BackupTypeAuto, CompletedAt: nowMs - 60_000}).Error; err != nil {
+		t.Fatalf("创建备份记录失败：%v", err)
+	}
+
+	var queriedTables map[string]int
+	recordTable := func(tx *gorm.DB) {
+		if queriedTables != nil && tx.Statement != nil && tx.Statement.Table != "" {
+			queriedTables[tx.Statement.Table]++
+		}
+	}
+	if err := conn.Callback().Query().After("gorm:query").Register("test:record_dashboard_query_tables", recordTable); err != nil {
+		t.Fatalf("注册 Query 审计回调失败：%v", err)
+	}
+	if err := conn.Callback().Row().After("gorm:row").Register("test:record_dashboard_row_tables", recordTable); err != nil {
+		t.Fatalf("注册 Row 审计回调失败：%v", err)
+	}
+
+	t.Run("nil 集合查询全部 8 个子域", func(t *testing.T) {
+		queriedTables = map[string]int{}
+		summary := buildSummaryWithSections(context.Background(), conn, now, nil)
+		if !summary.Accounts.Available || !summary.Sync.Available || !summary.Queues.Available ||
+			!summary.Scrape.Available || !summary.MediaLibrary.Available || !summary.Backup.Available ||
+			!summary.RecentActivities.Available || !summary.Onboarding.Available {
+			t.Fatalf("nil 集合应返回全部 8 个可用子域：%+v", summary)
+		}
+		if queriedTables["accounts"] == 0 || queriedTables["upload_tasks"] == 0 || queriedTables["backup_records"] == 0 {
+			t.Fatalf("nil 集合应查询各业务表，实际查询表：%v", queriedTables)
+		}
+	})
+
+	t.Run("仅请求 accounts 不查询其余任何表", func(t *testing.T) {
+		queriedTables = map[string]int{}
+		summary := buildSummaryWithSections(context.Background(), conn, now, map[string]bool{
+			SectionAccounts: true,
+		})
+
+		if !summary.Accounts.Available || summary.Accounts.Total != 1 {
+			t.Fatalf("accounts 应被填充：%+v", summary.Accounts)
+		}
+		if summary.Sync.Available || summary.Sync.Total != 0 ||
+			summary.Queues.Available || summary.Queues.UploadActive != 0 || summary.Queues.DownloadFailed != 0 ||
+			summary.Scrape.Available || summary.Scrape.Total != 0 ||
+			summary.MediaLibrary.Available || summary.MediaLibrary.EmbyConfigured ||
+			summary.Backup.Available || summary.Backup.CronEnabled || summary.Backup.LastSuccessAt != 0 ||
+			summary.RecentActivities.Available || len(summary.RecentActivities.Items) != 0 ||
+			summary.Onboarding.Available || summary.Onboarding.HasAccount {
+			t.Fatalf("未请求子域必须保持 available=false 且零值：%+v", summary)
+		}
+		if len(queriedTables) != 1 || queriedTables["accounts"] != 1 {
+			t.Fatalf("仅请求 accounts 时不应查询其他表，实际查询表：%v", queriedTables)
+		}
+	})
+
+	t.Run("仅请求 sync 与 queues 跳过其余子域查询", func(t *testing.T) {
+		queriedTables = map[string]int{}
+		summary := buildSummaryWithSections(context.Background(), conn, now, map[string]bool{
+			SectionSync:   true,
+			SectionQueues: true,
+		})
+
+		if !summary.Sync.Available || summary.Sync.Total != 1 || summary.Sync.CronEnabled != 1 {
+			t.Fatalf("sync 应被填充：%+v", summary.Sync)
+		}
+		if !summary.Queues.Available || summary.Queues.UploadActive != 1 || summary.Queues.DownloadFailed != 1 {
+			t.Fatalf("queues 应被填充：%+v", summary.Queues)
+		}
+		if summary.Accounts.Available || summary.Accounts.Total != 0 ||
+			summary.Scrape.Available || summary.Scrape.Total != 0 ||
+			summary.MediaLibrary.Available || summary.MediaLibrary.EmbyConfigured ||
+			summary.Backup.Available || summary.Backup.CronEnabled ||
+			summary.RecentActivities.Available || len(summary.RecentActivities.Items) != 0 ||
+			summary.Onboarding.Available || summary.Onboarding.AllDone {
+			t.Fatalf("未请求子域必须保持 available=false 且零值：%+v", summary)
+		}
+		if queriedTables["sync_paths"] == 0 || queriedTables["upload_tasks"] == 0 || queriedTables["download_tasks"] == 0 {
+			t.Fatalf("请求 sync 与 queues 应查询对应表，实际查询表：%v", queriedTables)
+		}
+		for _, forbidden := range []string{"accounts", "scrape_paths", "scrape_media_files", "media_server_configs", "backup_configs", "backup_records", "settings"} {
+			if queriedTables[forbidden] > 0 {
+				t.Fatalf("未请求子域不应查询表 %s，实际查询表：%v", forbidden, queriedTables)
+			}
+		}
+	})
+
+	t.Run("仅请求 onboarding 准确计算但不污染未请求子块", func(t *testing.T) {
+		queriedTables = map[string]int{}
+		summary := buildSummaryWithSections(context.Background(), conn, now, map[string]bool{
+			SectionOnboarding: true,
+		})
+
+		if !summary.Onboarding.Available || !summary.Onboarding.HasAccount || !summary.Onboarding.HasSyncPath || !summary.Onboarding.HasStrmOrMediaLibrary || !summary.Onboarding.HasCompletedSync || !summary.Onboarding.AllDone {
+			t.Fatalf("onboarding 应完整计算：%+v", summary.Onboarding)
+		}
+		if summary.Accounts.Available || summary.Accounts.Total != 0 ||
+			summary.Sync.Available || summary.Sync.Total != 0 ||
+			summary.MediaLibrary.Available || summary.MediaLibrary.EmbyConfigured ||
+			summary.Queues.Available || summary.Scrape.Available || summary.Backup.Available || summary.RecentActivities.Available {
+			t.Fatalf("仅请求 onboarding 时其他子块应保持 available=false 且零值：%+v", summary)
+		}
+		if queriedTables["accounts"] == 0 || queriedTables["sync_paths"] == 0 || queriedTables["media_server_configs"] == 0 {
+			t.Fatalf("仅请求 onboarding 应查询其前置状态表，实际查询表：%v", queriedTables)
+		}
+		for _, forbidden := range []string{"upload_tasks", "download_tasks", "scrape_paths", "scrape_media_files", "backup_configs", "backup_records"} {
+			if queriedTables[forbidden] > 0 {
+				t.Fatalf("仅请求 onboarding 不应查询无关表 %s，实际查询表：%v", forbidden, queriedTables)
+			}
+		}
+	})
 }

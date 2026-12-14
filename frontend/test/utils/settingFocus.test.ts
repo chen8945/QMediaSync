@@ -1,0 +1,163 @@
+// @vitest-environment happy-dom
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  cancelActiveSettingFocus,
+  focusSettingByQuery,
+  SETTING_HIGHLIGHT_CLASS,
+  SETTING_HIGHLIGHT_DURATION_MS,
+  useSettingFocusOnRoute,
+} from '@/utils/settingFocus'
+
+enableAutoUnmount(afterEach)
+
+const createTestRouter = async (initialLocation: string) => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        path: '/settings/operations',
+        name: 'settings-operations',
+        component: { template: '<div />' },
+      },
+      {
+        path: '/settings/media-library',
+        name: 'settings-media-library',
+        component: { template: '<div />' },
+      },
+      { path: '/other', name: 'other', component: { template: '<div />' } },
+    ],
+  })
+  await router.push(initialLocation)
+  await router.isReady()
+  return router
+}
+
+describe('settingFocus 定位、高亮与聚焦', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    document.body.innerHTML = ''
+  })
+
+  afterEach(() => {
+    cancelActiveSettingFocus()
+    vi.useRealTimers()
+    document.body.innerHTML = ''
+  })
+
+  it('立即剥离 query.setting（保留 hash 与其他 query），滚动居中、高亮 1400ms 并聚焦首个可用控件', async () => {
+    const router = await createTestRouter('/settings/operations?tab=1&setting=出站代理地址#network')
+
+    const row = document.createElement('div')
+    row.dataset.settingLabel = '出站代理地址'
+    const disabledInput = document.createElement('input')
+    disabledInput.disabled = true
+    const activeInput = document.createElement('input')
+    activeInput.type = 'text'
+    row.appendChild(disabledInput)
+    row.appendChild(activeInput)
+    document.body.appendChild(row)
+
+    const scrollIntoView = vi.fn()
+    row.scrollIntoView = scrollIntoView
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    expect(handle).not.toBeNull()
+    await flushPromises()
+
+    // query.setting 被立即剥离，同时保留 hash 与其他 query 参数
+    expect(router.currentRoute.value.query.setting).toBeUndefined()
+    expect(router.currentRoute.value.query.tab).toBe('1')
+    expect(router.currentRoute.value.hash).toBe('#network')
+
+    await expect(handle!.done).resolves.toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'center',
+    })
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(document.activeElement).toBe(activeInput)
+
+    // 1400ms 后自动移除高亮类
+    vi.advanceTimersByTime(SETTING_HIGHLIGHT_DURATION_MS)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+  })
+
+  it('跳过 v-show 隐藏标签页中的同名设置行，命中当前可见面板并支持异步挂载重试', async () => {
+    const router = await createTestRouter(
+      '/settings/media-library?setting=同步后刷新媒体库#jellyfin',
+    )
+
+    // 隐藏的 Emby 面板已存在于 DOM
+    const hiddenPanel = document.createElement('div')
+    hiddenPanel.style.display = 'none'
+    const hiddenRow = document.createElement('div')
+    hiddenRow.dataset.settingLabel = '同步后刷新媒体库'
+    hiddenPanel.appendChild(hiddenRow)
+    document.body.appendChild(hiddenPanel)
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    expect(handle).not.toBeNull()
+    await flushPromises()
+
+    // 100ms 后异步渲染出可见的 Jellyfin 面板
+    vi.advanceTimersByTime(50)
+    const visiblePanel = document.createElement('div')
+    const visibleRow = document.createElement('div')
+    visibleRow.dataset.settingLabel = '同步后刷新媒体库'
+    const switchBtn = document.createElement('button')
+    switchBtn.type = 'button'
+    switchBtn.setAttribute('role', 'switch')
+    visibleRow.appendChild(switchBtn)
+    visiblePanel.appendChild(visibleRow)
+    document.body.appendChild(visiblePanel)
+
+    const scrollIntoView = vi.fn()
+    visibleRow.scrollIntoView = scrollIntoView
+
+    vi.advanceTimersByTime(50)
+    await expect(handle!.done).resolves.toBe(true)
+
+    expect(hiddenRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+    expect(visibleRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(switchBtn)
+  })
+
+  it('行内无可用交互控件时临时赋予 tabindex=-1 聚焦，且组件卸载时清理进行中的高亮', async () => {
+    const router = await createTestRouter('/settings/operations')
+
+    const Host = defineComponent({
+      setup() {
+        useSettingFocusOnRoute()
+        return () => h('div')
+      },
+    })
+    const wrapper = mount(Host, {
+      global: { plugins: [router] },
+    })
+
+    const readonlyRow = document.createElement('div')
+    readonlyRow.dataset.settingKey = 'readonly-info'
+    readonlyRow.scrollIntoView = vi.fn()
+    document.body.appendChild(readonlyRow)
+
+    await router.push({
+      path: '/settings/operations',
+      hash: '#log',
+      query: { setting: 'readonly-info' },
+    })
+    await flushPromises()
+
+    expect(readonlyRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(readonlyRow.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(readonlyRow)
+
+    wrapper.unmount()
+    expect(readonlyRow.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+    expect(readonlyRow.hasAttribute('tabindex')).toBe(false)
+  })
+})

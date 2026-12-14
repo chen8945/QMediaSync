@@ -628,6 +628,7 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   white-space: nowrap;
   box-sizing: border-box;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   transition: color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
@@ -694,6 +695,10 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   .qms-status-filter-pills__item {
     min-height: 36px;
     padding: 6px 10px;
+  }
+
+  .qms-status-filter-pills .qms-status-filter-pills__item:focus-visible {
+    outline: none;
   }
 
   .qms-status-filter-bar__select :deep(.el-select__wrapper) {

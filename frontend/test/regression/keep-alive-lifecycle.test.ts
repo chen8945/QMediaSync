@@ -955,7 +955,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
         directives: { loading: () => {} },
         stubs: {
           TransferQueueToolbar: { template: '<div><slot name="header-actions" /></div>' },
-          ElTooltip: true,
+          ElTooltip: { template: '<span><slot /></span>' },
           ElTable: tableStub,
           ElTableColumn: true,
           ResponsivePagination: true,
@@ -972,12 +972,10 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
       return pendingResults.promise
     }
 
-    const findButtonByText = (label: string) =>
-      wrapper.findAll('button').find((button) => button.text().trim() === label)!
     const findRefreshButton = () =>
       wrapper.findAllComponents(ElButton).find((button) => button.text().trim() === '刷新结果')!
 
-    await findButtonByText('处理结果').trigger('click')
+    await wrapper.get('button[aria-label="查看 STRM 后处理结果"]').trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
 
@@ -1017,7 +1015,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
       ],
       total: 1,
     })
-    await findButtonByText('处理结果').trigger('click')
+    await wrapper.get('button[aria-label="查看 STRM 后处理结果"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)

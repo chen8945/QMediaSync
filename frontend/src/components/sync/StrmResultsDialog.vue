@@ -197,7 +197,7 @@ watch(
 <template>
   <el-dialog
     v-model="visible"
-    title="STRM 处理结果"
+    title="STRM 后处理结果"
     width="var(--qms-dialog-width-xl)"
     :close-on-click-modal="!hasActiveCancel"
     :close-on-press-escape="!hasActiveCancel"
@@ -206,7 +206,8 @@ watch(
   >
     <div class="strm-results-dialog">
       <p class="strm-results-dialog__tip">
-        上传完成或 Webhook 接收成功只表示进入处理队列。已跳过的文件会保留上传源文件。
+        此处展示由外部 Webhook、目录监控上传或上传队列触发的异步 STRM
+        生成任务结果（常规目录同步任务请在「同步记录」查看）；从单条规则或任务进入时仅显示该范围记录。已跳过的文件会保留上传源文件。
       </p>
       <div class="strm-results-dialog__toolbar">
         <el-button v-if="parent" :size="isMobile ? 'small' : 'default'" @click="showChildren()">

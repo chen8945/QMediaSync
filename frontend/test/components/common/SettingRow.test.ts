@@ -43,6 +43,7 @@ describe('SettingRow', () => {
       props: {
         label: '危险操作',
         labelId: 'danger-row-label',
+        settingKey: 'danger-action',
         description: '删除后不可恢复',
         layout: 'stacked',
         danger: true,
@@ -57,6 +58,8 @@ describe('SettingRow', () => {
     expect(wrapper.classes()).toContain('qms-setting-row')
     expect(wrapper.classes()).toContain('qms-setting-row--stacked')
     expect(wrapper.classes()).toContain('qms-setting-row--danger')
+    expect(wrapper.attributes('data-setting-label')).toBe('危险操作')
+    expect(wrapper.attributes('data-setting-key')).toBe('danger-action')
     expect(wrapper.get('#danger-row-label').text()).toBe('危险操作')
     expect(wrapper.get('.qms-setting-row__desc').text()).toBe('删除后不可恢复')
     expect(wrapper.get('.qms-setting-row__control').text()).toContain('执行')
@@ -120,6 +123,7 @@ describe('SettingRow', () => {
       (item) => item.find('.el-form-item__label').text() === '服务地址',
     )
     expect(endpointItem).toBeDefined()
+    expect(endpointItem!.attributes('data-setting-label')).toBe('服务地址')
     expect(endpointItem!.find('.qms-setting-row__desc').text()).toBe('仅支持 HTTP 或 HTTPS')
     expect(endpointItem!.find('.qms-setting-row__extra').text()).toBe('用于媒体服务访问')
 

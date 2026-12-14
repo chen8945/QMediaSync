@@ -295,9 +295,20 @@ html[data-theme] {
   .el-button--small:where(:not(.is-link):not(.is-circle):not(.responsive-icon-button--icon-only)) {
   --el-button-size: var(--qms-control-height-sm);
   height: var(--el-button-size);
-  padding: 5px 11px;
+  padding: 0 11px;
   font-size: var(--qms-font-size-control-sm);
   border-radius: calc(var(--qms-radius-control, 10px) - 2px);
+}
+
+:root .el-button > .el-icon,
+:root .el-button > span {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+:root .el-button [class*='el-icon'] svg {
+  vertical-align: middle;
 }
 
 :root .el-button--small.is-circle {
@@ -1882,6 +1893,243 @@ html[data-theme] {
   grid-row: 5;
 }
 
+/* 桌面端输入类设置行采用左标签列 + 右控件列对齐，开关、分段与纯动作行保持右对齐 */
+@media (min-width: 769px) {
+  :root
+    .qms-setting-row--grid:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)),
+  :root
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)),
+  :root
+    .el-form--label-top
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)) {
+    grid-template-columns: 168px minmax(0, 1fr);
+    column-gap: 16px;
+    align-items: start;
+  }
+
+  :root
+    .qms-setting-row--grid:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    > .qms-setting-row__label,
+  :root
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    > .el-form-item__label,
+  :root
+    .el-form--label-top
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    > .el-form-item__label {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: start;
+    padding-top: 6px;
+  }
+
+  :root
+    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    .qms-setting-row__control {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: start;
+    align-self: start;
+    justify-content: flex-start;
+    width: 100%;
+    margin-top: 0;
+  }
+
+  :root
+    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    .qms-setting-row__desc {
+    grid-column: 2;
+    grid-row: 2;
+    margin-top: 6px;
+  }
+
+  :root
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    > .el-form-item__content
+    > .el-form-item__error {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  :root
+    :is(.qms-setting-row--grid, .el-form-item.qms-setting-row):has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))
+    .qms-setting-row__extra {
+    grid-column: 2;
+    grid-row: 4;
+    margin-top: 8px;
+  }
+}
+
 /* 设置行内控件统一尺度与单位右对齐（所有配置页共用唯一来源） */
 :is(.qms-setting-row, .el-form-item) .setting-text-input {
   width: 340px;
@@ -1910,6 +2158,67 @@ html[data-theme] {
 }
 
 @media (max-width: 1024px) and (min-width: 769px) {
+  :root
+    .qms-setting-row--grid:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)),
+  :root
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)),
+  :root
+    .el-form--label-top
+    .el-form-item.qms-setting-row:has(
+      .qms-setting-row__control
+        :is(
+          .el-input,
+          .el-textarea,
+          .el-input-number,
+          .el-select,
+          .tag-input-container,
+          .tag-input-tags,
+          .cron-preview-input,
+          .qms-cron-preview,
+          .strm-regex-input,
+          .metadata-ext-input,
+          .metadata-ext-input-container,
+          .setting-text-input,
+          .setting-number-control
+        )
+    ):not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor)) {
+    grid-template-columns: 148px minmax(0, 1fr);
+  }
+
   :is(.qms-setting-row, .el-form-item) .setting-text-input {
     width: 260px;
   }
@@ -2214,7 +2523,7 @@ html[data-theme] {
     .el-button--small.is-round:where(
       :not(.is-link):not(.is-circle):not(.qms-card-tool):not(.responsive-icon-button--icon-only)
     ) {
-    padding: 4px 10px;
+    padding: 0 10px;
   }
 
   :root .el-button.is-link {
@@ -2442,14 +2751,26 @@ html[data-theme] {
   transition: transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 
-:is(button, a, select, input, textarea, [tabindex]):not(.el-input__inner):not(
-    .el-textarea__inner
-  ):not(.el-select__input):not(.el-select__wrapper):not(.custom-css-editor):focus-visible {
+button,
+a,
+.el-segmented__item,
+.el-menu-item,
+.el-sub-menu__title,
+.qms-status-filter-pills__item {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root
+  :is(button, a, select, input, textarea, [tabindex]):where(
+    :not(.el-input__inner):not(.el-textarea__inner):not(.el-select__input):not(
+        .el-select__wrapper
+      ):not(.custom-css-editor):not(.qms-quick-jump-input)
+  ):focus-visible {
   outline: 2px solid var(--qms-brand);
   outline-offset: 2px;
 }
 
-/* 触控设备适度扩大关闭/展开/分段按钮命中区，避免干扰桌面紧凑密度与开关旋钮定位 */
+/* 触控设备适度扩大关闭/展开/分段按钮命中区，同时抑制触摸触发的蓝框闪烁，保留桌面键盘焦点环 */
 @media (pointer: coarse) {
   :root .el-dialog__headerbtn,
   :root .el-message-box__headerbtn {
@@ -2474,6 +2795,14 @@ html[data-theme] {
 
   :root .el-segmented--small .el-segmented__item {
     min-height: 32px;
+  }
+
+  :root .el-segmented .el-segmented__item-selected.is-focus-visible::before {
+    outline: none;
+  }
+
+  :root .qms-status-filter-pills .qms-status-filter-pills__item:focus-visible {
+    outline: none;
   }
 }
 

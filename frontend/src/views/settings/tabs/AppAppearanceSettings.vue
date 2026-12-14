@@ -315,13 +315,13 @@ const handleExitSafeMode = () => {
       <SettingSection title="浏览器任务提示">
         <SettingRow
           label="失败提示（默认开）"
-          description="后台同步、刮削、目录操作或传输任务失败时在右上角提示，同类结果 3 秒内自动合并（仅保存在当前浏览器）"
+          description="后台同步、刮削、目录操作或传输任务失败时在右上角提示，同类结果 3 秒内自动合并"
         >
           <el-switch v-model="taskToastFailureSwitch" aria-label="失败提示（默认开）" />
         </SettingRow>
         <SettingRow
           label="成功提示（默认关）"
-          description="后台任务完成时也在右上角提示，同类结果 3 秒内自动合并（仅保存在当前浏览器）"
+          description="后台任务完成时也在右上角提示，同类结果 3 秒内自动合并"
         >
           <el-switch v-model="taskToastSuccessSwitch" aria-label="成功提示（默认关）" />
         </SettingRow>
@@ -330,7 +330,7 @@ const handleExitSafeMode = () => {
       <SettingSection title="自定义样式 (CSS)">
         <SettingRow
           label="启用自定义样式"
-          description="仅保存在当前浏览器，不影响其他设备。可随时关闭开关对比效果。"
+          description="自定义 CSS 会实时生效，可随时关闭开关对比效果。"
         >
           <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
         </SettingRow>

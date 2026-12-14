@@ -100,7 +100,12 @@ describe('STRM 后处理结果', () => {
     })
     try {
       await flushPromises()
-      expect(wrapper.find('[data-title="STRM 处理结果"]').exists()).toBe(true)
+      expect(wrapper.find('[data-title="STRM 后处理结果"]').exists()).toBe(true)
+      const tipText = wrapper.get('.strm-results-dialog__tip').text()
+      expect(tipText).toContain('Webhook')
+      expect(tipText).toContain('目录监控上传')
+      expect(tipText).toContain('上传队列')
+      expect(tipText).toContain('同步记录')
       expect(wrapper.find('.strm-results-dialog__table-wrap').exists()).toBe(true)
       expect(wrapper.find('.qms-table').exists()).toBe(true)
       expect(wrapper.get('.strm-results-dialog__id').text()).toBe('#5')
@@ -353,7 +358,7 @@ describe('STRM 后处理结果', () => {
       const findRefreshButton = () =>
         wrapper.findAll('button').find((button) => button.text() === '刷新结果')!
 
-      expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('true')
+      expect(wrapper.get('[data-title="STRM 后处理结果"]').attributes('data-visible')).toBe('true')
       expect(findRefreshButton().attributes('data-loading')).toBe('true')
 
       active.value = false
@@ -366,7 +371,7 @@ describe('STRM 后处理结果', () => {
 
       active.value = true
       await flushPromises()
-      expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('false')
+      expect(wrapper.get('[data-title="STRM 后处理结果"]').attributes('data-visible')).toBe('false')
       expect(findRefreshButton().attributes('data-loading')).toBe('false')
 
       get.mockResolvedValueOnce({
@@ -375,7 +380,7 @@ describe('STRM 后处理结果', () => {
       })
       visible.value = true
       await flushPromises()
-      expect(wrapper.get('[data-title="STRM 处理结果"]').attributes('data-visible')).toBe('true')
+      expect(wrapper.get('[data-title="STRM 后处理结果"]').attributes('data-visible')).toBe('true')
       expect(findRefreshButton().attributes('data-loading')).toBe('false')
       expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
         params: expect.objectContaining({ upload_task_id: 12 }),

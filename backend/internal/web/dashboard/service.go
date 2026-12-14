@@ -27,15 +27,77 @@ const (
 	maxRecentActivities     int   = 10
 )
 
-// BuildSummary 按各子域独立聚合首页只读总览；任一子域查询失败仅将该子块标记为 available=false。
+var validSectionOrder = []string{
+	SectionAccounts,
+	SectionSync,
+	SectionQueues,
+	SectionScrape,
+	SectionMediaLibrary,
+	SectionBackup,
+	SectionRecentActivities,
+	SectionOnboarding,
+}
+
+var validSectionSet = map[string]struct{}{
+	SectionAccounts:         {},
+	SectionSync:             {},
+	SectionQueues:           {},
+	SectionScrape:           {},
+	SectionMediaLibrary:     {},
+	SectionBackup:           {},
+	SectionRecentActivities: {},
+	SectionOnboarding:       {},
+}
+
+// ParseSections 解析逗号分隔的首页总览子域名列表；空串或纯空白返回 nil 表示聚合全部子域，
+// 非空输入存在非法子域名或解析后无有效子域时返回 ErrInvalidDashboardSection。
+func ParseSections(raw string) (map[string]bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+
+	parts := strings.Split(trimmed, ",")
+	result := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if _, ok := validSectionSet[name]; !ok {
+			return nil, fmt.Errorf("%w: 包含不支持的子域名称，允许值为 %s", ErrInvalidDashboardSection, strings.Join(validSectionOrder, ", "))
+		}
+		result[name] = true
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("%w: 请至少指定一个有效的子域名称", ErrInvalidDashboardSection)
+	}
+	return result, nil
+}
+
+// BuildSummary 按各子域独立聚合首页全部 8 个只读总览子块；任一子域查询失败仅将该子块标记为 available=false。
 func BuildSummary(ctx context.Context) Summary {
+	return GetSummarySections(ctx, nil)
+}
+
+// GetSummarySections 按指定子域集合聚合首页只读总览；sections 为 nil 时聚合全部子域，
+// 未请求的子域不执行数据库查询并保持 available=false。
+func GetSummarySections(ctx context.Context, sections map[string]bool) Summary {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return buildSummary(ctx, db.Db, time.Now())
+	return buildSummaryWithSections(ctx, db.Db, time.Now(), sections)
 }
 
 func buildSummary(ctx context.Context, conn *gorm.DB, now time.Time) Summary {
+	return buildSummaryWithSections(ctx, conn, now, nil)
+}
+
+func wantSection(sections map[string]bool, name string) bool {
+	return sections == nil || sections[name]
+}
+
+func buildSummaryWithSections(ctx context.Context, conn *gorm.DB, now time.Time, sections map[string]bool) Summary {
 	nowMs := now.UTC().UnixMilli()
 	cutoff24h := nowMs - recentWindow24hMs
 
@@ -56,14 +118,43 @@ func buildSummary(ctx context.Context, conn *gorm.DB, now time.Time) Summary {
 	}
 
 	tx := conn.WithContext(ctx)
-	summary.Accounts = queryAccountsSummary(tx)
-	summary.Sync = querySyncSummary(tx, cutoff24h)
-	summary.Queues = queryQueuesSummary(tx)
-	summary.Scrape = queryScrapeSummary(tx, cutoff24h)
-	summary.MediaLibrary = queryMediaLibrarySummary(tx)
-	summary.Backup = queryBackupSummary(tx, now, nowMs)
-	summary.RecentActivities = queryRecentActivitiesSummary(tx)
-	summary.Onboarding = queryOnboardingSummary(tx, summary.Accounts, summary.Sync, summary.MediaLibrary)
+	if wantSection(sections, SectionAccounts) {
+		summary.Accounts = queryAccountsSummary(tx)
+	}
+	if wantSection(sections, SectionSync) {
+		summary.Sync = querySyncSummary(tx, cutoff24h)
+	}
+	if wantSection(sections, SectionQueues) {
+		summary.Queues = queryQueuesSummary(tx)
+	}
+	if wantSection(sections, SectionScrape) {
+		summary.Scrape = queryScrapeSummary(tx, cutoff24h)
+	}
+	if wantSection(sections, SectionMediaLibrary) {
+		summary.MediaLibrary = queryMediaLibrarySummary(tx)
+	}
+	if wantSection(sections, SectionBackup) {
+		summary.Backup = queryBackupSummary(tx, now, nowMs)
+	}
+	if wantSection(sections, SectionRecentActivities) {
+		summary.RecentActivities = queryRecentActivitiesSummary(tx)
+	}
+	if wantSection(sections, SectionOnboarding) {
+		// 仅请求 onboarding 时在局部补查前置状态，避免污染未请求子块的响应值。
+		onboardingAccounts := summary.Accounts
+		if !wantSection(sections, SectionAccounts) {
+			onboardingAccounts = queryAccountsSummary(tx)
+		}
+		onboardingSync := summary.Sync
+		if !wantSection(sections, SectionSync) {
+			onboardingSync = querySyncSummary(tx, cutoff24h)
+		}
+		onboardingMediaLibrary := summary.MediaLibrary
+		if !wantSection(sections, SectionMediaLibrary) {
+			onboardingMediaLibrary = queryMediaLibrarySummary(tx)
+		}
+		summary.Onboarding = queryOnboardingSummary(tx, onboardingAccounts, onboardingSync, onboardingMediaLibrary)
+	}
 
 	return summary
 }

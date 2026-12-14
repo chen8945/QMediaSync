@@ -25,13 +25,21 @@
       @status-change="handleStatusChange"
     >
       <template #header-actions>
-        <el-button
-          class="queue-neutral-btn"
-          :icon="Document"
-          :size="isMobileView ? 'small' : 'default'"
-          @click="openStrmResults()"
-          >处理结果</el-button
+        <el-tooltip
+          content="查看 STRM 后处理结果（Webhook / 上传触发）"
+          placement="bottom"
+          :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+          popper-class="qms-contained-tooltip"
         >
+          <el-button
+            class="queue-neutral-btn"
+            circle
+            :icon="List"
+            :size="isMobileView ? 'small' : 'default'"
+            aria-label="查看 STRM 后处理结果"
+            @click="openStrmResults()"
+          />
+        </el-tooltip>
       </template>
     </TransferQueueToolbar>
 
@@ -402,7 +410,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onDeactivated, ref, useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
-import { Document, WarningFilled } from '@element-plus/icons-vue'
+import { List, WarningFilled } from '@element-plus/icons-vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
@@ -442,6 +450,8 @@ import {
   getUploadProgressPercent,
   type UploadQueuePatch,
 } from '@/utils/uploadQueueDisplayUtils'
+
+const FIXED_TOOLTIP_POPPER_OPTIONS = { strategy: 'fixed' as const }
 
 const StrmResultsDialog = defineAsyncComponent(
   () => import('@/components/sync/StrmResultsDialog.vue'),

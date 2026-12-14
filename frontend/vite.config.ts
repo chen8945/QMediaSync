@@ -255,7 +255,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'app-http',
               tags: ['$initial'],
-              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts)$/,
+              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts|composables[\\/]useQuickJumpTrigger\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 25,
             },

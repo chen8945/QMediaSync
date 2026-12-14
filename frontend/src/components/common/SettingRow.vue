@@ -6,6 +6,7 @@ const props = withDefaults(
   defineProps<{
     label?: string
     labelId?: string
+    settingKey?: string
     description?: string
     layout?: 'inline' | 'stacked'
     danger?: boolean
@@ -53,6 +54,8 @@ const rowClasses = computed(() => ({
     :rules="rules"
     :error="error"
     :required="required"
+    :data-setting-key="settingKey || undefined"
+    :data-setting-label="label || undefined"
     label-width=""
   >
     <template v-if="$slots.label || labelId" #label>
@@ -75,7 +78,13 @@ const rowClasses = computed(() => ({
     </div>
   </el-form-item>
 
-  <div v-else class="qms-setting-row qms-setting-row--grid" :class="rowClasses">
+  <div
+    v-else
+    class="qms-setting-row qms-setting-row--grid"
+    :class="rowClasses"
+    :data-setting-key="settingKey || undefined"
+    :data-setting-label="label || undefined"
+  >
     <div v-if="hasLabel" :id="labelId" class="qms-setting-row__label">
       <slot name="label">{{ label }}</slot>
     </div>

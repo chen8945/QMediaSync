@@ -1,7 +1,26 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, reactive, ref, useTemplateRef } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  inject,
+  onBeforeUnmount,
+  onDeactivated,
+  reactive,
+  ref,
+  useTemplateRef,
+} from 'vue'
 import { routerKey } from 'vue-router'
-import { DataAnalysis, Document, InfoFilled } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  DataAnalysis,
+  Document,
+  Hide,
+  InfoFilled,
+  Operation,
+  Rank,
+} from '@element-plus/icons-vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ActionRequiredCard from '@/components/dashboard/ActionRequiredCard.vue'
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
@@ -11,57 +30,92 @@ import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
 import RecentActivitiesCard from '@/components/dashboard/RecentActivitiesCard.vue'
 import VersionManager from '@/components/dashboard/VersionManager.vue'
 import { useDashboardSummary } from '@/composables/useDashboardSummary'
+import { useHomeCardDrag } from '@/composables/useHomeCardDrag'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { realtimeConnectionState } from '@/composables/useRealtimeEvents'
+import {
+  computeRequiredSummarySections,
+  getVisibleHomeCardIds,
+  HOME_CARD_META,
+  isDefaultHomeLayout,
+  loadHomeLayoutPrefs,
+  resetHomeLayoutPrefs,
+  saveHomeLayoutPrefs,
+  type HomeCardId,
+  type HomeLayoutPrefs,
+} from '@/utils/homeLayoutPrefs'
 
 const HourlyStatsChart = defineAsyncComponent(
   () => import('@/components/dashboard/HourlyStatsChart.vue'),
 )
 const AppLogViewer = defineAsyncComponent(() => import('@/components/log/AppLogViewer.vue'))
-
-const HOME_TIPS_STORAGE_KEY = 'qms:home-tips:v1'
-
-interface HomeTipsPrefs {
-  collapsed: boolean
-  dismissed: boolean
-}
-
-const loadHomeTipsPrefs = (): HomeTipsPrefs => {
-  try {
-    const raw = window.localStorage.getItem(HOME_TIPS_STORAGE_KEY)
-    if (!raw) return { collapsed: false, dismissed: false }
-    const parsed = JSON.parse(raw) as Partial<HomeTipsPrefs> | null
-    return {
-      collapsed: parsed?.collapsed === true,
-      dismissed: parsed?.dismissed === true,
-    }
-  } catch {
-    return { collapsed: false, dismissed: false }
-  }
-}
-
-const saveHomeTipsPrefs = (prefs: HomeTipsPrefs) => {
-  try {
-    window.localStorage.setItem(
-      HOME_TIPS_STORAGE_KEY,
-      JSON.stringify({ collapsed: prefs.collapsed, dismissed: prefs.dismissed }),
-    )
-  } catch {
-    // 浏览器隐私模式或禁用存储时静默降级为内存态。
-  }
-}
+// 仅在进入自定义布局编辑态时按需加载编辑条，正常浏览零开销。
+const HomeLayoutEditorBar = defineAsyncComponent(
+  () => import('@/components/dashboard/HomeLayoutEditorBar.vue'),
+)
 
 const router = inject(routerKey, null)
 const { mobileHeaderTarget } = useMobileHeaderAction()
-const { summary, summaryLoading, summaryLoaded, summaryError, loadSummary } = useDashboardSummary()
 
+const layout = reactive<HomeLayoutPrefs>(loadHomeLayoutPrefs())
+const isEditingLayout = ref(false)
 const showLogDialog = ref(false)
 const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
 const manual115Expanded = ref(false)
-const tipsPrefs = reactive<HomeTipsPrefs>(loadHomeTipsPrefs())
 
-const showOnboarding = computed(() =>
-  Boolean(summary.value?.onboarding.available && !summary.value.onboarding.all_done),
+const visibleCardIds = computed<HomeCardId[]>(() => getVisibleHomeCardIds(layout))
+const isDefaultLayout = computed(() => isDefaultHomeLayout(layout))
+const requiredSummarySections = computed(() => computeRequiredSummarySections(visibleCardIds.value))
+
+const { summary, summaryLoading, summaryRefreshing, summaryLoaded, summaryError, loadSummary } =
+  useDashboardSummary(requiredSummarySections)
+
+const persistLayout = () => {
+  const saved = saveHomeLayoutPrefs({
+    order: [...layout.order],
+    hidden: [...layout.hidden],
+  })
+  layout.order = saved.order
+  layout.hidden = saved.hidden
+}
+
+const handleReorder = (nextOrder: HomeCardId[]) => {
+  layout.order = nextOrder
+  persistLayout()
+}
+
+const toggleCardVisibility = (cardId: HomeCardId) => {
+  const hiddenIndex = layout.hidden.indexOf(cardId)
+  if (hiddenIndex >= 0) {
+    layout.hidden.splice(hiddenIndex, 1)
+  } else {
+    layout.hidden.push(cardId)
+  }
+  persistLayout()
+}
+
+const handleResetLayout = () => {
+  const defaults = resetHomeLayoutPrefs()
+  layout.order = defaults.order
+  layout.hidden = defaults.hidden
+}
+
+const toggleEditLayout = () => {
+  isEditingLayout.value = !isEditingLayout.value
+}
+
+const { draggingId, setCardElement, onHandlePointerDown, moveCard, getDragCardStyle } =
+  useHomeCardDrag({
+    isEditing: isEditingLayout,
+    getFullOrder: () => layout.order,
+    getVisibleIds: () => visibleCardIds.value,
+    onReorder: handleReorder,
+  })
+
+const showOnboarding = computed(
+  () =>
+    requiredSummarySections.value.includes('onboarding') &&
+    Boolean(summary.value?.onboarding.available && !summary.value.onboarding.all_done),
 )
 
 const hasNo115Account = computed(() => {
@@ -76,30 +130,66 @@ const show115Monitor = computed(() => {
   return summaryError.value
 })
 
+const overviewSummary = computed(() => {
+  const data = summary.value
+  if (data && !data.sync.available && summaryRefreshing.value) {
+    return null
+  }
+  return data
+})
+
+const overviewLoading = computed(
+  () => summaryLoading.value || (summaryRefreshing.value && !summary.value?.sync.available),
+)
+
+const recentActivitiesData = computed(() => {
+  const data = summary.value?.recent_activities ?? null
+  if (data && !data.available && summaryRefreshing.value) {
+    return null
+  }
+  return data
+})
+
+const recentActivitiesLoading = computed(
+  () =>
+    summaryLoading.value ||
+    (summaryRefreshing.value && !summary.value?.recent_activities.available),
+)
+
+const pairedBottomDirection = computed<'av' | 'va' | null>(() => {
+  if (isEditingLayout.value) return null
+  const visible = visibleCardIds.value
+  const activitiesIndex = visible.indexOf('recent-activities')
+  const versionIndex = visible.indexOf('version')
+  if (
+    activitiesIndex === -1 ||
+    versionIndex === -1 ||
+    Math.abs(activitiesIndex - versionIndex) !== 1
+  ) {
+    return null
+  }
+  return activitiesIndex < versionIndex ? 'av' : 'va'
+})
+
+const isPairedCard = (cardId: HomeCardId): boolean =>
+  pairedBottomDirection.value !== null && (cardId === 'recent-activities' || cardId === 'version')
+
 const navigateTo = (path: string) => {
   if (!path) return
   void router?.push(path)
 }
 
-const toggleTipsCollapsed = () => {
-  tipsPrefs.collapsed = !tipsPrefs.collapsed
-  saveHomeTipsPrefs(tipsPrefs)
-}
-
-const dismissTips = () => {
-  tipsPrefs.dismissed = true
-  saveHomeTipsPrefs(tipsPrefs)
-}
-
-const restoreTips = () => {
-  tipsPrefs.dismissed = false
-  tipsPrefs.collapsed = false
-  saveHomeTipsPrefs(tipsPrefs)
-}
-
 const handleLogDialogClose = () => {
   logViewerRef.value?.disconnect?.()
 }
+
+onDeactivated(() => {
+  isEditingLayout.value = false
+})
+
+onBeforeUnmount(() => {
+  isEditingLayout.value = false
+})
 </script>
 
 <template>
@@ -107,6 +197,15 @@ const handleLogDialogClose = () => {
     <PageHeader class="home-page-header">
       <template v-if="!mobileHeaderTarget" #actions>
         <div class="home-header__actions">
+          <el-button
+            :type="isEditingLayout ? 'primary' : 'default'"
+            :plain="isEditingLayout"
+            class="home-layout-button"
+            :icon="isEditingLayout ? Check : Operation"
+            @click="toggleEditLayout"
+          >
+            {{ isEditingLayout ? '完成布局' : '自定义布局' }}
+          </el-button>
           <el-button
             type="primary"
             class="home-log-button"
@@ -133,7 +232,27 @@ const handleLogDialogClose = () => {
       </button>
     </Teleport>
 
-    <AnnouncementCard />
+    <div v-if="mobileHeaderTarget" class="home-mobile-toolbar">
+      <el-button
+        size="small"
+        :type="isEditingLayout ? 'primary' : 'default'"
+        :plain="isEditingLayout"
+        class="home-mobile-layout-btn"
+        :icon="isEditingLayout ? Check : Operation"
+        @click="toggleEditLayout"
+      >
+        {{ isEditingLayout ? '完成布局' : '自定义布局' }}
+      </el-button>
+    </div>
+
+    <HomeLayoutEditorBar
+      v-if="isEditingLayout"
+      :hidden="layout.hidden"
+      :is-default="isDefaultLayout"
+      @toggle-card="toggleCardVisibility"
+      @reset="handleResetLayout"
+      @done="isEditingLayout = false"
+    />
 
     <OnboardingCard
       v-if="showOnboarding"
@@ -141,110 +260,197 @@ const handleLogDialogClose = () => {
       @navigate="navigateTo"
     />
 
-    <ActionRequiredCard
-      :summary="summary"
-      :loading="summaryLoading"
-      :realtime-state="realtimeConnectionState"
-      @navigate="navigateTo"
-      @refresh="loadSummary()"
-    />
-
-    <BusinessOverviewCard :summary="summary" :loading="summaryLoading" @navigate="navigateTo" />
-
-    <RecentActivitiesCard
-      :activities="summary?.recent_activities ?? null"
-      :loading="summaryLoading"
-      @navigate="navigateTo"
-    />
-
-    <section
-      v-if="hasNo115Account && !manual115Expanded"
-      class="qms-card-sm v115-collapsed-notice"
-      aria-label="115 接口监控"
-    >
-      <div class="v115-collapsed-main">
-        <span class="v115-collapsed-icon" aria-hidden="true">
-          <el-icon><DataAnalysis /></el-icon>
-        </span>
-        <span class="v115-collapsed-text">
-          未检测到 115 网盘账号，已折叠 115 接口监控与趋势图
-        </span>
-      </div>
-      <el-button link type="primary" size="small" @click="manual115Expanded = true">
-        展开查看
-      </el-button>
-    </section>
-
-    <div v-else-if="show115Monitor" class="bento-grid-host">
-      <div v-if="hasNo115Account && manual115Expanded" class="v115-expanded-bar">
-        <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
-        <el-button link type="primary" size="small" @click="manual115Expanded = false">
-          收起 115 监控
+    <div v-if="visibleCardIds.length === 0" class="qms-card-sm home-empty-layout">
+      <span class="home-empty-layout-text">当前已隐藏全部首页模块</span>
+      <div class="home-empty-layout-actions">
+        <el-button
+          v-if="!isEditingLayout"
+          size="small"
+          :icon="Operation"
+          @click="isEditingLayout = true"
+        >
+          自定义布局
         </el-button>
-      </div>
-      <div class="bento-grid">
-        <QueueStatsCard />
-        <HourlyStatsChart class="bento-chart-card" />
+        <el-button size="small" type="primary" plain @click="handleResetLayout">
+          恢复默认
+        </el-button>
       </div>
     </div>
 
-    <VersionManager />
-
-    <section
-      v-if="!tipsPrefs.dismissed"
-      class="qms-card qms-usage-tips notice-card"
-      :class="{ 'is-collapsed': tipsPrefs.collapsed }"
-      aria-label="使用提示"
+    <div
+      v-else
+      class="home-cards-flow"
+      :class="{
+        'is-editing': isEditingLayout,
+        'is-paired-av': pairedBottomDirection === 'av',
+        'is-paired-va': pairedBottomDirection === 'va',
+      }"
     >
-      <div class="notice-card-header">
-        <div class="notice-card-heading">
-          <span class="notice-header-icon" aria-hidden="true">
-            <el-icon><InfoFilled /></el-icon>
-          </span>
-          <h2 class="notice-card-title">使用提示</h2>
-        </div>
-        <div class="notice-card-actions">
-          <el-button link size="small" @click="toggleTipsCollapsed">
-            {{ tipsPrefs.collapsed ? '展开' : '收起' }}
-          </el-button>
-          <el-button link size="small" @click="dismissTips">不再显示</el-button>
-        </div>
-      </div>
-      <div v-if="!tipsPrefs.collapsed" class="qms-grouped-list notice-list">
-        <div class="qms-grouped-row notice-item notice-important">
-          <span class="notice-number">1</span>
-          <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
-        </div>
-        <div class="qms-grouped-row notice-item">
-          <span class="notice-number">2</span>
-          <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
-        </div>
-        <div class="qms-grouped-row notice-item">
-          <span class="notice-number">3</span>
-          <span>建议将神医助手线程数设置为 1 或 2。</span>
-        </div>
-        <div class="qms-grouped-row notice-item">
-          <span class="notice-number">4</span>
-          <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
-        </div>
-        <div class="qms-grouped-row notice-item">
-          <span class="notice-number">5</span>
-          <span>
-            遇到问题请在
-            <a
-              href="https://github.com/chen8945/QMediaSync"
-              target="_blank"
-              rel="noopener noreferrer"
-              >GitHub</a
+      <div
+        v-for="(cardId, index) in visibleCardIds"
+        :key="cardId"
+        :ref="isEditingLayout ? (el) => setCardElement(cardId, el) : undefined"
+        class="home-card-slot"
+        :data-home-card-id="cardId"
+        :class="{
+          'is-editing': isEditingLayout,
+          'is-dragging': isEditingLayout && draggingId === cardId,
+          'is-paired-card': isPairedCard(cardId),
+        }"
+        :style="isEditingLayout ? getDragCardStyle(cardId) : undefined"
+      >
+        <div v-if="isEditingLayout" class="home-card-chrome">
+          <div class="home-card-chrome-left">
+            <button
+              type="button"
+              class="home-drag-handle"
+              :aria-label="`拖动排序：${HOME_CARD_META[cardId].label}`"
+              @pointerdown="onHandlePointerDown(cardId, $event)"
             >
-            提交 Issue。
-          </span>
+              <el-icon aria-hidden="true"><Rank /></el-icon>
+            </button>
+            <span class="home-card-chrome-title">{{ HOME_CARD_META[cardId].label }}</span>
+            <span v-if="HOME_CARD_META[cardId].editHint" class="home-card-chrome-hint">
+              {{ HOME_CARD_META[cardId].editHint }}
+            </span>
+          </div>
+          <div class="home-card-chrome-actions">
+            <el-button
+              size="small"
+              text
+              :icon="ArrowUp"
+              :disabled="index === 0"
+              :aria-label="`上移 ${HOME_CARD_META[cardId].label}`"
+              @click="moveCard(cardId, -1)"
+            />
+            <el-button
+              size="small"
+              text
+              :icon="ArrowDown"
+              :disabled="index === visibleCardIds.length - 1"
+              :aria-label="`下移 ${HOME_CARD_META[cardId].label}`"
+              @click="moveCard(cardId, 1)"
+            />
+            <el-button
+              size="small"
+              text
+              type="danger"
+              :icon="Hide"
+              :aria-label="`隐藏 ${HOME_CARD_META[cardId].label}`"
+              @click="toggleCardVisibility(cardId)"
+            >
+              隐藏
+            </el-button>
+          </div>
         </div>
-      </div>
-    </section>
 
-    <div v-else class="home-tips-restore">
-      <el-button link size="small" @click="restoreTips">重新显示使用提示</el-button>
+        <AnnouncementCard v-if="cardId === 'announcement'" />
+
+        <ActionRequiredCard
+          v-else-if="cardId === 'action-required'"
+          :summary="summary"
+          :loading="summaryLoading"
+          :realtime-state="realtimeConnectionState"
+          :editing="isEditingLayout"
+          @navigate="navigateTo"
+          @refresh="loadSummary()"
+        />
+
+        <BusinessOverviewCard
+          v-else-if="cardId === 'business-overview'"
+          :summary="overviewSummary"
+          :loading="overviewLoading"
+          @navigate="navigateTo"
+        />
+
+        <template v-else-if="cardId === 'v115-monitor'">
+          <section
+            v-if="hasNo115Account && !manual115Expanded"
+            class="qms-card-sm v115-collapsed-notice"
+            aria-label="115 接口监控"
+          >
+            <div class="v115-collapsed-main">
+              <span class="v115-collapsed-icon" aria-hidden="true">
+                <el-icon><DataAnalysis /></el-icon>
+              </span>
+              <span class="v115-collapsed-text">
+                未检测到 115 网盘账号，已折叠 115 接口监控与趋势图
+              </span>
+            </div>
+            <el-button link type="primary" size="small" @click="manual115Expanded = true">
+              展开查看
+            </el-button>
+          </section>
+
+          <div v-else-if="show115Monitor" class="bento-grid-host">
+            <div v-if="hasNo115Account && manual115Expanded" class="v115-expanded-bar">
+              <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
+              <el-button link type="primary" size="small" @click="manual115Expanded = false">
+                收起 115 监控
+              </el-button>
+            </div>
+            <div class="bento-grid">
+              <QueueStatsCard />
+              <HourlyStatsChart class="bento-chart-card" />
+            </div>
+          </div>
+        </template>
+
+        <RecentActivitiesCard
+          v-else-if="cardId === 'recent-activities'"
+          :activities="recentActivitiesData"
+          :loading="recentActivitiesLoading"
+          @navigate="navigateTo"
+        />
+
+        <VersionManager v-else-if="cardId === 'version'" />
+
+        <section
+          v-else-if="cardId === 'usage-tips'"
+          class="qms-card qms-usage-tips notice-card"
+          aria-label="使用提示"
+        >
+          <div class="notice-card-header">
+            <div class="notice-card-heading">
+              <span class="notice-header-icon" aria-hidden="true">
+                <el-icon><InfoFilled /></el-icon>
+              </span>
+              <h2 class="notice-card-title">使用提示</h2>
+            </div>
+          </div>
+          <div class="qms-grouped-list notice-list">
+            <div class="qms-grouped-row notice-item notice-important">
+              <span class="notice-number">1</span>
+              <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
+            </div>
+            <div class="qms-grouped-row notice-item">
+              <span class="notice-number">2</span>
+              <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
+            </div>
+            <div class="qms-grouped-row notice-item">
+              <span class="notice-number">3</span>
+              <span>建议将神医助手线程数设置为 1 或 2。</span>
+            </div>
+            <div class="qms-grouped-row notice-item">
+              <span class="notice-number">4</span>
+              <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
+            </div>
+            <div class="qms-grouped-row notice-item">
+              <span class="notice-number">5</span>
+              <span>
+                遇到问题请在
+                <a
+                  href="https://github.com/chen8945/QMediaSync"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >GitHub</a
+                >
+                提交 Issue。
+              </span>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
 
     <!-- 日志查看弹窗 -->
@@ -277,7 +483,7 @@ const handleLogDialogClose = () => {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   padding: 0;
 }
 
@@ -292,9 +498,165 @@ const handleLogDialogClose = () => {
   gap: 10px;
 }
 
+.home-header__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .home-log-button {
   min-width: 108px;
   font-weight: 500;
+}
+
+.home-mobile-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -6px;
+}
+
+.home-empty-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 16px 18px;
+}
+
+.home-empty-layout-text {
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.home-empty-layout-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.home-empty-layout-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.home-cards-flow {
+  container-type: inline-size;
+  container-name: home-flow;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+}
+
+/* 正常浏览态通过 display: contents 让空条件卡片零高度零占位，同时在切换编辑态时不重挂子组件。 */
+.home-card-slot {
+  display: contents;
+}
+
+.home-card-slot.is-paired-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.home-card-slot.is-paired-card > :deep(.qms-card) {
+  height: 100%;
+}
+
+.home-card-slot.is-editing {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--qms-border-default, var(--el-border-color));
+  border-radius: var(--qms-radius-card, 14px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+  min-width: 0;
+  animation: home-card-enter var(--qms-duration-fast, 160ms) var(--qms-ease-out, ease-out) both;
+}
+
+@keyframes home-card-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+.home-card-slot.is-dragging {
+  z-index: 4;
+  border-color: var(--qms-brand, var(--el-color-primary));
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  user-select: none;
+}
+
+.home-card-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.home-card-chrome-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.home-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--qms-border-default, var(--el-border-color));
+  border-radius: var(--qms-radius-xs, 6px);
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  cursor: grab;
+  touch-action: none;
+  flex-shrink: 0;
+  transition:
+    border-color var(--qms-duration-fast) var(--qms-ease-out),
+    color var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.home-drag-handle:active {
+  cursor: grabbing;
+}
+
+@media (hover: hover) {
+  .home-drag-handle:hover {
+    border-color: var(--qms-brand-border, var(--el-color-primary-light-5));
+    color: var(--qms-brand, var(--el-color-primary));
+  }
+}
+
+.home-card-chrome-title {
+  font-size: var(--qms-font-size-sub, 13px);
+  font-weight: 600;
+  color: var(--qms-text-primary, var(--el-text-color-primary));
+  white-space: nowrap;
+}
+
+.home-card-chrome-hint {
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-card-chrome-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.home-card-chrome-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .v115-collapsed-notice {
@@ -302,7 +664,7 @@ const handleLogDialogClose = () => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 18px;
+  padding: 11px 16px;
 }
 
 .v115-collapsed-main {
@@ -353,7 +715,7 @@ const handleLogDialogClose = () => {
 .bento-grid {
   display: grid;
   grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
-  gap: 20px;
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -362,11 +724,7 @@ const handleLogDialogClose = () => {
 }
 
 .notice-card {
-  padding: 20px;
-}
-
-.notice-card.is-collapsed {
-  padding: 14px 20px;
+  padding: 16px 18px;
 }
 
 .notice-card-header {
@@ -374,41 +732,26 @@ const handleLogDialogClose = () => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 14px;
-}
-
-.notice-card.is-collapsed .notice-card-header {
-  margin-bottom: 0;
+  margin-bottom: 10px;
 }
 
 .notice-card-heading {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-}
-
-.notice-card-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.notice-card-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
 }
 
 .notice-header-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   color: var(--qms-brand, var(--el-color-primary));
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 
@@ -430,7 +773,7 @@ const handleLogDialogClose = () => {
   gap: 10px;
   font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-regular, var(--el-text-color-regular));
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 .notice-item.notice-important {
@@ -475,12 +818,6 @@ const handleLogDialogClose = () => {
   text-decoration: underline;
 }
 
-.home-tips-restore {
-  display: flex;
-  justify-content: center;
-  padding: 4px 0;
-}
-
 .log-dialog-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -517,6 +854,23 @@ const handleLogDialogClose = () => {
   overflow: hidden;
 }
 
+@container home-flow (min-width: 820px) {
+  .home-cards-flow.is-paired-av {
+    grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+    align-items: stretch;
+  }
+
+  .home-cards-flow.is-paired-va {
+    grid-template-columns: minmax(280px, 1fr) minmax(0, 1.55fr);
+    align-items: stretch;
+  }
+
+  .home-cards-flow.is-paired-av .home-card-slot:not(.is-paired-card) > :deep(*),
+  .home-cards-flow.is-paired-va .home-card-slot:not(.is-paired-card) > :deep(*) {
+    grid-column: 1 / -1;
+  }
+}
+
 /* 按内容区实际宽度而非视口宽度折叠双列布局，确保侧栏折叠时充分利用可用空间。 */
 @container home-bento (max-width: 720px) {
   .bento-grid {
@@ -526,28 +880,31 @@ const handleLogDialogClose = () => {
 
 @media (max-width: 768px) {
   .home-container {
-    gap: 14px;
+    gap: 12px;
   }
 
+  .home-cards-flow,
   .bento-grid {
-    gap: 14px;
+    gap: 12px;
   }
 
   .v115-collapsed-notice {
-    padding: 12px 14px;
+    padding: 10px 14px;
     flex-wrap: wrap;
   }
 
   .notice-card {
-    padding: 16px;
-  }
-
-  .notice-card.is-collapsed {
-    padding: 12px 16px;
+    padding: 14px 16px;
   }
 
   :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
     padding: 8px 10px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-card-slot.is-editing {
+    animation: none;
   }
 }
 </style>

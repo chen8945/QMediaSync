@@ -87,12 +87,14 @@ import { useDeviceType } from '@/composables/useDeviceType'
 import { useGlobalTaskActivity } from '@/composables/useGlobalTaskActivity'
 import { provideMobileHeaderTarget } from '@/composables/useMobileHeaderTarget'
 import { useQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
+import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 import { useTaskResultToasts } from '@/composables/useTaskResultToasts'
 import { http } from '@/http/client'
 import { useAuthStore } from '@/stores/auth'
 import { setAppearanceRoute } from '@/theme/appearance'
 import { isAuthIsolatedRoute } from '@/utils/documentTitle'
 import { showOperationResult } from '@/utils/operationFeedback'
+import { useSettingFocusOnRoute } from '@/utils/settingFocus'
 
 const GlobalBackupProgressDialog = defineAsyncComponent(
   () => import('@/components/backup/GlobalBackupProgressDialog.vue'),
@@ -119,6 +121,14 @@ const canUseGlobalShortcuts = computed(
   () => authStore.isAuthenticated && !isAuthIsolatedRoute(route.name),
 )
 
+const openQuickJump = () => {
+  if (!canUseGlobalShortcuts.value) return
+  quickJumpMounted.value = true
+  quickJumpOpen.value = true
+}
+
+provideQuickJumpTrigger(openQuickJump, canUseGlobalShortcuts)
+useSettingFocusOnRoute()
 useGlobalTaskActivity()
 useTaskResultToasts()
 useQuickJumpShortcut({

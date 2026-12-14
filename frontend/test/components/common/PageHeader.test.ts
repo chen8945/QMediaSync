@@ -3,9 +3,10 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter, type RouteMeta } from 'vue-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import PageHeader from '@/components/common/PageHeader.vue'
+import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 
 enableAutoUnmount(afterEach)
 
@@ -150,5 +151,63 @@ describe('PageHeader', () => {
     await nextTick()
     expect(header.classes()).toContain('qms-page-header--with-aside')
     expect(header.classes()).toContain('qms-page-header--with-actions')
+  })
+
+  it('注入快速跳转触发器后在桌面端无 actions 插槽时也展示搜索入口，并位于动作区最左侧', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: { template: '<div />' },
+          meta: { title: '控制台', requiresAuth: true },
+        },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const enabled = ref(true)
+    const onOpen = vi.fn()
+    const hasActions = ref(false)
+
+    const Host = defineComponent({
+      components: { PageHeader },
+      setup() {
+        provideQuickJumpTrigger(onOpen, enabled)
+        return { hasActions }
+      },
+      template: `
+        <PageHeader>
+          <template v-if="hasActions" #actions>
+            <button type="button" data-testid="log-btn">运行日志</button>
+          </template>
+        </PageHeader>
+      `,
+    })
+
+    const wrapper = mount(Host, {
+      global: { plugins: [router, ElementPlus] },
+    })
+
+    // 无 #actions 插槽时，桌面端依然渲染 actions 容器与搜索触发按钮
+    const trigger = wrapper.find('[data-testid="page-header-quick-jump"]')
+    expect(trigger.exists()).toBe(true)
+    expect(trigger.text()).toMatch(/Ctrl K|⌘ K/)
+
+    await trigger.trigger('click')
+    expect(onOpen).toHaveBeenCalledTimes(1)
+
+    // 存在 #actions 插槽时，搜索触发按钮位于动作区最左侧（运行日志之前）
+    hasActions.value = true
+    await nextTick()
+    const actionChildren = wrapper.find('.qms-page-header__actions').element.children
+    expect(actionChildren[0]?.getAttribute('data-testid')).toBe('page-header-quick-jump')
+    expect(actionChildren[1]?.getAttribute('data-testid')).toBe('log-btn')
+
+    // 未认证或隔离页禁用时自动隐藏
+    enabled.value = false
+    await nextTick()
+    expect(wrapper.find('[data-testid="page-header-quick-jump"]').exists()).toBe(false)
   })
 })

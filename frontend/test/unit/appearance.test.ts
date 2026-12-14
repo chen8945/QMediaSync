@@ -667,6 +667,8 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     })
 
     try {
+      expect(wrapper.text()).not.toContain('仅保存在当前浏览器')
+      expect(wrapper.text()).toContain('自定义 CSS 会实时生效，可随时关闭开关对比效果。')
       expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
       expect(wrapper.find('[data-theme-option="light"] .theme-card-check').exists()).toBe(true)
       expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(false)

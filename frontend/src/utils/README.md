@@ -23,6 +23,15 @@ HTTP 错误的展示层提示：
 
 - `notifyHttpError(error, label, options)`：调用 `parseHttpError`；`shouldNotify` 为真时以 `label` 输出筛选后的诊断并 `ElMessage.error`，`messagePrefix` 用于显示“操作：原因”，与最终消息相同时不重复拼接。返回解析结果。`http/` 本身不弹窗。
 
+## homeLayoutPrefs.ts
+
+首页卡片布局偏好持久化与按需总览子域计算：
+
+- `HOME_LAYOUT_STORAGE_KEY`（`qms:home-layout:v1`）、`DEFAULT_HOME_CARD_ORDER`、`HOME_CARD_META`
+- `sanitizeHomeLayoutPrefs(raw)`、`loadHomeLayoutPrefs()`、`saveHomeLayoutPrefs(prefs)`、`resetHomeLayoutPrefs()`、`isDefaultHomeLayout(prefs)`、`getVisibleHomeCardIds(prefs)`
+- `computeRequiredSummarySections(visibleCardIds)`：按当前可见卡片集合计算 `/api/dashboard/summary` 所需的最小 `sections` 白名单子集（全部总览依赖卡片隐藏时返回空数组以跳过请求）。
+- `reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, fromVisibleIndex, toVisibleIndex)`：在完整卡片顺序中按可见槽位移动卡片。
+
 ## cloudAccountUtils.ts
 
 云盘账号和 115 开放平台应用信息展示辅助：
@@ -175,6 +184,32 @@ OAuth 回调参数收集：
 
 只保存账号 ID 和授权会话 ID，不保存令牌。页面从第三方授权页返回后，调用方应只继续处理匹配的回调，其他情况取消并清理会话。
 完整的账号授权会话和回滚边界见 [账号授权与更换](../../../docs/reference/account-authorization.md)。
+
+## quickJump.ts
+
+全局快速跳转的候选构建、关键词/模糊匹配排序与安全高亮切分：
+
+- `QuickJumpCandidateKind`、`QuickJumpCandidate`、`HighlightSegment`
+- `buildQuickJumpCandidates(routes)`：从路由表提取 `meta.showInMenu` 页面候选并解析父级分组与图标名。
+- `buildQuickJumpSettingCandidates(items)`：将声明式设置项索引映射为统一跳转候选。
+- `filterQuickJumpCandidates(candidates, rawQuery)`：按标题、设置标签、关键词、分组与隐藏路径执行大小写不敏感的精确/前缀/子串/子序列排序。
+- `splitHighlightSegments(text, rawQuery)`：将标题切分为纯文本高亮片段，避免使用 `v-html`。
+
+## quickJumpSettings.ts
+
+全局快速跳转可检索的高频设置项声明式索引：
+
+- `QuickJumpSettingItem`、`QUICK_JUMP_SETTINGS`
+
+仅由懒加载的 `components/shell/QuickJumpPalette.vue` 导入，覆盖 STRM、网络代理、日志、外观主题、媒体库、刮削、并发限流、备份、账号安全与通知渠道等设置项，每条均绑定真实 `routePath`、`hash` 与 `SettingRow` 标签，不进入首屏或 `app-shared` 分包。
+
+## settingFocus.ts
+
+设置项深链参数 `?setting=` 的消费、滚动居中、高亮提示与控件聚焦：
+
+- `SETTING_HIGHLIGHT_CLASS`（`qms-setting-highlight`）、`SETTING_HIGHLIGHT_DURATION_MS`（`1400`）
+- `focusSettingByQuery(router, route)`：立即通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数），在异步路由或懒挂载标签页完成渲染的短窗口内重试定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏面板），居中滚动（尊重 `prefers-reduced-motion`）、施加 `1400ms` 高亮并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`）。
+- `cancelActiveSettingFocus()`、`useSettingFocusOnRoute()`：在 `App.vue` 监听路由变化触发定位，并在再次导航或卸载时清理计时器与临时属性。
 
 ## queueStatusUtils.ts
 

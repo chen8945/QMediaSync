@@ -3,12 +3,20 @@
     <PageHeader>
       <template #actions>
         <div class="header-actions">
-          <el-button
-            :size="isMobile ? 'small' : 'default'"
-            :icon="List"
-            @click="openStrmResultsDialog"
-            >处理结果</el-button
+          <el-tooltip
+            content="查看 STRM 后处理结果（Webhook / 上传触发）"
+            placement="bottom"
+            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+            popper-class="qms-contained-tooltip"
           >
+            <el-button
+              circle
+              :size="isMobile ? 'small' : 'default'"
+              :icon="List"
+              aria-label="查看 STRM 后处理结果"
+              @click="openStrmResultsDialog"
+            />
+          </el-tooltip>
           <el-button
             type="primary"
             :size="isMobile ? 'small' : 'default'"

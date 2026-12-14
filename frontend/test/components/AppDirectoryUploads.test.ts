@@ -339,6 +339,15 @@ describe('独立目录监控列表页 (AppDirectoryUploads)', () => {
     ).toBe(true)
 
     // 新建与编辑路由跳转
+    const strmResultsBtn = wrapper.get('button[aria-label="查看 STRM 后处理结果"]')
+    expect(strmResultsBtn.classes()).toContain('is-circle')
+    const strmResultsTooltip = wrapper
+      .findAllComponents(ElTooltip)
+      .find((t) => t.props('content') === '查看 STRM 后处理结果（Webhook / 上传触发）')
+    expect(strmResultsTooltip).toBeDefined()
+    expect(strmResultsTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+    expect(strmResultsTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+
     await wrapper
       .findAll('button')
       .find((btn) => btn.text().includes('新建目录监控'))!

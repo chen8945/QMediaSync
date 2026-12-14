@@ -256,7 +256,11 @@ describe.each([
     expect(wrapper.get('.queue-table-shell').findAllComponents(ElTooltip)).toHaveLength(0)
     const tooltips = wrapper
       .findAllComponents(ElTooltip)
-      .filter((tooltip) => tooltip.props('popperClass') === 'qms-contained-tooltip')
+      .filter(
+        (tooltip) =>
+          tooltip.props('virtualTriggering') === true &&
+          tooltip.props('popperClass') === 'qms-contained-tooltip',
+      )
     expect(tooltips).toHaveLength(1)
     expect(tooltips[0]!.props('virtualTriggering')).toBe(true)
     expect(tooltips[0]!.props('popperClass')).toBe('qms-contained-tooltip')
@@ -268,6 +272,17 @@ describe.each([
       ],
     })
     expect(tooltips[0]!.props('visible')).toBe(false)
+
+    if (queue === 'upload') {
+      const strmResultsTooltip = wrapper
+        .findAllComponents(ElTooltip)
+        .find(
+          (tooltip) => tooltip.props('content') === '查看 STRM 后处理结果（Webhook / 上传触发）',
+        )
+      expect(strmResultsTooltip).toBeDefined()
+      expect(strmResultsTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
+      expect(strmResultsTooltip!.props('popperOptions')).toEqual({ strategy: 'fixed' })
+    }
 
     // 悬停任务摘要触发单例 Tooltip，移出后关闭
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
@@ -335,7 +350,11 @@ describe.each([
     const { wrapper, setRows } = await mountQueue()
     const singletonTooltip = wrapper
       .findAllComponents(ElTooltip)
-      .find((tooltip) => tooltip.props('popperClass') === 'qms-contained-tooltip')!
+      .find(
+        (tooltip) =>
+          tooltip.props('virtualTriggering') === true &&
+          tooltip.props('popperClass') === 'qms-contained-tooltip',
+      )!
 
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
     await summaryTrigger.trigger('mouseenter')
@@ -377,14 +396,7 @@ describe.each([
   it('工具栏中性按钮不挂载冲突语义 type 类，桌面表不套旧版整行彩底类', async () => {
     const { wrapper } = await mountQueue()
 
-    const neutralLabels = [
-      '刷新',
-      '全部暂停',
-      '全部恢复',
-      '重试失败',
-      '清空等待',
-      ...(queue === 'upload' ? ['处理结果'] : []),
-    ]
+    const neutralLabels = ['刷新', '全部暂停', '全部恢复', '重试失败', '清空等待']
     for (const btnLabel of neutralLabels) {
       const btn = wrapper.findAll('button').find((item) => item.text().trim() === btnLabel)
       expect(btn, `中性按钮 ${btnLabel}`).toBeDefined()
@@ -394,6 +406,17 @@ describe.each([
       expect(btn!.classes()).not.toContain('el-button--success')
       expect(btn!.classes()).not.toContain('el-button--primary')
       expect(btn!.classes()).not.toContain('el-button--danger')
+    }
+
+    if (queue === 'upload') {
+      const strmResultsBtn = wrapper.get('button[aria-label="查看 STRM 后处理结果"]')
+      expect(strmResultsBtn.classes()).toContain('queue-neutral-btn')
+      expect(strmResultsBtn.classes()).toContain('is-circle')
+      expect(strmResultsBtn.classes()).not.toContain('el-button--info')
+      expect(strmResultsBtn.classes()).not.toContain('el-button--warning')
+      expect(strmResultsBtn.classes()).not.toContain('el-button--success')
+      expect(strmResultsBtn.classes()).not.toContain('el-button--primary')
+      expect(strmResultsBtn.classes()).not.toContain('el-button--danger')
     }
 
     const clearFinishedBtn = wrapper

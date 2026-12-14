@@ -1,5 +1,19 @@
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
-import { fetchDashboardSummary, type DashboardSummary } from '@/api/dashboard'
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  toValue,
+  watch,
+  type MaybeRefOrGetter,
+} from 'vue'
+import {
+  fetchDashboardSummary,
+  type DashboardSummary,
+  type DashboardSummarySection,
+} from '@/api/dashboard'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { useHttpClient } from '@/http/client'
@@ -7,7 +21,9 @@ import { parseHttpError } from '@/http/errors'
 
 const SSE_REFRESH_DEBOUNCE_MS = 1200
 
-export function useDashboardSummary() {
+export function useDashboardSummary(
+  sections?: MaybeRefOrGetter<readonly DashboardSummarySection[] | undefined>,
+) {
   const http = useHttpClient()
   const requestGate = useActiveRequestGate()
   const summary = ref<DashboardSummary | null>(null)
@@ -19,6 +35,25 @@ export function useDashboardSummary() {
   let activeController: AbortController | null = null
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   let pendingRefreshOnVisible = false
+  let mounted = false
+  let fetchedAllSections = false
+  let fetchedSectionSet = new Set<DashboardSummarySection>()
+
+  const resolvedSections = computed<readonly DashboardSummarySection[] | undefined>(() => {
+    if (sections === undefined) return undefined
+    const value = toValue(sections)
+    if (value === undefined) return undefined
+    return [...new Set(value)].sort()
+  })
+
+  const isFetchDisabled = computed(
+    () => Array.isArray(resolvedSections.value) && resolvedSections.value.length === 0,
+  )
+
+  const sectionsKey = computed(() => {
+    if (resolvedSections.value === undefined) return '__all__'
+    return resolvedSections.value.join(',')
+  })
 
   const clearDebounceTimer = () => {
     if (debounceTimer !== null) {
@@ -34,8 +69,31 @@ export function useDashboardSummary() {
     }
   }
 
+  const hasMissingSections = (
+    requested: readonly DashboardSummarySection[] | undefined,
+  ): boolean => {
+    if (requested === undefined) {
+      return !fetchedAllSections
+    }
+    if (requested.length === 0) {
+      return false
+    }
+    if (fetchedAllSections) {
+      return false
+    }
+    return requested.some((section) => !fetchedSectionSet.has(section))
+  }
+
   const loadSummary = async (options?: { silent?: boolean }) => {
     if (!requestGate.isActive()) return
+    if (isFetchDisabled.value) {
+      clearDebounceTimer()
+      abortActiveRequest()
+      pendingRefreshOnVisible = false
+      summaryLoading.value = false
+      summaryRefreshing.value = false
+      return
+    }
     if (typeof document !== 'undefined' && document.hidden) {
       pendingRefreshOnVisible = true
       return
@@ -44,6 +102,7 @@ export function useDashboardSummary() {
     clearDebounceTimer()
     abortActiveRequest()
 
+    const requestedSections = resolvedSections.value
     const requestId = requestGate.next()
     const controller = new AbortController()
     activeController = controller
@@ -52,11 +111,18 @@ export function useDashboardSummary() {
     summaryLoading.value = !summaryLoaded.value && !options?.silent
 
     try {
-      const data = await fetchDashboardSummary(http, controller.signal)
+      const data = await fetchDashboardSummary(http, controller.signal, requestedSections)
       if (!requestGate.isCurrent(requestId)) return
       summary.value = data
       summaryLoaded.value = true
       summaryError.value = false
+      if (requestedSections === undefined) {
+        fetchedAllSections = true
+        fetchedSectionSet = new Set()
+      } else {
+        fetchedAllSections = false
+        fetchedSectionSet = new Set(requestedSections)
+      }
     } catch (error) {
       if (!requestGate.isCurrent(requestId)) return
       const parsed = parseHttpError(error, { fallbackMessage: '加载系统总览失败' })
@@ -77,7 +143,7 @@ export function useDashboardSummary() {
 
   // SSE 仅作为失效通知防抖触发只读补读，绝不直接改写总览快照。
   const scheduleInvalidationRefresh = () => {
-    if (!requestGate.isActive()) return
+    if (!requestGate.isActive() || isFetchDisabled.value) return
     if (typeof document !== 'undefined' && document.hidden) {
       pendingRefreshOnVisible = true
       return
@@ -101,11 +167,27 @@ export function useDashboardSummary() {
       summaryRefreshing.value = false
       return
     }
-    if (pendingRefreshOnVisible) {
+    if (pendingRefreshOnVisible && !isFetchDisabled.value) {
       pendingRefreshOnVisible = false
       void loadSummary({ silent: summaryLoaded.value })
     }
   }
+
+  // 当用户在自定义布局中重新显示需要未加载子域的卡片时，自动按最新 sections 补读。
+  watch(sectionsKey, () => {
+    if (!mounted) return
+    if (isFetchDisabled.value) {
+      clearDebounceTimer()
+      abortActiveRequest()
+      pendingRefreshOnVisible = false
+      summaryLoading.value = false
+      summaryRefreshing.value = false
+      return
+    }
+    if (hasMissingSections(resolvedSections.value)) {
+      void loadSummary({ silent: summaryLoaded.value })
+    }
+  })
 
   useRealtimeEvent(
     'strm_sync_task_complete',
@@ -118,6 +200,7 @@ export function useDashboardSummary() {
   useRealtimeEvent('download_queue_status_changed', scheduleInvalidationRefresh)
 
   onMounted(() => {
+    mounted = true
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange)
     }
@@ -125,7 +208,11 @@ export function useDashboardSummary() {
   })
 
   onActivated(() => {
-    if (pendingRefreshOnVisible && (typeof document === 'undefined' || !document.hidden)) {
+    if (
+      pendingRefreshOnVisible &&
+      !isFetchDisabled.value &&
+      (typeof document === 'undefined' || !document.hidden)
+    ) {
       pendingRefreshOnVisible = false
       void loadSummary({ silent: summaryLoaded.value })
     }
@@ -139,6 +226,7 @@ export function useDashboardSummary() {
   })
 
   onBeforeUnmount(() => {
+    mounted = false
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }

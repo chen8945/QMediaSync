@@ -9,10 +9,10 @@
           :aria-labelledby="titleId"
           @keydown="handlePanelKeydown"
         >
-          <span :id="titleId" class="sr-only">快速跳转</span>
+          <span :id="titleId" class="sr-only">快速跳转与设置搜索</span>
 
           <div class="qms-quick-jump-search">
-            <el-icon class="qms-quick-jump-search__icon" :size="16" aria-hidden="true">
+            <el-icon class="qms-quick-jump-search__icon" :size="18" aria-hidden="true">
               <Search />
             </el-icon>
             <input
@@ -20,12 +20,12 @@
               v-model="query"
               type="search"
               class="qms-quick-jump-input"
-              placeholder="搜索页面标题、分组或路径..."
+              placeholder="搜索页面或设置项（如 代理、STRM、Emby、密码）..."
               autocomplete="off"
               autocapitalize="off"
               autocorrect="off"
               spellcheck="false"
-              aria-label="搜索目标页面"
+              aria-label="搜索目标页面或设置项"
               aria-autocomplete="list"
               :aria-controls="listboxId"
               :aria-activedescendant="activeOptionId"
@@ -39,37 +39,66 @@
             ref="listRef"
             class="qms-quick-jump-list"
             role="listbox"
-            aria-label="页面跳转候选"
+            aria-label="页面与设置跳转候选"
           >
             <li
               v-for="(item, index) in filteredCandidates"
               :id="getOptionId(index)"
-              :key="item.path"
+              :key="item.id"
               role="option"
               :aria-selected="index === activeIndex"
               class="qms-quick-jump-item"
-              :class="{ 'is-active': index === activeIndex }"
+              :class="{ 'is-active': index === activeIndex, 'is-setting': item.kind === 'setting' }"
+              :data-kind="item.kind"
               @mouseenter="activeIndex = index"
               @click="selectCandidate(item)"
             >
               <div class="qms-quick-jump-item__main">
-                <span class="qms-quick-jump-item__title">{{ item.title }}</span>
-                <span v-if="item.parentTitle" class="qms-quick-jump-item__group">
-                  {{ item.parentTitle }}
+                <span
+                  class="qms-quick-jump-item__icon"
+                  :class="{ 'is-setting': item.kind === 'setting' }"
+                  aria-hidden="true"
+                >
+                  <el-icon :size="15">
+                    <Setting v-if="item.kind === 'setting'" />
+                    <component :is="getIconComponent(item.iconName)" v-else />
+                  </el-icon>
                 </span>
+                <div class="qms-quick-jump-item__text">
+                  <span class="qms-quick-jump-item__title">
+                    <template
+                      v-for="(seg, segIndex) in splitHighlightSegments(item.title, query)"
+                      :key="segIndex"
+                    >
+                      <mark v-if="seg.matched" class="qms-quick-jump-mark">{{ seg.text }}</mark>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                  <span v-if="item.parentTitle" class="qms-quick-jump-item__group">
+                    {{ item.parentTitle }}
+                  </span>
+                </div>
               </div>
-              <span class="qms-quick-jump-item__path qms-mono">{{ item.path }}</span>
+              <span
+                v-if="index === activeIndex"
+                class="qms-quick-jump-item__enter"
+                aria-hidden="true"
+              >
+                ↵
+              </span>
             </li>
           </ul>
 
           <div v-else class="qms-quick-jump-empty" role="status">
-            未找到匹配「{{ query.trim() }}」的页面
+            未找到匹配「{{ query.trim() }}」的页面或设置项
           </div>
 
           <div class="qms-quick-jump-footer" aria-hidden="true">
             <span class="qms-quick-jump-hint"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-            <span class="qms-quick-jump-hint"><kbd>Enter</kbd> 跳转</span>
-            <span class="qms-quick-jump-hint"><kbd>Esc</kbd> 关闭</span>
+            <span class="qms-quick-jump-hint"><kbd>↵</kbd> 跳转</span>
+            <span class="qms-quick-jump-hint">
+              <kbd>{{ shortcutModifier }}</kbd><kbd>K</kbd> 或 <kbd>Esc</kbd> 关闭
+            </span>
           </div>
         </div>
       </div>
@@ -80,13 +109,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Search } from '@element-plus/icons-vue'
+import { Search, Setting } from '@element-plus/icons-vue'
+import { getIconComponent } from '@/components/common/iconRegistry'
 import { isQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
+import { isMacPlatform } from '@/composables/useQuickJumpTrigger'
 import {
   buildQuickJumpCandidates,
+  buildQuickJumpSettingCandidates,
   filterQuickJumpCandidates,
+  splitHighlightSegments,
   type QuickJumpCandidate,
 } from '@/utils/quickJump'
+import { QUICK_JUMP_SETTINGS } from '@/utils/quickJumpSettings'
 
 const props = defineProps<{
   open: boolean
@@ -105,13 +139,20 @@ const listRef = useTemplateRef<HTMLUListElement>('listRef')
 
 const query = ref('')
 const activeIndex = ref(0)
+const shortcutModifier = isMacPlatform() ? '⌘' : 'Ctrl'
 let previousFocus: HTMLElement | null = null
 let skipRestoreOnNextClose = false
 
-const allCandidates = computed(() => buildQuickJumpCandidates(router.getRoutes()))
-const filteredCandidates = computed(() =>
-  filterQuickJumpCandidates(allCandidates.value, query.value),
-)
+const pageCandidates = computed(() => buildQuickJumpCandidates(router.getRoutes()))
+const settingCandidates = buildQuickJumpSettingCandidates(QUICK_JUMP_SETTINGS)
+const allCandidates = computed(() => [...pageCandidates.value, ...settingCandidates])
+
+const filteredCandidates = computed(() => {
+  if (!query.value.trim()) {
+    return pageCandidates.value
+  }
+  return filterQuickJumpCandidates(allCandidates.value, query.value)
+})
 
 const getOptionId = (index: number) => `${listboxId}-option-${index}`
 
@@ -211,6 +252,14 @@ const handleDismiss = () => {
 const selectCandidate = (item: QuickJumpCandidate) => {
   skipRestoreOnNextClose = true
   emit('close')
+  if (item.kind === 'setting') {
+    void router.push({
+      path: item.path,
+      hash: item.hash ? `#${item.hash}` : undefined,
+      query: item.settingLabel ? { setting: item.settingLabel } : undefined,
+    })
+    return
+  }
   void router.push(item.path)
 }
 
@@ -277,7 +326,7 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: max(10vh, env(safe-area-inset-top, 0px) + 16px)
+  padding: max(12vh, env(safe-area-inset-top, 0px) + 20px)
     max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px))
     max(16px, env(safe-area-inset-left, 0px));
   background: var(--qms-scrim, rgba(15, 23, 42, 0.45));
@@ -285,9 +334,9 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 }
 
 .qms-quick-jump-panel {
-  width: var(--qms-dialog-width-md, min(520px, calc(100vw - 32px)));
-  max-height: min(72vh, 520px);
-  max-height: min(72dvh, 520px);
+  width: min(580px, calc(100vw - 32px));
+  max-height: min(72vh, 560px);
+  max-height: min(72dvh, 560px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -299,16 +348,27 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 }
 
 .qms-quick-jump-search {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
+  transition: border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
+}
+
+.qms-quick-jump-search:focus-within {
+  border-bottom-color: var(--qms-brand-border, var(--el-color-primary-light-5));
 }
 
 .qms-quick-jump-search__icon {
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   flex-shrink: 0;
+  transition: color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
+}
+
+.qms-quick-jump-search:focus-within .qms-quick-jump-search__icon {
+  color: var(--qms-brand, var(--el-color-primary));
 }
 
 .qms-quick-jump-input {
@@ -319,12 +379,17 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   background: transparent;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   font: inherit;
-  font-size: var(--qms-font-size-body, 14px);
+  font-size: 15px;
   line-height: 1.5;
 }
 
+.qms-quick-jump-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .qms-quick-jump-input::placeholder {
-  color: var(--qms-text-secondary, var(--el-text-color-placeholder));
+  color: var(--qms-text-muted, var(--el-text-color-placeholder));
 }
 
 .qms-quick-jump-kbd,
@@ -333,14 +398,15 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   align-items: center;
   justify-content: center;
   min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: var(--qms-radius-xs, 4px);
+  height: 21px;
+  padding: 0 6px;
+  border-radius: var(--qms-radius-xs, 5px);
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-family: var(--qms-font-sans, inherit);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -348,7 +414,10 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   flex: 1 1 auto;
   min-height: 0;
   margin: 0;
-  padding: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -359,8 +428,8 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 12px;
-  border-radius: var(--qms-radius-sm, 8px);
+  padding: 11px 14px;
+  border-radius: 10px;
   cursor: pointer;
   transition: background-color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
 }
@@ -372,8 +441,42 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 .qms-quick-jump-item__main {
   display: flex;
   align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.qms-quick-jump-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  transition:
+    background-color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out),
+    color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
+}
+
+.qms-quick-jump-item__icon.is-setting {
+  background: var(--qms-accent-soft, rgba(88, 86, 214, 0.1));
+  color: var(--qms-accent, var(--qms-brand, var(--el-color-primary)));
+}
+
+.qms-quick-jump-item.is-active .qms-quick-jump-item__icon {
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  color: var(--qms-brand, var(--el-color-primary));
+}
+
+.qms-quick-jump-item__text {
+  display: flex;
+  align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .qms-quick-jump-item__title {
@@ -389,27 +492,55 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   color: var(--qms-brand, var(--el-color-primary));
 }
 
+.qms-quick-jump-mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--qms-brand-soft, rgba(0, 102, 204, 0.14));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-weight: 600;
+}
+
+.qms-quick-jump-item.is-active .qms-quick-jump-mark {
+  background: var(--qms-bg-surface, var(--el-bg-color));
+}
+
 .qms-quick-jump-item__group {
   flex-shrink: 0;
-  padding: 1px 7px;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
   border-radius: var(--qms-radius-pill, 999px);
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: var(--qms-font-size-micro, 12px);
+  line-height: 1.35;
 }
 
-.qms-quick-jump-item__path {
+.qms-quick-jump-item.is-active .qms-quick-jump-item__group {
+  background: var(--qms-bg-surface, var(--el-bg-color));
+}
+
+.qms-quick-jump-item__enter {
   flex-shrink: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--qms-font-size-micro, 12px);
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--qms-bg-surface, var(--el-bg-color));
+  border: 1px solid var(--qms-brand-border, var(--el-color-primary-light-7));
+  color: var(--qms-brand, var(--el-color-primary));
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .qms-quick-jump-empty {
-  padding: 28px 16px;
+  padding: 36px 20px;
   text-align: center;
   font-size: var(--qms-font-size-caption, 13px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -418,8 +549,8 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 .qms-quick-jump-footer {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 8px 14px;
+  gap: 16px;
+  padding: 10px 20px;
   border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
   background: var(--qms-bg-grouped, var(--el-fill-color-lighter));
   font-size: var(--qms-font-size-micro, 12px);
@@ -429,7 +560,7 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 .qms-quick-jump-hint {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .qms-quick-jump-fade-enter-active,
@@ -460,12 +591,27 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
     padding-top: max(6vh, env(safe-area-inset-top, 0px) + 12px);
   }
 
-  .qms-quick-jump-item {
-    min-height: 44px;
+  .qms-quick-jump-search {
+    padding: 14px 16px;
   }
 
-  .qms-quick-jump-item__path {
-    max-width: 38%;
+  .qms-quick-jump-list {
+    padding: 8px 10px;
+  }
+
+  .qms-quick-jump-item {
+    min-height: 46px;
+    padding: 10px 12px;
+  }
+
+  .qms-quick-jump-item__text {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+
+  .qms-quick-jump-item__group {
+    max-width: 100%;
   }
 
   .qms-quick-jump-footer {
@@ -474,6 +620,10 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .qms-quick-jump-search,
+  .qms-quick-jump-search__icon,
+  .qms-quick-jump-item,
+  .qms-quick-jump-item__icon,
   .qms-quick-jump-fade-enter-active,
   .qms-quick-jump-fade-leave-active,
   .qms-quick-jump-fade-enter-active .qms-quick-jump-panel,
