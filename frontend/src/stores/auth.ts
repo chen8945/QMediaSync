@@ -10,6 +10,8 @@ import {
 } from '@/api/auth'
 import { parseHttpError, type ParsedHttpError } from '@/http/errors'
 import { clearPageStateStorage, usePageStateStore } from '@/stores/pageState'
+import { clearActiveTaskTitleCount } from '@/utils/documentTitle'
+import { notifyGlobalTaskAuthCleared } from '@/utils/taskToastPrefs'
 import { defineStore, getActivePinia } from 'pinia'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 
@@ -92,6 +94,8 @@ export const useAuthStore = defineStore('auth', () => {
       usePageStateStore(activePinia).clearAllStates()
     }
     notifyBackupAuthCleared()
+    clearActiveTaskTitleCount()
+    notifyGlobalTaskAuthCleared()
   }
 
   const applySessionResponse = (data?: SessionResponseData) => {

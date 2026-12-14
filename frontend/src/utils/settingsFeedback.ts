@@ -63,7 +63,7 @@ const MOBILE_MIN_NOTIFICATION_OFFSET = 56
 const MOBILE_HEADER_GAP_PX = 12
 const ELEMENT_NOTIFICATION_GAP_PX = 16
 
-const getNotificationOffset = (): number => {
+export const getNotificationOffset = (): number => {
   if (typeof window === 'undefined' || window.innerWidth > MOBILE_BREAKPOINT_PX) {
     return DESKTOP_NOTIFICATION_OFFSET
   }

@@ -755,3 +755,33 @@
     font-size: 15px;
   }
 }
+
+.qms-task-toast-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.qms-task-toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.qms-task-toast-action {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--qms-border-default, var(--el-border-color));
+  border-radius: var(--qms-radius-xs, 4px);
+  background: transparent;
+  color: var(--qms-brand, var(--el-color-primary));
+  font: inherit;
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
+}
+
+.qms-task-toast-action:hover {
+  background: var(--qms-brand-soft, rgba(64, 158, 255, 0.12));
+}

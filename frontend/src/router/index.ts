@@ -3,6 +3,11 @@ import { createQMediaSyncHashHistory } from './history'
 import { createAsyncRouteComponent } from './asyncRoute'
 import { useAuthStore } from '@/stores/auth'
 import { http } from '@/http/client'
+import {
+  clearActiveTaskTitleCount,
+  isAuthIsolatedRoute,
+  setRouteDocumentTitle,
+} from '@/utils/documentTitle'
 import { closeRegisteredSettingsNotifications } from '@/utils/settingsFeedbackRegistry'
 import type { PageMeta } from './pageMeta'
 
@@ -828,8 +833,11 @@ router.afterEach((to, from, failure) => {
     if (to.fullPath !== from.fullPath) {
       closeRegisteredSettingsNotifications()
     }
+    if (isAuthIsolatedRoute(to.name)) {
+      clearActiveTaskTitleCount()
+    }
     if (to.meta.title) {
-      document.title = `${to.meta.title} - QMediaSync`
+      setRouteDocumentTitle(to.meta.title)
     }
   }
 })

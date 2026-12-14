@@ -67,6 +67,7 @@
     </div>
 
     <GlobalBackupProgressDialog v-if="backupDialogActive" />
+    <QuickJumpPalette v-if="quickJumpMounted" :open="quickJumpOpen" @close="closeQuickJump" />
   </el-config-provider>
 </template>
 
@@ -83,14 +84,21 @@ import SafeThemeBanner from '@/components/shell/SafeThemeBanner.vue'
 import { useAppearance } from '@/composables/useAppearance'
 import { backupDialogActive } from '@/composables/useBackupDialogSignal'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { useGlobalTaskActivity } from '@/composables/useGlobalTaskActivity'
 import { provideMobileHeaderTarget } from '@/composables/useMobileHeaderTarget'
+import { useQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
+import { useTaskResultToasts } from '@/composables/useTaskResultToasts'
 import { http } from '@/http/client'
 import { useAuthStore } from '@/stores/auth'
 import { setAppearanceRoute } from '@/theme/appearance'
+import { isAuthIsolatedRoute } from '@/utils/documentTitle'
 import { showOperationResult } from '@/utils/operationFeedback'
 
 const GlobalBackupProgressDialog = defineAsyncComponent(
   () => import('@/components/backup/GlobalBackupProgressDialog.vue'),
+)
+const QuickJumpPalette = defineAsyncComponent(
+  () => import('@/components/shell/QuickJumpPalette.vue'),
 )
 
 const route = useRoute()
@@ -100,10 +108,36 @@ const { isMobile } = useDeviceType()
 const { isDark, toggleDark } = useAppearance()
 provideMobileHeaderTarget()
 const isMenuOpen = ref(false)
+const quickJumpMounted = ref(false)
+const quickJumpOpen = ref(false)
 const sidebarRef = useTemplateRef<InstanceType<typeof AppSidebar>>('sidebarRef')
 const mobileHeaderRef = useTemplateRef<InstanceType<typeof AppMobileHeader>>('mobileHeaderRef')
 const errorBoundaryRef =
   useTemplateRef<InstanceType<typeof ComponentErrorBoundary>>('errorBoundaryRef')
+
+const canUseGlobalShortcuts = computed(
+  () => authStore.isAuthenticated && !isAuthIsolatedRoute(route.name),
+)
+
+useGlobalTaskActivity()
+useTaskResultToasts()
+useQuickJumpShortcut({
+  enabled: canUseGlobalShortcuts,
+  onTrigger: () => {
+    quickJumpMounted.value = true
+    quickJumpOpen.value = !quickJumpOpen.value
+  },
+})
+
+const closeQuickJump = () => {
+  quickJumpOpen.value = false
+}
+
+watch(canUseGlobalShortcuts, (enabled) => {
+  if (!enabled) {
+    quickJumpOpen.value = false
+  }
+})
 
 watch(
   () => route.name,

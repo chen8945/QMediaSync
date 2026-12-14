@@ -18,6 +18,7 @@ import { useSettingsDirty } from '@/composables/useSettingsDirty'
 import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
 import { formatFileSize } from '@/utils/fileSizeUtils'
+import { useTaskToastPrefs } from '@/utils/taskToastPrefs'
 
 withDefaults(
   defineProps<{
@@ -45,6 +46,11 @@ const {
 } = useAppearance()
 
 const { safeModeActive, clearCustomCssAndExitSafeMode, exitSafeMode } = useSafeThemeActions()
+const {
+  prefs: taskToastPrefs,
+  setOnFailure: setTaskToastOnFailure,
+  setOnSuccess: setTaskToastOnSuccess,
+} = useTaskToastPrefs()
 
 const draftCss = ref(customCss.value)
 const feedbackError = ref('')
@@ -75,6 +81,20 @@ const customCssSwitch = computed({
   get: () => customCssEnabled.value,
   set: (enabled: boolean) => {
     setCustomCssEnabled(enabled)
+  },
+})
+
+const taskToastFailureSwitch = computed({
+  get: () => taskToastPrefs.value.onFailure,
+  set: (enabled: boolean) => {
+    setTaskToastOnFailure(enabled)
+  },
+})
+
+const taskToastSuccessSwitch = computed({
+  get: () => taskToastPrefs.value.onSuccess,
+  set: (enabled: boolean) => {
+    setTaskToastOnSuccess(enabled)
   },
 })
 
@@ -291,6 +311,21 @@ const handleExitSafeMode = () => {
           </SettingRow>
         </div>
       </section>
+
+      <SettingSection title="浏览器任务提示">
+        <SettingRow
+          label="失败提示（默认开）"
+          description="后台同步、刮削、目录操作或传输任务失败时在右上角提示，同类结果 3 秒内自动合并（仅保存在当前浏览器）"
+        >
+          <el-switch v-model="taskToastFailureSwitch" aria-label="失败提示（默认开）" />
+        </SettingRow>
+        <SettingRow
+          label="成功提示（默认关）"
+          description="后台任务完成时也在右上角提示，同类结果 3 秒内自动合并（仅保存在当前浏览器）"
+        >
+          <el-switch v-model="taskToastSuccessSwitch" aria-label="成功提示（默认关）" />
+        </SettingRow>
+      </SettingSection>
 
       <SettingSection title="自定义样式 (CSS)">
         <SettingRow
