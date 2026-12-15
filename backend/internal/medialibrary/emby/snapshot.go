@@ -355,7 +355,7 @@ func collectEmbySnapshotsWithReader(ctx context.Context, client *embyclientrestg
 				return nil, err
 			}
 			if len(parts) != value.PartCount-1 {
-				return nil, fmt.Errorf("媒体条目 %s 分段数量不完整", value.Id)
+				return nil, fmt.Errorf("媒体条目 %s 分段数量不完整：PartCount=%d，实际附加分段=%d", formatEmbySnapshotItemLabel(value.Id, value.Name), value.PartCount, len(parts))
 			}
 			missing := []string{}
 			for _, part := range parts {
@@ -451,4 +451,12 @@ func collectEmbySnapshotsWithReader(ctx context.Context, client *embyclientrestg
 		snapshots = append(snapshots, EmbyItemSnapshot{Item: record, Sources: ownSources, LibraryName: libraryName, MembersComplete: value.Type == "Movie" || value.Type == "Episode", VersionMembershipKnown: len(foreignIDs) > 0 || current.versionRoot != ""})
 	}
 	return snapshots, nil
+}
+
+func formatEmbySnapshotItemLabel(id, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return id
+	}
+	return fmt.Sprintf("%s（%s）", id, name)
 }

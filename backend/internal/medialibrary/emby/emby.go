@@ -358,7 +358,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	var runErrors []error
 	for _, lib := range libs {
 		if err := ctx.Err(); err != nil {
-			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", lib.ID, err))
+			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", formatEmbyLibraryLabel(lib), err))
 			break
 		}
 		count, gerr := syncEmbyLibrary(ctx, client,
@@ -373,7 +373,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 			}
 		}
 		if gerr != nil {
-			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", lib.ID, gerr))
+			runErrors = append(runErrors, fmt.Errorf("媒体库 %s 同步失败：%w", formatEmbyLibraryLabel(lib), gerr))
 			if ctx.Err() != nil {
 				break
 			}
@@ -387,6 +387,14 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 	}
 	completed = true
 	return int(processed), nil
+}
+
+func formatEmbyLibraryLabel(lib embyclientrestgo.EmbyLibrary) string {
+	name := strings.TrimSpace(lib.Name)
+	if name == "" {
+		return lib.ID
+	}
+	return fmt.Sprintf("%s（%s）", lib.ID, name)
 }
 
 func buildMinDateLastSaved(cursorMs int64, overlapMs int64) string {
@@ -539,7 +547,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 		)
 		processed += count
 		if gerr != nil {
-			return int(processed), gerr
+			return int(processed), fmt.Errorf("媒体库 %s 同步失败：%w", formatEmbyLibraryLabel(lib), gerr)
 		}
 	}
 	if err := ctx.Err(); err != nil {
