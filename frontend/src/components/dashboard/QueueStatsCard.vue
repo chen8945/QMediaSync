@@ -225,12 +225,12 @@ const lastThrottleAbsoluteText = computed(() =>
 }
 
 .throttle-item .label {
-  font-size: 11.5px;
+  font-size: var(--qms-font-size-micro, 11.5px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .throttle-item .value {
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-sub, 13px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
@@ -321,18 +321,43 @@ const lastThrottleAbsoluteText = computed(() =>
 }
 
 @media (max-width: 768px) {
+  .stats-card-main {
+    min-height: 0;
+  }
+
+  .stats-content {
+    gap: 8px;
+  }
+
+  .rate-cell {
+    padding: 8px 4px;
+  }
+
   .rate-value {
-    font-size: 18px;
+    font-size: 16px;
+  }
+
+  .rate-label {
+    margin-top: 2px;
+  }
+
+  .highlight-grid {
+    gap: 8px;
+  }
+
+  .highlight-card {
+    padding: 8px 10px;
   }
 
   .highlight-value {
-    font-size: 17px;
+    margin-top: 2px;
+    font-size: 16px;
   }
 }
 
 @media (max-width: 360px) {
   .rate-cell {
-    padding: 10px 4px;
+    padding: 7px 4px;
   }
 
   .rate-value {
@@ -340,11 +365,11 @@ const lastThrottleAbsoluteText = computed(() =>
   }
 
   .highlight-card {
-    padding: 10px;
+    padding: 7px 8px;
   }
 
   .highlight-value {
-    font-size: 16px;
+    font-size: 15px;
   }
 }
 </style>

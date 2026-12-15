@@ -241,7 +241,7 @@ const handleItemAction = (item: AttentionItem) => {
 
     <template v-else-if="attentionItems.length > 1">
       <div class="attention-summary-strip">
-        <div class="attention-summary-left">
+        <div class="attention-summary-title">
           <span
             class="attention-icon"
             :class="hasDanger ? 'attention-icon--danger' : 'attention-icon--warning'"
@@ -258,20 +258,20 @@ const handleItemAction = (item: AttentionItem) => {
           >
             {{ attentionItems.length }} 项
           </el-tag>
-          <div v-if="!expanded" class="attention-pills">
-            <button
-              v-for="item in attentionItems"
-              :key="item.key"
-              type="button"
-              class="attention-pill"
-              :class="`is-${item.severity}`"
-              :title="item.title"
-              @click="handleItemAction(item)"
-            >
-              <span class="attention-dot" :class="`is-${item.severity}`" aria-hidden="true" />
-              <span>{{ item.shortLabel }}</span>
-            </button>
-          </div>
+        </div>
+        <div v-if="!expanded" class="attention-pills">
+          <button
+            v-for="item in attentionItems"
+            :key="item.key"
+            type="button"
+            class="attention-pill"
+            :class="`is-${item.severity}`"
+            :title="item.title"
+            @click="handleItemAction(item)"
+          >
+            <span class="attention-dot" :class="`is-${item.severity}`" aria-hidden="true" />
+            <span>{{ item.shortLabel }}</span>
+          </button>
         </div>
         <el-button
           link
@@ -279,10 +279,12 @@ const handleItemAction = (item: AttentionItem) => {
           size="small"
           class="attention-toggle"
           :icon="expanded ? ArrowUp : ArrowDown"
+          :aria-label="expanded ? '收起' : '展开详情'"
+          :title="expanded ? '收起' : '展开详情'"
           :aria-expanded="expanded"
           @click="expanded = !expanded"
         >
-          {{ expanded ? '收起' : '展开详情' }}
+          <span class="attention-toggle-label">{{ expanded ? '收起' : '展开详情' }}</span>
         </el-button>
       </div>
 
@@ -353,14 +355,21 @@ const handleItemAction = (item: AttentionItem) => {
   min-height: 26px;
 }
 
-.attention-single-main,
-.attention-summary-left {
+.attention-single-main {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.attention-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .attention-icon {
@@ -406,6 +415,7 @@ const handleItemAction = (item: AttentionItem) => {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -442,6 +452,7 @@ const handleItemAction = (item: AttentionItem) => {
 }
 
 .attention-toggle {
+  margin-left: auto;
   flex-shrink: 0;
   font-weight: 500;
 }
@@ -515,6 +526,38 @@ const handleItemAction = (item: AttentionItem) => {
 @media (max-width: 768px) {
   .action-required-card {
     padding: 9px 16px;
+  }
+
+  .attention-summary-strip {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .attention-summary-title {
+    order: 1;
+  }
+
+  .attention-toggle {
+    order: 2;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .attention-toggle :deep(.el-icon) {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .attention-toggle-label {
+    display: none;
+  }
+
+  .attention-pills {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
   }
 
   .attention-row {

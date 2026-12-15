@@ -148,5 +148,17 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
   :where(.qms-dashboard-card) {
     padding: var(--qms-dashboard-card-padding-mobile, var(--qms-dashboard-card-padding, 14px 16px));
   }
+
+  :where(.qms-dashboard-card__icon) {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
+
+  :where(.qms-dashboard-card--with-subtitle) :where(.qms-dashboard-card__icon) {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+  }
 }
 </style>

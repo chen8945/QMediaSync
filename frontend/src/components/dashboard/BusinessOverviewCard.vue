@@ -377,9 +377,9 @@ const tiles = computed<OverviewTile[]>(() => {
   display: inline-flex;
   align-items: center;
   align-self: center;
-  padding: 2px 10px;
+  padding: 2px 9px;
   border-radius: var(--qms-radius-pill, 999px);
-  font-size: 14px;
+  font-size: var(--qms-font-size-micro, 12px);
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: 0;
@@ -450,7 +450,7 @@ const tiles = computed<OverviewTile[]>(() => {
   }
 
   .tile-value {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .overview-tile:last-child {
@@ -461,8 +461,8 @@ const tiles = computed<OverviewTile[]>(() => {
     align-items: center;
     column-gap: 10px;
     row-gap: 2px;
-    min-height: 60px;
-    padding: 10px 13px;
+    min-height: 56px;
+    padding: 10px 12px;
   }
 
   .overview-tile:last-child .tile-header {
@@ -472,18 +472,12 @@ const tiles = computed<OverviewTile[]>(() => {
   .overview-tile:last-child .tile-icon {
     grid-column: 1;
     grid-row: 1 / 3;
-    width: 30px;
-    height: 30px;
-    border-radius: var(--qms-radius-control, 10px);
-    font-size: 15px;
   }
 
   .overview-tile:last-child .tile-label {
     grid-column: 2;
     grid-row: 1;
     align-self: end;
-    font-weight: 600;
-    color: var(--qms-text-primary, var(--el-text-color-primary));
   }
 
   .overview-tile:last-child .tile-meta {
@@ -518,18 +512,6 @@ const tiles = computed<OverviewTile[]>(() => {
 
   .overview-tile:last-child .tile-header {
     display: flex;
-  }
-
-  .overview-tile:last-child .tile-icon {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--qms-radius-sm, 6px);
-    font-size: 13px;
-  }
-
-  .overview-tile:last-child .tile-label {
-    font-weight: 500;
-    color: var(--qms-text-secondary, var(--el-text-color-secondary));
   }
 
   .overview-tile:last-child .tile-value-row {

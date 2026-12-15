@@ -261,10 +261,10 @@ const getStatusLabel = (status: string): string => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 6px;
-  border-radius: var(--qms-radius-xs, 4px);
-  font-size: 11px;
-  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--qms-radius-xs, 6px);
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 500;
   flex-shrink: 0;
   background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
