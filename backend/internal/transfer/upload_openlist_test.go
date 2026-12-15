@@ -355,6 +355,8 @@ func TestUploadQueueOpenListShutdownWaitsForJoinedAuthRefresh(t *testing.T) {
 }
 
 func TestUploadOpenListDirectoryMonitorTaskGateSourceCleanup(t *testing.T) {
+	t.Cleanup(openlist.OverrideDefaultUploadTaskPollIntervalsForTest([]time.Duration{time.Millisecond}))
+	t.Cleanup(openlist.OverrideRetryDelayForTest(time.Millisecond))
 	setupFixture := func(t *testing.T, handler http.HandlerFunc) (*models.DbUploadTask, *models.DirectoryUploadProcessedFile, string, *[]uint) {
 		t.Helper()
 		oldOpenListLog := helpers.OpenListLog

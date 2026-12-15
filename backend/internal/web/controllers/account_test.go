@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"qmediasync/internal/cloud/clients"
+	"qmediasync/internal/cloud/openlist"
 	v115auth "qmediasync/internal/cloud/v115/auth"
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	"qmediasync/internal/db"
@@ -848,6 +850,7 @@ func TestCreateTmpAccountNameConflictPreservesExistingAccount(t *testing.T) {
 
 func TestOpenListVerificationFailureUsesSafeRequestDiagnostic(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Cleanup(openlist.OverrideRetryDelayForTest(time.Millisecond))
 	for _, test := range []struct {
 		name                               string
 		updating, reuse, password, refresh bool

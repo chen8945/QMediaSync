@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -51,6 +52,24 @@ type Client struct {
 
 // 单个客户端不能重置整个进程的 TMDB 请求配额；约 35 req/10s（burst 20）。
 var requestLimiter = rate.NewLimiter(rate.Limit(3.5), 20)
+
+var (
+	tmdbTestRetryDelayOverride atomic.Int64
+	tmdbTestTimeoutOverride    atomic.Int64
+	tmdbTestDisableRateLimit   atomic.Bool
+)
+
+// OverrideRetryTimingForTest 仅供测试覆盖 TMDB 重试间隔、单次超时与限流等待，返回还原函数。
+func OverrideRetryTimingForTest(retryDelay, timeout time.Duration, disableRateLimit bool) func() {
+	prevDelay := tmdbTestRetryDelayOverride.Swap(int64(retryDelay))
+	prevTimeout := tmdbTestTimeoutOverride.Swap(int64(timeout))
+	prevDisable := tmdbTestDisableRateLimit.Swap(disableRateLimit)
+	return func() {
+		tmdbTestRetryDelayOverride.Store(prevDelay)
+		tmdbTestTimeoutOverride.Store(prevTimeout)
+		tmdbTestDisableRateLimit.Store(prevDisable)
+	}
+}
 
 type cacheEntry struct {
 	body      []byte
@@ -383,9 +402,15 @@ func (c *Client) doRequestWithLogger(ctx context.Context, logger *helpers.QLogge
 	}
 	maxRetries := max(0, options.MaxRetries)
 	retryDelay := max(0, options.RetryDelay)
+	if override := time.Duration(tmdbTestRetryDelayOverride.Load()); override > 0 && (retryDelay == 0 || override < retryDelay) {
+		retryDelay = override
+	}
 	timeout := options.Timeout
 	if timeout <= 0 {
 		timeout = time.Duration(DEFAULT_TIMEOUT) * time.Second
+	}
+	if override := time.Duration(tmdbTestTimeoutOverride.Load()); override > 0 && override < timeout {
+		timeout = override
 	}
 
 	attemptOpts := cloudkit.WithRetries(0).WithTimeout(timeout).WithLogSecrets(c.apiKey, c.accessToken)
@@ -394,7 +419,7 @@ func (c *Client) doRequestWithLogger(ctx context.Context, logger *helpers.QLogge
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if c.rateLimiter != nil {
+		if c.rateLimiter != nil && !tmdbTestDisableRateLimit.Load() {
 			if err := c.rateLimiter.Wait(ctx); err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return nil, fmt.Errorf("等待限流令牌失败：%w", ctxErr)

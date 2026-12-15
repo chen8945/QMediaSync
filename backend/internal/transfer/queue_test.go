@@ -27,6 +27,11 @@ import (
 	"qmediasync/internal/realtime"
 )
 
+func TestMain(m *testing.M) {
+	v115open.SetGlobalExecutorConfig(50, 6000, 360000)
+	os.Exit(m.Run())
+}
+
 func setupTransferTestDB(t *testing.T) {
 	t.Helper()
 	oldDB, oldAppLog, oldV115Log := db.Db, helpers.AppLogger, helpers.V115Log
@@ -34,7 +39,7 @@ func setupTransferTestDB(t *testing.T) {
 	logger := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	helpers.AppLogger = logger
 	helpers.V115Log = logger
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "transfer.db")), &gorm.Config{})
+	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "transfer.db")+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}

@@ -86,6 +86,12 @@ func setupUpload115ProcessedTestDB(t *testing.T) {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
 	testDB := db.InitSqlite3(filepath.Join(t.TempDir(), "upload.db"))
+	if err := testDB.Exec("PRAGMA synchronous = OFF").Error; err != nil {
+		t.Fatalf("设置测试 SQLite synchronous 失败: %v", err)
+	}
+	if err := testDB.Exec("PRAGMA temp_store = MEMORY").Error; err != nil {
+		t.Fatalf("设置测试 SQLite temp_store 失败: %v", err)
+	}
 	sqlDB, err := testDB.DB()
 	if err != nil {
 		t.Fatalf("读取测试数据库连接失败: %v", err)

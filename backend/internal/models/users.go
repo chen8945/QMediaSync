@@ -4,13 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"qmediasync/internal/db"
-	"qmediasync/internal/helpers"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 )
 
 type User struct {
@@ -65,8 +67,49 @@ func SaveUserTwoFactor(user *User) error {
 	return nil
 }
 
+var (
+	passwordBcryptCostOverride atomic.Int32
+	dummyPasswordHashOverride  atomic.Pointer[[]byte]
+	minCostDummyHashOnce       sync.Once
+	minCostDummyHashValue      []byte
+)
+
+// EffectivePasswordBcryptCost 返回当前生效的 bcrypt 成本；生产固定为 UserPasswordBcryptCost。
+func EffectivePasswordBcryptCost() int {
+	if override := int(passwordBcryptCostOverride.Load()); override >= bcrypt.MinCost && override <= bcrypt.MaxCost {
+		return override
+	}
+	return UserPasswordBcryptCost
+}
+
+// OverridePasswordBcryptCostForTest 仅供测试覆盖 bcrypt 密码成本与虚拟校验哈希，返回还原函数。
+func OverridePasswordBcryptCostForTest(cost int) func() {
+	prevCost := passwordBcryptCostOverride.Swap(int32(cost))
+	var nextDummy *[]byte
+	if cost == bcrypt.MinCost {
+		minCostDummyHashOnce.Do(func() {
+			if h, err := bcrypt.GenerateFromPassword([]byte("dummy-min-cost-password"), bcrypt.MinCost); err == nil {
+				minCostDummyHashValue = h
+			}
+		})
+		if len(minCostDummyHashValue) > 0 {
+			h := minCostDummyHashValue
+			nextDummy = &h
+		}
+	} else if cost >= bcrypt.MinCost && cost < UserPasswordBcryptCost {
+		if h, err := bcrypt.GenerateFromPassword([]byte("dummy-test-password"), cost); err == nil {
+			nextDummy = &h
+		}
+	}
+	prevDummy := dummyPasswordHashOverride.Swap(nextDummy)
+	return func() {
+		passwordBcryptCostOverride.Store(prevCost)
+		dummyPasswordHashOverride.Store(prevDummy)
+	}
+}
+
 func HashUserPassword(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), UserPasswordBcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), EffectivePasswordBcryptCost())
 	if err != nil {
 		return "", err
 	}
@@ -188,7 +231,11 @@ var dummyUserPasswordHash = []byte("$2a$12$eyXtxzcmLswyVNzJEfNzkexUN6v3Zub6t1Ktl
 
 // CompareDummyPassword 在用户名不存在时执行与真实用户同等成本的密码校验，消除计时差异。
 func CompareDummyPassword(password string) {
-	_ = bcrypt.CompareHashAndPassword(dummyUserPasswordHash, []byte(password))
+	target := dummyUserPasswordHash
+	if override := dummyPasswordHashOverride.Load(); override != nil && len(*override) > 0 {
+		target = *override
+	}
+	_ = bcrypt.CompareHashAndPassword(target, []byte(password))
 }
 
 // 根据用户 ID 查询用户
@@ -249,7 +296,7 @@ func (user *User) EnsurePasswordHashCost(password string) {
 
 func (user *User) ensurePasswordHashCost(password string) {
 	cost, err := bcrypt.Cost([]byte(user.Password))
-	if err != nil || cost >= UserPasswordBcryptCost {
+	if err != nil || cost >= EffectivePasswordBcryptCost() {
 		return
 	}
 	nextHash, err := HashUserPassword(password)
@@ -276,6 +323,6 @@ func (user *User) ensurePasswordHashCost(password string) {
 
 // GetPwd 给密码加密
 func GetPwd(pwd string) ([]byte, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(pwd), UserPasswordBcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(pwd), EffectivePasswordBcryptCost())
 	return hash, err
 }

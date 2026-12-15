@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	cloudtypes "qmediasync/internal/cloudkit/types"
@@ -26,6 +27,55 @@ import (
 	"qmediasync/internal/models"
 	syncscope "qmediasync/internal/syncscope"
 )
+
+var (
+	pipelineTestSchemaOnce sync.Once
+	pipelineTestSchemaDDL  []string
+	pipelineTestSchemaErr  error
+)
+
+func loadPipelineTestSchemaDDL() ([]string, error) {
+	pipelineTestSchemaOnce.Do(func() {
+		memDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			pipelineTestSchemaErr = err
+			return
+		}
+		if sqlDB, err := memDB.DB(); err == nil {
+			sqlDB.SetMaxOpenConns(1)
+			defer func() { _ = sqlDB.Close() }()
+		}
+		if err := memDB.AutoMigrate(
+			&models.Account{},
+			&models.SyncPath{},
+			&models.Sync{},
+			&models.SyncFile{},
+			&models.DbDownloadTask{},
+			&models.DbUploadTask{},
+			&models.DirectoryUploadRule{},
+			&models.StrmGenerationTask{},
+			&models.Settings{},
+			&models.MediaServerConfig{},
+			&models.EmbyLibrary{},
+			&models.EmbyLibrarySyncPath{},
+			&models.EmbyLibraryRefreshTask{},
+		); err != nil {
+			pipelineTestSchemaErr = err
+			return
+		}
+		var statements []string
+		if err := memDB.Raw(`
+			SELECT sql FROM sqlite_master
+			WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+			ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, rowid
+		`).Scan(&statements).Error; err != nil {
+			pipelineTestSchemaErr = err
+			return
+		}
+		pipelineTestSchemaDDL = statements
+	})
+	return pipelineTestSchemaDDL, pipelineTestSchemaErr
+}
 
 func setupPipelineConcurrentTestDB(t *testing.T) (*models.Account, *models.SyncPath) {
 	t.Helper()
@@ -46,7 +96,10 @@ func setupPipelineConcurrentTestDB(t *testing.T) (*models.Account, *models.SyncP
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 
 	dbPath := filepath.Join(t.TempDir(), "pipeline-test.db")
-	testDB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{SkipDefaultTransaction: true})
+	testDB, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
+	})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
@@ -59,21 +112,18 @@ func setupPipelineConcurrentTestDB(t *testing.T) (*models.Account, *models.SyncP
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	db.Db = testDB
-	if err := db.Db.AutoMigrate(
-		&models.Account{},
-		&models.SyncPath{},
-		&models.Sync{},
-		&models.SyncFile{},
-		&models.DbDownloadTask{},
-		&models.DbUploadTask{},
-		&models.DirectoryUploadRule{},
-		&models.StrmGenerationTask{},
-		&models.Settings{},
-		&models.MediaServerConfig{},
-		&models.EmbyLibrary{},
-		&models.EmbyLibrarySyncPath{},
-		&models.EmbyLibraryRefreshTask{},
-	); err != nil {
+	statements, err := loadPipelineTestSchemaDDL()
+	if err != nil {
+		t.Fatalf("构建测试表模板失败: %v", err)
+	}
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		for _, stmt := range statements {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	configsettings.SettingsGlobal = &models.Settings{

@@ -26,6 +26,7 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/platform/testfs"
 	"qmediasync/internal/providers/ai"
+	"qmediasync/internal/providers/tmdb"
 	synccron "qmediasync/internal/scheduler/cron"
 )
 
@@ -552,6 +553,7 @@ func assertScrapeFailure(t *testing.T, response *httptest.ResponseRecorder, stat
 }
 
 func TestReScrapePreservesTMDBFailureSource(t *testing.T) {
+	t.Cleanup(tmdb.OverrideRetryTimingForTest(time.Millisecond, 0, true))
 	for _, tt := range []struct {
 		name            string
 		media           models.MediaType

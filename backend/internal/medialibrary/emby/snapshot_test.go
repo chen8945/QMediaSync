@@ -29,6 +29,13 @@ func setupSnapshotTestTables(t *testing.T) {
 			t.Fatal(err)
 		}
 		sqlDB.SetMaxOpenConns(1)
+		applyCachedEmbySQLiteSchema(t, db.Db, "snapshot_test_tables", func(tx *gorm.DB) error {
+			if err := models.MigrateEmbyDeletionSchema(tx); err != nil {
+				return err
+			}
+			return tx.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyLibrary{}, &models.EmbyLibrarySyncPath{}, &models.SyncFile{}, &models.SyncPath{}, &models.Account{}, &models.Media{}, &models.ScrapePath{}, &models.SyncRootEvidence{})
+		})
+		return
 	}
 	if err := models.MigrateEmbyDeletionSchema(db.Db); err != nil {
 		t.Fatal(err)
@@ -45,7 +52,7 @@ func TestEmbySnapshotDependencyFailuresDoNotAdvanceOrClean(t *testing.T) {
 				previousDB, previousLogger := db.Db, helpers.AppLogger
 				helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 				// 取消事务可能丢弃物理连接；文件库让重连后仍可核对失败前状态。
-				conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "snapshot.db")), &gorm.Config{})
+				conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "snapshot.db"))), &gorm.Config{})
 				if err != nil {
 					t.Fatal(err)
 				}

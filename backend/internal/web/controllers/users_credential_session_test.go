@@ -884,6 +884,7 @@ func (w *lockCheckResponseWriter) Write(p []byte) (int, error) {
 
 func TestLoginActionUpgradesLowCostPasswordAndWritesOutsideLock(t *testing.T) {
 	fixture := setupCredentialChangeRouter(t)
+	t.Cleanup(models.OverridePasswordBcryptCostForTest(models.UserPasswordBcryptCost))
 	lowCostHash, err := bcrypt.GenerateFromPassword([]byte("old-password"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)

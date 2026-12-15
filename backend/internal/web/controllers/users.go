@@ -90,7 +90,7 @@ func LoginAction(c *gin.Context) {
 
 	// 在锁外预计算低成本密码的 bcrypt 升级哈希，避免在全局凭据锁内执行耗时重哈希。
 	var upgradedPasswordHash string
-	if cost, err := bcrypt.Cost([]byte(snapshotUser.Password)); err == nil && cost < models.UserPasswordBcryptCost {
+	if cost, err := bcrypt.Cost([]byte(snapshotUser.Password)); err == nil && cost < models.EffectivePasswordBcryptCost() {
 		nextHash, hashErr := models.HashUserPassword(password)
 		if hashErr != nil {
 			if helpers.AppLogger != nil {

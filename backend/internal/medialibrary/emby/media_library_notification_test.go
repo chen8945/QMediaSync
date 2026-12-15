@@ -28,7 +28,7 @@ const notificationTestItem = "0886c67586e970b3684cd408cf1bdeca"
 
 func setupMediaNotificationTestDB(t *testing.T, tables ...any) *gorm.DB {
 	t.Helper()
-	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "notify.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "notify.db"))), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

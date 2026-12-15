@@ -161,7 +161,7 @@ func TestPerformMediaLibrarySyncContextCancelsInFlightHTTP(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			previousDB, previousLogger := db.Db, helpers.AppLogger
 			tempDir := t.TempDir()
-			conn, err := gorm.Open(sqlite.Open(filepath.Join(tempDir, "sync-cancel.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(tempDir, "sync-cancel.db"))), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,7 +262,7 @@ func TestPerformMediaLibrarySyncContextCancelsInFlightHTTP(t *testing.T) {
 func TestManualMediaLibrarySyncLifecycle(t *testing.T) {
 	previousDB, previousLogger := db.Db, helpers.AppLogger
 	tempDir := t.TempDir()
-	conn, err := gorm.Open(sqlite.Open(filepath.Join(tempDir, "manual-sync.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(tempDir, "manual-sync.db"))), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

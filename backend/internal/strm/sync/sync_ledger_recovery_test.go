@@ -55,6 +55,12 @@ func useLedgerRecoveryDB(t *testing.T, filename string) {
 	t.Helper()
 	oldDB := db.Db
 	testDB := db.InitSqlite3(filename)
+	if err := testDB.Exec("PRAGMA synchronous = OFF").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Exec("PRAGMA temp_store = MEMORY").Error; err != nil {
+		t.Fatal(err)
+	}
 	sqlDB, err := testDB.DB()
 	if err != nil {
 		t.Fatal(err)

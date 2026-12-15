@@ -207,7 +207,7 @@ func TestJellyfinLegacyHiddenVersionKeepsPhysicalOwnership(t *testing.T) {
 
 func TestJellyfinSyncPersistsGUIDLinksAndPreservesFailedRun(t *testing.T) {
 	previousDB, previousLogger := db.Db, helpers.AppLogger
-	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "jellyfin.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "jellyfin.db"))), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

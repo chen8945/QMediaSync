@@ -19,10 +19,10 @@
 
 | 改动范围 | 最小验证命令 | 说明 / 相关文档 |
 | --- | --- | --- |
-| Go 单包业务、模型或请求 DTO | `(cd backend && go test -count=1 ./internal/<pkg>/...)` | 必要时加 `-run '<Regex>'`；[请求校验约定](request-validation.md) |
-| Go 并发、锁、队列或运行态调度 | `(cd backend && go test -race -count=1 ./internal/<pkg>/...)` | 仅并发相关包加 `-race`，避免无谓全局串行；[后端开发约定](backend-development.md) |
-| SQL 查询、索引、迁移或备份恢复 | 上述定向测试 + 隔离 PG `-tags=integration` | 设置 `QMS_TEST_POSTGRES_DSN` 指向可丢弃测试库；[数据库运维](../operations/database.md) |
-| 媒体库、代理播放、STRM 或上传 | `(cd backend && go test -race -count=1 ./internal/<affected>/... && go vet ./internal/<affected>/...)` | 视改动组合 `medialibrary`、`proxy`、`strm`、`transfer` |
+| Go 单包业务、模型、校验或请求 DTO | `(cd backend && go test -count=1 ./internal/<pkg>/...)` | 日常首选，必要时加 `-run '<Regex>'`；纯文案／日志微调复用既有覆盖，不新增锁死文案测试；[请求校验约定](request-validation.md) |
+| Go 并发、锁、队列或运行态调度 | `(cd backend && go test -race -count=1 ./internal/<pkg> -run '<Regex>')` | 仅改动锁、并发状态、队列或启停协调时加 `-race`；大型包（`web/controllers`、`app`）优先 `-run` 定向，[后端开发约定](backend-development.md) |
+| SQL 查询、索引、迁移或备份恢复 | `(cd backend && go test -count=1 ./internal/<pkg>/...)` + 隔离 PG `-tags=integration` | `database/migration` 等单连接 DDL 包日常**不加 `-race`**（纯 Go SQLite DDL 在 `-race` 下放大 5 倍以上且无并发收益）；设置 `QMS_TEST_POSTGRES_DSN` 指向可丢弃测试库，见 [数据库运维](../operations/database.md) |
+| 媒体库、代理播放、STRM 或上传 | `(cd backend && go test -race -count=1 ./internal/<affected>/... && go vet ./internal/<affected>/...)` | 仅在触及并发管线、代理会话、队列或异步协调时加 `-race`；纯配置／错误处理改动用普通 `go test -count=1` |
 | 原生 Windows 启动/重启/托盘/构建 | `(cd backend && go test -count=1 ./internal/helpers -run 'Test(SupportsAppRestart\|StopAppWaitsForShutdownWithoutTray\|RestartChildArgumentsAndDirectory\|InitialConfigWindowsRestart\|AcquireInstanceLock)$')` | 交叉编译 `GOOS=windows` 不能替代原生 Windows 运行 |
 | 性能压测与 `//go:build perf` 资产 | `(cd backend && go vet -tags=perf ./... && go test -tags=perf -run='^$' ./...)` | 仅做零执行编译防腐烂门禁；按需压测见 [性能测试调度](../../scripts/perf/README.md) |
 | 前端组件、Composable、Store 或 API | `(cd frontend && pnpm lint && pnpm format:check && pnpm exec vitest run <tests> && pnpm run type-check)` | 不涉及路由/分包/入口时不跑 `build`；[前端开发约定](frontend-development.md) |
@@ -40,8 +40,9 @@
 go test -count=1 ./internal/<pkg>/...
 go test -count=1 ./internal/<pkg> -run '^TestTargetCase$'
 
-# 2. 仅改动并发、锁、队列或调度协调时追加竞态检查
-go test -race -count=1 ./internal/<pkg>/...
+# 2. 仅改动并发、锁、队列、会话或启停协调时追加竞态检查（大型包优先加 -run 定向；不给 database/migration 等纯 DDL 包套跑 -race）
+go test -race -count=1 ./internal/<pkg> -run '<Regex>'
+go test -race -count=1 ./internal/<concurrent_pkg>/...
 
 # 3. 仅改动 SQL、索引、数据库迁移或备份恢复事务时运行隔离 PostgreSQL 集成测试
 QMS_TEST_POSTGRES_DSN='postgres://user:pass@127.0.0.1:5432/qms_test?sslmode=disable' \
@@ -94,6 +95,20 @@ pnpm run build && pnpm run check:build
 2. **本机路径、符号链接与断裂联接夹具**：本机绝对路径夹具统一使用 `testfs.LocalPath` 适配盘符与分隔符，远端/媒体库路径保留原生 `/` 格式（不得用带盘符路径充当远端路径）；真实符号链接统一使用 `testfs.Symlink`，仅在 Windows 明确返回 `ERROR_PRIVILEGE_NOT_HELD` 时跳过并报告，其他错误必须失败，**严禁以目录联接替代需要真实符号链接解析的用例**。Windows 的文件信息读取失败用例可通过无需管理员权限的断裂目录联接触发（Linux 保留断裂符号链接）；平台无法原样表示且无名称转换约定的输入须验证失败记录与零成果，**不可放宽路径保护或跳过用例**。
 3. **句柄清理按 LIFO 先于 `t.TempDir()`**：夹具打开的数据库连接、文件句柄与实例锁必须注册 `t.Cleanup` 关闭，且晚于 `t.TempDir()` 注册（`Cleanup` 后进先出先释放句柄），防止 Windows 因占用报错导致 `TempDir RemoveAll` 失败。
 4. **跨平台语义统一与确定性注入**：设置临时目录时同时覆盖 `TMPDIR`、`TMP`、`TEMP`；错误断言匹配 Go 标准稳定前缀（如 `dial tcp`）而非 OS 本地化错误文本；POSIX 权限位仅在支持平台断言；确定性 I/O 错误与时序控制优先使用包内测试缝或 `testing/synctest`，不得通过删除断言迁就平台差异。
+
+## Go 测试编写与性能避坑约定
+
+编写或重构 Go 后端测试时遵循以下约定，避免引入数分钟级的测试退化或跨平台隐蔽故障：
+
+1. **磁盘 SQLite 测试夹具必加轻量 pragma**：纯 Go `modernc.org/sqlite` 在默认 `synchronous=FULL` + `journal_mode=DELETE` 下每次 DDL／写入都会触发真实落盘（Windows NTFS 上惩罚尤为严重，且多包并发时会争抢磁盘 I/O）。除少量明确验证真实落盘耐久回滚的专项用例保留默认设置外，文件型 SQLite 测试统一使用 `?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)`（多连接或 WAL 并发测试保留 `journal_mode(WAL)`）并静默无关 SQL 日志（`logger.Silent`）；无需跨连接重开文件时优先使用 `:memory:`。
+2. **多表重复建表用 `sync.Once` 缓存 DDL 单事务重放**：同一测试包内需对多张表反复建库时（如 `database/migration`、`medialibrary/emby`、`strm/sync`、`strm/upload`），先在 `:memory:` 中用 `AutoMigrate` 生成一次完整 `sqlite_master` DDL 列表并缓存，后续用例在单事务内重放，既保持与真实迁移完全一致的表与索引定义，又消除数百轮 GORM 反射与 `sqlite_master` 重复解析。
+3. **高成本密码哈希与慢重试／轮询走测试缝**：
+   - `bcrypt`（生产默认 `UserPasswordBcryptCost = 12`）在 `-race` 下耗时放大约 15 倍。仅在专门校验默认强度或低成本自动升级的用例中保持生产成本；其余认证、会话、2FA 与恢复测试通过 `models.OverridePasswordBcryptCostForTest(bcrypt.MinCost)` 降速并在 `t.Cleanup` 还原（同步覆盖不存在用户路径的 `CompareDummyPassword`）。
+   - 涉及外部客户端真实重试退避、轮询间隔或防抖延迟的测试，优先使用既有测试缝或配置构造器缩短等待（`tmdb.OverrideRetryTimingForTest`、`openlist.OverrideRetryDelayForTest`、`openlist.OverrideDefaultUploadTaskPollIntervalsForTest`、`playback.NewMediaPreloadEngine(MediaPreloadEngineConfig{DetailDelay: ...})`）或 `testing/synctest` 虚拟时钟，禁止在常规单测中直接 `time.Sleep` 数秒等待生产默认退避。
+4. **全局网盘限流器不在 `synctest` bubble 内或单测中反复重配**：`v115open.SetGlobalExecutorConfig` 内部会调整全局 worker 数量并操作 `WaitGroup`，在 `synctest.Test` bubble 内调用会触发 `WaitGroup.Add` 跨 bubble panic，且过大的 `qps` 会拉起大量多余 worker。需放宽限速的测试包应在包级 `TestMain` 一次性设置轻量上限（如 `50–100 QPS`）；百度网盘可通过 `baidupan.SetAPIRateLimit` 配合 `t.Cleanup` 还原。
+5. **跨包测试缝遵守零值默认与串行边界**：新增跨包测试缝仅限 `internal/` 下且以 `ForTest` 命名，使用 `sync/atomic` 保证并发安全，零值必须严格等价于生产默认路径且生产代码永不调用；调用方必须经 `t.Cleanup` 还原，且修改进程级全局测试缝的用例不得与依赖不同覆盖值的用例同时启用 `t.Parallel()`。
+6. **避免锁死文案的低收益断言与无意义 `-race`**：纯日志文案或提示语微调在既有行为／安全护栏测试已覆盖时，不新增锁死精确文案的脆弱测试；`internal/database/migration` 等启动期单连接 DDL 包日常不套跑 `-race`，避免纯 Go SQLite 虚拟机在 TSan 下产生 10–15 倍无效 CPU 耗时。
+7. **临时 PostgreSQL 测试容器参数与双端去重**：拉起用完即毁的临时 PG 测试容器时，推荐附加 `-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`（零代码改动即可提速 30%–50%，测试结束后立即清理容器，严禁用于生产实例）。同时具备 Windows 与 Linux 环境时，**不在两端重复跑相同的全量单测或 `-race`**；优先在 Linux 上执行全量后端测试、`-race`、PostgreSQL 集成测试与 POSIX 脚本验证，Windows 本机仅补充运行 Windows 专属用例（如 `internal/helpers` 重启／托盘／实例锁及 Windows 路径／符号链接差异用例）。
 
 ## CI 与本地门禁对照
 

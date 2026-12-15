@@ -18,7 +18,7 @@ import (
 
 func TestRecoverAdmin(t *testing.T) {
 	testRecoverAdmin(t, func(t *testing.T) *gorm.DB {
-		conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "recovery.db")+"?_pragma=foreign_keys(1)"), &gorm.Config{
+		conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "recovery.db")+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)&_pragma=temp_store(MEMORY)"), &gorm.Config{
 			Logger: logger.Default.LogMode(logger.Silent),
 		})
 		if err != nil {
@@ -57,6 +57,9 @@ func testRecoverAdmin(t *testing.T, openDB func(*testing.T) *gorm.DB) {
 		{name: "canceled", failure: "canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "reset" {
+				t.Cleanup(models.OverridePasswordBcryptCostForTest(bcrypt.MinCost))
+			}
 			conn := openDB(t)
 			if err := conn.AutoMigrate(&models.Migrator{}, &models.User{}, &models.UserSession{}, &models.ApiKey{}, &models.Account{}); err != nil {
 				t.Fatal(err)
@@ -185,7 +188,7 @@ func testRecoverAdmin(t *testing.T, openDB func(*testing.T) *gorm.DB) {
 					t.Fatal("旧密码仍有效")
 				}
 				cost, err := bcrypt.Cost([]byte(saved.Password))
-				if err != nil || cost != models.UserPasswordBcryptCost || saved.Username != user.Username || saved.TwoFactorEnabled || saved.TwoFactorSecret != "" || saved.TwoFactorPendingSecret != "" {
+				if err != nil || cost != models.EffectivePasswordBcryptCost() || saved.Username != user.Username || saved.TwoFactorEnabled || saved.TwoFactorSecret != "" || saved.TwoFactorPendingSecret != "" {
 					t.Fatal("密码成本、用户名或两步验证状态不符合契约")
 				}
 				var sessions []models.UserSession

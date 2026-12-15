@@ -26,6 +26,32 @@ const maxRetryAfterDelay = 60 * time.Second
 // ErrTokenExpired 表示访问凭证失效，或既有认证恢复后仍无法继续请求。
 var ErrTokenExpired = errors.New("token expired")
 
+var (
+	openlistTestRetryDelayOverride     atomic.Int64
+	openlistTestUploadTaskPollOverride atomic.Pointer[[]time.Duration]
+)
+
+// OverrideRetryDelayForTest 仅供测试缩短 OpenList 请求重试退避间隔，返回还原函数。
+func OverrideRetryDelayForTest(delay time.Duration) func() {
+	prev := openlistTestRetryDelayOverride.Swap(int64(delay))
+	return func() {
+		openlistTestRetryDelayOverride.Store(prev)
+	}
+}
+
+// OverrideDefaultUploadTaskPollIntervalsForTest 仅供测试覆盖默认异步上传任务轮询间隔，返回还原函数。
+func OverrideDefaultUploadTaskPollIntervalsForTest(intervals []time.Duration) func() {
+	var next *[]time.Duration
+	if len(intervals) > 0 {
+		copied := append([]time.Duration(nil), intervals...)
+		next = &copied
+	}
+	prev := openlistTestUploadTaskPollOverride.Swap(next)
+	return func() {
+		openlistTestUploadTaskPollOverride.Store(prev)
+	}
+}
+
 type statusSinkContextKey struct{}
 
 // statusObserverTransport 在流式读取响应体失败前记录真实 HTTP 状态码，确保日志保留 HTTP 状态诊断。
@@ -539,6 +565,9 @@ func (c *Client) doRequestWithState(path string, req *openlistRequest, options *
 			wait := options.RetryDelay
 			if retryAfter > 0 {
 				wait = min(retryAfter, maxRetryAfterDelay)
+			}
+			if override := time.Duration(openlistTestRetryDelayOverride.Load()); override > 0 && override < wait {
+				wait = override
 			}
 			if helpers.OpenListLog != nil {
 				helpers.OpenListLog.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试），错误类型=%T", req.method, path, wait.Seconds(), attempt+1, lastErr)

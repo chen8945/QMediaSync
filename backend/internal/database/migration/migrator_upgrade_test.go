@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1068,8 +1069,66 @@ func allV74ShadowTables() []any {
 	}
 }
 
+var (
+	v74SQLiteSchemaDDLOnce sync.Once
+	v74SQLiteSchemaDDL     []string
+	v74SQLiteSchemaDDLErr  error
+)
+
+func loadV74SQLiteSchemaDDL() ([]string, error) {
+	v74SQLiteSchemaDDLOnce.Do(func() {
+		tables := allV74ShadowTables()
+		if len(tables) != 54 {
+			v74SQLiteSchemaDDLErr = fmt.Errorf("v74 影子表数量 = %d，期望 54", len(tables))
+			return
+		}
+		memConn, err := gorm.Open(sqlite.Open(":memory:?_pragma=foreign_keys(1)"), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Silent),
+		})
+		if err != nil {
+			v74SQLiteSchemaDDLErr = err
+			return
+		}
+		if sqlDB, err := memConn.DB(); err == nil {
+			defer func() { _ = sqlDB.Close() }()
+		}
+		if err := memConn.AutoMigrate(tables...); err != nil {
+			v74SQLiteSchemaDDLErr = err
+			return
+		}
+		var statements []string
+		if err := memConn.Raw(`
+			SELECT sql FROM sqlite_master
+			WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+			ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, rowid
+		`).Scan(&statements).Error; err != nil {
+			v74SQLiteSchemaDDLErr = err
+			return
+		}
+		v74SQLiteSchemaDDL = statements
+	})
+	return v74SQLiteSchemaDDL, v74SQLiteSchemaDDLErr
+}
+
 func createCompleteV74Schema(t *testing.T, conn *gorm.DB) {
 	t.Helper()
+	if conn.Dialector.Name() == "sqlite" {
+		statements, err := loadV74SQLiteSchemaDDL()
+		if err != nil {
+			t.Fatalf("构建完整 54 表 v74 SQLite 模板失败：%v", err)
+		}
+		if err := conn.Transaction(func(tx *gorm.DB) error {
+			for _, stmt := range statements {
+				if err := tx.Exec(stmt).Error; err != nil {
+					return fmt.Errorf("%w: %s", err, stmt)
+				}
+			}
+			return tx.Create(&v74Migrator{VersionCode: 74}).Error
+		}); err != nil {
+			t.Fatalf("重放完整 54 表 v74 SQLite 结构失败：%v", err)
+		}
+		return
+	}
 	tables := allV74ShadowTables()
 	if len(tables) != 54 {
 		t.Fatalf("v74 影子表数量 = %d，期望 54", len(tables))
@@ -1114,7 +1173,17 @@ func setupIsolatedUpgradeEnv(t *testing.T) (string, string) {
 
 func openUpgradeSQLiteDB(t *testing.T, path string) *gorm.DB {
 	t.Helper()
-	conn, err := gorm.Open(sqlite.Open(path+"?_pragma=foreign_keys(1)"), &gorm.Config{
+	return openUpgradeSQLiteDBWithDSN(t, path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)")
+}
+
+func openDurableUpgradeSQLiteDB(t *testing.T, path string) *gorm.DB {
+	t.Helper()
+	return openUpgradeSQLiteDBWithDSN(t, path+"?_pragma=foreign_keys(1)")
+}
+
+func openUpgradeSQLiteDBWithDSN(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	conn, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
@@ -2354,7 +2423,7 @@ func testV74ToV75RollbackAtomicity(t *testing.T, conn *gorm.DB) {
 
 func TestMigratorV74ToV75RollbackAtomicitySQLite(t *testing.T) {
 	setupIsolatedUpgradeEnv(t)
-	conn := openUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "rollback.db"))
+	conn := openDurableUpgradeSQLiteDB(t, filepath.Join(t.TempDir(), "rollback.db"))
 	testV74ToV75RollbackAtomicity(t, conn)
 }
 
@@ -4380,7 +4449,7 @@ func TestMigratorV74ToV75DoesNotLeakSecretsToGormLoggerSQLite(t *testing.T) {
 		ParameterizedQueries:      false,
 		Colorful:                  false,
 	})
-	conn, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=foreign_keys(1)"), &gorm.Config{
+	conn, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{
 		Logger: activeLogger,
 	})
 	if err != nil {

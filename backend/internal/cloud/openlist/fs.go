@@ -396,6 +396,9 @@ func (c *Client) uploadTaskPollSchedule() []time.Duration {
 			return custom
 		}
 	}
+	if override := openlistTestUploadTaskPollOverride.Load(); override != nil && len(*override) > 0 {
+		return slices.Clone(*override)
+	}
 	return defaultUploadTaskPollIntervals
 }
 

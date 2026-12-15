@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
 	configsettings "qmediasync/internal/config/settings"
@@ -64,13 +65,58 @@ func (c *fakeRemoteClient) DeleteFile(_ context.Context, _ string, fileID string
 	return nil
 }
 
+var (
+	directoryUploadTestSchemaOnce sync.Once
+	directoryUploadTestSchemaDDL  []string
+	directoryUploadTestSchemaErr  error
+)
+
+func loadDirectoryUploadTestSchemaDDL() ([]string, error) {
+	directoryUploadTestSchemaOnce.Do(func() {
+		memDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			directoryUploadTestSchemaErr = err
+			return
+		}
+		if sqlDB, err := memDB.DB(); err == nil {
+			sqlDB.SetMaxOpenConns(1)
+			defer func() { _ = sqlDB.Close() }()
+		}
+		if err := memDB.AutoMigrate(
+			&models.Account{},
+			&models.SyncPath{},
+			&models.DirectoryUploadRule{},
+			&models.DirectoryUploadProcessedFile{},
+			&models.DbUploadTask{},
+			&models.UploadSession{},
+			&models.StrmGenerationTask{},
+		); err != nil {
+			directoryUploadTestSchemaErr = err
+			return
+		}
+		var statements []string
+		if err := memDB.Raw(`
+			SELECT sql FROM sqlite_master
+			WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+			ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, rowid
+		`).Scan(&statements).Error; err != nil {
+			directoryUploadTestSchemaErr = err
+			return
+		}
+		directoryUploadTestSchemaDDL = statements
+	})
+	return directoryUploadTestSchemaDDL, directoryUploadTestSchemaErr
+}
+
 func setupDirectoryUploadServiceTestDB(t *testing.T) {
 	t.Helper()
 	oldDB, oldLogger, oldSettings := db.Db, helpers.AppLogger, configsettings.SettingsGlobal
 	if helpers.AppLogger == nil {
 		helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	}
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "directoryupload.db")), &gorm.Config{})
+	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "directoryupload.db")+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
@@ -88,15 +134,18 @@ func setupDirectoryUploadServiceTestDB(t *testing.T) {
 		_ = sqlDB.Close()
 	})
 	db.Db = testDB
-	if err := db.Db.AutoMigrate(
-		&models.Account{},
-		&models.SyncPath{},
-		&models.DirectoryUploadRule{},
-		&models.DirectoryUploadProcessedFile{},
-		&models.DbUploadTask{},
-		&models.UploadSession{},
-		&models.StrmGenerationTask{},
-	); err != nil {
+	statements, err := loadDirectoryUploadTestSchemaDDL()
+	if err != nil {
+		t.Fatalf("构建测试表模板失败: %v", err)
+	}
+	if err := db.Db.Transaction(func(tx *gorm.DB) error {
+		for _, stmt := range statements {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("迁移测试表失败: %v", err)
 	}
 	configsettings.SettingsGlobal = &models.Settings{

@@ -36,11 +36,20 @@ func setupEmbyAutoSTRMTest(t *testing.T) *embyAutoSTRMFixture {
 func setupEmbyAutoSTRMDatabase(t *testing.T, setup cleanupPersistenceDatabase) *embyAutoSTRMFixture {
 	t.Helper()
 	conn, reopen := setup(t)
-	if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.Account{}, &models.SyncPath{}, &models.SyncFile{}, &models.SyncRootEvidence{}, &models.Settings{}, &models.EmbyLibrarySyncPath{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := models.MigrateEmbyDeletionSchema(conn); err != nil {
-		t.Fatal(err)
+	if conn.Dialector.Name() == "sqlite" {
+		applyCachedEmbySQLiteSchema(t, conn, "emby_auto_strm", func(tx *gorm.DB) error {
+			if err := tx.AutoMigrate(&models.MediaServerConfig{}, &models.Account{}, &models.SyncPath{}, &models.SyncFile{}, &models.SyncRootEvidence{}, &models.Settings{}, &models.EmbyLibrarySyncPath{}); err != nil {
+				return err
+			}
+			return models.MigrateEmbyDeletionSchema(tx)
+		})
+	} else {
+		if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.Account{}, &models.SyncPath{}, &models.SyncFile{}, &models.SyncRootEvidence{}, &models.Settings{}, &models.EmbyLibrarySyncPath{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := models.MigrateEmbyDeletionSchema(conn); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f := &embyAutoSTRMFixture{
 		config:  models.MediaServerConfig{MediaServerType: models.MediaServerEmby, Enabled: true, ServerURL: "https://emby.invalid", APIKey: "fixture", SyncEnabled: true, SyncAllLibraries: true, DeleteNetdiskEnabled: true},

@@ -56,7 +56,7 @@ func TestUnboundDirectoryUploadEndToEndGeneratesStrmWithZeroSyncFilesAndCleansSo
 	helpers.V115Log = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 
 	dbPath := filepath.Join(t.TempDir(), "unbound-e2e.db")
-	testDB, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{SkipDefaultTransaction: true})
+	testDB, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{SkipDefaultTransaction: true})
 	if err != nil {
 		t.Fatalf("打开集成测试数据库失败: %v", err)
 	}

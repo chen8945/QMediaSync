@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"gorm.io/gorm"
@@ -43,11 +44,69 @@ func (transport baiduUploadTransport) RoundTrip(req *http.Request) (*http.Respon
 	return response, nil
 }
 
+func fastTestSQLiteDSN(path string) string {
+	return path + "?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"
+}
+
+type cachedSQLiteSchema struct {
+	once       sync.Once
+	statements []string
+	err        error
+}
+
+var embyCachedSQLiteSchemas sync.Map
+
+func applyCachedEmbySQLiteSchema(t *testing.T, conn *gorm.DB, key string, migrate func(*gorm.DB) error) {
+	t.Helper()
+	entryAny, _ := embyCachedSQLiteSchemas.LoadOrStore(key, &cachedSQLiteSchema{})
+	entry := entryAny.(*cachedSQLiteSchema)
+	entry.once.Do(func() {
+		memConn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Silent),
+		})
+		if err != nil {
+			entry.err = err
+			return
+		}
+		if sqlDB, err := memConn.DB(); err == nil {
+			sqlDB.SetMaxOpenConns(1)
+			defer func() { _ = sqlDB.Close() }()
+		}
+		if err := migrate(memConn); err != nil {
+			entry.err = err
+			return
+		}
+		var statements []string
+		if err := memConn.Raw(`
+			SELECT sql FROM sqlite_master
+			WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+			ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, rowid
+		`).Scan(&statements).Error; err != nil {
+			entry.err = err
+			return
+		}
+		entry.statements = statements
+	})
+	if entry.err != nil {
+		t.Fatalf("构建测试 SQLite 模板 %s 失败: %v", key, entry.err)
+	}
+	if err := conn.Transaction(func(tx *gorm.DB) error {
+		for _, stmt := range entry.statements {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("重放测试 SQLite 模板 %s 失败: %v", key, err)
+	}
+}
+
 func setupEmbyMediaTestDB(t *testing.T) {
 	t.Helper()
 	oldDB, oldLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "emby_media_test.db")), &gorm.Config{
+	testDB, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "emby_media_test.db"))), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
@@ -72,7 +131,7 @@ func setupQueueStatusTestDB(t *testing.T) {
 	t.Helper()
 	oldDB, oldLogger := db.Db, helpers.AppLogger
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "queue_status.db")), &gorm.Config{
+	testDB, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "queue_status.db"))), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {

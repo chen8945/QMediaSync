@@ -40,7 +40,7 @@ func setupCleanupSQLite(t *testing.T) (*gorm.DB, func() *gorm.DB) {
 			}
 		}
 		var err error
-		current, err = gorm.Open(sqlite.Open(databasePath), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		current, err = gorm.Open(sqlite.Open(fastTestSQLiteDSN(databasePath)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 		if err != nil {
 			t.Fatal(err)
 		}

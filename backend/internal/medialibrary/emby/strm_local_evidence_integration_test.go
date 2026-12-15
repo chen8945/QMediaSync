@@ -151,7 +151,7 @@ func runLocalEvidenceScan(t *testing.T, root *models.SyncPath, full bool) models
 }
 
 func TestSTRMLocalEvidenceSurvivesReopenAndEmbySync(t *testing.T) {
-	testSTRMLocalEvidenceSurvivesReopenAndEmbySync(t, sqlite.Open(filepath.Join(t.TempDir(), "strm-emby.db")))
+	testSTRMLocalEvidenceSurvivesReopenAndEmbySync(t, sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "strm-emby.db"))))
 }
 
 func testSTRMLocalEvidenceSurvivesReopenAndEmbySync(t *testing.T, dialector gorm.Dialector) {

@@ -466,7 +466,7 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 					t.Fatal(err)
 				}
 				configsettings.LoadSettings()
-				playback.DefaultPreloader = playback.NewPreloader()
+				playback.DefaultPreloader = playback.NewMediaPreloadEngine(playback.MediaPreloadEngineConfig{DetailDelay: 40 * time.Millisecond})
 				app := &App{}
 				app.startPlaybackPreloading(t.Context())
 				t.Cleanup(app.stopPlaybackPreloading)
@@ -533,7 +533,7 @@ func TestPlaybackPreloadSourceChangesRevokeAllAdapters(t *testing.T) {
 					t.Fatal("目录来源通知不应伪造播放设置代际或切换开关")
 				}
 				if phase == "queued" {
-					time.Sleep(2200 * time.Millisecond)
+					time.Sleep(120 * time.Millisecond)
 					if len(started) != 0 || len(completed) != 0 {
 						t.Errorf("来源变更后仍执行旧排队作业：started=%d completed=%d", len(started), len(completed))
 					}

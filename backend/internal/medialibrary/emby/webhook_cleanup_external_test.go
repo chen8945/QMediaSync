@@ -302,7 +302,7 @@ func externalDeletionReopenSQLite(t *testing.T) {
 	if err := previous.Close(); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := gorm.Open(sqlite.Open(filename), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filename)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

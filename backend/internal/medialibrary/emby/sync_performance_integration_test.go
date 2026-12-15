@@ -308,7 +308,7 @@ func setupEmbyPerformancePostgres(t *testing.T) (*gorm.DB, *embyPerformanceSQLCo
 func setupEmbyPerformanceSQLite(t *testing.T) (*gorm.DB, *embyPerformanceSQLCounter) {
 	t.Helper()
 	counter := &embyPerformanceSQLCounter{Interface: logger.Default.LogMode(logger.Silent)}
-	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "emby.sqlite")), &gorm.Config{
+	conn, err := gorm.Open(sqlite.Open(fastTestSQLiteDSN(filepath.Join(t.TempDir(), "emby.sqlite"))), &gorm.Config{
 		Logger: counter, SkipDefaultTransaction: true,
 	})
 	if err != nil {

@@ -5,23 +5,25 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
 	configruntime "qmediasync/internal/config/runtime"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
+	"qmediasync/internal/models"
 	"qmediasync/internal/proxy/playback"
 	directoryupload "qmediasync/internal/strm/upload"
 )
 
 var controllerTestDBMu sync.Mutex
 
-func setupControllerTestDB(t *testing.T, models ...any) *gorm.DB {
+func setupControllerTestDB(t *testing.T, tables ...any) *gorm.DB {
 	t.Helper()
-	return setupControllerTestDBAt(t, ":memory:", models...)
+	return setupControllerTestDBAt(t, ":memory:", tables...)
 }
 
-func setupControllerTestDBAt(t *testing.T, filename string, models ...any) *gorm.DB {
+func setupControllerTestDBAt(t *testing.T, filename string, tables ...any) *gorm.DB {
 	t.Helper()
 
 	testDB, err := gorm.Open(sqlite.Open(filename), &gorm.Config{})
@@ -36,6 +38,7 @@ func setupControllerTestDBAt(t *testing.T, filename string, models ...any) *gorm
 	sqlDB.SetMaxIdleConns(1)
 
 	controllerTestDBMu.Lock()
+	restoreBcryptCost := models.OverridePasswordBcryptCostForTest(bcrypt.MinCost)
 	originalDB := db.Db
 	originalRunner := runAuthBackgroundTask
 	db.Db = testDB
@@ -54,18 +57,19 @@ func setupControllerTestDBAt(t *testing.T, filename string, models ...any) *gorm
 		db.Db = originalDB
 		runAuthBackgroundTask = originalRunner
 		configruntime.Reset()
+		restoreBcryptCost()
 		controllerTestDBMu.Unlock()
 	})
 
-	if len(models) > 0 {
-		if err := db.Db.AutoMigrate(models...); err != nil {
+	if len(tables) > 0 {
+		if err := db.Db.AutoMigrate(tables...); err != nil {
 			t.Fatalf("迁移测试表失败: %v", err)
 		}
 	}
 	return testDB
 }
 
-func setupConcurrentControllerTestDB(t *testing.T, models ...any) *gorm.DB {
+func setupConcurrentControllerTestDB(t *testing.T, tables ...any) *gorm.DB {
 	t.Helper()
 
 	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "controller.db")+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"), &gorm.Config{
@@ -82,6 +86,7 @@ func setupConcurrentControllerTestDB(t *testing.T, models ...any) *gorm.DB {
 	sqlDB.SetMaxIdleConns(8)
 
 	controllerTestDBMu.Lock()
+	restoreBcryptCost := models.OverridePasswordBcryptCostForTest(bcrypt.MinCost)
 	originalDB := db.Db
 	originalRunner := runAuthBackgroundTask
 	db.Db = testDB
@@ -98,11 +103,12 @@ func setupConcurrentControllerTestDB(t *testing.T, models ...any) *gorm.DB {
 		db.Db = originalDB
 		runAuthBackgroundTask = originalRunner
 		configruntime.Reset()
+		restoreBcryptCost()
 		controllerTestDBMu.Unlock()
 	})
 
-	if len(models) > 0 {
-		if err := db.Db.AutoMigrate(models...); err != nil {
+	if len(tables) > 0 {
+		if err := db.Db.AutoMigrate(tables...); err != nil {
 			t.Fatalf("迁移并发测试表失败: %v", err)
 		}
 	}

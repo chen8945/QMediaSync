@@ -14,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -37,6 +38,9 @@ func (transport baiduUploadTransport) RoundTrip(req *http.Request) (*http.Respon
 
 // 真实队列覆盖冷缓存、缓存命中与完整上传；屏障要求同账号请求实际重叠。
 func TestUploadQueueBaiduPanConcurrency(t *testing.T) {
+	prevBaiduQPS := baidupan.CurrentAPIRateLimit()
+	baidupan.SetAPIRateLimit(1000)
+	t.Cleanup(func() { baidupan.SetAPIRateLimit(prevBaiduQPS) })
 	for _, tt := range []struct {
 		name        string
 		concurrency int

@@ -118,7 +118,7 @@ func setupFreshInitializationSQLite(t *testing.T) func() *gorm.DB {
 			}
 		}
 		var err error
-		conn, err = gorm.Open(sqlite.Open(filename), &gorm.Config{SkipDefaultTransaction: true, Logger: logger.Default.LogMode(logger.Silent)})
+		conn, err = gorm.Open(sqlite.Open(filename+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{SkipDefaultTransaction: true, Logger: logger.Default.LogMode(logger.Silent)})
 		if err != nil {
 			t.Fatal(err)
 		}

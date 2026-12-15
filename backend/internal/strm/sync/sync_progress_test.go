@@ -29,7 +29,7 @@ import (
 func setupSyncStateTestDB(t *testing.T) {
 	t.Helper()
 	previousDB, previousLogger, previousHub := db.Db, helpers.AppLogger, realtime.GlobalSyncTaskHub
-	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sync.db")), &gorm.Config{})
+	testDB, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sync.db")+"?_pragma=synchronous(OFF)&_pragma=journal_mode(MEMORY)&_pragma=temp_store(MEMORY)"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
