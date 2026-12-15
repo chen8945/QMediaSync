@@ -328,7 +328,7 @@ const handleItemAction = (item: AttentionItem) => {
 
 <style scoped>
 .action-required-card {
-  padding: 9px 14px;
+  padding: 10px 18px;
 }
 
 .action-required-card.has-attention {
@@ -514,7 +514,7 @@ const handleItemAction = (item: AttentionItem) => {
 
 @media (max-width: 768px) {
   .action-required-card {
-    padding: 9px 12px;
+    padding: 9px 16px;
   }
 
   .attention-row {

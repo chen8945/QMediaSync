@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { CircleCheckFilled, Guide } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import type { DashboardOnboardingSummary } from '@/api/dashboard'
 
 const props = withDefaults(
@@ -77,24 +78,25 @@ const progressScale = computed(() =>
 </script>
 
 <template>
-  <section v-if="isVisible" class="qms-card onboarding-card" aria-label="快速上手清单">
-    <header class="onboarding-header">
-      <div class="onboarding-title-wrap">
-        <span class="onboarding-icon" aria-hidden="true">
-          <el-icon><Guide /></el-icon>
-        </span>
-        <div class="onboarding-copy">
-          <h2 class="onboarding-title">快速上手</h2>
-          <p class="onboarding-subtitle qms-tabular">
-            <template v-if="onboarding?.all_done">
-              已完成全部 {{ steps.length }} 步，可随时收起或通过「自定义布局」再次查看
-            </template>
-            <template v-else>
-              已完成 {{ completedCount }} / {{ steps.length }} 步，完成后本清单将自动收起
-            </template>
-          </p>
-        </div>
-      </div>
+  <DashboardCard
+    v-if="isVisible"
+    class="onboarding-card"
+    title="快速上手"
+    aria-label="快速上手清单"
+    :icon="Guide"
+  >
+    <template #subtitle>
+      <p class="qms-dashboard-card__subtitle onboarding-subtitle qms-tabular">
+        <template v-if="onboarding?.all_done">
+          已完成全部 {{ steps.length }} 步，可随时收起或通过「自定义布局」再次查看
+        </template>
+        <template v-else>
+          已完成 {{ completedCount }} / {{ steps.length }} 步，完成后本清单将自动收起
+        </template>
+      </p>
+    </template>
+
+    <template #header-extra>
       <div class="onboarding-header-right">
         <div
           class="onboarding-progress"
@@ -119,7 +121,7 @@ const progressScale = computed(() =>
           {{ onboarding?.all_done ? '收起' : '跳过引导' }}
         </el-button>
       </div>
-    </header>
+    </template>
 
     <ol class="onboarding-steps">
       <li
@@ -150,61 +152,10 @@ const progressScale = computed(() =>
         </div>
       </li>
     </ol>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
-.onboarding-card {
-  padding: 16px 18px;
-}
-
-.onboarding-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  margin-bottom: 12px;
-}
-
-.onboarding-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.onboarding-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 17px;
-  flex-shrink: 0;
-}
-
-.onboarding-copy {
-  min-width: 0;
-}
-
-.onboarding-title {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-
-.onboarding-subtitle {
-  margin: 2px 0 0;
-  font-size: var(--qms-font-size-micro, 12px);
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-}
-
 .onboarding-header-right {
   display: inline-flex;
   align-items: center;
@@ -307,10 +258,6 @@ const progressScale = computed(() =>
 }
 
 @media (max-width: 768px) {
-  .onboarding-card {
-    padding: 14px 16px;
-  }
-
   .onboarding-header-right {
     width: 100%;
   }

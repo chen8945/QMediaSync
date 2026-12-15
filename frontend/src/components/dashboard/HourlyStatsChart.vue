@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHourlyStats, type RequestStatsRange } from '@/composables/useHourlyStats'
 import { formatDateTime } from '@/utils/timeUtils'
@@ -317,33 +318,39 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="qms-card chart-card" v-loading="hourlyStatsLoading" aria-label="请求趋势">
-    <header class="chart-header">
-      <div class="chart-title-wrap">
-        <span class="title-icon" aria-hidden="true">
-          <span class="title-icon-bar title-icon-bar--sm"></span>
-          <span class="title-icon-bar title-icon-bar--lg"></span>
-          <span class="title-icon-bar title-icon-bar--md"></span>
-        </span>
-        <div class="chart-title-copy">
-          <h2>{{ chartHeading }}</h2>
-          <p
-            v-if="activeStats"
-            class="chart-period qms-tabular"
-            aria-label="请求汇总"
-            :title="`${activeStats.start_date} — ${activeStats.end_date}`"
-          >
-            共 {{ numberFormatter.format(activeStats.total_requests) }} 次请求 · 限流
-            <strong
-              class="chart-period-throttled"
-              :class="{ 'is-danger': activeStats.total_throttled > 0 }"
-              >{{ numberFormatter.format(activeStats.total_throttled) }}</strong
-            >
-            次
-          </p>
-        </div>
-      </div>
+  <DashboardCard
+    class="chart-card"
+    :title="chartHeading"
+    aria-label="请求趋势"
+    icon-tone="teal"
+    :loading="hourlyStatsLoading"
+  >
+    <template #icon>
+      <span class="chart-bars-glyph">
+        <span class="title-icon-bar title-icon-bar--sm"></span>
+        <span class="title-icon-bar title-icon-bar--lg"></span>
+        <span class="title-icon-bar title-icon-bar--md"></span>
+      </span>
+    </template>
 
+    <template #subtitle>
+      <p
+        v-if="activeStats"
+        class="qms-dashboard-card__subtitle chart-period qms-tabular"
+        aria-label="请求汇总"
+        :title="`${activeStats.start_date} — ${activeStats.end_date}`"
+      >
+        共 {{ numberFormatter.format(activeStats.total_requests) }} 次请求 · 限流
+        <strong
+          class="chart-period-throttled"
+          :class="{ 'is-danger': activeStats.total_throttled > 0 }"
+          >{{ numberFormatter.format(activeStats.total_throttled) }}</strong
+        >
+        次
+      </p>
+    </template>
+
+    <template #header-extra>
       <div class="chart-header-controls">
         <div class="chart-range-switch" role="tablist" aria-label="统计时间范围">
           <button
@@ -385,7 +392,7 @@ onBeforeUnmount(() => {
           @click="loadHourlyStats()"
         />
       </div>
-    </header>
+    </template>
 
     <div
       ref="plot"
@@ -594,53 +601,16 @@ onBeforeUnmount(() => {
         }}
       </p>
     </div>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
-.chart-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 16px 18px;
-}
-.chart-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  margin-bottom: 12px;
-}
-.chart-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.chart-title-copy {
-  min-width: 0;
-}
-h2 {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-.title-icon {
+.chart-bars-glyph {
   display: inline-flex;
   align-items: flex-end;
   justify-content: center;
   gap: 2.5px;
-  width: 32px;
-  height: 32px;
-  padding-bottom: 8px;
-  box-sizing: border-box;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-teal-soft, var(--el-color-primary-light-9));
-  color: var(--qms-teal, var(--el-color-primary));
-  flex-shrink: 0;
+  height: 15px;
 }
 .title-icon-bar {
   width: 3px;
@@ -657,12 +627,6 @@ h2 {
 .title-icon-bar--md {
   height: 11px;
   opacity: 0.85;
-}
-.chart-period {
-  margin: 2px 0 0;
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: var(--qms-font-size-micro, 12px);
-  line-height: 1.4;
 }
 .chart-period-throttled {
   font-weight: 600;
@@ -940,10 +904,6 @@ svg {
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 @media (max-width: 768px) {
-  .chart-card {
-    padding: 14px 16px;
-  }
-
   .chart-header-controls {
     width: 100%;
     flex-wrap: wrap;

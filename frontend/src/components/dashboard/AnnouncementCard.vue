@@ -126,6 +126,7 @@ const loadSanitizer = (): Promise<SanitizeFn> => {
 <script setup lang="ts">
 import { onBeforeUnmount, shallowRef, watch } from 'vue'
 import { Bell } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import { useAnnouncement } from '@/composables/useAnnouncement'
 
 const { announcementList, announcementLoading } = useAnnouncement()
@@ -160,21 +161,13 @@ const sanitizeHtml = (content: string): string => {
 
 <template>
   <Transition name="qms-fade">
-    <section
+    <DashboardCard
       v-if="announcementList.length > 0"
-      v-loading="announcementLoading"
-      class="qms-card-sm announcement-section"
-      aria-label="系统公告"
+      class="announcement-section"
+      title="系统公告"
+      :icon="Bell"
+      :loading="announcementLoading"
     >
-      <div class="section-header">
-        <div class="section-title">
-          <span class="title-icon" aria-hidden="true">
-            <el-icon><Bell /></el-icon>
-          </span>
-          <span>系统公告</span>
-        </div>
-      </div>
-
       <div class="qms-grouped-list announcement-list">
         <div
           v-for="(announcement, index) in announcementList"
@@ -195,44 +188,11 @@ const sanitizeHtml = (content: string): string => {
           </div>
         </div>
       </div>
-    </section>
+    </DashboardCard>
   </Transition>
 </template>
 
 <style scoped>
-.announcement-section {
-  padding: 16px 18px;
-}
-
-.section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 10px;
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-
-.title-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 15px;
-  flex-shrink: 0;
-}
-
 .announcement-list {
   display: flex;
   flex-direction: column;
@@ -336,11 +296,5 @@ const sanitizeHtml = (content: string): string => {
 .announcement-content .content-text :deep(.qms-announcement-warning) {
   color: var(--qms-warning, var(--el-color-warning));
   font-weight: 500;
-}
-
-@media (max-width: 768px) {
-  .announcement-section {
-    padding: 14px 16px;
-  }
 }
 </style>

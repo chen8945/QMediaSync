@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowDown, ArrowUp, Clock } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import type {
   DashboardRecentActivitiesSummary,
   DashboardRecentActivityItem,
@@ -146,22 +147,15 @@ const getStatusLabel = (status: string): string => {
 </script>
 
 <template>
-  <section
-    v-loading="loading && !activities"
-    class="qms-card activities-card"
-    aria-label="最近活动"
+  <DashboardCard
+    class="activities-card"
+    title="最近活动"
+    :icon="Clock"
+    :loading="loading && !activities"
   >
-    <header class="activities-header">
-      <div class="activities-title-wrap">
-        <span class="activities-icon" aria-hidden="true">
-          <el-icon><Clock /></el-icon>
-        </span>
-        <h2 class="activities-title">最近活动</h2>
-      </div>
-      <span v-if="items.length > 0" class="activities-count qms-tabular">
-        共 {{ items.length }} 条
-      </span>
-    </header>
+    <template v-if="items.length > 0" #header-extra>
+      <span class="activities-count qms-tabular">共 {{ items.length }} 条</span>
+    </template>
 
     <div v-if="activities && !activities.available" class="activities-unavailable">
       最近活动暂不可用
@@ -215,53 +209,10 @@ const getStatusLabel = (status: string): string => {
     <div v-else-if="!loading" class="activities-empty">
       <el-empty description="暂无最近活动" :image-size="40" />
     </div>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
-.activities-card {
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.activities-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.activities-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.activities-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 15px;
-  flex-shrink: 0;
-}
-
-.activities-title {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-
 .activities-count {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
@@ -380,10 +331,6 @@ const getStatusLabel = (status: string): string => {
 }
 
 @media (max-width: 768px) {
-  .activities-card {
-    padding: 14px 16px;
-  }
-
   .activity-row {
     flex-direction: column;
     align-items: flex-start;

@@ -2,6 +2,7 @@
 import { computed, inject } from 'vue'
 import { routerKey } from 'vue-router'
 import { ArrowRight, Setting } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import { useUpdateBadgeState } from '@/composables/useUpdateBadge'
 import { useVersion } from '@/composables/useVersion'
 import { formatMaybeUnixDateTime } from '@/utils/timeUtils'
@@ -34,13 +35,13 @@ const goToUpdatePage = () => {
 </script>
 
 <template>
-  <section v-loading="versionLoading" class="qms-card system-info" aria-label="系统信息">
-    <div class="info-card-header">
-      <span class="info-icon" aria-hidden="true">
-        <el-icon><Setting /></el-icon>
-      </span>
-      <h2 class="info-card-title">系统信息</h2>
-    </div>
+  <DashboardCard
+    class="system-info"
+    title="系统信息"
+    :icon="Setting"
+    icon-tone="neutral"
+    :loading="versionLoading"
+  >
     <div v-if="versionInfo" class="qms-grouped-list system-info-list">
       <div class="qms-grouped-row info-row">
         <span class="info-label">当前版本</span>
@@ -64,44 +65,14 @@ const goToUpdatePage = () => {
     <div v-else-if="!versionLoading" class="empty-state-small">
       <el-empty description="暂无信息" :image-size="40" />
     </div>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
 .system-info {
   container-type: inline-size;
   container-name: system-info;
-  padding: 16px 18px;
   min-height: 120px;
-  display: flex;
-  flex-direction: column;
-}
-
-.info-card-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.info-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-bg-grouped, var(--el-fill-color-light));
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 15px;
-  flex-shrink: 0;
-}
-
-.info-card-title {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .info-label {
@@ -190,12 +161,6 @@ const goToUpdatePage = () => {
     right: auto;
     width: 1px;
     height: auto;
-  }
-}
-
-@media (max-width: 768px) {
-  .system-info {
-    padding: 14px 16px;
   }
 }
 

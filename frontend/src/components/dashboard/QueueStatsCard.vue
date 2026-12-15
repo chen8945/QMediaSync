@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { DataAnalysis, WarningFilled } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import { useQueueStats } from '@/composables/useQueueStats'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
@@ -40,26 +41,22 @@ const lastThrottleAbsoluteText = computed(() =>
 </script>
 
 <template>
-  <section v-loading="queueStatsLoading" class="qms-card stats-card-main" aria-label="115 接口监控">
-    <div class="stats-card-header">
-      <div class="stats-card-title">
-        <span class="title-icon" aria-hidden="true">
-          <el-icon><DataAnalysis /></el-icon>
-        </span>
-        <div>
-          <h2 class="title-heading">115 接口监控</h2>
-          <p class="title-sub">请求频率与限流状态</p>
-        </div>
-      </div>
+  <DashboardCard
+    class="stats-card-main"
+    title="115 接口监控"
+    subtitle="请求频率与限流状态"
+    :icon="DataAnalysis"
+    :loading="queueStatsLoading"
+  >
+    <template v-if="queueStats" #header-extra>
       <div
-        v-if="queueStats"
         class="status-badge"
         :class="queueStats.is_throttled ? 'status-warning' : 'status-success'"
       >
         <span class="status-dot qms-live-dot" aria-hidden="true" />
         <span>{{ queueStats.is_throttled ? '限流中' : '运行正常' }}</span>
       </div>
-    </div>
+    </template>
 
     <div v-if="queueStats" class="stats-content">
       <Transition name="qms-fade">
@@ -132,55 +129,12 @@ const lastThrottleAbsoluteText = computed(() =>
     <div v-else-if="!queueStatsLoading" class="empty-state">
       <el-empty description="暂无统计数据" :image-size="60" />
     </div>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
 .stats-card-main {
-  padding: 16px 18px;
   min-height: 180px;
-}
-
-.stats-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.stats-card-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.title-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 17px;
-  flex-shrink: 0;
-}
-
-.title-heading {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
-}
-
-.title-sub {
-  margin: 2px 0 0;
-  font-size: var(--qms-font-size-micro, 12px);
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .status-badge {
@@ -367,10 +321,6 @@ const lastThrottleAbsoluteText = computed(() =>
 }
 
 @media (max-width: 768px) {
-  .stats-card-main {
-    padding: 14px 16px;
-  }
-
   .rate-value {
     font-size: 18px;
   }

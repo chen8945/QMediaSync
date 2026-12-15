@@ -26,6 +26,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import ActionRequiredCard from '@/components/dashboard/ActionRequiredCard.vue'
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
 import BusinessOverviewCard from '@/components/dashboard/BusinessOverviewCard.vue'
+import DashboardCard from '@/components/dashboard/DashboardCard.vue'
 import OnboardingCard from '@/components/dashboard/OnboardingCard.vue'
 import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
 import RecentActivitiesCard from '@/components/dashboard/RecentActivitiesCard.vue'
@@ -266,7 +267,6 @@ onBeforeUnmount(() => {
         <div class="home-header__actions">
           <el-button
             :type="isEditingLayout ? 'primary' : 'default'"
-            :plain="isEditingLayout"
             class="home-layout-button"
             :icon="isEditingLayout ? Check : Operation"
             @click="toggleEditLayout"
@@ -275,6 +275,7 @@ onBeforeUnmount(() => {
           </el-button>
           <el-button
             type="primary"
+            plain
             class="home-log-button"
             :icon="Document"
             @click="showLogDialog = true"
@@ -557,19 +558,12 @@ onBeforeUnmount(() => {
 
             <VersionManager v-else-if="cardId === 'version'" />
 
-            <section
+            <DashboardCard
               v-else-if="cardId === 'usage-tips'"
-              class="qms-card qms-usage-tips notice-card"
-              aria-label="使用提示"
+              class="qms-usage-tips"
+              title="使用提示"
+              :icon="InfoFilled"
             >
-              <div class="notice-card-header">
-                <div class="notice-card-heading">
-                  <span class="notice-header-icon" aria-hidden="true">
-                    <el-icon><InfoFilled /></el-icon>
-                  </span>
-                  <h2 class="notice-card-title">使用提示</h2>
-                </div>
-              </div>
               <div class="qms-grouped-list notice-list">
                 <div class="qms-grouped-row notice-item notice-important">
                   <span class="notice-number">1</span>
@@ -601,7 +595,7 @@ onBeforeUnmount(() => {
                   </span>
                 </div>
               </div>
-            </section>
+            </DashboardCard>
           </div>
         </div>
       </div>
@@ -861,7 +855,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding: 11px 16px;
+  padding: 11px 18px;
 }
 
 .v115-collapsed-main {
@@ -901,45 +895,6 @@ onBeforeUnmount(() => {
 .v115-expanded-note {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-}
-
-.notice-card {
-  padding: 16px 18px;
-}
-
-.notice-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.notice-card-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.notice-header-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 15px;
-  flex-shrink: 0;
-}
-
-.notice-card-title {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .notice-list {
@@ -1084,11 +1039,7 @@ onBeforeUnmount(() => {
   }
 
   .v115-collapsed-notice {
-    padding: 10px 14px;
-  }
-
-  .notice-card {
-    padding: 14px 16px;
+    padding: 10px 16px;
   }
 
   :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {

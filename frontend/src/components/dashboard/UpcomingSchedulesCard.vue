@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowDown, ArrowUp, Calendar } from '@element-plus/icons-vue'
+import DashboardCard from './DashboardCard.vue'
 import type {
   DashboardUpcomingTaskItem,
   DashboardUpcomingTaskKind,
@@ -68,22 +69,15 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
 </script>
 
 <template>
-  <section
-    v-loading="loading && !schedules"
-    class="qms-card schedules-card"
-    aria-label="即将运行"
+  <DashboardCard
+    class="schedules-card"
+    title="即将运行"
+    :icon="Calendar"
+    :loading="loading && !schedules"
   >
-    <header class="schedules-header">
-      <div class="schedules-title-wrap">
-        <span class="schedules-icon" aria-hidden="true">
-          <el-icon><Calendar /></el-icon>
-        </span>
-        <h2 class="schedules-title">即将运行</h2>
-      </div>
-      <span v-if="items.length > 0" class="schedules-count qms-tabular">
-        共 {{ items.length }} 项
-      </span>
-    </header>
+    <template v-if="items.length > 0" #header-extra>
+      <span class="schedules-count qms-tabular">共 {{ items.length }} 项</span>
+    </template>
 
     <div v-if="schedules && !schedules.available" class="schedules-unavailable">
       定时计划暂不可用
@@ -146,51 +140,12 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
         </div>
       </el-empty>
     </div>
-  </section>
+  </DashboardCard>
 </template>
 
 <style scoped>
 .schedules-card {
   container-type: inline-size;
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.schedules-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.schedules-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.schedules-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
-  color: var(--qms-brand, var(--el-color-primary));
-  font-size: 15px;
-  flex-shrink: 0;
-}
-
-.schedules-title {
-  margin: 0;
-  font-size: var(--qms-font-size-card-title, 15px);
-  font-weight: 600;
-  color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .schedules-count {
@@ -364,10 +319,6 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
 }
 
 @media (max-width: 768px) {
-  .schedules-card {
-    padding: 14px 16px;
-  }
-
   .schedule-row {
     flex-direction: column;
     align-items: flex-start;
