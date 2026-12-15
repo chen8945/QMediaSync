@@ -426,4 +426,62 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(switchBtn)
   })
+
+  it('自动展开的折叠面板存在高度过渡时，等待 transitionend 完成后再一次性滚动聚焦', async () => {
+    const router = await createTestRouter('/settings/operations?setting=自动更新')
+
+    const collapseItem = document.createElement('div')
+    collapseItem.className = 'el-collapse-item'
+    const header = document.createElement('button')
+    header.type = 'button'
+    header.className = 'el-collapse-item__header'
+    const wrap = document.createElement('div')
+    wrap.className = 'el-collapse-item__wrap'
+    wrap.style.display = 'none'
+    const row = document.createElement('div')
+    row.dataset.settingLabel = '自动更新'
+    const switchBtn = document.createElement('button')
+    switchBtn.type = 'button'
+    switchBtn.setAttribute('role', 'switch')
+    row.appendChild(switchBtn)
+    const scrollIntoView = vi.fn()
+    row.scrollIntoView = scrollIntoView
+    wrap.appendChild(row)
+    collapseItem.append(header, wrap)
+    document.body.appendChild(collapseItem)
+
+    // 模拟 Element Plus 展开过渡：先去掉 display:none 并开启 max-height 过渡
+    header.addEventListener('click', () => {
+      Promise.resolve().then(() => {
+        collapseItem.classList.add('is-active')
+        wrap.style.display = ''
+        wrap.style.overflow = 'hidden'
+        wrap.style.maxHeight = '280px'
+      })
+    })
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    await flushPromises()
+    vi.advanceTimersToNextFrame()
+    await flushPromises()
+    await advanceTwoFrames()
+
+    // 过渡尚未结束时不得提前滚动聚焦
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(false)
+
+    // 模拟 max-height 过渡结束
+    wrap.style.overflow = ''
+    wrap.style.maxHeight = ''
+    const transitionEvent = new Event('transitionend', { bubbles: true })
+    Object.defineProperty(transitionEvent, 'propertyName', { value: 'max-height' })
+    wrap.dispatchEvent(transitionEvent)
+    await flushPromises()
+    await advanceTwoFrames()
+
+    await expect(handle!.done).resolves.toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(document.activeElement).toBe(switchBtn)
+  })
 })

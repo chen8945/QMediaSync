@@ -5,11 +5,13 @@ import { DEFAULT_HOME_CARD_ORDER, HOME_CARD_META, type HomeCardId } from '@/util
 
 const props = defineProps<{
   hidden: readonly HomeCardId[]
+  onboardingActive: boolean
   isDefault: boolean
 }>()
 
 const emit = defineEmits<{
   toggleCard: [id: HomeCardId]
+  toggleOnboarding: []
   reset: []
   done: []
 }>()
@@ -45,6 +47,19 @@ const cardOptions = computed(() =>
     </div>
 
     <div class="editor-card-chips" role="group" aria-label="首页模块显示开关">
+      <button
+        type="button"
+        class="editor-card-chip"
+        :class="{ 'is-visible': onboardingActive, 'is-hidden': !onboardingActive }"
+        :aria-pressed="onboardingActive"
+        @click="emit('toggleOnboarding')"
+      >
+        <el-icon class="chip-icon" aria-hidden="true">
+          <View v-if="onboardingActive" />
+          <Hide v-else />
+        </el-icon>
+        <span>快速上手</span>
+      </button>
       <button
         v-for="item in cardOptions"
         :key="item.id"

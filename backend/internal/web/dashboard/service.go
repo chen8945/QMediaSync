@@ -27,6 +27,8 @@ const (
 	maxRecentActivities     int   = 10
 )
 
+var snapshotUpcomingCronEntries = synccron.SnapshotUpcomingEntries
+
 var validSectionOrder = []string{
 	SectionAccounts,
 	SectionSync,
@@ -35,6 +37,7 @@ var validSectionOrder = []string{
 	SectionMediaLibrary,
 	SectionBackup,
 	SectionRecentActivities,
+	SectionUpcomingTasks,
 	SectionOnboarding,
 }
 
@@ -46,6 +49,7 @@ var validSectionSet = map[string]struct{}{
 	SectionMediaLibrary:     {},
 	SectionBackup:           {},
 	SectionRecentActivities: {},
+	SectionUpcomingTasks:    {},
 	SectionOnboarding:       {},
 }
 
@@ -75,7 +79,7 @@ func ParseSections(raw string) (map[string]bool, error) {
 	return result, nil
 }
 
-// BuildSummary 按各子域独立聚合首页全部 8 个只读总览子块；任一子域查询失败仅将该子块标记为 available=false。
+// BuildSummary 按各子域独立聚合首页全部 9 个只读总览子块；任一子域查询失败仅将该子块标记为 available=false。
 func BuildSummary(ctx context.Context) Summary {
 	return GetSummarySections(ctx, nil)
 }
@@ -111,6 +115,9 @@ func buildSummaryWithSections(ctx context.Context, conn *gorm.DB, now time.Time,
 		RecentActivities: RecentActivitiesSummary{
 			Items: []RecentActivityItem{},
 		},
+		UpcomingTasks: UpcomingTasksSummary{
+			Items: []UpcomingTaskItem{},
+		},
 	}
 
 	if conn == nil {
@@ -138,6 +145,9 @@ func buildSummaryWithSections(ctx context.Context, conn *gorm.DB, now time.Time,
 	}
 	if wantSection(sections, SectionRecentActivities) {
 		summary.RecentActivities = queryRecentActivitiesSummary(tx)
+	}
+	if wantSection(sections, SectionUpcomingTasks) {
+		summary.UpcomingTasks = queryUpcomingTasksSummary(tx, now)
 	}
 	if wantSection(sections, SectionOnboarding) {
 		// 仅请求 onboarding 时在局部补查前置状态，避免污染未请求子块的响应值。
@@ -341,6 +351,8 @@ func queryMediaLibrarySummary(tx *gorm.DB) MediaLibrarySummary {
 
 	type mediaServerRow struct {
 		MediaServerType models.MediaServerType `gorm:"column:media_server_type"`
+		Enabled         bool                   `gorm:"column:enabled"`
+		SyncEnabled     bool                   `gorm:"column:sync_enabled"`
 		HasServerURL    sql.NullInt64          `gorm:"column:has_server_url"`
 		HasAPIKey       sql.NullInt64          `gorm:"column:has_api_key"`
 		LastSyncedAt    sql.NullInt64          `gorm:"column:last_synced_at"`
@@ -352,6 +364,8 @@ func queryMediaLibrarySummary(tx *gorm.DB) MediaLibrarySummary {
 	err := tx.Model(&models.MediaServerConfig{}).
 		Select(
 			"media_server_type, "+
+				"enabled, "+
+				"sync_enabled, "+
 				"CASE WHEN server_url IS NOT NULL AND TRIM(server_url) <> '' THEN 1 ELSE 0 END AS has_server_url, "+
 				"CASE WHEN api_key IS NOT NULL AND TRIM(api_key) <> '' THEN 1 ELSE 0 END AS has_api_key, "+
 				"last_synced_at, "+
@@ -366,9 +380,10 @@ func queryMediaLibrarySummary(tx *gorm.DB) MediaLibrarySummary {
 	}
 
 	for _, row := range rows {
-		configured := row.HasServerURL.Int64 > 0 && row.HasAPIKey.Int64 > 0
+		configured := row.Enabled && row.HasServerURL.Int64 > 0 && row.HasAPIKey.Int64 > 0
+		syncEnabled := configured && row.SyncEnabled
 		lastSyncAt := int64(0)
-		if row.LastSyncedAt.Valid && row.LastSyncedAt.Int64 > 0 {
+		if configured && row.LastSyncedAt.Valid && row.LastSyncedAt.Int64 > 0 {
 			lastSyncAt = row.LastSyncedAt.Int64
 		}
 		lastStatus := resolveMediaServerStatus(configured, row.IsRunning || emby.IsMediaLibrarySyncRunning(row.MediaServerType), row.HasLastError.Int64 > 0, lastSyncAt)
@@ -376,10 +391,12 @@ func queryMediaLibrarySummary(tx *gorm.DB) MediaLibrarySummary {
 		switch row.MediaServerType {
 		case models.MediaServerEmby:
 			res.EmbyConfigured = configured
+			res.EmbySyncEnabled = syncEnabled
 			res.EmbyLastSyncAt = lastSyncAt
 			res.EmbyLastStatus = lastStatus
 		case models.MediaServerJellyfin:
 			res.JellyfinConfigured = configured
+			res.JellyfinSyncEnabled = syncEnabled
 			res.JellyfinLastSyncAt = lastSyncAt
 			res.JellyfinLastStatus = lastStatus
 		}
@@ -451,9 +468,11 @@ func queryBackupSummary(tx *gorm.DB, now time.Time, nowMs int64) BackupSummary {
 	res.OverdueDaysThreshold = backupOverdueThresholdDays(res.CronEnabled, res.CronExpression, now)
 	thresholdMs := int64(res.OverdueDaysThreshold) * 24 * 60 * 60 * 1000
 	switch {
+	case !res.CronEnabled:
+		res.IsOverdue = false
 	case res.LastSuccessAt > 0:
 		res.IsOverdue = nowMs-res.LastSuccessAt > thresholdMs
-	case res.CronEnabled && configUpdatedAt > 0:
+	case configUpdatedAt > 0:
 		res.IsOverdue = nowMs-configUpdatedAt > thresholdMs
 	default:
 		res.IsOverdue = false
@@ -727,6 +746,201 @@ func queryRecentBackupActivities(tx *gorm.DB) ([]RecentActivityItem, error) {
 		})
 	}
 	return items, nil
+}
+
+func queryUpcomingTasksSummary(tx *gorm.DB, now time.Time) UpcomingTasksSummary {
+	res := UpcomingTasksSummary{
+		Items: []UpcomingTaskItem{},
+	}
+
+	entries := snapshotUpcomingCronEntries(now)
+	if len(entries) == 0 {
+		res.Available = true
+		return res
+	}
+
+	var (
+		hasGlobalStrm bool
+		syncPathIDs   []uint
+		scrapePathIDs []uint
+	)
+	for _, entry := range entries {
+		switch entry.Kind {
+		case synccron.UpcomingKindStrmGlobal:
+			hasGlobalStrm = true
+		case synccron.UpcomingKindStrmPath:
+			if entry.TargetID > 0 {
+				syncPathIDs = append(syncPathIDs, entry.TargetID)
+			}
+		case synccron.UpcomingKindScrapePath:
+			if entry.TargetID > 0 {
+				scrapePathIDs = append(scrapePathIDs, entry.TargetID)
+			}
+		}
+	}
+
+	var globalStrmPathCount int64
+	if hasGlobalStrm {
+		if err := tx.Model(&models.SyncPath{}).
+			Where("cron_enabled = ? AND (cron_expression IS NULL OR TRIM(cron_expression) = '')", true).
+			Count(&globalStrmPathCount).Error; err != nil {
+			logDashboardQueryError("upcoming_tasks.sync_global", err)
+			return res
+		}
+	}
+
+	syncTitles := make(map[uint]string, len(syncPathIDs))
+	if len(syncPathIDs) > 0 {
+		type syncPathRow struct {
+			ID         uint   `gorm:"column:id"`
+			RemotePath string `gorm:"column:remote_path"`
+		}
+		var rows []syncPathRow
+		if err := tx.Model(&models.SyncPath{}).
+			Select("id, remote_path").
+			Where("id IN ?", syncPathIDs).
+			Scan(&rows).Error; err != nil {
+			logDashboardQueryError("upcoming_tasks.sync_paths", err)
+			return res
+		}
+		for _, row := range rows {
+			syncTitles[row.ID] = safeSyncActivityTitle(row.RemotePath, row.ID)
+		}
+	}
+
+	scrapeTitles := make(map[uint]string, len(scrapePathIDs))
+	if len(scrapePathIDs) > 0 {
+		type scrapePathRow struct {
+			ID         uint   `gorm:"column:id"`
+			SourcePath string `gorm:"column:source_path"`
+			DestPath   string `gorm:"column:dest_path"`
+		}
+		var rows []scrapePathRow
+		if err := tx.Model(&models.ScrapePath{}).
+			Select("id, source_path, dest_path").
+			Where("id IN ?", scrapePathIDs).
+			Scan(&rows).Error; err != nil {
+			logDashboardQueryError("upcoming_tasks.scrape_paths", err)
+			return res
+		}
+		for _, row := range rows {
+			scrapeTitles[row.ID] = safeScrapePathTitle(row.SourcePath, row.DestPath, row.ID)
+		}
+	}
+
+	items := make([]UpcomingTaskItem, 0, len(entries))
+	for _, entry := range entries {
+		if entry.NextRunAt.IsZero() {
+			continue
+		}
+		nextMs := entry.NextRunAt.UTC().UnixMilli()
+		switch entry.Kind {
+		case synccron.UpcomingKindStrmGlobal:
+			if globalStrmPathCount <= 0 {
+				continue
+			}
+			items = append(items, UpcomingTaskItem{
+				ID:             "sync:global",
+				Kind:           "sync",
+				Title:          fmt.Sprintf("STRM 全局同步（%d 个目录）", globalStrmPathCount),
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/sync-directories",
+			})
+		case synccron.UpcomingKindStrmPath:
+			title, ok := syncTitles[entry.TargetID]
+			if !ok {
+				continue
+			}
+			items = append(items, UpcomingTaskItem{
+				ID:             fmt.Sprintf("sync:%d", entry.TargetID),
+				Kind:           "sync",
+				Title:          "STRM 同步 · " + title,
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/sync-directories",
+			})
+		case synccron.UpcomingKindScrapePath:
+			title, ok := scrapeTitles[entry.TargetID]
+			if !ok {
+				continue
+			}
+			items = append(items, UpcomingTaskItem{
+				ID:             fmt.Sprintf("scrape:%d", entry.TargetID),
+				Kind:           "scrape",
+				Title:          "刮削目录 · " + title,
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/scrape-paths",
+			})
+		case synccron.UpcomingKindMediaLibrary:
+			items = append(items, UpcomingTaskItem{
+				ID:             fmt.Sprintf("media_library:%s", entry.MediaServer),
+				Kind:           "media_library",
+				Title:          entry.MediaServer.DisplayName() + " 媒体库同步",
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/settings/media-library#" + string(entry.MediaServer),
+			})
+		case synccron.UpcomingKindBackup:
+			items = append(items, UpcomingTaskItem{
+				ID:             "backup:auto",
+				Kind:           "backup",
+				Title:          "数据库自动备份",
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/database/backup/settings",
+			})
+		case synccron.UpcomingKindUpdate:
+			items = append(items, UpcomingTaskItem{
+				ID:             "update:check",
+				Kind:           "update",
+				Title:          "自动检查更新",
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/update",
+			})
+		case synccron.UpcomingKindSyncCleanup:
+			items = append(items, UpcomingTaskItem{
+				ID:             "maintenance:sync-cleanup",
+				Kind:           "maintenance",
+				Title:          "清理过期同步记录",
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/sync-records",
+			})
+		case synccron.UpcomingKindDBMaintenance:
+			items = append(items, UpcomingTaskItem{
+				ID:             "maintenance:db",
+				Kind:           "maintenance",
+				Title:          "数据库定时维护",
+				CronExpression: entry.Expression,
+				NextRunAt:      nextMs,
+				RoutePath:      "/database/repair",
+			})
+		}
+	}
+
+	slices.SortFunc(items, func(a, b UpcomingTaskItem) int {
+		if c := cmp.Compare(a.NextRunAt, b.NextRunAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	res.Available = true
+	res.Items = items
+	return res
+}
+
+func safeScrapePathTitle(sourcePath string, destPath string, id uint) string {
+	if base := safePathBasename(sourcePath); base != "" {
+		return base
+	}
+	if base := safePathBasename(destPath); base != "" {
+		return base
+	}
+	return fmt.Sprintf("刮削目录 #%d", id)
 }
 
 func queryOnboardingSummary(tx *gorm.DB, accounts AccountsSummary, syncSummary SyncSummary, mediaLibrary MediaLibrarySummary) OnboardingSummary {

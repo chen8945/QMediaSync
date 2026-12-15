@@ -28,12 +28,14 @@ import BusinessOverviewCard from '@/components/dashboard/BusinessOverviewCard.vu
 import OnboardingCard from '@/components/dashboard/OnboardingCard.vue'
 import QueueStatsCard from '@/components/dashboard/QueueStatsCard.vue'
 import RecentActivitiesCard from '@/components/dashboard/RecentActivitiesCard.vue'
+import UpcomingSchedulesCard from '@/components/dashboard/UpcomingSchedulesCard.vue'
 import VersionManager from '@/components/dashboard/VersionManager.vue'
 import { useDashboardSummary } from '@/composables/useDashboardSummary'
 import { useHomeCardDrag } from '@/composables/useHomeCardDrag'
 import { useMobileHeaderAction } from '@/composables/useMobileHeaderTarget'
 import { realtimeConnectionState } from '@/composables/useRealtimeEvents'
 import {
+  computeHomeCardSpans,
   computeRequiredSummarySections,
   getVisibleHomeCardIds,
   HOME_CARD_META,
@@ -42,6 +44,7 @@ import {
   resetHomeLayoutPrefs,
   saveHomeLayoutPrefs,
   type HomeCardId,
+  type HomeCardSpan,
   type HomeLayoutPrefs,
 } from '@/utils/homeLayoutPrefs'
 
@@ -64,8 +67,11 @@ const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
 const manual115Expanded = ref(false)
 
 const visibleCardIds = computed<HomeCardId[]>(() => getVisibleHomeCardIds(layout))
+const cardSpans = computed(() => computeHomeCardSpans(visibleCardIds.value))
 const isDefaultLayout = computed(() => isDefaultHomeLayout(layout))
-const requiredSummarySections = computed(() => computeRequiredSummarySections(visibleCardIds.value))
+const requiredSummarySections = computed(() =>
+  computeRequiredSummarySections(visibleCardIds.value, layout.onboardingMode),
+)
 
 const { summary, summaryLoading, summaryRefreshing, summaryLoaded, summaryError, loadSummary } =
   useDashboardSummary(requiredSummarySections)
@@ -74,9 +80,11 @@ const persistLayout = () => {
   const saved = saveHomeLayoutPrefs({
     order: [...layout.order],
     hidden: [...layout.hidden],
+    onboardingMode: layout.onboardingMode,
   })
   layout.order = saved.order
   layout.hidden = saved.hidden
+  layout.onboardingMode = saved.onboardingMode
 }
 
 const handleReorder = (nextOrder: HomeCardId[]) => {
@@ -98,6 +106,7 @@ const handleResetLayout = () => {
   const defaults = resetHomeLayoutPrefs()
   layout.order = defaults.order
   layout.hidden = defaults.hidden
+  layout.onboardingMode = defaults.onboardingMode
 }
 
 const toggleEditLayout = () => {
@@ -112,11 +121,29 @@ const { draggingId, setCardElement, onHandlePointerDown, moveCard, getDragCardSt
     onReorder: handleReorder,
   })
 
-const showOnboarding = computed(
-  () =>
-    requiredSummarySections.value.includes('onboarding') &&
-    Boolean(summary.value?.onboarding.available && !summary.value.onboarding.all_done),
-)
+const showOnboarding = computed(() => {
+  if (layout.onboardingMode === 'dismissed') return false
+  if (!requiredSummarySections.value.includes('onboarding')) return false
+  if (!summary.value?.onboarding.available) return false
+  if (layout.onboardingMode === 'shown') return true
+  return !summary.value.onboarding.all_done
+})
+
+const onboardingActive = computed(() => {
+  if (layout.onboardingMode === 'dismissed') return false
+  if (layout.onboardingMode === 'shown') return true
+  return showOnboarding.value
+})
+
+const dismissOnboarding = () => {
+  layout.onboardingMode = 'dismissed'
+  persistLayout()
+}
+
+const toggleOnboardingVisibility = () => {
+  layout.onboardingMode = onboardingActive.value ? 'dismissed' : 'shown'
+  persistLayout()
+}
 
 const hasNo115Account = computed(() => {
   const accounts = summary.value?.accounts
@@ -156,23 +183,22 @@ const recentActivitiesLoading = computed(
     (summaryRefreshing.value && !summary.value?.recent_activities.available),
 )
 
-const pairedBottomDirection = computed<'av' | 'va' | null>(() => {
-  if (isEditingLayout.value) return null
-  const visible = visibleCardIds.value
-  const activitiesIndex = visible.indexOf('recent-activities')
-  const versionIndex = visible.indexOf('version')
-  if (
-    activitiesIndex === -1 ||
-    versionIndex === -1 ||
-    Math.abs(activitiesIndex - versionIndex) !== 1
-  ) {
+const upcomingSchedulesData = computed(() => {
+  const data = summary.value?.upcoming_tasks ?? null
+  if (data && !data.available && summaryRefreshing.value) {
     return null
   }
-  return activitiesIndex < versionIndex ? 'av' : 'va'
+  return data
 })
 
-const isPairedCard = (cardId: HomeCardId): boolean =>
-  pairedBottomDirection.value !== null && (cardId === 'recent-activities' || cardId === 'version')
+const upcomingSchedulesLoading = computed(
+  () =>
+    summaryLoading.value || (summaryRefreshing.value && !summary.value?.upcoming_tasks?.available),
+)
+
+const getCardSpan = (cardId: HomeCardId): HomeCardSpan => cardSpans.value[cardId] ?? 12
+
+const isPairedCard = (cardId: HomeCardId): boolean => getCardSpan(cardId) < 12
 
 const navigateTo = (path: string) => {
   if (!path) return
@@ -249,8 +275,10 @@ onBeforeUnmount(() => {
     <HomeLayoutEditorBar
       v-if="isEditingLayout"
       :hidden="layout.hidden"
+      :onboarding-active="onboardingActive"
       :is-default="isDefaultLayout"
       @toggle-card="toggleCardVisibility"
+      @toggle-onboarding="toggleOnboardingVisibility"
       @reset="handleResetLayout"
       @done="isEditingLayout = false"
     />
@@ -258,7 +286,9 @@ onBeforeUnmount(() => {
     <OnboardingCard
       v-if="showOnboarding"
       :onboarding="summary?.onboarding ?? null"
+      :force-show="layout.onboardingMode === 'shown'"
       @navigate="navigateTo"
+      @dismiss="dismissOnboarding"
     />
 
     <div v-if="visibleCardIds.length === 0" class="qms-card-sm home-empty-layout">
@@ -283,8 +313,6 @@ onBeforeUnmount(() => {
         class="home-cards-flow"
         :class="{
           'is-editing': isEditingLayout,
-          'is-paired-av': pairedBottomDirection === 'av',
-          'is-paired-va': pairedBottomDirection === 'va',
         }"
       >
         <div
@@ -293,11 +321,14 @@ onBeforeUnmount(() => {
           :ref="isEditingLayout ? (el) => setCardElement(cardId, el) : undefined"
           class="home-card-slot"
           :data-home-card-id="cardId"
-          :class="{
-            'is-editing': isEditingLayout,
-            'is-dragging': isEditingLayout && draggingId === cardId,
-            'is-paired-card': isPairedCard(cardId),
-          }"
+          :class="[
+            `is-span-${getCardSpan(cardId)}`,
+            {
+              'is-editing': isEditingLayout,
+              'is-dragging': isEditingLayout && draggingId === cardId,
+              'is-paired-card': isPairedCard(cardId),
+            },
+          ]"
           :style="isEditingLayout ? getDragCardStyle(cardId) : undefined"
         >
           <div v-if="isEditingLayout" class="home-card-chrome">
@@ -401,6 +432,13 @@ onBeforeUnmount(() => {
             v-else-if="cardId === 'recent-activities'"
             :activities="recentActivitiesData"
             :loading="recentActivitiesLoading"
+            @navigate="navigateTo"
+          />
+
+          <UpcomingSchedulesCard
+            v-else-if="cardId === 'upcoming-schedules'"
+            :schedules="upcomingSchedulesData"
+            :loading="upcomingSchedulesLoading"
             @navigate="navigateTo"
           />
 
@@ -544,6 +582,7 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   width: 100%;
+  align-items: start;
 }
 
 /* 正常浏览态通过 display: contents 让空条件卡片零高度零占位，同时在切换编辑态时不重挂子组件。 */
@@ -555,10 +594,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.home-card-slot.is-paired-card > :deep(.qms-card) {
-  height: 100%;
 }
 
 .home-card-slot.is-editing {
@@ -855,19 +890,29 @@ onBeforeUnmount(() => {
 }
 
 @container home-flow (min-width: 820px) {
-  .home-cards-flow.is-paired-av {
-    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-    align-items: stretch;
+  .home-cards-flow {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: start;
   }
 
-  .home-cards-flow.is-paired-va {
-    grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
-    align-items: stretch;
-  }
-
-  .home-cards-flow.is-paired-av .home-card-slot:not(.is-paired-card) > :deep(*),
-  .home-cards-flow.is-paired-va .home-card-slot:not(.is-paired-card) > :deep(*) {
+  .home-card-slot.is-span-12 > :deep(*) {
     grid-column: 1 / -1;
+  }
+
+  .home-card-slot.is-span-12.is-editing {
+    grid-column: span 12;
+  }
+
+  .home-card-slot.is-span-6 {
+    grid-column: span 6;
+  }
+
+  .home-card-slot.is-span-4 {
+    grid-column: span 4;
+  }
+
+  .home-card-slot.is-span-8 {
+    grid-column: span 8;
   }
 }
 

@@ -27,9 +27,10 @@ HTTP 错误的展示层提示：
 
 首页卡片布局偏好持久化与按需总览子域计算：
 
-- `HOME_LAYOUT_STORAGE_KEY`（`qms:home-layout:v1`）、`DEFAULT_HOME_CARD_ORDER`、`HOME_CARD_META`
+- `HOME_LAYOUT_STORAGE_KEY`（`qms:home-layout:v1`）、`DEFAULT_HOME_CARD_ORDER`、`HOME_CARD_META`、`OnboardingDisplayMode`、`HomeCardSpan`
 - `sanitizeHomeLayoutPrefs(raw)`、`loadHomeLayoutPrefs()`、`saveHomeLayoutPrefs(prefs)`、`resetHomeLayoutPrefs()`、`isDefaultHomeLayout(prefs)`、`getVisibleHomeCardIds(prefs)`
-- `computeRequiredSummarySections(visibleCardIds)`：按当前可见卡片集合计算 `/api/dashboard/summary` 所需的最小 `sections` 白名单子集（全部总览依赖卡片隐藏时返回空数组以跳过请求）。
+- `computeHomeCardSpans(visibleCardIds)`：计算 12 列网格下每张卡片的列宽（`recent-activities` + `upcoming-schedules` 相邻 `6 + 6`，`version` + `usage-tips` 相邻 `4 + 8`，其余及拆开后自动回退 `12`）。
+- `computeRequiredSummarySections(visibleCardIds, onboardingMode)`：按当前可见卡片集合与快速上手展示模式计算 `/api/dashboard/summary` 所需的最小 `sections` 白名单子集（全部总览依赖卡片隐藏且未呼出快速上手时返回空数组以跳过请求）。
 - `reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, fromVisibleIndex, toVisibleIndex)`：在完整卡片顺序中按可见槽位移动卡片。
 
 ## cloudAccountUtils.ts
@@ -208,7 +209,7 @@ OAuth 回调参数收集：
 设置项深链参数 `?setting=` 的消费、滚动居中、高亮提示与控件聚焦：
 
 - `SETTING_HIGHLIGHT_CLASS`（`qms-setting-highlight`）、`SETTING_HIGHLIGHT_DURATION_MS`（`2600`）、`SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS`（`500`）
-- `focusSettingByQuery(router, route)`：通过 `MutationObserver`（`2600ms` 超时兜底）定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏标签面板；若目标行仅被当前可见视图内的 `el-collapse-item` 折叠面板收起，则自动展开后继续定位），双帧布局稳定后居中滚动（尊重 `prefers-reduced-motion`）并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`），经 `IntersectionObserver` 等待入视口后施加 `2600ms` 高亮（含 `260ms` 单次异步撑高校准补滚与 `animationend` + 兜底定时器清理），收尾阶段错峰通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数）。
+- `focusSettingByQuery(router, route)`：通过 `MutationObserver`（`2600ms` 超时兜底）定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏标签面板；若目标行仅被当前可见视图内的 `el-collapse-item` 折叠面板收起，则自动展开并等待其高度过渡完成（`transitionend` + `380ms` 兜底，减弱动效模式跳过等待）后再继续定位），双帧布局稳定后居中滚动（尊重 `prefers-reduced-motion`）并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`），经 `IntersectionObserver` 等待入视口后施加 `2600ms` 高亮（含 `260ms` 单次异步撑高校准补滚与 `animationend` + 兜底定时器清理），收尾阶段错峰通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数）。
 - `cancelActiveSettingFocus()`、`useSettingFocusOnRoute()`：在 `App.vue` 监听路由变化触发定位，并在再次导航或卸载时清理计时器与临时属性。
 
 ## queueStatusUtils.ts

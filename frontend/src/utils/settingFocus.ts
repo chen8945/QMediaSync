@@ -5,6 +5,7 @@ export const SETTING_HIGHLIGHT_CLASS = 'qms-setting-highlight'
 export const SETTING_HIGHLIGHT_DURATION_MS = 2600
 export const SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS = 500
 const SETTING_LOOKUP_TIMEOUT_MS = 2600
+const SETTING_COLLAPSE_SETTLE_TIMEOUT_MS = 380
 const SETTING_INTERSECTION_FALLBACK_MS = 700
 const SETTING_LAYOUT_RECHECK_DELAY_MS = 260
 const SETTING_MUTATION_FALLBACK_INTERVAL_MS = 100
@@ -31,6 +32,9 @@ interface ActiveSettingFocusState {
   lookupRafTimer: ReturnType<typeof setTimeout> | null
   lookupTimeoutTimer: ReturnType<typeof setTimeout> | null
   lookupFallbackIntervalTimer: ReturnType<typeof setInterval> | null
+  collapseTransitionEl: HTMLElement | null
+  collapseTransitionEndHandler: ((event: TransitionEvent) => void) | null
+  collapseTransitionTimer: ReturnType<typeof setTimeout> | null
   settleRafIds: number[]
   intersectionObserver: IntersectionObserver | null
   intersectionFallbackTimer: ReturnType<typeof setTimeout> | null
@@ -49,6 +53,9 @@ const activeState: ActiveSettingFocusState = {
   lookupRafTimer: null,
   lookupTimeoutTimer: null,
   lookupFallbackIntervalTimer: null,
+  collapseTransitionEl: null,
+  collapseTransitionEndHandler: null,
+  collapseTransitionTimer: null,
   settleRafIds: [],
   intersectionObserver: null,
   intersectionFallbackTimer: null,
@@ -115,8 +122,24 @@ const clearViewportWatchers = () => {
   }
 }
 
+const clearCollapseTransitionWaiter = () => {
+  if (activeState.collapseTransitionTimer !== null) {
+    clearTimeout(activeState.collapseTransitionTimer)
+    activeState.collapseTransitionTimer = null
+  }
+  if (activeState.collapseTransitionEl && activeState.collapseTransitionEndHandler) {
+    activeState.collapseTransitionEl.removeEventListener(
+      'transitionend',
+      activeState.collapseTransitionEndHandler,
+    )
+  }
+  activeState.collapseTransitionEl = null
+  activeState.collapseTransitionEndHandler = null
+}
+
 const clearPendingLookupAndScroll = () => {
   clearLookupSchedulers()
+  clearCollapseTransitionWaiter()
   clearViewportWatchers()
 }
 
@@ -265,6 +288,43 @@ const findSettingMatch = (
   return visibleLabel
     ? { visible: visibleLabel, collapseHeaders: null }
     : { visible: null, collapseHeaders: hiddenKeyHeaders ?? hiddenLabelHeaders }
+}
+
+const hasActiveHeightTransition = (el: HTMLElement): boolean => {
+  if (el.style.maxHeight !== '' || el.style.height !== '' || el.style.overflow === 'hidden') {
+    return true
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const raw = window.getComputedStyle(el).transitionDuration
+    if (raw) {
+      return raw.split(',').some((part) => Number.parseFloat(part) > 0)
+    }
+  }
+  return false
+}
+
+const findExpandingCollapseWrap = (
+  row: HTMLElement,
+  expandedHeaders: WeakSet<HTMLElement>,
+): HTMLElement | null => {
+  if (prefersReducedMotion()) return null
+  let current: HTMLElement | null = row.parentElement
+  while (current) {
+    if (
+      current.classList.contains('el-collapse-item__wrap') &&
+      current.parentElement?.classList.contains('el-collapse-item')
+    ) {
+      const item = current.parentElement
+      const header = Array.from(
+        item.querySelectorAll<HTMLElement>('.el-collapse-item__header'),
+      ).find((el) => el.closest('.el-collapse-item') === item)
+      if (header && expandedHeaders.has(header) && hasActiveHeightTransition(current)) {
+        return current
+      }
+    }
+    current = current.parentElement
+  }
+  return null
 }
 
 const getScrollContainer = (row: HTMLElement): HTMLElement | null => {
@@ -442,71 +502,108 @@ export function focusSettingByQuery(
     }
   }
 
+  const expandedHeaders = new WeakSet<HTMLElement>()
+
   const settleAndApply = (row: HTMLElement) => {
     clearLookupSchedulers()
-    waitTwoFrames(() => {
-      if (isStale() || !isElementVisible(row)) {
-        finish(false)
-        return
-      }
 
-      const reducedMotion = prefersReducedMotion()
-      row.scrollIntoView?.({
-        behavior: reducedMotion ? 'auto' : 'smooth',
-        block: 'center',
-      })
-      focusRowControl(row)
-
-      const scrollContainer = getScrollContainer(row)
-      if (
-        reducedMotion ||
-        isRowInViewport(row, scrollContainer) ||
-        typeof IntersectionObserver !== 'function'
-      ) {
-        startHighlight(row, true)
-        finish(true)
-        return
-      }
-
-      let activated = false
-      const activateWhenVisible = () => {
-        if (activated) return
-        activated = true
-        if (activeState.intersectionObserver) {
-          activeState.intersectionObserver.disconnect()
-          activeState.intersectionObserver = null
-        }
-        if (activeState.intersectionFallbackTimer !== null) {
-          clearTimeout(activeState.intersectionFallbackTimer)
-          activeState.intersectionFallbackTimer = null
-        }
+    const applyFocusAfterSettle = () => {
+      waitTwoFrames(() => {
         if (isStale() || !isElementVisible(row)) {
           finish(false)
           return
         }
-        startHighlight(row, true)
-        finish(true)
-      }
 
-      const observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            activateWhenVisible()
+        const reducedMotion = prefersReducedMotion()
+        row.scrollIntoView?.({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        })
+        focusRowControl(row)
+
+        const scrollContainer = getScrollContainer(row)
+        if (
+          reducedMotion ||
+          isRowInViewport(row, scrollContainer) ||
+          typeof IntersectionObserver !== 'function'
+        ) {
+          startHighlight(row, true)
+          finish(true)
+          return
+        }
+
+        let activated = false
+        const activateWhenVisible = () => {
+          if (activated) return
+          activated = true
+          if (activeState.intersectionObserver) {
+            activeState.intersectionObserver.disconnect()
+            activeState.intersectionObserver = null
           }
-        },
-        { root: scrollContainer, threshold: 0.15 },
-      )
-      activeState.intersectionObserver = observer
-      observer.observe(row)
+          if (activeState.intersectionFallbackTimer !== null) {
+            clearTimeout(activeState.intersectionFallbackTimer)
+            activeState.intersectionFallbackTimer = null
+          }
+          if (isStale() || !isElementVisible(row)) {
+            finish(false)
+            return
+          }
+          startHighlight(row, true)
+          finish(true)
+        }
 
-      activeState.intersectionFallbackTimer = setTimeout(() => {
-        activeState.intersectionFallbackTimer = null
-        activateWhenVisible()
-      }, SETTING_INTERSECTION_FALLBACK_MS)
-    })
+        const observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((entry) => entry.isIntersecting)) {
+              activateWhenVisible()
+            }
+          },
+          { root: scrollContainer, threshold: 0.15 },
+        )
+        activeState.intersectionObserver = observer
+        observer.observe(row)
+
+        activeState.intersectionFallbackTimer = setTimeout(() => {
+          activeState.intersectionFallbackTimer = null
+          activateWhenVisible()
+        }, SETTING_INTERSECTION_FALLBACK_MS)
+      })
+    }
+
+    const collapseWrap = findExpandingCollapseWrap(row, expandedHeaders)
+    if (!collapseWrap) {
+      applyFocusAfterSettle()
+      return
+    }
+
+    // 等待自动展开的折叠面板完成高度过渡，再一次性平滑滚动与聚焦，避免二段下拉顿挫。
+    let resumed = false
+    const resumeAfterCollapse = () => {
+      if (resumed) return
+      resumed = true
+      clearCollapseTransitionWaiter()
+      if (isStale() || !isElementVisible(row)) {
+        finish(false)
+        return
+      }
+      applyFocusAfterSettle()
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (
+        event.target === collapseWrap &&
+        (event.propertyName === 'max-height' || event.propertyName === 'height')
+      ) {
+        resumeAfterCollapse()
+      }
+    }
+    collapseWrap.addEventListener('transitionend', onTransitionEnd)
+    activeState.collapseTransitionEl = collapseWrap
+    activeState.collapseTransitionEndHandler = onTransitionEnd
+    activeState.collapseTransitionTimer = setTimeout(
+      resumeAfterCollapse,
+      SETTING_COLLAPSE_SETTLE_TIMEOUT_MS,
+    )
   }
-
-  const expandedHeaders = new WeakSet<HTMLElement>()
 
   const tryLocateRow = (): boolean => {
     if (isStale()) {

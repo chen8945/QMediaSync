@@ -5,11 +5,16 @@ export const HOME_LAYOUT_STORAGE_KEY = 'qms:home-layout:v1'
 export type HomeCardId =
   | 'announcement'
   | 'action-required'
-  | 'v115-monitor'
   | 'business-overview'
+  | 'v115-monitor'
   | 'recent-activities'
+  | 'upcoming-schedules'
   | 'version'
   | 'usage-tips'
+
+export type OnboardingDisplayMode = 'auto' | 'shown' | 'dismissed'
+
+export type HomeCardSpan = 4 | 6 | 8 | 12
 
 export interface HomeCardMeta {
   id: HomeCardId
@@ -20,9 +25,10 @@ export interface HomeCardMeta {
 export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardId[] = Object.freeze([
   'announcement',
   'action-required',
-  'v115-monitor',
   'business-overview',
+  'v115-monitor',
   'recent-activities',
+  'upcoming-schedules',
   'version',
   'usage-tips',
 ])
@@ -50,6 +56,10 @@ export const HOME_CARD_META: Readonly<Record<HomeCardId, HomeCardMeta>> = Object
     id: 'recent-activities',
     label: '最近活动',
   },
+  'upcoming-schedules': {
+    id: 'upcoming-schedules',
+    label: '即将运行',
+  },
   version: {
     id: 'version',
     label: '系统信息',
@@ -63,9 +73,11 @@ export const HOME_CARD_META: Readonly<Record<HomeCardId, HomeCardMeta>> = Object
 export interface HomeLayoutPrefs {
   order: HomeCardId[]
   hidden: HomeCardId[]
+  onboardingMode: OnboardingDisplayMode
 }
 
 const VALID_CARD_ID_SET = new Set<string>(DEFAULT_HOME_CARD_ORDER)
+const VALID_ONBOARDING_MODES = new Set<string>(['auto', 'shown', 'dismissed'])
 
 const CARD_SUMMARY_SECTIONS: Readonly<
   Partial<Record<HomeCardId, readonly DashboardSummarySection[]>>
@@ -73,11 +85,15 @@ const CARD_SUMMARY_SECTIONS: Readonly<
   'action-required': ['accounts', 'sync', 'queues', 'scrape', 'media_library', 'backup'],
   'business-overview': ['sync', 'queues', 'scrape', 'media_library', 'backup'],
   'recent-activities': ['recent_activities'],
+  'upcoming-schedules': ['upcoming_tasks'],
   'v115-monitor': ['accounts'],
 })
 
 const isHomeCardId = (value: unknown): value is HomeCardId =>
   typeof value === 'string' && VALID_CARD_ID_SET.has(value)
+
+const isOnboardingDisplayMode = (value: unknown): value is OnboardingDisplayMode =>
+  typeof value === 'string' && VALID_ONBOARDING_MODES.has(value)
 
 const safeGetLocalStorage = (): Storage | null => {
   if (typeof globalThis === 'undefined') return null
@@ -92,6 +108,7 @@ export function createDefaultHomeLayoutPrefs(): HomeLayoutPrefs {
   return {
     order: [...DEFAULT_HOME_CARD_ORDER],
     hidden: [],
+    onboardingMode: 'auto',
   }
 }
 
@@ -132,7 +149,11 @@ export function sanitizeHomeLayoutPrefs(raw: unknown): HomeLayoutPrefs {
     }
   }
 
-  return { order, hidden }
+  const onboardingMode: OnboardingDisplayMode = isOnboardingDisplayMode(record.onboardingMode)
+    ? record.onboardingMode
+    : 'auto'
+
+  return { order, hidden, onboardingMode }
 }
 
 export function loadHomeLayoutPrefs(): HomeLayoutPrefs {
@@ -178,6 +199,7 @@ export function resetHomeLayoutPrefs(): HomeLayoutPrefs {
 }
 
 export function isDefaultHomeLayout(prefs: HomeLayoutPrefs): boolean {
+  if (prefs.onboardingMode !== 'auto') return false
   if (prefs.hidden.length > 0) return false
   if (prefs.order.length !== DEFAULT_HOME_CARD_ORDER.length) return false
   return prefs.order.every((id, index) => id === DEFAULT_HOME_CARD_ORDER[index])
@@ -192,14 +214,50 @@ export function getVisibleHomeCardIds(prefs: HomeLayoutPrefs): HomeCardId[] {
 }
 
 /**
- * 按当前可见卡片集合计算 /api/dashboard/summary 所需的最小 sections 子集。
- * 仅当「需要处理」或「业务总览」可见时自动附带 onboarding，隐藏全部总览卡片时返回空数组以跳过请求。
+ * 计算 12 列网格下每张可见卡片的栅格列宽：
+ * - 「最近活动」与「即将运行」相邻时按 6 + 6 并排；
+ * - 「系统信息」与「使用提示」相邻时按 4 + 8（互换后自动 8 + 4）并排；
+ * - 其余卡片及拆开后的卡片自动占满 12 列。
+ */
+export function computeHomeCardSpans(
+  visibleCardIds: readonly HomeCardId[],
+): Partial<Record<HomeCardId, HomeCardSpan>> {
+  const spans: Partial<Record<HomeCardId, HomeCardSpan>> = {}
+  for (const id of visibleCardIds) {
+    spans[id] = 12
+  }
+
+  const activitiesIndex = visibleCardIds.indexOf('recent-activities')
+  const schedulesIndex = visibleCardIds.indexOf('upcoming-schedules')
+  if (
+    activitiesIndex !== -1 &&
+    schedulesIndex !== -1 &&
+    Math.abs(activitiesIndex - schedulesIndex) === 1
+  ) {
+    spans['recent-activities'] = 6
+    spans['upcoming-schedules'] = 6
+  }
+
+  const versionIndex = visibleCardIds.indexOf('version')
+  const tipsIndex = visibleCardIds.indexOf('usage-tips')
+  if (versionIndex !== -1 && tipsIndex !== -1 && Math.abs(versionIndex - tipsIndex) === 1) {
+    spans.version = 4
+    spans['usage-tips'] = 8
+  }
+
+  return spans
+}
+
+/**
+ * 按当前可见卡片集合与快速上手展示模式计算 /api/dashboard/summary 所需的最小 sections 子集。
+ * 手动呼出快速上手时始终附带 onboarding，主动跳过时不请求 onboarding，隐藏全部总览卡片时跳过请求。
  */
 export function computeRequiredSummarySections(
   visibleCardIds: readonly HomeCardId[],
+  onboardingMode: OnboardingDisplayMode = 'auto',
 ): DashboardSummarySection[] {
   const sections = new Set<DashboardSummarySection>()
-  let includeOnboarding = false
+  let includeOnboarding = onboardingMode === 'shown'
 
   for (const cardId of visibleCardIds) {
     const required = CARD_SUMMARY_SECTIONS[cardId]
@@ -208,7 +266,10 @@ export function computeRequiredSummarySections(
         sections.add(section)
       }
     }
-    if (cardId === 'action-required' || cardId === 'business-overview') {
+    if (
+      onboardingMode === 'auto' &&
+      (cardId === 'action-required' || cardId === 'business-overview')
+    ) {
       includeOnboarding = true
     }
   }
@@ -249,7 +310,7 @@ export function reorderHomeCardsByVisibleIndex(
     return [...fullOrder]
   }
 
-  const insertIndex = toVisibleIndex < fromVisibleIndex ? targetIndex : targetIndex + 1
+  const insertIndex = fromVisibleIndex < toVisibleIndex ? targetIndex + 1 : targetIndex
   next.splice(insertIndex, 0, movedId)
   return next
 }

@@ -93,9 +93,11 @@ export interface DashboardScrapeSummary {
 export interface DashboardMediaLibrarySummary {
   available: boolean
   emby_configured: boolean
+  emby_sync_enabled: boolean
   emby_last_sync_at: number
   emby_last_status: string
   jellyfin_configured: boolean
+  jellyfin_sync_enabled: boolean
   jellyfin_last_sync_at: number
   jellyfin_last_status: string
 }
@@ -125,6 +127,28 @@ export interface DashboardRecentActivitiesSummary {
   items: DashboardRecentActivityItem[]
 }
 
+export type DashboardUpcomingTaskKind =
+  | 'sync'
+  | 'scrape'
+  | 'media_library'
+  | 'backup'
+  | 'update'
+  | 'maintenance'
+
+export interface DashboardUpcomingTaskItem {
+  id: string
+  kind: DashboardUpcomingTaskKind
+  title: string
+  cron_expression: string
+  next_run_at: number
+  route_path: string
+}
+
+export interface DashboardUpcomingTasksSummary {
+  available: boolean
+  items: DashboardUpcomingTaskItem[]
+}
+
 export interface DashboardOnboardingSummary {
   available: boolean
   has_account: boolean
@@ -142,6 +166,7 @@ export type DashboardSummarySection =
   | 'media_library'
   | 'backup'
   | 'recent_activities'
+  | 'upcoming_tasks'
   | 'onboarding'
 
 export interface DashboardSummary {
@@ -152,6 +177,7 @@ export interface DashboardSummary {
   media_library: DashboardMediaLibrarySummary
   backup: DashboardBackupSummary
   recent_activities: DashboardRecentActivitiesSummary
+  upcoming_tasks: DashboardUpcomingTasksSummary
   onboarding: DashboardOnboardingSummary
 }
 

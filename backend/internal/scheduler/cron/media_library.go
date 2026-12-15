@@ -41,6 +41,7 @@ var performScheduledMediaLibrarySync = func(ctx context.Context, kind models.Med
 }
 
 var mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
+var mediaLibraryCronExpressions = make(map[models.MediaServerType]string)
 
 // UpdateMediaLibraryCron 只替换所属端的 Cron，重复保存也能重试应用。
 func UpdateMediaLibraryCron(kind models.MediaServerType) error {
@@ -65,6 +66,7 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType, config *models.Me
 			GlobalCron.Remove(mediaLibraryCronEntries[kind])
 		}
 		delete(mediaLibraryCronEntries, kind)
+		delete(mediaLibraryCronExpressions, kind)
 		return nil
 	}
 	if readErr != nil {
@@ -82,6 +84,7 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType, config *models.Me
 	if entry, ok := mediaLibraryCronEntries[kind]; ok {
 		GlobalCron.Remove(entry)
 		delete(mediaLibraryCronEntries, kind)
+		delete(mediaLibraryCronExpressions, kind)
 	}
 	if !enabled {
 		return nil
@@ -109,6 +112,7 @@ func updateMediaLibraryCronLocked(kind models.MediaServerType, config *models.Me
 	})
 	if err == nil {
 		mediaLibraryCronEntries[kind] = entry
+		mediaLibraryCronExpressions[kind] = config.SyncCron
 	}
 	return err
 }

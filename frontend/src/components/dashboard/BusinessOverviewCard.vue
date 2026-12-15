@@ -156,9 +156,11 @@ const tiles = computed<OverviewTile[]>(() => {
     }
     const {
       emby_configured,
+      emby_sync_enabled,
       emby_last_sync_at,
       emby_last_status,
       jellyfin_configured,
+      jellyfin_sync_enabled,
       jellyfin_last_sync_at,
       jellyfin_last_status,
     } = data.media_library
@@ -166,8 +168,10 @@ const tiles = computed<OverviewTile[]>(() => {
     if (emby_configured) configuredNames.push('Emby')
     if (jellyfin_configured) configuredNames.push('Jellyfin')
     const hasFailed =
-      (emby_configured && emby_last_status.toLowerCase() === 'failed') ||
-      (jellyfin_configured && jellyfin_last_status.toLowerCase() === 'failed')
+      (emby_configured && emby_sync_enabled && emby_last_status.toLowerCase() === 'failed') ||
+      (jellyfin_configured &&
+        jellyfin_sync_enabled &&
+        jellyfin_last_status.toLowerCase() === 'failed')
     const latestSync = formatLatestMediaSync(emby_last_sync_at, jellyfin_last_sync_at)
     const meta =
       configuredNames.length === 0
@@ -210,7 +214,7 @@ const tiles = computed<OverviewTile[]>(() => {
       key: 'backup',
       label: '数据库备份',
       icon: Coin,
-      tone: is_overdue ? 'warning' : cron_enabled ? 'teal' : 'neutral',
+      tone: cron_enabled && is_overdue ? 'warning' : cron_enabled ? 'teal' : 'neutral',
       available: true,
       value: cron_enabled ? '已开启' : '未开启',
       valueKind: 'status',

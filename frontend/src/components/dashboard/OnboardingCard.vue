@@ -3,12 +3,19 @@ import { computed } from 'vue'
 import { CircleCheckFilled, Guide } from '@element-plus/icons-vue'
 import type { DashboardOnboardingSummary } from '@/api/dashboard'
 
-const props = defineProps<{
-  onboarding: DashboardOnboardingSummary | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    onboarding: DashboardOnboardingSummary | null
+    forceShow?: boolean
+  }>(),
+  {
+    forceShow: false,
+  },
+)
 
 const emit = defineEmits<{
   navigate: [path: string]
+  dismiss: []
 }>()
 
 interface OnboardingStep {
@@ -20,7 +27,9 @@ interface OnboardingStep {
   routePath: string
 }
 
-const isVisible = computed(() => Boolean(props.onboarding?.available && !props.onboarding.all_done))
+const isVisible = computed(() =>
+  Boolean(props.onboarding?.available && (props.forceShow || !props.onboarding.all_done)),
+)
 
 const steps = computed<OnboardingStep[]>(() => {
   const state = props.onboarding
@@ -77,23 +86,38 @@ const progressScale = computed(() =>
         <div class="onboarding-copy">
           <h2 class="onboarding-title">快速上手</h2>
           <p class="onboarding-subtitle qms-tabular">
-            已完成 {{ completedCount }} / {{ steps.length }} 步，完成后本清单将自动收起
+            <template v-if="onboarding?.all_done">
+              已完成全部 {{ steps.length }} 步，可随时收起或通过「自定义布局」再次查看
+            </template>
+            <template v-else>
+              已完成 {{ completedCount }} / {{ steps.length }} 步，完成后本清单将自动收起
+            </template>
           </p>
         </div>
       </div>
-      <div
-        class="onboarding-progress"
-        role="progressbar"
-        :aria-valuenow="completedCount"
-        aria-valuemin="0"
-        :aria-valuemax="steps.length"
-      >
-        <div class="onboarding-progress-track">
-          <div
-            class="onboarding-progress-fill"
-            :style="{ transform: `scaleX(${progressScale})` }"
-          />
+      <div class="onboarding-header-right">
+        <div
+          class="onboarding-progress"
+          role="progressbar"
+          :aria-valuenow="completedCount"
+          aria-valuemin="0"
+          :aria-valuemax="steps.length"
+        >
+          <div class="onboarding-progress-track">
+            <div
+              class="onboarding-progress-fill"
+              :style="{ transform: `scaleX(${progressScale})` }"
+            />
+          </div>
         </div>
+        <el-button
+          link
+          size="small"
+          class="onboarding-dismiss-btn"
+          @click="emit('dismiss')"
+        >
+          {{ onboarding?.all_done ? '收起' : '跳过引导' }}
+        </el-button>
       </div>
     </header>
 
@@ -181,9 +205,21 @@ const progressScale = computed(() =>
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
+.onboarding-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
 .onboarding-progress {
   width: 140px;
   flex-shrink: 0;
+}
+
+.onboarding-dismiss-btn {
+  padding: 0;
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .onboarding-progress-track {
@@ -275,8 +311,14 @@ const progressScale = computed(() =>
     padding: 16px;
   }
 
-  .onboarding-progress {
+  .onboarding-header-right {
     width: 100%;
+  }
+
+  .onboarding-progress {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
   }
 
   .onboarding-steps {

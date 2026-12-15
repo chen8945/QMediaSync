@@ -17,6 +17,7 @@ import (
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	synccron "qmediasync/internal/scheduler/cron"
 )
 
 func setupDashboardTestDB(t *testing.T) *gorm.DB {
@@ -180,8 +181,8 @@ func TestBuildSummaryPopulatedAndZeroCredentialLeakage(t *testing.T) {
 	}
 
 	mediaConfigs := []models.MediaServerConfig{
-		{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.internal:8096", APIKey: secretEmbyAPIKey, Enabled: true, LastSyncedAt: nowMs - 6*hourMs},
-		{MediaServerType: models.MediaServerJellyfin, ServerURL: "http://jellyfin.internal:8096", APIKey: secretJellyfinKey, Enabled: true, LastError: secretFailureDetail},
+		{MediaServerType: models.MediaServerEmby, ServerURL: "http://emby.internal:8096", APIKey: secretEmbyAPIKey, Enabled: true, SyncEnabled: true, LastSyncedAt: nowMs - 6*hourMs},
+		{MediaServerType: models.MediaServerJellyfin, ServerURL: "http://jellyfin.internal:8096", APIKey: secretJellyfinKey, Enabled: true, SyncEnabled: true, LastError: secretFailureDetail},
 	}
 	if err := conn.Create(&mediaConfigs).Error; err != nil {
 		t.Fatalf("创建媒体服务器配置失败：%v", err)
@@ -224,10 +225,10 @@ func TestBuildSummaryPopulatedAndZeroCredentialLeakage(t *testing.T) {
 	}
 
 	// 5. media_library
-	if !summary.MediaLibrary.Available || !summary.MediaLibrary.EmbyConfigured || summary.MediaLibrary.EmbyLastSyncAt != nowMs-6*hourMs || summary.MediaLibrary.EmbyLastStatus != "completed" {
+	if !summary.MediaLibrary.Available || !summary.MediaLibrary.EmbyConfigured || !summary.MediaLibrary.EmbySyncEnabled || summary.MediaLibrary.EmbyLastSyncAt != nowMs-6*hourMs || summary.MediaLibrary.EmbyLastStatus != "completed" {
 		t.Fatalf("emby media_library 聚合异常：%+v", summary.MediaLibrary)
 	}
-	if !summary.MediaLibrary.JellyfinConfigured || summary.MediaLibrary.JellyfinLastStatus != "failed" {
+	if !summary.MediaLibrary.JellyfinConfigured || !summary.MediaLibrary.JellyfinSyncEnabled || summary.MediaLibrary.JellyfinLastStatus != "failed" {
 		t.Fatalf("jellyfin media_library 聚合异常：%+v", summary.MediaLibrary)
 	}
 
@@ -347,8 +348,8 @@ func TestParseSections(t *testing.T) {
 			want: map[string]bool{SectionSync: true, SectionQueues: true},
 		},
 		{
-			name: "全部 8 个合法子域",
-			raw:  "accounts,sync,queues,scrape,media_library,backup,recent_activities,onboarding",
+			name: "全部 9 个合法子域",
+			raw:  "accounts,sync,queues,scrape,media_library,backup,recent_activities,upcoming_tasks,onboarding",
 			want: map[string]bool{
 				SectionAccounts:         true,
 				SectionSync:             true,
@@ -357,6 +358,7 @@ func TestParseSections(t *testing.T) {
 				SectionMediaLibrary:     true,
 				SectionBackup:           true,
 				SectionRecentActivities: true,
+				SectionUpcomingTasks:    true,
 				SectionOnboarding:       true,
 			},
 		},
@@ -462,13 +464,13 @@ func TestBuildSummarySelectiveSectionsSkipsUnrequestedQueries(t *testing.T) {
 		t.Fatalf("注册 Row 审计回调失败：%v", err)
 	}
 
-	t.Run("nil 集合查询全部 8 个子域", func(t *testing.T) {
+	t.Run("nil 集合查询全部 9 个子域", func(t *testing.T) {
 		queriedTables = map[string]int{}
 		summary := buildSummaryWithSections(context.Background(), conn, now, nil)
 		if !summary.Accounts.Available || !summary.Sync.Available || !summary.Queues.Available ||
 			!summary.Scrape.Available || !summary.MediaLibrary.Available || !summary.Backup.Available ||
-			!summary.RecentActivities.Available || !summary.Onboarding.Available {
-			t.Fatalf("nil 集合应返回全部 8 个可用子域：%+v", summary)
+			!summary.RecentActivities.Available || !summary.UpcomingTasks.Available || !summary.Onboarding.Available {
+			t.Fatalf("nil 集合应返回全部 9 个可用子域：%+v", summary)
 		}
 		if queriedTables["accounts"] == 0 || queriedTables["upload_tasks"] == 0 || queriedTables["backup_records"] == 0 {
 			t.Fatalf("nil 集合应查询各业务表，实际查询表：%v", queriedTables)
@@ -553,4 +555,114 @@ func TestBuildSummarySelectiveSectionsSkipsUnrequestedQueries(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBuildSummaryDisabledFeaturesSuppressAlertsAndUpcomingTasksSortSanitized(t *testing.T) {
+	conn := setupDashboardTestDB(t)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	nowMs := now.UTC().UnixMilli()
+	const dayMs = int64(24 * 3_600_000)
+
+	// 1. 关闭自动备份，即便上次备份已超 30 天也不得报逾期
+	if err := conn.Create(&models.BackupConfig{BackupEnabled: 0, BackupCron: "0 3 * * *"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&models.BackupRecord{
+		Status:      models.BackupStatusCompleted,
+		BackupType:  models.BackupTypeManual,
+		CompletedAt: nowMs - 30*dayMs,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Emby 关闭总开关、Jellyfin 仅关闭定时同步，均不得触发同步失败告警
+	if err := conn.Create(&[]models.MediaServerConfig{
+		{
+			MediaServerType: models.MediaServerEmby,
+			ServerURL:       "http://emby.local:8096",
+			APIKey:          "emby-key",
+			Enabled:         false,
+			SyncEnabled:     true,
+			LastError:       "old emby failure",
+		},
+		{
+			MediaServerType: models.MediaServerJellyfin,
+			ServerURL:       "http://jellyfin.local:8096",
+			APIKey:          "jf-key",
+			Enabled:         true,
+			SyncEnabled:     false,
+			LastError:       "old jellyfin failure",
+		},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. upcoming_tasks：无符合全局 STRM 条件的目录时过滤全局条目，其余按时间升序且脱敏路径
+	syncPath := models.SyncPath{
+		BaseCid:    "cid-custom",
+		LocalPath:  "/secret/host/local",
+		RemotePath: "/secret/cloud/Movies",
+		SourceType: models.SourceType115,
+		EnableCron: true,
+		Cron:       "0 2 * * *",
+	}
+	if err := conn.Create(&syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	scrapePath := models.ScrapePath{
+		SourceType: models.SourceTypeLocal,
+		MediaType:  models.MediaTypeMovie,
+		SourcePath: "/secret/host/Downloads",
+		DestPath:   "/secret/host/Library",
+		VideoExt:   `[".mkv"]`,
+	}
+	if err := conn.Create(&scrapePath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	oldSnapshot := snapshotUpcomingCronEntries
+	snapshotUpcomingCronEntries = func(time.Time) []synccron.UpcomingCronEntry {
+		return []synccron.UpcomingCronEntry{
+			{Kind: synccron.UpcomingKindStrmGlobal, Expression: "0 1 * * *", NextRunAt: now.Add(10 * time.Minute)},
+			{Kind: synccron.UpcomingKindDBMaintenance, Expression: "0 4 * * *", NextRunAt: now.Add(4 * time.Hour)},
+			{Kind: synccron.UpcomingKindScrapePath, TargetID: scrapePath.ID, Expression: "30 * * * *", NextRunAt: now.Add(30 * time.Minute)},
+			{Kind: synccron.UpcomingKindStrmPath, TargetID: syncPath.ID, Expression: "0 2 * * *", NextRunAt: now.Add(2 * time.Hour)},
+			{Kind: synccron.UpcomingKindSyncCleanup, Expression: "0 0 * * *", NextRunAt: now.Add(1 * time.Hour)},
+		}
+	}
+	t.Cleanup(func() { snapshotUpcomingCronEntries = oldSnapshot })
+
+	summary := buildSummaryWithSections(context.Background(), conn, now, map[string]bool{
+		SectionBackup:        true,
+		SectionMediaLibrary:  true,
+		SectionUpcomingTasks: true,
+	})
+
+	if summary.Backup.CronEnabled || summary.Backup.IsOverdue {
+		t.Fatalf("关闭自动备份时不应标记逾期：%+v", summary.Backup)
+	}
+	if summary.MediaLibrary.EmbyConfigured || summary.MediaLibrary.EmbySyncEnabled || summary.MediaLibrary.EmbyLastStatus != "" {
+		t.Fatalf("关闭 Emby 总开关时不应视为已接入或失败：%+v", summary.MediaLibrary)
+	}
+	if !summary.MediaLibrary.JellyfinConfigured || summary.MediaLibrary.JellyfinSyncEnabled {
+		t.Fatalf("关闭 Jellyfin 定时同步时应保留已接入但关闭 sync_enabled：%+v", summary.MediaLibrary)
+	}
+
+	if !summary.UpcomingTasks.Available || len(summary.UpcomingTasks.Items) != 4 {
+		t.Fatalf("upcoming_tasks 应过滤空全局 STRM 并保留 4 项，实际：%+v", summary.UpcomingTasks)
+	}
+	wantOrder := []string{
+		"scrape:" + helpers.IntToString(int(scrapePath.ID)),
+		"maintenance:sync-cleanup",
+		"sync:" + helpers.IntToString(int(syncPath.ID)),
+		"maintenance:db",
+	}
+	for i, wantID := range wantOrder {
+		if summary.UpcomingTasks.Items[i].ID != wantID {
+			t.Fatalf("upcoming_tasks[%d].ID = %q, want %q (all=%+v)", i, summary.UpcomingTasks.Items[i].ID, wantID, summary.UpcomingTasks.Items)
+		}
+		if strings.Contains(summary.UpcomingTasks.Items[i].Title, "/secret/") {
+			t.Fatalf("upcoming_tasks[%d] 泄露宿主机路径：%q", i, summary.UpcomingTasks.Items[i].Title)
+		}
+	}
 }

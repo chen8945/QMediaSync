@@ -224,7 +224,6 @@ const getStatusLabel = (status: string): string => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 100%;
 }
 
 .activities-header {

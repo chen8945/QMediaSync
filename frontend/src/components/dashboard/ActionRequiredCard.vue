@@ -118,12 +118,14 @@ const attentionItems = computed<AttentionItem[]>(() => {
     const failedServers: string[] = []
     if (
       data.media_library.emby_configured &&
+      data.media_library.emby_sync_enabled &&
       isMediaSyncFailed(data.media_library.emby_last_status)
     ) {
       failedServers.push('Emby')
     }
     if (
       data.media_library.jellyfin_configured &&
+      data.media_library.jellyfin_sync_enabled &&
       isMediaSyncFailed(data.media_library.jellyfin_last_status)
     ) {
       failedServers.push('Jellyfin')
@@ -141,7 +143,7 @@ const attentionItems = computed<AttentionItem[]>(() => {
     }
   }
 
-  if (data?.backup.available && data.backup.is_overdue) {
+  if (data?.backup.available && data.backup.cron_enabled && data.backup.is_overdue) {
     const days = data.backup.overdue_days_threshold > 0 ? data.backup.overdue_days_threshold : 7
     items.push({
       key: 'backup-overdue',

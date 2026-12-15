@@ -11,6 +11,7 @@ const (
 	SectionMediaLibrary     = "media_library"
 	SectionBackup           = "backup"
 	SectionRecentActivities = "recent_activities"
+	SectionUpcomingTasks    = "upcoming_tasks"
 	SectionOnboarding       = "onboarding"
 )
 
@@ -26,6 +27,7 @@ type Summary struct {
 	MediaLibrary     MediaLibrarySummary     `json:"media_library"`
 	Backup           BackupSummary           `json:"backup"`
 	RecentActivities RecentActivitiesSummary `json:"recent_activities"`
+	UpcomingTasks    UpcomingTasksSummary    `json:"upcoming_tasks"`
 	Onboarding       OnboardingSummary       `json:"onboarding"`
 }
 
@@ -65,15 +67,17 @@ type ScrapeSummary struct {
 	FailedTotal int64 `json:"failed_total"`
 }
 
-// MediaLibrarySummary 描述 Emby 与 Jellyfin 的配置状态及最近同步结果（时间戳为 UTC Unix 毫秒）。
+// MediaLibrarySummary 描述 Emby 与 Jellyfin 的配置状态、定时同步开关及最近同步结果（时间戳为 UTC Unix 毫秒）。
 type MediaLibrarySummary struct {
-	Available          bool   `json:"available"`
-	EmbyConfigured     bool   `json:"emby_configured"`
-	EmbyLastSyncAt     int64  `json:"emby_last_sync_at"`
-	EmbyLastStatus     string `json:"emby_last_status"`
-	JellyfinConfigured bool   `json:"jellyfin_configured"`
-	JellyfinLastSyncAt int64  `json:"jellyfin_last_sync_at"`
-	JellyfinLastStatus string `json:"jellyfin_last_status"`
+	Available           bool   `json:"available"`
+	EmbyConfigured      bool   `json:"emby_configured"`
+	EmbySyncEnabled     bool   `json:"emby_sync_enabled"`
+	EmbyLastSyncAt      int64  `json:"emby_last_sync_at"`
+	EmbyLastStatus      string `json:"emby_last_status"`
+	JellyfinConfigured  bool   `json:"jellyfin_configured"`
+	JellyfinSyncEnabled bool   `json:"jellyfin_sync_enabled"`
+	JellyfinLastSyncAt  int64  `json:"jellyfin_last_sync_at"`
+	JellyfinLastStatus  string `json:"jellyfin_last_status"`
 }
 
 // BackupSummary 描述自动备份计划、最近成功时间（UTC Unix 毫秒）与超期状态。
@@ -100,6 +104,22 @@ type RecentActivityItem struct {
 	Status     string `json:"status"`
 	FinishedAt int64  `json:"finished_at"`
 	RoutePath  string `json:"route_path"`
+}
+
+// UpcomingTasksSummary 描述当前已启用定时任务的下一次运行时间列表（按时间升序）。
+type UpcomingTasksSummary struct {
+	Available bool               `json:"available"`
+	Items     []UpcomingTaskItem `json:"items"`
+}
+
+// UpcomingTaskItem 描述单条即将运行的定时任务（仅暴露脱敏名称与前端路由，不含凭据或宿主机路径）。
+type UpcomingTaskItem struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Title          string `json:"title"`
+	CronExpression string `json:"cron_expression"`
+	NextRunAt      int64  `json:"next_run_at"`
+	RoutePath      string `json:"route_path"`
 }
 
 // OnboardingSummary 描述新实例核心上手步骤的完成状态。

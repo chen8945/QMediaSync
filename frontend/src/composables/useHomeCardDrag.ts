@@ -12,12 +12,18 @@ import { reorderHomeCardsByVisibleIndex, type HomeCardId } from '@/utils/homeLay
 const FLIP_DURATION_MS = 180
 const FLIP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 const FLIP_CLEANUP_FALLBACK_MS = 240
+const ROW_EXIT_MARGIN_PX = 12
 
 export interface UseHomeCardDragOptions {
   isEditing: MaybeRefOrGetter<boolean>
   getFullOrder: () => readonly HomeCardId[]
   getVisibleIds: () => readonly HomeCardId[]
   onReorder: (nextOrder: HomeCardId[]) => void
+}
+
+interface CardPosition {
+  left: number
+  top: number
 }
 
 const prefersReducedMotion = (): boolean => {
@@ -38,19 +44,75 @@ const resolveHtmlElement = (
   return null
 }
 
+interface FlowRect {
+  left: number
+  right: number
+  top: number
+  bottom: number
+  width: number
+  height: number
+}
+
+const parseTranslateOffsets = (el: HTMLElement): { tx: number; ty: number } => {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return { tx: 0, ty: 0 }
+  }
+  const transform = window.getComputedStyle(el).transform
+  if (!transform || transform === 'none') {
+    return { tx: 0, ty: 0 }
+  }
+  const matrixMatch = /^matrix\(([^)]+)\)$/.exec(transform)
+  if (matrixMatch?.[1]) {
+    const parts = matrixMatch[1].split(',').map((v) => Number.parseFloat(v.trim()))
+    if (parts.length === 6 && Number.isFinite(parts[4]) && Number.isFinite(parts[5])) {
+      return { tx: parts[4]!, ty: parts[5]! }
+    }
+  }
+  const matrix3dMatch = /^matrix3d\(([^)]+)\)$/.exec(transform)
+  if (matrix3dMatch?.[1]) {
+    const parts = matrix3dMatch[1].split(',').map((v) => Number.parseFloat(v.trim()))
+    if (parts.length === 16 && Number.isFinite(parts[12]) && Number.isFinite(parts[13])) {
+      return { tx: parts[12]!, ty: parts[13]! }
+    }
+  }
+  const translateMatch = /^translate3d\(([^,]+),([^,]+),/.exec(transform)
+  if (translateMatch?.[1] && translateMatch[2]) {
+    const tx = Number.parseFloat(translateMatch[1])
+    const ty = Number.parseFloat(translateMatch[2])
+    if (Number.isFinite(tx) && Number.isFinite(ty)) {
+      return { tx, ty }
+    }
+  }
+  return { tx: 0, ty: 0 }
+}
+
+const isSameHorizontalRow = (
+  flowTop: number,
+  flowBottom: number,
+  siblingRect: FlowRect,
+): boolean => {
+  const overlap = Math.min(flowBottom, siblingRect.bottom) - Math.max(flowTop, siblingRect.top)
+  const minHeight = Math.min(flowBottom - flowTop, siblingRect.height)
+  return minHeight > 0 && overlap > minHeight * 0.4
+}
+
 /**
- * 首页卡片零空闲开销拖拽与 FLIP 排序。
+ * 首页卡片零空闲开销 2D 拖拽与 2D FLIP 排序。
  * 非编辑态及未按下手柄时不注册任何 window 指针监听，拖拽或 FLIP 结束后立即清理内联 transform 与 will-change。
  */
 export function useHomeCardDrag(options: UseHomeCardDragOptions) {
   const draggingId = ref<HomeCardId | null>(null)
+  const dragOffsetX = ref(0)
   const dragOffsetY = ref(0)
 
   const cardElements = new Map<HomeCardId, HTMLElement>()
   const flipCleanupMap = new Map<HTMLElement, () => void>()
 
   let activePointerId: number | null = null
+  let anchorClientX = 0
   let anchorClientY = 0
+  let lastPointerClientX = 0
+  let lastPointerClientY = 0
   let listenersBound = false
   let reorderInFlight = false
 
@@ -85,41 +147,43 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
   const captureRects = (
     ids: readonly HomeCardId[],
     excludeId?: HomeCardId | null,
-  ): Map<HomeCardId, number> => {
-    const tops = new Map<HomeCardId, number>()
+  ): Map<HomeCardId, CardPosition> => {
+    const rects = new Map<HomeCardId, CardPosition>()
     for (const id of ids) {
       if (id === excludeId) continue
       const el = cardElements.get(id)
       if (!el) continue
       clearElementFlip(el)
-      tops.set(id, el.getBoundingClientRect().top)
+      const rect = el.getBoundingClientRect()
+      rects.set(id, { left: rect.left, top: rect.top })
     }
-    return tops
+    return rects
   }
 
-  const playFlipAnimations = (firstTops: Map<HomeCardId, number>) => {
-    if (prefersReducedMotion() || firstTops.size === 0) {
+  const playFlipAnimations = (firstRects: Map<HomeCardId, CardPosition>) => {
+    if (prefersReducedMotion() || firstRects.size === 0) {
       return
     }
 
-    const moving: Array<{ el: HTMLElement; deltaY: number }> = []
-    for (const [id, firstTop] of firstTops.entries()) {
+    const moving: Array<{ el: HTMLElement; deltaX: number; deltaY: number }> = []
+    for (const [id, first] of firstRects.entries()) {
       const el = cardElements.get(id)
       if (!el) continue
-      const lastTop = el.getBoundingClientRect().top
-      const deltaY = firstTop - lastTop
-      if (Math.abs(deltaY) < 1) continue
-      moving.push({ el, deltaY })
+      const last = el.getBoundingClientRect()
+      const deltaX = first.left - last.left
+      const deltaY = first.top - last.top
+      if (Math.abs(deltaX) < 1 && Math.abs(deltaY) < 1) continue
+      moving.push({ el, deltaX, deltaY })
     }
 
     if (moving.length === 0) {
       return
     }
 
-    for (const { el, deltaY } of moving) {
+    for (const { el, deltaX, deltaY } of moving) {
       el.style.willChange = 'transform'
       el.style.transition = 'none'
-      el.style.transform = `translate3d(0, ${deltaY}px, 0)`
+      el.style.transform = `translate3d(${deltaX}px, ${deltaY}px, 0)`
     }
 
     // 读取一次布局确保初始偏移生效，再切入目标过渡。
@@ -152,6 +216,7 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     window.removeEventListener('pointermove', handlePointerMove)
     window.removeEventListener('pointerup', handlePointerEnd)
     window.removeEventListener('pointercancel', handlePointerEnd)
+    window.removeEventListener('blur', endDrag)
     listenersBound = false
   }
 
@@ -166,21 +231,32 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
       }
     }
     draggingId.value = null
+    dragOffsetX.value = 0
     dragOffsetY.value = 0
     activePointerId = null
     reorderInFlight = false
+  }
+
+  const applyDraggedTransform = (el: HTMLElement | undefined, x: number, y: number) => {
+    dragOffsetX.value = x
+    dragOffsetY.value = y
+    if (el) {
+      el.style.transform = `translate3d(${x}px, ${y}px, 0)`
+      el.style.willChange = 'transform'
+    }
   }
 
   const swapWhileDragging = async (
     cardId: HomeCardId,
     fromVisibleIndex: number,
     toVisibleIndex: number,
-    pointerClientY: number,
   ) => {
     const visibleIds = options.getVisibleIds()
     const draggedEl = cardElements.get(cardId)
-    const oldFlowTop = draggedEl ? draggedEl.getBoundingClientRect().top - dragOffsetY.value : null
-    const firstTops = captureRects(visibleIds, cardId)
+    const oldRect = draggedEl ? draggedEl.getBoundingClientRect() : null
+    const oldFlowLeft = oldRect ? oldRect.left - dragOffsetX.value : null
+    const oldFlowTop = oldRect ? oldRect.top - dragOffsetY.value : null
+    const firstRects = captureRects(visibleIds, cardId)
     const nextOrder = reorderHomeCardsByVisibleIndex(
       options.getFullOrder(),
       visibleIds,
@@ -192,41 +268,95 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     try {
       options.onReorder(nextOrder)
       await nextTick()
-      if (draggingId.value === cardId && draggedEl && oldFlowTop !== null) {
-        const newFlowTop = draggedEl.getBoundingClientRect().top - dragOffsetY.value
+      if (
+        draggingId.value === cardId &&
+        draggedEl &&
+        oldFlowLeft !== null &&
+        oldFlowTop !== null
+      ) {
+        const nextRect = draggedEl.getBoundingClientRect()
+        const newFlowLeft = nextRect.left - dragOffsetX.value
+        const newFlowTop = nextRect.top - dragOffsetY.value
+        anchorClientX += newFlowLeft - oldFlowLeft
         anchorClientY += newFlowTop - oldFlowTop
-        dragOffsetY.value = pointerClientY - anchorClientY
+        applyDraggedTransform(
+          draggedEl,
+          lastPointerClientX - anchorClientX,
+          lastPointerClientY - anchorClientY,
+        )
       }
-      playFlipAnimations(firstTops)
+      playFlipAnimations(firstRects)
     } finally {
       reorderInFlight = false
+    }
+  }
+
+  const getSiblingFlowRect = (el: HTMLElement): FlowRect => {
+    const rect = el.getBoundingClientRect()
+    if (!flipCleanupMap.has(el)) {
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      }
+    }
+    const { tx, ty } = parseTranslateOffsets(el)
+    return {
+      left: rect.left - tx,
+      right: rect.right - tx,
+      top: rect.top - ty,
+      bottom: rect.bottom - ty,
+      width: rect.width,
+      height: rect.height,
     }
   }
 
   const handlePointerMove = (event: PointerEvent) => {
     const currentId = draggingId.value
     if (!currentId || event.pointerId !== activePointerId) return
+    if (event.pointerType === 'mouse' && event.buttons === 0) {
+      endDrag()
+      return
+    }
 
-    const nextOffset = event.clientY - anchorClientY
-    dragOffsetY.value = nextOffset
+    lastPointerClientX = event.clientX
+    lastPointerClientY = event.clientY
+    const draggedEl = cardElements.get(currentId)
+    applyDraggedTransform(draggedEl, event.clientX - anchorClientX, event.clientY - anchorClientY)
 
-    if (reorderInFlight) return
+    if (reorderInFlight || !draggedEl) return
 
     const visibleIds = options.getVisibleIds()
     const currentIndex = visibleIds.indexOf(currentId)
-    const draggedEl = cardElements.get(currentId)
-    if (currentIndex === -1 || !draggedEl) return
+    if (currentIndex === -1) return
 
     const draggedRect = draggedEl.getBoundingClientRect()
+    const draggedCenterX = draggedRect.left + draggedRect.width / 2
     const draggedCenterY = draggedRect.top + draggedRect.height / 2
+    const flowTop = draggedRect.top - dragOffsetY.value
+    const flowBottom = draggedRect.bottom - dragOffsetY.value
 
     if (currentIndex > 0) {
       const prevId = visibleIds[currentIndex - 1]
       const prevEl = prevId ? cardElements.get(prevId) : undefined
       if (prevEl) {
-        const prevRect = prevEl.getBoundingClientRect()
-        if (draggedCenterY < prevRect.top + prevRect.height / 2) {
-          void swapWhileDragging(currentId, currentIndex, currentIndex - 1, event.clientY)
+        const prevRect = getSiblingFlowRect(prevEl)
+        const sameRow = isSameHorizontalRow(flowTop, flowBottom, prevRect)
+        const rowTop = Math.min(flowTop, prevRect.top)
+        const rowBottom = Math.max(flowBottom, prevRect.bottom)
+        const withinRowBand =
+          draggedCenterY >= rowTop - ROW_EXIT_MARGIN_PX &&
+          draggedCenterY <= rowBottom + ROW_EXIT_MARGIN_PX
+        const shouldSwapPrev = sameRow
+          ? (withinRowBand && draggedCenterX < prevRect.left + prevRect.width / 2) ||
+            (dragOffsetY.value < -ROW_EXIT_MARGIN_PX &&
+              draggedCenterY < rowTop - ROW_EXIT_MARGIN_PX)
+          : draggedCenterY < prevRect.top + prevRect.height / 2
+        if (shouldSwapPrev) {
+          void swapWhileDragging(currentId, currentIndex, currentIndex - 1)
           return
         }
       }
@@ -236,9 +366,20 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
       const nextId = visibleIds[currentIndex + 1]
       const nextEl = nextId ? cardElements.get(nextId) : undefined
       if (nextEl) {
-        const nextRect = nextEl.getBoundingClientRect()
-        if (draggedCenterY > nextRect.top + nextRect.height / 2) {
-          void swapWhileDragging(currentId, currentIndex, currentIndex + 1, event.clientY)
+        const nextRect = getSiblingFlowRect(nextEl)
+        const sameRow = isSameHorizontalRow(flowTop, flowBottom, nextRect)
+        const rowTop = Math.min(flowTop, nextRect.top)
+        const rowBottom = Math.max(flowBottom, nextRect.bottom)
+        const withinRowBand =
+          draggedCenterY >= rowTop - ROW_EXIT_MARGIN_PX &&
+          draggedCenterY <= rowBottom + ROW_EXIT_MARGIN_PX
+        const shouldSwapNext = sameRow
+          ? (withinRowBand && draggedCenterX > nextRect.left + nextRect.width / 2) ||
+            (dragOffsetY.value > ROW_EXIT_MARGIN_PX &&
+              draggedCenterY > rowBottom + ROW_EXIT_MARGIN_PX)
+          : draggedCenterY > nextRect.top + nextRect.height / 2
+        if (shouldSwapNext) {
+          void swapWhileDragging(currentId, currentIndex, currentIndex + 1)
         }
       }
     }
@@ -258,14 +399,19 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     clearAllFlipAnimations()
 
     draggingId.value = cardId
+    dragOffsetX.value = 0
     dragOffsetY.value = 0
     activePointerId = event.pointerId
+    anchorClientX = event.clientX
     anchorClientY = event.clientY
+    lastPointerClientX = event.clientX
+    lastPointerClientY = event.clientY
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pointermove', handlePointerMove, { passive: true })
       window.addEventListener('pointerup', handlePointerEnd)
       window.addEventListener('pointercancel', handlePointerEnd)
+      window.addEventListener('blur', endDrag)
       listenersBound = true
     }
   }
@@ -279,7 +425,7 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
       return
     }
 
-    const firstTops = captureRects(visibleIds)
+    const firstRects = captureRects(visibleIds)
     const nextOrder = reorderHomeCardsByVisibleIndex(
       options.getFullOrder(),
       visibleIds,
@@ -288,13 +434,13 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     )
     options.onReorder(nextOrder)
     await nextTick()
-    playFlipAnimations(firstTops)
+    playFlipAnimations(firstRects)
   }
 
   const getDragCardStyle = (cardId: HomeCardId): Record<string, string> | undefined => {
     if (draggingId.value !== cardId) return undefined
     return {
-      transform: `translate3d(0, ${dragOffsetY.value}px, 0)`,
+      transform: `translate3d(${dragOffsetX.value}px, ${dragOffsetY.value}px, 0)`,
       willChange: 'transform',
     }
   }

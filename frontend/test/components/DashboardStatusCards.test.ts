@@ -120,7 +120,8 @@ describe('首页状态卡片加载与空态守卫', () => {
       'utf8',
     )
     expect(versionVue).toContain('container-name: system-info')
-    expect(versionVue).toContain('@container system-info (min-width: 560px)')
+    expect(versionVue).toContain('@container system-info (min-width: 720px)')
+    expect(wrapper.get('.info-row--action').text()).toContain('前往版本更新')
   })
 
   it('QueueStatsCard 非限流态展示 UTC Unix 毫秒的上次限流相对时间与绝对时间提示', async () => {

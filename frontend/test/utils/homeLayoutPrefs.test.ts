@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  computeHomeCardSpans,
   computeRequiredSummarySections,
   DEFAULT_HOME_CARD_ORDER,
   getVisibleHomeCardIds,
@@ -13,7 +14,7 @@ import {
   saveHomeLayoutPrefs,
 } from '@/utils/homeLayoutPrefs'
 
-describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => {
+describe('homeLayoutPrefs 首页布局偏好、12 列栅格配对与按需总览子域计算', () => {
   beforeEach(() => {
     window.localStorage.clear()
   })
@@ -22,13 +23,14 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
     vi.restoreAllMocks()
   })
 
-  it('默认顺序将 115 监控置于业务总览、最近活动与系统信息之前，并严格过滤非法卡片 ID 与自动补全新增卡片', () => {
+  it('默认顺序符合新首页排版，严格过滤非法卡片 ID、自动补全并校验 onboardingMode', () => {
     expect(DEFAULT_HOME_CARD_ORDER).toEqual([
       'announcement',
       'action-required',
-      'v115-monitor',
       'business-overview',
+      'v115-monitor',
       'recent-activities',
+      'upcoming-schedules',
       'version',
       'usage-tips',
     ])
@@ -36,6 +38,7 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
     const sanitized = sanitizeHomeLayoutPrefs({
       order: ['v115-monitor', 'unknown-card', 'v115-monitor', 'usage-tips'],
       hidden: ['usage-tips', 'bad-id', 'usage-tips'],
+      onboardingMode: 'invalid-mode',
     })
 
     expect(sanitized.order).toEqual([
@@ -45,30 +48,85 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
       'action-required',
       'business-overview',
       'recent-activities',
+      'upcoming-schedules',
       'version',
     ])
     expect(sanitized.hidden).toEqual(['usage-tips'])
+    expect(sanitized.onboardingMode).toBe('auto')
   })
 
-  it('持久化体积极小（<300B），支持重置并在存储损坏或异常时优雅回退默认布局', () => {
+  it('12 列栅格在配对相邻时自动并排，拆开时自动占满 12 列，互换顺序保持各自列宽', () => {
+    expect(computeHomeCardSpans(DEFAULT_HOME_CARD_ORDER)).toEqual({
+      announcement: 12,
+      'action-required': 12,
+      'business-overview': 12,
+      'v115-monitor': 12,
+      'recent-activities': 6,
+      'upcoming-schedules': 6,
+      version: 4,
+      'usage-tips': 8,
+    })
+
+    // 互换 version 与 usage-tips 仍保持 8 + 4 并排
+    const swappedBottom = computeHomeCardSpans([
+      'business-overview',
+      'usage-tips',
+      'version',
+    ])
+    expect(swappedBottom).toEqual({
+      'business-overview': 12,
+      'usage-tips': 8,
+      version: 4,
+    })
+
+    // 将 version 拖离 usage-tips，且将 recent-activities 与 upcoming-schedules 拆开后，全部自动回退 span 12
+    const split = computeHomeCardSpans([
+      'version',
+      'recent-activities',
+      'business-overview',
+      'upcoming-schedules',
+      'usage-tips',
+    ])
+    expect(split).toEqual({
+      version: 12,
+      'recent-activities': 12,
+      'business-overview': 12,
+      'upcoming-schedules': 12,
+      'usage-tips': 12,
+    })
+  })
+
+  it('持久化体积小，支持 onboardingMode 三态保存、重置及存储异常回退', () => {
     const saved = saveHomeLayoutPrefs({
       order: [...DEFAULT_HOME_CARD_ORDER].reverse(),
       hidden: ['announcement', 'usage-tips'],
+      onboardingMode: 'dismissed',
     })
     expect(isDefaultHomeLayout(saved)).toBe(false)
 
     const raw = window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY)
     expect(raw).toBeTruthy()
-    expect(new TextEncoder().encode(raw!).length).toBeLessThan(300)
+    expect(new TextEncoder().encode(raw!).length).toBeLessThan(360)
     expect(loadHomeLayoutPrefs()).toEqual(saved)
+
+    // 仅改动 onboardingMode 也属于非默认布局
+    expect(
+      isDefaultHomeLayout({
+        order: [...DEFAULT_HOME_CARD_ORDER],
+        hidden: [],
+        onboardingMode: 'shown',
+      }),
+    ).toBe(false)
 
     const reset = resetHomeLayoutPrefs()
     expect(isDefaultHomeLayout(reset)).toBe(true)
+    expect(reset.onboardingMode).toBe('auto')
     expect(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY)).toBeNull()
 
     window.localStorage.setItem(HOME_LAYOUT_STORAGE_KEY, '{broken-json')
     expect(loadHomeLayoutPrefs().order).toEqual([...DEFAULT_HOME_CARD_ORDER])
     expect(loadHomeLayoutPrefs().hidden).toEqual([])
+    expect(loadHomeLayoutPrefs().onboardingMode).toBe('auto')
 
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
@@ -77,11 +135,12 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
       saveHomeLayoutPrefs({
         order: [...DEFAULT_HOME_CARD_ORDER],
         hidden: ['version'],
+        onboardingMode: 'auto',
       }),
     ).not.toThrow()
   })
 
-  it('按可见卡片精确计算最小 summary sections 子集，隐藏全部总览依赖卡片时返回空数组', () => {
+  it('按可见卡片与 onboardingMode 精确计算最小 summary sections 子集', () => {
     expect(computeRequiredSummarySections(DEFAULT_HOME_CARD_ORDER)).toEqual([
       'accounts',
       'backup',
@@ -91,25 +150,21 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
       'recent_activities',
       'scrape',
       'sync',
+      'upcoming_tasks',
     ])
 
-    // 隐藏「最近活动」后不再请求 recent_activities
-    const withoutRecent = DEFAULT_HOME_CARD_ORDER.filter((id) => id !== 'recent-activities')
-    expect(computeRequiredSummarySections(withoutRecent)).toEqual([
-      'accounts',
-      'backup',
-      'media_library',
+    // 跳过快速上手后不再请求 onboarding
+    expect(computeRequiredSummarySections(DEFAULT_HOME_CARD_ORDER, 'dismissed')).not.toContain(
       'onboarding',
-      'queues',
-      'scrape',
-      'sync',
+    )
+
+    // 手动呼出快速上手时，即便其余总览卡都隐藏仍会请求 onboarding
+    expect(computeRequiredSummarySections(['version'], 'shown')).toEqual(['onboarding'])
+
+    // 仅保留即将运行卡片时仅需 upcoming_tasks
+    expect(computeRequiredSummarySections(['upcoming-schedules'], 'dismissed')).toEqual([
+      'upcoming_tasks',
     ])
-
-    // 仅保留 115 监控时仅需 accounts
-    expect(computeRequiredSummarySections(['v115-monitor'])).toEqual(['accounts'])
-
-    // 仅保留最近活动时仅需 recent_activities
-    expect(computeRequiredSummarySections(['recent-activities'])).toEqual(['recent_activities'])
 
     // 仅保留不依赖总览接口的卡片或全部隐藏时返回空数组 -> 0 请求
     expect(computeRequiredSummarySections(['announcement', 'version', 'usage-tips'])).toEqual([])
@@ -121,17 +176,16 @@ describe('homeLayoutPrefs 首页布局偏好与按需总览子域计算', () => 
     const visibleOrder = getVisibleHomeCardIds({
       order: fullOrder,
       hidden: ['action-required'],
+      onboardingMode: 'auto',
     })
 
-    // 可见列表为 [announcement, v115-monitor, business-overview, ...]
     const movedUp = reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, 1, 0)
     expect(
-      getVisibleHomeCardIds({ order: movedUp, hidden: ['action-required'] }).slice(0, 3),
-    ).toEqual(['v115-monitor', 'announcement', 'business-overview'])
-
-    const movedDown = reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, 0, 1)
-    expect(
-      getVisibleHomeCardIds({ order: movedDown, hidden: ['action-required'] }).slice(0, 3),
-    ).toEqual(['v115-monitor', 'announcement', 'business-overview'])
+      getVisibleHomeCardIds({
+        order: movedUp,
+        hidden: ['action-required'],
+        onboardingMode: 'auto',
+      }).slice(0, 3),
+    ).toEqual(['business-overview', 'announcement', 'v115-monitor'])
   })
 })

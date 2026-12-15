@@ -83,9 +83,11 @@ var (
 	globalCronCtx      context.Context
 	globalCronCancel   context.CancelFunc
 	retiredCronStops   []context.Context
-	strmCronPlan       *cron.Cron
-	strmCronEntry      cron.EntryID
-	strmCronExpression string
+	strmCronPlan           *cron.Cron
+	strmCronEntry          cron.EntryID
+	strmCronExpression     string
+	syncCleanupCronEntry   cron.EntryID
+	dbMaintenanceCronEntry cron.EntryID
 )
 var SyncCron *cron.Cron
 var TokenCron *cron.Cron
@@ -783,6 +785,13 @@ func StopGlobalCron() context.Context {
 	globalCronCancel = nil
 	globalCronCtx = nil
 	scheduler := GlobalCron
+	GlobalCron = nil
+	strmCronPlan, strmCronEntry, strmCronExpression = nil, 0, ""
+	backupCronPlan, backupCronEntry, backupCronExpression = nil, 0, ""
+	updateCronPlan, updateCronEntry, updateCronExpression = nil, 0, ""
+	mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
+	mediaLibraryCronExpressions = make(map[models.MediaServerType]string)
+	syncCleanupCronEntry, dbMaintenanceCronEntry = 0, 0
 	retired := retiredCronStops
 	retiredCronStops = nil
 	globalCronMu.Unlock()
@@ -848,20 +857,24 @@ func InitCron() {
 	}
 	GlobalCron = cron.New()
 	strmCronPlan, strmCronEntry, strmCronExpression = GlobalCron, 0, ""
+	syncCleanupCronEntry, dbMaintenanceCronEntry = 0, 0
 	if err := updateStrmCronLocked(currentGlobalStrmCron()); err != nil && helpers.AppLogger != nil {
 		helpers.AppLogger.Warnf("初始化 STRM 全局定时同步失败：%v", err)
 	}
-	GlobalCron.AddFunc("0 0 * * *", func() {
+	if entry, err := GlobalCron.AddFunc("0 0 * * *", func() {
 		// 每天 0 点清理过期的同步记录
 		// helpers.AppLogger.Info("清理过期的同步记录")
 		models.ClearExpiredSyncRecords(syncRecordRetentionDays) // 保留最近 7 天的同步记录和对应日志
-	})
+	}); err == nil {
+		syncCleanupCronEntry = entry
+	}
 
 	GlobalCron.AddFunc("*/13 * * * *", func() {
 		// helpers.AppLogger.Info("启动刮削任务")
 		startScrapeCron()
 	})
 	mediaLibraryCronEntries = make(map[models.MediaServerType]cron.EntryID)
+	mediaLibraryCronExpressions = make(map[models.MediaServerType]string)
 	for _, snap := range mediaSnapshots {
 		if err := updateMediaLibraryCronLocked(snap.kind, snap.config, snap.err); err != nil {
 			helpers.AppLogger.Warnf("更新 %s 定时同步失败：%v", snap.kind.DisplayName(), err)
@@ -881,9 +894,11 @@ func InitCron() {
 		}
 		cleanup115PlaybackDirectories(cronCtx)
 	})
-	GlobalCron.AddFunc("0 4 * * *", func() {
+	if entry, err := GlobalCron.AddFunc("0 4 * * *", func() {
 		runDailyDatabaseMaintenance(cronCtx)
-	})
+	}); err == nil {
+		dbMaintenanceCronEntry = entry
+	}
 
 	if err := updateBackupCronLocked(backupConfig); err != nil {
 		helpers.AppLogger.Errorf("应用自动备份定时设置失败：%v", err)

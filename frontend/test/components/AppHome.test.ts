@@ -123,9 +123,11 @@ const makeSummary = (overrides: Partial<DashboardSummary> = {}): DashboardSummar
   media_library: {
     available: true,
     emby_configured: true,
+    emby_sync_enabled: true,
     emby_last_sync_at: Date.now() - 60_000,
     emby_last_status: 'completed',
     jellyfin_configured: false,
+    jellyfin_sync_enabled: false,
     jellyfin_last_sync_at: 0,
     jellyfin_last_status: '',
   },
@@ -138,6 +140,10 @@ const makeSummary = (overrides: Partial<DashboardSummary> = {}): DashboardSummar
     is_overdue: false,
   },
   recent_activities: {
+    available: true,
+    items: [],
+  },
+  upcoming_tasks: {
     available: true,
     items: [],
   },
@@ -309,7 +315,8 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(http.get.mock.calls[0]?.[0]).toBe('/api/dashboard/summary')
     expect(http.get.mock.calls[0]?.[1]).toMatchObject({
       params: {
-        sections: 'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync',
+        sections:
+          'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync,upcoming_tasks',
       },
     })
     expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(true)
@@ -345,6 +352,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'business-overview',
         'v115-monitor',
         'recent-activities',
+        'upcoming-schedules',
         'version',
         'usage-tips',
       ],
@@ -354,8 +362,10 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'business-overview',
         'v115-monitor',
         'recent-activities',
+        'upcoming-schedules',
         'version',
       ],
+      onboardingMode: 'auto',
     })
 
     const zeroHttp = createMockHttp()
@@ -383,10 +393,12 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'business-overview',
         'v115-monitor',
         'recent-activities',
+        'upcoming-schedules',
         'version',
         'usage-tips',
       ],
       hidden: ['recent-activities'],
+      onboardingMode: 'auto',
     })
 
     const partialHttp = createMockHttp()
@@ -396,7 +408,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(partialHttp.get).toHaveBeenCalledTimes(1)
     expect(partialHttp.get.mock.calls[0]?.[1]).toMatchObject({
       params: {
-        sections: 'accounts,backup,media_library,onboarding,queues,scrape,sync',
+        sections: 'accounts,backup,media_library,onboarding,queues,scrape,sync,upcoming_tasks',
       },
     })
 
@@ -416,7 +428,8 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(partialHttp.get).toHaveBeenCalledTimes(2)
     expect(partialHttp.get.mock.calls[1]?.[1]).toMatchObject({
       params: {
-        sections: 'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync',
+        sections:
+          'accounts,backup,media_library,onboarding,queues,recent_activities,scrape,sync,upcoming_tasks',
       },
     })
   })
@@ -439,7 +452,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     await flushPromises()
 
     expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(true)
-    expect(wrapper.findAll('.home-card-chrome')).toHaveLength(7)
+    expect(wrapper.findAll('.home-card-chrome')).toHaveLength(8)
     // 仅进入编辑态但未按下拖拽手柄时，仍不绑定 window pointermove 监听
     expect(addListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(false)
 
@@ -524,20 +537,61 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(http.get).toHaveBeenCalledTimes(3)
   })
 
-  it('默认渲染 .home-cards-host 容器承载 .home-cards-flow 并在宽屏使底部配对容器查询生效', async () => {
+  it('默认采用 12 列所见即所得排版（浏览态与编辑态保持同排配对），拆开卡片自动切换全宽，且快速上手支持跳过与完成后重新呼出', async () => {
     const wrapper = mountHome()
     await flushPromises()
 
     const host = wrapper.get('.home-cards-host')
     const flow = host.get('.home-cards-flow')
-    expect(flow.classes()).toContain('is-paired-av')
-
     const renderedOrder = flow
       .findAll('.home-card-slot')
       .map((slot) => slot.attributes('data-home-card-id'))
-    expect(renderedOrder.indexOf('v115-monitor')).toBeLessThan(
-      renderedOrder.indexOf('business-overview'),
-    )
+    expect(renderedOrder).toEqual([
+      'announcement',
+      'action-required',
+      'business-overview',
+      'v115-monitor',
+      'recent-activities',
+      'upcoming-schedules',
+      'version',
+      'usage-tips',
+    ])
+
+    // 浏览态：最近活动 + 即将运行为 6+6，系统信息 + 使用提示为 4+8
+    expect(flow.get('[data-home-card-id="recent-activities"]').classes()).toContain('is-span-6')
+    expect(flow.get('[data-home-card-id="upcoming-schedules"]').classes()).toContain('is-span-6')
+    expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-4')
+    expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-8')
+
+    // 全部 4/4 完成时默认不显示快速上手；进入编辑态后，不仅保持 12 列并排所见即所得，还支持手动呼出快速上手
+    expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(false)
+    const editBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '自定义布局')!
+    await editBtn.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    expect(flow.get('[data-home-card-id="recent-activities"]').classes()).toContain('is-span-6')
+    expect(flow.get('[data-home-card-id="upcoming-schedules"]').classes()).toContain('is-span-6')
+    expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-4')
+    expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-8')
+
+    // 在编辑态将「系统信息」上移离开「使用提示」，两张卡应实时自动撑满 12 列
+    await wrapper.get('button[aria-label="上移 系统信息"]').trigger('click')
+    await nextTick()
+    expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-12')
+    expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-12')
+
+    // 完成后仍可在编辑条中手动呼出快速上手，再点击卡片收起
+    const onboardingChip = wrapper
+      .findAll('.editor-card-chip')
+      .find((btn) => btn.text().includes('快速上手'))!
+    await onboardingChip.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(true)
+
+    await wrapper.get('.onboarding-dismiss-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(false)
 
     const appHomeVue = readFileSync(
       resolve(__dirname, '../../src/views/dashboard/AppHome.vue'),
@@ -545,14 +599,14 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     )
     const hostRule = extractRule(appHomeVue, '.home-cards-host')
     const flowRule = extractRule(appHomeVue, '.home-cards-flow')
-    const pairedBlock = extractMediaBlock(appHomeVue, '@container home-flow (min-width: 820px)')
-    const pairedAvRule = extractRule(pairedBlock, '.home-cards-flow.is-paired-av')
-    const pairedVaRule = extractRule(pairedBlock, '.home-cards-flow.is-paired-va')
+    const wideBlock = extractMediaBlock(appHomeVue, '@container home-flow (min-width: 820px)')
     expect(hostRule).toContain('container-type: inline-size')
     expect(hostRule).toContain('container-name: home-flow')
     expect(flowRule).not.toContain('container-name')
-    expect(pairedAvRule).toContain('grid-template-columns: minmax(0, 1fr) minmax(320px, 400px)')
-    expect(pairedVaRule).toContain('grid-template-columns: minmax(320px, 400px) minmax(0, 1fr)')
+    expect(wideBlock).toContain('grid-template-columns: repeat(12, minmax(0, 1fr))')
+    expect(wideBlock).toContain('grid-column: span 6')
+    expect(wideBlock).toContain('grid-column: span 4')
+    expect(wideBlock).toContain('grid-column: span 8')
   })
 
   it('移动端通过顶栏动作槽传送纯图标布局与日志按钮、移除独立移动工具条且卸载时自动清理', async () => {

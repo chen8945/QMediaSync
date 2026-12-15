@@ -7,6 +7,7 @@ import ActionRequiredCard from '@/components/dashboard/ActionRequiredCard.vue'
 import BusinessOverviewCard from '@/components/dashboard/BusinessOverviewCard.vue'
 import OnboardingCard from '@/components/dashboard/OnboardingCard.vue'
 import RecentActivitiesCard from '@/components/dashboard/RecentActivitiesCard.vue'
+import UpcomingSchedulesCard from '@/components/dashboard/UpcomingSchedulesCard.vue'
 import { resetRelativeTimeNowForTest } from '@/composables/useRelativeTimeNow'
 import { formatDateTime } from '@/utils/timeUtils'
 
@@ -44,9 +45,11 @@ const baseSummary = (overrides: Partial<DashboardSummary> = {}): DashboardSummar
   media_library: {
     available: true,
     emby_configured: true,
+    emby_sync_enabled: true,
     emby_last_sync_at: Date.UTC(2026, 11, 14, 9, 30, 0),
     emby_last_status: 'completed',
     jellyfin_configured: false,
+    jellyfin_sync_enabled: false,
     jellyfin_last_sync_at: 0,
     jellyfin_last_status: '',
   },
@@ -59,6 +62,10 @@ const baseSummary = (overrides: Partial<DashboardSummary> = {}): DashboardSummar
     is_overdue: false,
   },
   recent_activities: {
+    available: true,
+    items: [],
+  },
+  upcoming_tasks: {
     available: true,
     items: [],
   },
@@ -79,12 +86,22 @@ describe('首页总览子卡片', () => {
     vi.useRealTimers()
   })
 
-  it('OnboardingCard 仅在未全部完成时展示并可跳转各步骤目标页', async () => {
+  it('OnboardingCard 支持自动收起、跳过引导以及完成后强制呼出查看', async () => {
     const doneWrapper = mount(OnboardingCard, {
       props: { onboarding: baseSummary().onboarding },
       global: { plugins: [ElementPlus] },
     })
     expect(doneWrapper.find('section').exists()).toBe(false)
+
+    // 手动强制呼出时，即使全部 4/4 完成也可展示并点击收起
+    const recalledWrapper = mount(OnboardingCard, {
+      props: { onboarding: baseSummary().onboarding, forceShow: true },
+      global: { plugins: [ElementPlus] },
+    })
+    expect(recalledWrapper.find('section').exists()).toBe(true)
+    expect(recalledWrapper.get('.onboarding-subtitle').text()).toContain('已完成全部 4 步')
+    await recalledWrapper.get('.onboarding-dismiss-btn').trigger('click')
+    expect(recalledWrapper.emitted('dismiss')).toHaveLength(1)
 
     const wrapper = mount(OnboardingCard, {
       props: {
@@ -105,8 +122,12 @@ describe('首页总览子卡片', () => {
     await createSyncBtn.trigger('click')
     const configBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '去配置')!
     await configBtn.trigger('click')
-
     expect(wrapper.emitted('navigate')).toEqual([['/sync-directories'], ['/settings/strm']])
+
+    const skipBtn = wrapper.get('.onboarding-dismiss-btn')
+    expect(skipBtn.text().trim()).toBe('跳过引导')
+    await skipBtn.trigger('click')
+    expect(wrapper.emitted('dismiss')).toHaveLength(1)
   })
 
   it('ActionRequiredCard 正常浏览无异常时不渲染占位，编辑态展示占位，有异常时以紧凑告警条展示并支持展开跳转与刷新', async () => {
@@ -153,9 +174,11 @@ describe('首页总览子卡片', () => {
       media_library: {
         available: true,
         emby_configured: true,
+        emby_sync_enabled: true,
         emby_last_sync_at: 0,
         emby_last_status: 'failed',
         jellyfin_configured: false,
+        jellyfin_sync_enabled: false,
         jellyfin_last_sync_at: 0,
         jellyfin_last_status: '',
       },
@@ -193,6 +216,36 @@ describe('首页总览子卡片', () => {
       ['/database/backup/records'],
     ])
     expect(wrapper.emitted('refresh')).toHaveLength(1)
+
+    // 关闭自动备份与关闭媒体库定时同步后，历史逾期/失败不得再弹出告警
+    const disabledWrapper = mount(ActionRequiredCard, {
+      props: {
+        summary: baseSummary({
+          media_library: {
+            available: true,
+            emby_configured: true,
+            emby_sync_enabled: false,
+            emby_last_sync_at: 0,
+            emby_last_status: 'failed',
+            jellyfin_configured: true,
+            jellyfin_sync_enabled: false,
+            jellyfin_last_sync_at: 0,
+            jellyfin_last_status: 'failed',
+          },
+          backup: {
+            available: true,
+            cron_enabled: false,
+            cron_expression: '0 3 * * *',
+            last_success_at: 0,
+            overdue_days_threshold: 7,
+            is_overdue: true,
+          },
+        }),
+        realtimeState: 'connected',
+      },
+      global: { plugins: [ElementPlus] },
+    })
+    expect(disabledWrapper.find('section').exists()).toBe(false)
   })
 
   it('BusinessOverviewCard 以 5 张独立圆角卡片使用 .qms-value-in 呈现指标，状态文本使用克制徽标并优雅降级不可用子域', async () => {
@@ -326,5 +379,80 @@ describe('首页总览子卡片', () => {
       ['/upload-queue'],
       ['/database/backup/records'],
     ])
+  })
+
+  it('UpcomingSchedulesCard 默认展示前 5 项、支持展开收起、渲染倒计时并点击跳转', async () => {
+    const nowMs = Date.UTC(2026, 11, 14, 10, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(nowMs)
+
+    const items = [
+      {
+        id: 'sync:1',
+        kind: 'sync' as const,
+        title: 'STRM 同步 · 电影',
+        cron_expression: '0 */2 * * *',
+        next_run_at: nowMs + 15 * 60 * 1000,
+        route_path: '/sync-directories',
+      },
+      {
+        id: 'media_library:emby',
+        kind: 'media_library' as const,
+        title: 'Emby 媒体库同步',
+        cron_expression: '0 * * * *',
+        next_run_at: nowMs + 60 * 60 * 1000,
+        route_path: '/settings/media-library#emby',
+      },
+      {
+        id: 'scrape:2',
+        kind: 'scrape' as const,
+        title: '刮削目录 · 剧集',
+        cron_expression: '0 2 * * *',
+        next_run_at: nowMs + 2 * 60 * 60 * 1000,
+        route_path: '/scrape-paths',
+      },
+      {
+        id: 'backup:auto',
+        kind: 'backup' as const,
+        title: '数据库自动备份',
+        cron_expression: '0 3 * * *',
+        next_run_at: nowMs + 3 * 60 * 60 * 1000,
+        route_path: '/database/backup/settings',
+      },
+      {
+        id: 'maintenance:db',
+        kind: 'maintenance' as const,
+        title: '数据库定时维护',
+        cron_expression: '0 4 * * *',
+        next_run_at: nowMs + 4 * 60 * 60 * 1000,
+        route_path: '/database/repair',
+      },
+      {
+        id: 'update:check',
+        kind: 'update' as const,
+        title: '自动检查更新',
+        cron_expression: '0 5 * * *',
+        next_run_at: nowMs + 5 * 60 * 60 * 1000,
+        route_path: '/update',
+      },
+    ]
+
+    const wrapper = mount(UpcomingSchedulesCard, {
+      props: { schedules: { available: true, items } },
+      global: { plugins: [ElementPlus] },
+    })
+
+    expect(wrapper.findAll('.schedule-row')).toHaveLength(5)
+    expect(wrapper.findAll('.schedule-row')[0]!.get('time').text()).toBe('15 分钟后')
+    expect(wrapper.findAll('.schedule-row')[0]!.get('time').attributes('title')).toBe(
+      formatDateTime(items[0]!.next_run_at),
+    )
+
+    await wrapper.findAll('.schedule-row')[1]!.trigger('click')
+    expect(wrapper.emitted('navigate')).toEqual([['/settings/media-library#emby']])
+
+    await wrapper.get('.schedules-toggle-btn').trigger('click')
+    expect(wrapper.findAll('.schedule-row')).toHaveLength(6)
+    expect(wrapper.get('.schedules-toggle-btn').text()).toContain('收起')
   })
 })
