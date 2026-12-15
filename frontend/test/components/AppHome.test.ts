@@ -351,8 +351,9 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'action-required',
         'business-overview',
         'v115-monitor',
-        'recent-activities',
+        'v115-chart',
         'upcoming-schedules',
+        'recent-activities',
         'version',
         'usage-tips',
       ],
@@ -361,10 +362,12 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'action-required',
         'business-overview',
         'v115-monitor',
-        'recent-activities',
+        'v115-chart',
         'upcoming-schedules',
+        'recent-activities',
         'version',
       ],
+      spans: {},
       onboardingMode: 'auto',
     })
 
@@ -392,12 +395,14 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
         'action-required',
         'business-overview',
         'v115-monitor',
-        'recent-activities',
+        'v115-chart',
         'upcoming-schedules',
+        'recent-activities',
         'version',
         'usage-tips',
       ],
       hidden: ['recent-activities'],
+      spans: {},
       onboardingMode: 'auto',
     })
 
@@ -452,7 +457,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     await flushPromises()
 
     expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(true)
-    expect(wrapper.findAll('.home-card-chrome')).toHaveLength(8)
+    expect(wrapper.findAll('.home-card-chrome')).toHaveLength(9)
     // 仅进入编辑态但未按下拖拽手柄时，仍不绑定 window pointermove 监听
     expect(addListenerSpy.mock.calls.some(([type]) => type === 'pointermove')).toBe(false)
 
@@ -537,7 +542,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(http.get).toHaveBeenCalledTimes(3)
   })
 
-  it('默认采用 12 列所见即所得排版（浏览态与编辑态保持同排配对），拆开卡片自动切换全宽，且快速上手支持跳过与完成后重新呼出', async () => {
+  it('默认采用 9 卡独立 12 列 Dense Bento 排版，支持编辑态自定义卡片宽度持久化及快速上手跳过/重呼出', async () => {
     const wrapper = mountHome()
     await flushPromises()
 
@@ -551,35 +556,44 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       'action-required',
       'business-overview',
       'v115-monitor',
-      'recent-activities',
+      'v115-chart',
       'upcoming-schedules',
+      'recent-activities',
       'version',
       'usage-tips',
     ])
 
-    // 浏览态：最近活动 + 即将运行为 6+6，系统信息 + 使用提示为 4+8
-    expect(flow.get('[data-home-card-id="recent-activities"]').classes()).toContain('is-span-6')
-    expect(flow.get('[data-home-card-id="upcoming-schedules"]').classes()).toContain('is-span-6')
+    // 浏览态默认宽度：115 监控 4 + 趋势 8，即将运行 4 + 最近活动 8，系统信息 4 + 使用提示 8
+    expect(flow.get('[data-home-card-id="v115-monitor"]').classes()).toContain('is-span-4')
+    expect(flow.get('[data-home-card-id="v115-chart"]').classes()).toContain('is-span-8')
+    expect(flow.get('[data-home-card-id="upcoming-schedules"]').classes()).toContain('is-span-4')
+    expect(flow.get('[data-home-card-id="recent-activities"]').classes()).toContain('is-span-8')
     expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-4')
     expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-8')
 
-    // 全部 4/4 完成时默认不显示快速上手；进入编辑态后，不仅保持 12 列并排所见即所得，还支持手动呼出快速上手
+    // 全部 4/4 完成时默认不显示快速上手；进入编辑态后支持独立切换宽度并实时预览与持久化
     expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(false)
     const editBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '自定义布局')!
     await editBtn.trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
 
-    expect(flow.get('[data-home-card-id="recent-activities"]').classes()).toContain('is-span-6')
-    expect(flow.get('[data-home-card-id="upcoming-schedules"]').classes()).toContain('is-span-6')
-    expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-4')
-    expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-8')
+    // 固定全宽的公告与待处理卡片不展示宽度切换器，可调宽卡片展示宽度胶囊
+    expect(
+      flow.get('[data-home-card-id="announcement"]').find('.home-span-switcher').exists(),
+    ).toBe(false)
+    const versionSlot = flow.get('[data-home-card-id="version"]')
+    expect(versionSlot.find('.home-span-switcher').exists()).toBe(true)
 
-    // 在编辑态将「系统信息」上移离开「使用提示」，两张卡应实时自动撑满 12 列
-    await wrapper.get('button[aria-label="上移 系统信息"]').trigger('click')
+    const halfWidthBtn = versionSlot
+      .findAll('.home-span-option')
+      .find((btn) => btn.text().trim() === '1/2')!
+    await halfWidthBtn.trigger('click')
     await nextTick()
-    expect(flow.get('[data-home-card-id="version"]').classes()).toContain('is-span-12')
-    expect(flow.get('[data-home-card-id="usage-tips"]').classes()).toContain('is-span-12')
+
+    expect(versionSlot.classes()).toContain('is-span-6')
+    const persisted = JSON.parse(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY) || '{}')
+    expect(persisted.spans).toEqual({ version: 6 })
 
     // 完成后仍可在编辑条中手动呼出快速上手，再点击卡片收起
     const onboardingChip = wrapper
@@ -593,6 +607,19 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     await flushPromises()
     expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(false)
 
+    // 已跳过快速上手后点击「恢复默认」，仅重置 9 张卡片列宽与顺序，不重新弹出快速上手
+    const resetBtn = wrapper
+      .get('.home-layout-editor-bar')
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '恢复默认')!
+    await resetBtn.trigger('click')
+    await flushPromises()
+    expect(versionSlot.classes()).toContain('is-span-4')
+    expect(wrapper.find('[aria-label="快速上手清单"]').exists()).toBe(false)
+    expect(
+      JSON.parse(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY) || '{}').onboardingMode,
+    ).toBe('dismissed')
+
     const appHomeVue = readFileSync(
       resolve(__dirname, '../../src/views/dashboard/AppHome.vue'),
       'utf8',
@@ -604,9 +631,96 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(hostRule).toContain('container-name: home-flow')
     expect(flowRule).not.toContain('container-name')
     expect(wideBlock).toContain('grid-template-columns: repeat(12, minmax(0, 1fr))')
+    expect(wideBlock).toContain('grid-auto-flow: dense')
+    expect(wideBlock).toContain('grid-auto-rows: 4px')
     expect(wideBlock).toContain('grid-column: span 6')
     expect(wideBlock).toContain('grid-column: span 4')
     expect(wideBlock).toContain('grid-column: span 8')
+    expect(wideBlock).toContain('.home-span-switcher')
+  })
+
+  it('部分加载 summary（未拉取 accounts）后在编辑态重新启用 115 卡片，在 accounts 补读完成前不得提前挂载 115 监控发请求', async () => {
+    saveHomeLayoutPrefs({
+      order: [
+        'announcement',
+        'action-required',
+        'business-overview',
+        'v115-monitor',
+        'v115-chart',
+        'upcoming-schedules',
+        'recent-activities',
+        'version',
+        'usage-tips',
+      ],
+      hidden: ['action-required', 'v115-monitor', 'v115-chart'],
+      spans: {},
+      onboardingMode: 'dismissed',
+    })
+
+    let resolveSecondSummary!: (val: unknown) => void
+    const http = {
+      get: vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          data: {
+            status: 200,
+            data: makeSummary({
+              accounts: {
+                available: false,
+                total: 0,
+                unauthorized: 0,
+                by_source_type: {},
+              },
+            }),
+          },
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveSecondSummary = resolve
+            }),
+        ),
+    }
+
+    const wrapper = mountHome(http)
+    await flushPromises()
+    expect(http.get).toHaveBeenCalledTimes(1)
+    expect(queueStatsMounts).not.toHaveBeenCalled()
+    expect(hourlyStatsMounts).not.toHaveBeenCalled()
+
+    const editBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '自定义布局')!
+    await editBtn.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    const v115Chip = wrapper
+      .findAll('.editor-card-chip')
+      .find((btn) => btn.text().includes('115 接口监控'))!
+    await v115Chip.trigger('click')
+    await nextTick()
+
+    // 补读 accounts 仍在途时，不应提前挂载 QueueStatsCard 发出 115 请求
+    expect(http.get).toHaveBeenCalledTimes(2)
+    expect(queueStatsMounts).not.toHaveBeenCalled()
+
+    // 返回无 115 账号结果后，依然保持零 115 监控请求
+    resolveSecondSummary({
+      status: 200,
+      data: {
+        status: 200,
+        data: makeSummary({
+          accounts: {
+            available: true,
+            total: 1,
+            unauthorized: 0,
+            by_source_type: { openlist: 1 },
+          },
+        }),
+      },
+    })
+    await flushPromises()
+    expect(queueStatsMounts).not.toHaveBeenCalled()
   })
 
   it('移动端通过顶栏动作槽传送纯图标布局与日志按钮、移除独立移动工具条且卸载时自动清理', async () => {

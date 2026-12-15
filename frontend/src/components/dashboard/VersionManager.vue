@@ -71,7 +71,7 @@ const goToUpdatePage = () => {
 .system-info {
   container-type: inline-size;
   container-name: system-info;
-  padding: 20px;
+  padding: 16px 18px;
   min-height: 120px;
   display: flex;
   flex-direction: column;
@@ -80,20 +80,20 @@ const goToUpdatePage = () => {
 .info-card-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .info-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 
@@ -195,7 +195,7 @@ const goToUpdatePage = () => {
 
 @media (max-width: 768px) {
   .system-info {
-    padding: 16px;
+    padding: 14px 16px;
   }
 }
 

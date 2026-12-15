@@ -216,9 +216,9 @@ const headerClasses = computed(() => [
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-width: 104px;
+  min-width: 156px;
   height: var(--qms-control-height, 32px);
-  padding: 0 8px 0 11px;
+  padding: 0 8px 0 12px;
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   border-radius: var(--qms-radius-pill, 999px);
   background: var(--qms-bg-surface, var(--el-bg-color));

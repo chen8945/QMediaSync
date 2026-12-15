@@ -7,8 +7,9 @@ export type HomeCardId =
   | 'action-required'
   | 'business-overview'
   | 'v115-monitor'
-  | 'recent-activities'
+  | 'v115-chart'
   | 'upcoming-schedules'
+  | 'recent-activities'
   | 'version'
   | 'usage-tips'
 
@@ -16,9 +17,18 @@ export type OnboardingDisplayMode = 'auto' | 'shown' | 'dismissed'
 
 export type HomeCardSpan = 4 | 6 | 8 | 12
 
+export const HOME_CARD_SPAN_LABELS: Readonly<Record<HomeCardSpan, string>> = Object.freeze({
+  4: '1/3',
+  6: '1/2',
+  8: '2/3',
+  12: '全宽',
+})
+
 export interface HomeCardMeta {
   id: HomeCardId
   label: string
+  defaultSpan: HomeCardSpan
+  allowedSpans: readonly HomeCardSpan[]
   editHint?: string
 }
 
@@ -27,8 +37,9 @@ export const DEFAULT_HOME_CARD_ORDER: readonly HomeCardId[] = Object.freeze([
   'action-required',
   'business-overview',
   'v115-monitor',
-  'recent-activities',
+  'v115-chart',
   'upcoming-schedules',
+  'recent-activities',
   'version',
   'usage-tips',
 ])
@@ -37,42 +48,65 @@ export const HOME_CARD_META: Readonly<Record<HomeCardId, HomeCardMeta>> = Object
   announcement: {
     id: 'announcement',
     label: '系统公告',
+    defaultSpan: 12,
+    allowedSpans: [12],
     editHint: '有公告时显示',
   },
   'action-required': {
     id: 'action-required',
     label: '需要处理',
+    defaultSpan: 12,
+    allowedSpans: [12],
     editHint: '有异常时自动出现',
   },
   'business-overview': {
     id: 'business-overview',
     label: '业务总览',
+    defaultSpan: 12,
+    allowedSpans: [8, 12],
   },
   'v115-monitor': {
     id: 'v115-monitor',
     label: '115 接口监控',
+    defaultSpan: 4,
+    allowedSpans: [4, 6, 8, 12],
   },
-  'recent-activities': {
-    id: 'recent-activities',
-    label: '最近活动',
+  'v115-chart': {
+    id: 'v115-chart',
+    label: '115 请求趋势',
+    defaultSpan: 8,
+    allowedSpans: [6, 8, 12],
   },
   'upcoming-schedules': {
     id: 'upcoming-schedules',
     label: '即将运行',
+    defaultSpan: 4,
+    allowedSpans: [4, 6, 8, 12],
+  },
+  'recent-activities': {
+    id: 'recent-activities',
+    label: '最近活动',
+    defaultSpan: 8,
+    allowedSpans: [6, 8, 12],
   },
   version: {
     id: 'version',
     label: '系统信息',
+    defaultSpan: 4,
+    allowedSpans: [4, 6, 8, 12],
   },
   'usage-tips': {
     id: 'usage-tips',
     label: '使用提示',
+    defaultSpan: 8,
+    allowedSpans: [4, 6, 8, 12],
   },
 })
 
 export interface HomeLayoutPrefs {
   order: HomeCardId[]
   hidden: HomeCardId[]
+  spans: Partial<Record<HomeCardId, HomeCardSpan>>
   onboardingMode: OnboardingDisplayMode
 }
 
@@ -87,6 +121,7 @@ const CARD_SUMMARY_SECTIONS: Readonly<
   'recent-activities': ['recent_activities'],
   'upcoming-schedules': ['upcoming_tasks'],
   'v115-monitor': ['accounts'],
+  'v115-chart': ['accounts'],
 })
 
 const isHomeCardId = (value: unknown): value is HomeCardId =>
@@ -94,6 +129,9 @@ const isHomeCardId = (value: unknown): value is HomeCardId =>
 
 const isOnboardingDisplayMode = (value: unknown): value is OnboardingDisplayMode =>
   typeof value === 'string' && VALID_ONBOARDING_MODES.has(value)
+
+const isAllowedSpanForCard = (cardId: HomeCardId, value: unknown): value is HomeCardSpan =>
+  typeof value === 'number' && HOME_CARD_META[cardId].allowedSpans.includes(value as HomeCardSpan)
 
 const safeGetLocalStorage = (): Storage | null => {
   if (typeof globalThis === 'undefined') return null
@@ -108,11 +146,12 @@ export function createDefaultHomeLayoutPrefs(): HomeLayoutPrefs {
   return {
     order: [...DEFAULT_HOME_CARD_ORDER],
     hidden: [],
+    spans: {},
     onboardingMode: 'auto',
   }
 }
 
-/** 将任意反序列化结果收敛到合法卡片白名单，自动补全新增卡片并去除重复或非法项。 */
+/** 将任意反序列化结果收敛到合法卡片白名单，自动补全新增卡片并校验每张卡片的允许列宽。 */
 export function sanitizeHomeLayoutPrefs(raw: unknown): HomeLayoutPrefs {
   if (typeof raw !== 'object' || raw === null) {
     return createDefaultHomeLayoutPrefs()
@@ -149,11 +188,24 @@ export function sanitizeHomeLayoutPrefs(raw: unknown): HomeLayoutPrefs {
     }
   }
 
+  const spans: Partial<Record<HomeCardId, HomeCardSpan>> = {}
+  if (typeof record.spans === 'object' && record.spans !== null && !Array.isArray(record.spans)) {
+    for (const [key, value] of Object.entries(record.spans as Record<string, unknown>)) {
+      if (
+        isHomeCardId(key) &&
+        isAllowedSpanForCard(key, value) &&
+        value !== HOME_CARD_META[key].defaultSpan
+      ) {
+        spans[key] = value
+      }
+    }
+  }
+
   const onboardingMode: OnboardingDisplayMode = isOnboardingDisplayMode(record.onboardingMode)
     ? record.onboardingMode
     : 'auto'
 
-  return { order, hidden, onboardingMode }
+  return { order, hidden, spans, onboardingMode }
 }
 
 export function loadHomeLayoutPrefs(): HomeLayoutPrefs {
@@ -185,8 +237,18 @@ export function saveHomeLayoutPrefs(prefs: HomeLayoutPrefs): HomeLayoutPrefs {
   return normalized
 }
 
-export function resetHomeLayoutPrefs(): HomeLayoutPrefs {
+export function resetHomeLayoutPrefs(
+  preserveOnboardingMode?: OnboardingDisplayMode,
+): HomeLayoutPrefs {
   const defaults = createDefaultHomeLayoutPrefs()
+  if (
+    preserveOnboardingMode &&
+    isOnboardingDisplayMode(preserveOnboardingMode) &&
+    preserveOnboardingMode !== 'auto'
+  ) {
+    defaults.onboardingMode = preserveOnboardingMode
+    return saveHomeLayoutPrefs(defaults)
+  }
   const storage = safeGetLocalStorage()
   if (storage) {
     try {
@@ -199,8 +261,8 @@ export function resetHomeLayoutPrefs(): HomeLayoutPrefs {
 }
 
 export function isDefaultHomeLayout(prefs: HomeLayoutPrefs): boolean {
-  if (prefs.onboardingMode !== 'auto') return false
   if (prefs.hidden.length > 0) return false
+  if (Object.keys(prefs.spans).length > 0) return false
   if (prefs.order.length !== DEFAULT_HOME_CARD_ORDER.length) return false
   return prefs.order.every((id, index) => id === DEFAULT_HOME_CARD_ORDER[index])
 }
@@ -213,39 +275,16 @@ export function getVisibleHomeCardIds(prefs: HomeLayoutPrefs): HomeCardId[] {
   return prefs.order.filter((id) => !hiddenSet.has(id))
 }
 
-/**
- * 计算 12 列网格下每张可见卡片的栅格列宽：
- * - 「最近活动」与「即将运行」相邻时按 6 + 6 并排；
- * - 「系统信息」与「使用提示」相邻时按 4 + 8（互换后自动 8 + 4）并排；
- * - 其余卡片及拆开后的卡片自动占满 12 列。
- */
-export function computeHomeCardSpans(
-  visibleCardIds: readonly HomeCardId[],
-): Partial<Record<HomeCardId, HomeCardSpan>> {
-  const spans: Partial<Record<HomeCardId, HomeCardSpan>> = {}
-  for (const id of visibleCardIds) {
-    spans[id] = 12
+/** 返回指定卡片在 12 列 Dense Bento 网格中的当前生效列宽。 */
+export function getHomeCardSpan(
+  prefs: Pick<HomeLayoutPrefs, 'spans'>,
+  cardId: HomeCardId,
+): HomeCardSpan {
+  const custom = prefs.spans[cardId]
+  if (isAllowedSpanForCard(cardId, custom)) {
+    return custom
   }
-
-  const activitiesIndex = visibleCardIds.indexOf('recent-activities')
-  const schedulesIndex = visibleCardIds.indexOf('upcoming-schedules')
-  if (
-    activitiesIndex !== -1 &&
-    schedulesIndex !== -1 &&
-    Math.abs(activitiesIndex - schedulesIndex) === 1
-  ) {
-    spans['recent-activities'] = 6
-    spans['upcoming-schedules'] = 6
-  }
-
-  const versionIndex = visibleCardIds.indexOf('version')
-  const tipsIndex = visibleCardIds.indexOf('usage-tips')
-  if (versionIndex !== -1 && tipsIndex !== -1 && Math.abs(versionIndex - tipsIndex) === 1) {
-    spans.version = 4
-    spans['usage-tips'] = 8
-  }
-
-  return spans
+  return HOME_CARD_META[cardId].defaultSpan
 }
 
 /**

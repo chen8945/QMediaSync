@@ -151,6 +151,7 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
 
 <style scoped>
 .schedules-card {
+  container-type: inline-size;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -217,6 +218,7 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  gap: 8px;
   padding: 8px 12px;
   transition: background-color var(--qms-duration-fast) var(--qms-ease-out);
 }
@@ -244,6 +246,7 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 48px;
   padding: 1px 7px;
   border-radius: var(--qms-radius-xs, 6px);
   font-size: var(--qms-font-size-micro, 12px);
@@ -277,8 +280,8 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
 }
 
 .schedule-kind.kind-maintenance {
-  background: var(--qms-bg-surface, var(--el-bg-color));
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  background: var(--el-fill-color-dark, rgba(144, 147, 153, 0.16));
+  color: var(--qms-text-regular, var(--el-text-color-regular));
 }
 
 .schedule-title {
@@ -295,21 +298,25 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  margin-left: 10px;
 }
 
 .schedule-cron {
+  min-width: 74px;
   padding: 1px 6px;
   border-radius: var(--qms-radius-xs, 6px);
   background: var(--qms-code-bg, var(--el-fill-color-light));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   font-size: 11px;
   line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .schedule-time {
+  min-width: 60px;
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -338,6 +345,24 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   margin-left: 0;
 }
 
+@container (max-width: 340px) {
+  .schedule-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 8px 10px;
+  }
+
+  .schedule-main {
+    width: 100%;
+  }
+
+  .schedule-meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
 @media (max-width: 768px) {
   .schedules-card {
     padding: 14px 16px;
@@ -357,7 +382,6 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   .schedule-meta {
     width: 100%;
     justify-content: space-between;
-    margin-left: 0;
   }
 }
 </style>

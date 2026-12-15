@@ -201,20 +201,20 @@ const sanitizeHtml = (content: string): string => {
 
 <style scoped>
 .announcement-section {
-  padding: 16px 20px;
+  padding: 16px 18px;
 }
 
 .section-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .section-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
@@ -224,12 +224,12 @@ const sanitizeHtml = (content: string): string => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   color: var(--qms-brand, var(--el-color-primary));
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 

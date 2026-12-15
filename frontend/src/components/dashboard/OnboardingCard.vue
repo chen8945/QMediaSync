@@ -155,7 +155,7 @@ const progressScale = computed(() =>
 
 <style scoped>
 .onboarding-card {
-  padding: 18px 20px;
+  padding: 16px 18px;
 }
 
 .onboarding-header {
@@ -164,7 +164,7 @@ const progressScale = computed(() =>
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .onboarding-title-wrap {
@@ -308,7 +308,7 @@ const progressScale = computed(() =>
 
 @media (max-width: 768px) {
   .onboarding-card {
-    padding: 16px;
+    padding: 14px 16px;
   }
 
   .onboarding-header-right {

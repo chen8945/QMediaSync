@@ -44,12 +44,13 @@ const dispatchPointerMove = (clientX: number, clientY: number, buttons = 1, poin
   window.dispatchEvent(event)
 }
 
-describe('useHomeCardDrag 2D 拖拽、防误换与 FLIP 稳定坐标', () => {
+describe('useHomeCardDrag 全向 2D 指针命中拖拽、防乒乓与 FLIP 稳定坐标', () => {
   afterEach(() => {
+    document.body.innerHTML = ''
     vi.restoreAllMocks()
   })
 
-  it('不等高同排配对卡微移不误触发换位，水平越过中点正常互换，FLIP 过渡中不发生乒乓回弹', async () => {
+  it('不等高同排卡片微移不误触发换位，指针进入目标卡区域正常互换，FLIP 过渡中不发生乒乓回弹', async () => {
     let order: HomeCardId[] = ['recent-activities', 'upcoming-schedules']
     const isEditing = ref(true)
     const flowRects: Record<'recent-activities' | 'upcoming-schedules', RectBox> = {
@@ -83,6 +84,7 @@ describe('useHomeCardDrag 2D 拖拽、防误换与 FLIP 稳定坐标', () => {
 
     const leftEl = document.createElement('div')
     const rightEl = document.createElement('div')
+    document.body.append(leftEl, rightEl)
     leftEl.getBoundingClientRect = () => {
       const { tx, ty } = parseTranslate(leftEl.style.transform)
       const base = flowRects['recent-activities']
@@ -96,7 +98,7 @@ describe('useHomeCardDrag 2D 拖拽、防误换与 FLIP 稳定坐标', () => {
     api.setCardElement('recent-activities', leftEl)
     api.setCardElement('upcoming-schedules', rightEl)
 
-    // 1. 按住高卡（420px）微移 1px（即使其中心 Y=210 > 右侧矮卡 bottom=170），绝不应误触互换
+    // 1. 按住高卡（420px）微移 1px（指针仍在左卡内部），绝不应误触互换
     api.onHandlePointerDown(
       'recent-activities',
       new PointerEvent('pointerdown', {
@@ -111,23 +113,75 @@ describe('useHomeCardDrag 2D 拖拽、防误换与 FLIP 稳定坐标', () => {
     await flushPromises()
     expect(order).toEqual(['recent-activities', 'upcoming-schedules'])
 
-    // 2. 向右拖动越过右侧卡片中点（516 + 250 = 766），触发互换
-    dispatchPointerMove(560, 20)
+    // 2. 向右拖动进入右侧卡片命中区域（516+14..1016-14），触发互换
+    dispatchPointerMove(560, 40)
     await flushPromises()
     expect(order).toEqual(['upcoming-schedules', 'recent-activities'])
 
     // 3. 互换后兄弟卡正处于 FLIP 过渡中（style.transform 仍在右侧旧位），此时微小左抖不得触发乒乓回弹
     rightEl.style.transform = 'translate3d(516px, 0px, 0)'
-    dispatchPointerMove(555, 20)
+    dispatchPointerMove(555, 40)
     await flushPromises()
     expect(order).toEqual(['upcoming-schedules', 'recent-activities'])
 
-    // 4. 继续明显向左拖回越过左侧矮卡中点（0 + 250 = 250），高卡应可正常换回左侧
-    dispatchPointerMove(-10, 20)
+    // 4. 继续明显向左拖入新左侧矮卡（0+14..500-14, 0+14..170-14），高卡应正常换回左侧
+    dispatchPointerMove(200, 40)
     await flushPromises()
     expect(order).toEqual(['recent-activities', 'upcoming-schedules'])
 
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }))
+  })
+
+  it('Dense Bento 多列多行布局下支持跨列跨行直接拖入非相邻目标卡片', async () => {
+    let order: HomeCardId[] = ['v115-monitor', 'v115-chart', 'upcoming-schedules', 'usage-tips']
+    const isEditing = ref(true)
+    const rects: Record<string, RectBox> = {
+      'v115-monitor': { left: 0, top: 0, width: 320, height: 220 },
+      'v115-chart': { left: 336, top: 0, width: 640, height: 280 },
+      'upcoming-schedules': { left: 0, top: 236, width: 320, height: 220 },
+      'usage-tips': { left: 336, top: 296, width: 640, height: 240 },
+    }
+
+    let api!: ReturnType<typeof useHomeCardDrag>
+    mount(
+      defineComponent({
+        setup() {
+          api = useHomeCardDrag({
+            isEditing,
+            getFullOrder: () => order,
+            getVisibleIds: () => order,
+            onReorder: (next) => {
+              order = next
+            },
+          })
+          return () => h('div')
+        },
+      }),
+    )
+
+    for (const id of order) {
+      const el = document.createElement('div')
+      document.body.appendChild(el)
+      el.getBoundingClientRect = () => makeDomRect(rects[id]!)
+      api.setCardElement(id, el)
+    }
+
+    // 按住左上角 v115-monitor 直接斜向拖入右下角 usage-tips（索引 0 -> 索引 3）
+    api.onHandlePointerDown(
+      'v115-monitor',
+      new PointerEvent('pointerdown', {
+        pointerId: 5,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: 40,
+        clientY: 40,
+      }),
+    )
+    dispatchPointerMove(600, 400, 1, 5)
+    await flushPromises()
+    expect(order).toEqual(['v115-chart', 'upcoming-schedules', 'usage-tips', 'v115-monitor'])
+
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 5 }))
   })
 
   it('拖拽期间触发 window.blur 或鼠标按键已释放时立即结束拖拽并解绑全部监听', () => {

@@ -33,7 +33,7 @@ const cardOptions = computed(() =>
       <div class="editor-bar-copy">
         <span class="editor-bar-title">自定义首页布局</span>
         <span class="editor-bar-hint">
-          拖动手柄或点上下键调整顺序，点击开关显示或隐藏模块；隐藏后不会发起后台请求
+          拖动手柄自由调整位置，点卡片列宽切换宽窄，点击开关显示或隐藏模块；隐藏后不会发起后台请求
         </span>
       </div>
       <div class="editor-bar-actions">

@@ -602,7 +602,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 20px;
+  padding: 16px 18px;
 }
 .chart-header {
   display: flex;
@@ -633,9 +633,9 @@ h2 {
   align-items: flex-end;
   justify-content: center;
   gap: 2.5px;
-  width: 34px;
-  height: 34px;
-  padding-bottom: 9px;
+  width: 32px;
+  height: 32px;
+  padding-bottom: 8px;
   box-sizing: border-box;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-teal-soft, var(--el-color-primary-light-9));
@@ -941,7 +941,7 @@ svg {
 }
 @media (max-width: 768px) {
   .chart-card {
-    padding: 16px;
+    padding: 14px 16px;
   }
 
   .chart-header-controls {

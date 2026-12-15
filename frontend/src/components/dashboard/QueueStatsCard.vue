@@ -137,7 +137,7 @@ const lastThrottleAbsoluteText = computed(() =>
 
 <style scoped>
 .stats-card-main {
-  padding: 20px;
+  padding: 16px 18px;
   min-height: 180px;
 }
 
@@ -146,7 +146,7 @@ const lastThrottleAbsoluteText = computed(() =>
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .stats-card-title {
@@ -160,12 +160,12 @@ const lastThrottleAbsoluteText = computed(() =>
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   color: var(--qms-brand, var(--el-color-primary));
-  font-size: 18px;
+  font-size: 17px;
   flex-shrink: 0;
 }
 
@@ -368,7 +368,7 @@ const lastThrottleAbsoluteText = computed(() =>
 
 @media (max-width: 768px) {
   .stats-card-main {
-    padding: 16px;
+    padding: 14px 16px;
   }
 
   .rate-value {

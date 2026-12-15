@@ -25,11 +25,11 @@ HTTP 错误的展示层提示：
 
 ## homeLayoutPrefs.ts
 
-首页卡片布局偏好持久化与按需总览子域计算：
+首页 9 张独立卡片的布局偏好持久化、列宽管理与按需总览子域计算：
 
-- `HOME_LAYOUT_STORAGE_KEY`（`qms:home-layout:v1`）、`DEFAULT_HOME_CARD_ORDER`、`HOME_CARD_META`、`OnboardingDisplayMode`、`HomeCardSpan`
-- `sanitizeHomeLayoutPrefs(raw)`、`loadHomeLayoutPrefs()`、`saveHomeLayoutPrefs(prefs)`、`resetHomeLayoutPrefs()`、`isDefaultHomeLayout(prefs)`、`getVisibleHomeCardIds(prefs)`
-- `computeHomeCardSpans(visibleCardIds)`：计算 12 列网格下每张卡片的列宽（`recent-activities` + `upcoming-schedules` 相邻 `6 + 6`，`version` + `usage-tips` 相邻 `4 + 8`，其余及拆开后自动回退 `12`）。
+- `HOME_LAYOUT_STORAGE_KEY`（`qms:home-layout:v1`）、`DEFAULT_HOME_CARD_ORDER`、`HOME_CARD_META`、`HOME_CARD_SPAN_LABELS`、`OnboardingDisplayMode`、`HomeCardSpan`
+- `sanitizeHomeLayoutPrefs(raw)`、`loadHomeLayoutPrefs()`、`saveHomeLayoutPrefs(prefs)`、`resetHomeLayoutPrefs(preserveOnboardingMode)`、`isDefaultHomeLayout(prefs)`、`getVisibleHomeCardIds(prefs)`（`isDefaultHomeLayout` 仅检查 9 张卡片配置，重置布局时保留当前 `onboardingMode`）。
+- `getHomeCardSpan(prefs, cardId)`：返回卡片在 12 列 Dense Bento 网格下的当前列宽（优先取合法用户自定义 `spans[cardId]`，否则回退 `HOME_CARD_META[cardId].defaultSpan`；保存时自动剔除默认列宽以保持存储精简）。
 - `computeRequiredSummarySections(visibleCardIds, onboardingMode)`：按当前可见卡片集合与快速上手展示模式计算 `/api/dashboard/summary` 所需的最小 `sections` 白名单子集（全部总览依赖卡片隐藏且未呼出快速上手时返回空数组以跳过请求）。
 - `reorderHomeCardsByVisibleIndex(fullOrder, visibleOrder, fromVisibleIndex, toVisibleIndex)`：在完整卡片顺序中按可见槽位移动卡片。
 
