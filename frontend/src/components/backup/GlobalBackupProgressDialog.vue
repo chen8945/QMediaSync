@@ -45,18 +45,18 @@
       </div>
 
       <!-- 时间信息 -->
-      <div v-if="backupStore.progress?.elapsed_seconds !== undefined" class="progress-time">
+      <div v-if="backupStore.progress?.elapsed_ms !== undefined" class="progress-time">
         <div class="time-item">
           <span class="label">已耗时：</span>
           <span class="value qms-tabular">{{
-            formatDuration(backupStore.progress.elapsed_seconds)
+            formatProgressDuration(backupStore.progress.elapsed_ms)
           }}</span>
         </div>
-        <div v-if="backupStore.progress.estimated_seconds" class="time-item">
+        <div v-if="backupStore.progress.estimated_ms" class="time-item">
           <span class="label">预计剩余：</span>
           <span class="value qms-tabular">{{
-            formatDuration(
-              backupStore.progress.estimated_seconds - backupStore.progress.elapsed_seconds,
+            formatProgressDuration(
+              backupStore.progress.estimated_ms - backupStore.progress.elapsed_ms,
             )
           }}</span>
         </div>
@@ -142,7 +142,12 @@ import { useRouter } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
-import { formatDuration } from '@/utils/timeUtils'
+import { formatDurationMs } from '@/utils/timeUtils'
+
+const formatProgressDuration = (milliseconds: number): string => {
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '0 ms'
+  return formatDurationMs(milliseconds)
+}
 
 const router = useRouter()
 const authStore = useAuthStore()

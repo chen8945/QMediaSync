@@ -170,47 +170,101 @@ const extractSettingQuery = (raw: unknown): string => {
   return ''
 }
 
+const isSelfHidden = (el: HTMLElement): boolean => {
+  if (el.hidden || el.style.display === 'none') {
+    return true
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return true
+    }
+  }
+  return false
+}
+
 const isElementVisible = (el: HTMLElement): boolean => {
   if (!el.isConnected) return false
   let current: HTMLElement | null = el
   while (current) {
-    if (current.hidden || current.style.display === 'none') {
-      return false
-    }
+    if (current.hidden || current.style.display === 'none') return false
     current = current.parentElement
   }
   if (typeof el.getClientRects === 'function' && el.getClientRects().length > 0) {
     return true
   }
-  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-    current = el
-    while (current) {
-      const style = window.getComputedStyle(current)
-      if (style.display === 'none' || style.visibility === 'hidden') {
-        return false
-      }
-      current = current.parentElement
-    }
+  current = el
+  while (current) {
+    if (isSelfHidden(current)) return false
+    current = current.parentElement
   }
   return true
 }
 
-const findVisibleSettingRow = (target: string): HTMLElement | null => {
-  if (typeof document === 'undefined') return null
+/** 仅当设置行唯一隐藏原因是可见祖先 el-collapse-item 收起时返回其标题按钮；隐藏标签页内元素不展开。 */
+const collectCollapseHeaders = (row: HTMLElement): HTMLElement[] | null => {
+  if (!row.isConnected) return null
+  const headers: HTMLElement[] = []
+  let current: HTMLElement | null = row
+
+  while (current) {
+    if (isSelfHidden(current)) {
+      const parent: HTMLElement | null = current.parentElement
+      const item: HTMLElement | null =
+        current.classList.contains('el-collapse-item__wrap') &&
+        parent?.classList.contains('el-collapse-item')
+          ? parent
+          : null
+      if (!item || item.classList.contains('is-active')) return null
+      const header = Array.from(
+        item.querySelectorAll<HTMLElement>('.el-collapse-item__header'),
+      ).find((el) => el.closest('.el-collapse-item') === item)
+      if (
+        !header ||
+        header.hasAttribute('disabled') ||
+        header.getAttribute('aria-disabled') === 'true'
+      ) {
+        return null
+      }
+      headers.push(header)
+      current = item
+      continue
+    }
+    current = current.parentElement
+  }
+
+  return headers.length > 0 ? headers.reverse() : null
+}
+
+const findSettingMatch = (
+  target: string,
+): { visible: HTMLElement | null; collapseHeaders: HTMLElement[] | null } => {
+  if (typeof document === 'undefined') return { visible: null, collapseHeaders: null }
   const rows = document.querySelectorAll<HTMLElement>('[data-setting-key], [data-setting-label]')
-  let labelMatch: HTMLElement | null = null
+  let visibleLabel: HTMLElement | null = null
+  let hiddenKeyHeaders: HTMLElement[] | null = null
+  let hiddenLabelHeaders: HTMLElement[] | null = null
 
   for (const row of rows) {
-    if (!isElementVisible(row)) continue
-    if (row.dataset.settingKey === target) {
-      return row
+    const isKey = row.dataset.settingKey === target
+    const isLabel = !isKey && row.dataset.settingLabel === target
+    if (!isKey && !isLabel) continue
+
+    if (isElementVisible(row)) {
+      if (isKey) return { visible: row, collapseHeaders: null }
+      if (!visibleLabel) visibleLabel = row
+      continue
     }
-    if (!labelMatch && row.dataset.settingLabel === target) {
-      labelMatch = row
+    if (isKey && !hiddenKeyHeaders) {
+      hiddenKeyHeaders = collectCollapseHeaders(row)
+    } else if (isLabel && !hiddenLabelHeaders && !visibleLabel && !hiddenKeyHeaders) {
+      hiddenLabelHeaders = collectCollapseHeaders(row)
     }
   }
 
-  return labelMatch
+  return visibleLabel
+    ? { visible: visibleLabel, collapseHeaders: null }
+    : { visible: null, collapseHeaders: hiddenKeyHeaders ?? hiddenLabelHeaders }
 }
 
 const getScrollContainer = (row: HTMLElement): HTMLElement | null => {
@@ -287,8 +341,9 @@ const prefersReducedMotion = (): boolean =>
 
 /**
  * 消费 route.query.setting：通过 MutationObserver 事件驱动等待异步路由或懒挂载标签页渲染出目标
- * SettingRow（跳过 v-show 隐藏面板），双帧布局稳定后滚动居中，经 IntersectionObserver 在进入视口后
- * 点亮高亮（含单次异步撑高校准与聚焦），并在收尾阶段通过 router.replace 错峰剥离 setting 参数。
+ * SettingRow（跳过 v-show 隐藏标签面板；若目标仅被可见祖先 el-collapse-item 收起，则自动展开后继续定位），
+ * 双帧布局稳定后滚动居中，经 IntersectionObserver 在进入视口后点亮高亮（含单次异步撑高校准与聚焦），
+ * 并在收尾阶段通过 router.replace 错峰剥离 setting 参数。
  */
 export function focusSettingByQuery(
   router: Router,
@@ -451,15 +506,35 @@ export function focusSettingByQuery(
     })
   }
 
+  const expandedHeaders = new WeakSet<HTMLElement>()
+
   const tryLocateRow = (): boolean => {
     if (isStale()) {
       finish(false)
       return true
     }
-    const row = findVisibleSettingRow(target)
-    if (!row) return false
-    settleAndApply(row)
-    return true
+    const { visible, collapseHeaders } = findSettingMatch(target)
+    if (visible) {
+      settleAndApply(visible)
+      return true
+    }
+    if (collapseHeaders) {
+      let expanded = false
+      for (const header of collapseHeaders) {
+        if (expandedHeaders.has(header)) continue
+        expandedHeaders.add(header)
+        header.click()
+        expanded = true
+      }
+      if (expanded) {
+        const revealed = findSettingMatch(target).visible
+        if (revealed) {
+          settleAndApply(revealed)
+          return true
+        }
+      }
+    }
+    return false
   }
 
   const startLookupObservers = () => {

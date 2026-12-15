@@ -591,8 +591,12 @@ func GetQueueStats(c *gin.Context) {
 	throttleStatus := executor.GetThrottleStatus()
 
 	throttleWaitTime := ""
+	throttledElapsedTime := ""
+	throttledRemainingTime := ""
 	if throttleStatus.IsThrottled {
-		throttleWaitTime = throttleStatus.WaitTime.String()
+		throttleWaitTime = helpers.FormatDurationMs(throttleStatus.WaitTime.Milliseconds())
+		throttledElapsedTime = helpers.FormatDurationMs(throttleStatus.ElapsedTime.Milliseconds())
+		throttledRemainingTime = helpers.FormatDurationMs(throttleStatus.RemainingTime.Milliseconds())
 	}
 
 	var lastThrottleTime *int64
@@ -614,8 +618,8 @@ func GetQueueStats(c *gin.Context) {
 		"throttle_recover_time":    nil,
 		"time_window_seconds":      req.TimeWindow,
 		"is_throttled":             throttleStatus.IsThrottled,
-		"throttled_elapsed_time":   throttleStatus.ElapsedTime.String(),
-		"throttled_remaining_time": throttleStatus.RemainingTime.String(),
+		"throttled_elapsed_time":   throttledElapsedTime,
+		"throttled_remaining_time": throttledRemainingTime,
 	}
 
 	httpapi.Success(c, http.StatusOK, responseData, "获取队列统计数据成功")

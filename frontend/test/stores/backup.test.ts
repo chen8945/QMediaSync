@@ -36,7 +36,7 @@ describe('backup store 进度轮询', () => {
             is_running: false,
             count: 1,
             total: 2,
-            elapsed: 1,
+            elapsed_ms: 1000,
             desc: '/private/secret/path',
             error_msg: 'password=secret',
           },
@@ -71,7 +71,7 @@ describe('backup store 进度轮询', () => {
             is_running: false,
             count: 0,
             total: 0,
-            elapsed: 0,
+            elapsed_ms: 0,
             desc: '',
             error_msg: '',
           },
@@ -190,7 +190,7 @@ describe('backup store 进度轮询', () => {
             is_running: false,
             count: 1,
             total: 2,
-            elapsed: 1,
+            elapsed_ms: 1000,
             desc: '完成',
             error_msg: '',
           },
@@ -220,7 +220,7 @@ describe('backup store 进度轮询', () => {
             is_running: false,
             count: 2,
             total: 2,
-            elapsed: 0,
+            elapsed_ms: 0,
             desc: 'private-secret',
             error_msg: 'private-secret',
           },
@@ -256,7 +256,7 @@ describe('backup store 进度轮询', () => {
             restart_required: true,
             count: 2,
             total: 2,
-            elapsed: 1,
+            elapsed_ms: 1000,
             desc: '',
             error_msg: '',
           },
@@ -301,7 +301,7 @@ describe('backup store 进度轮询', () => {
               restart_required: restartRequired,
               count: 1,
               total: 2,
-              elapsed: 1,
+              elapsed_ms: 1000,
               desc: '',
               error_msg: 'password=secret',
             },
@@ -350,7 +350,7 @@ describe('backup store 进度轮询', () => {
           restart_required: true,
           count: 2,
           total: 2,
-          elapsed: 1,
+          elapsed_ms: 1000,
           desc: '',
           error_msg: '',
         },
@@ -388,7 +388,7 @@ describe('backup store 进度轮询', () => {
         status: 200,
         data: {
           status: 200,
-          data: { is_running: true, count: 1, total: 2, elapsed: 1, desc: '备份中' },
+          data: { is_running: true, count: 1, total: 2, elapsed_ms: 1000, desc: '备份中' },
         },
       }),
     }
@@ -421,7 +421,7 @@ describe('backup store 进度轮询', () => {
           is_running: boolean
           count: number
           total: number
-          elapsed: number
+          elapsed_ms: number
           desc: string
         }
       }
@@ -439,7 +439,7 @@ describe('backup store 进度轮询', () => {
       status: 200,
       data: {
         status: 200,
-        data: { is_running: false, count: 1, total: 1, elapsed: 1, desc: '旧任务完成' },
+        data: { is_running: false, count: 1, total: 1, elapsed_ms: 1000, desc: '旧任务完成' },
       },
     })
     await flushPromises()
@@ -458,7 +458,7 @@ describe('backup store 进度轮询', () => {
           is_running: boolean
           count: number
           total: number
-          elapsed: number
+          elapsed_ms: number
           desc: string
         }
       }
@@ -474,7 +474,7 @@ describe('backup store 进度轮询', () => {
       status: 200,
       data: {
         status: 200,
-        data: { is_running: false, count: 1, total: 1, elapsed: 1, desc: '备份完成' },
+        data: { is_running: false, count: 1, total: 1, elapsed_ms: 1000, desc: '备份完成' },
       },
     })
     await flushPromises()
@@ -536,7 +536,7 @@ describe('backup store 进度轮询', () => {
               is_running: true,
               count: 2,
               total: 5,
-              elapsed: 4,
+              elapsed_ms: 4000,
               desc: '导出中',
               error_msg: '',
             },
@@ -567,7 +567,7 @@ describe('backup store 进度轮询', () => {
           is_running: false,
           count: 5,
           total: 5,
-          elapsed: 10,
+          elapsed_ms: 10000,
           desc: '',
           error_msg: '',
         },
@@ -623,7 +623,7 @@ describe('backup store 进度轮询', () => {
             is_running: true,
             count: 1,
             total: 4,
-            elapsed: 2,
+            elapsed_ms: 2000,
             desc: '备份中',
             error_msg: '',
           },
@@ -659,7 +659,7 @@ describe('backup store 进度轮询', () => {
           is_running: true,
           count: 1,
           total: 2,
-          elapsed: 1,
+          elapsed_ms: 1000,
           desc: '恢复中',
           error_msg: '',
         },
@@ -732,7 +732,7 @@ describe('backup store 进度轮询', () => {
         restart_requested: false,
         count: 2,
         total: 2,
-        elapsed: 1,
+        elapsed_ms: 1000,
         desc: '',
         error_msg: '',
         ...overrides,

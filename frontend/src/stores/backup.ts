@@ -142,8 +142,8 @@ export const useBackupStore = defineStore('backup', () => {
         running: status === 'running',
         status,
         progress: Number.isFinite(ratio) ? Math.max(0, Math.min(100, Math.floor(ratio))) : 0,
-        elapsed_seconds: statusData.elapsed,
-        estimated_seconds: 0,
+        elapsed_ms: statusData.elapsed_ms,
+        estimated_ms: 0,
         current_step:
           status === 'running' ? statusData.desc : taskResultMessage(status, statusData),
         processed_tables: statusData.count,

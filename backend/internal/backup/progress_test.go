@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"qmediasync/internal/models"
 )
@@ -106,5 +107,29 @@ func TestRestoreRestartRetriesPreparationAndDeduplicatesConcurrentRequests(t *te
 	}
 	if err := restartWithReceipt("wrong-receipt", true, func() error { t.Error("repeated invalid receipt invoked restart"); return nil }); !errors.Is(err, ErrRestoreReceipt) {
 		t.Fatalf("already accepted restart bypassed receipt check: %v", err)
+	}
+}
+
+func TestBackupProgressRecordsElapsedMs(t *testing.T) {
+	setupBackupTest(t)
+	if err := beginTask("backup"); err != nil {
+		t.Fatal(err)
+	}
+	progressMu.Lock()
+	runningResult.StartTime = time.Now().Add(-855 * time.Millisecond)
+	progressMu.Unlock()
+
+	running := GetRunningResult()
+	if running.ElapsedMs < 800 {
+		t.Fatalf("running ElapsedMs = %d, want >= 800", running.ElapsedMs)
+	}
+
+	finishTask(nil)
+	finished := GetRunningResult()
+	if finished.ElapsedMs < running.ElapsedMs {
+		t.Fatalf("finished ElapsedMs = %d, want >= %d", finished.ElapsedMs, running.ElapsedMs)
+	}
+	if got := elapsedMs(time.Time{}); got != 0 {
+		t.Fatalf("zero StartTime elapsedMs = %d, want 0", got)
 	}
 }

@@ -578,6 +578,26 @@ describe('更新页面请求反馈', () => {
     expect(wrapper.text()).toContain('测试版')
     expect(wrapper.text()).not.toContain('发现新版本')
 
+    // 更新设置位于可用版本下方且默认收起，折叠标题展示策略摘要
+    const updateSectionEl = wrapper.get('.update-section').element
+    const settingsSectionEl = wrapper.get('.update-settings-section').element
+    expect(
+      Boolean(updateSectionEl.compareDocumentPosition(settingsSectionEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true)
+    expect(wrapper.find('.update-settings-collapse .el-collapse-item.is-active').exists()).toBe(
+      false,
+    )
+    expect(wrapper.get('.update-settings-collapse .el-collapse-item__header').text()).toContain(
+      '自动检查：已开启（0 5 * * *）· 自动更新：已关闭',
+    )
+
+    // 展开更新设置后再调整并保存
+    await wrapper.get('.update-settings-collapse .el-collapse-item__header').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.update-settings-collapse .el-collapse-item.is-active').exists()).toBe(
+      true,
+    )
+
     const autoCheckSwitch = wrapper.get('[aria-label="自动检查更新"]')
     const autoUpdateSwitch = wrapper.get('[aria-label="自动更新"]')
     await autoUpdateSwitch.trigger('click')
@@ -667,24 +687,24 @@ describe('更新页面请求反馈', () => {
     let resolvePageStatus!: () => void
     const adapter = vi.fn(async (config) => {
       if (config.url.endsWith('/update/status')) {
-        return new Promise((resolve) => {
-          resolvePageStatus = () =>
-            resolve({
-              config,
-              status: 200,
-              statusText: 'OK',
-              headers: {},
-              data: {
-                status: 200,
-                data: {
-                  ...defaultStatusSummary,
-                  has_update: false,
-                  latest_version: 'v1.0.0',
-                  checked_at: 1700000000000,
-                },
-              },
-            })
+        await new Promise<void>((resolve) => {
+          resolvePageStatus = resolve
         })
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: {
+            status: 200,
+            data: {
+              ...defaultStatusSummary,
+              has_update: false,
+              latest_version: 'v1.0.0',
+              checked_at: 1700000000000,
+            },
+          },
+        }
       }
       if (config.url.endsWith('/is-fn-os')) {
         return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: false } }
@@ -719,7 +739,7 @@ describe('更新页面请求反馈', () => {
       }
     })
 
-    const wrapper = mount(AppUpdate, {
+    mount(AppUpdate, {
       global: { provide: { [httpKey]: axios.create({ adapter }) }, stubs: { PageHeader: true } },
     })
     await flushPromises()
@@ -807,6 +827,10 @@ describe('更新页面请求反馈', () => {
     })
     await flushPromises()
 
+    // 首次加载失败时自动展开更新设置面板以便展示错误与重试按钮
+    expect(wrapper.find('.update-settings-collapse .el-collapse-item.is-active').exists()).toBe(
+      true,
+    )
     const saveBtn = wrapper
       .findAll('button')
       .find((btn) => btn.text().trim() === '保存更新设置')!

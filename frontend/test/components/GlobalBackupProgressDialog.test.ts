@@ -94,7 +94,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
               is_running: true,
               count: 2,
               total: 5,
-              elapsed: 12,
+              elapsed_ms: 855,
               desc: '正在导出数据表',
               error_msg: '',
             },
@@ -110,7 +110,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
               is_running: false,
               count: 5,
               total: 5,
-              elapsed: 20,
+              elapsed_ms: 20000,
               desc: '',
               error_msg: '',
             },
@@ -127,10 +127,13 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(wrapper.get('[role="dialog"]').text()).toContain('正在导出数据表')
     expect(wrapper.get('[role="dialog"]').text()).toContain('已处理：2 / 5 个表')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('855 ms')
+    expect(wrapper.get('[role="dialog"]').text()).not.toContain('0 秒')
     expect(wrapper.find('.qms-live-dot').exists()).toBe(true)
 
     await vi.advanceTimersByTimeAsync(2000)
     expect(wrapper.get('[role="dialog"]').text()).toContain('备份已完成')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('20 秒')
     expect(wrapper.find('.qms-live-dot').exists()).toBe(false)
 
     await vi.advanceTimersByTimeAsync(1500)
@@ -150,7 +153,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
       restart_requested: false,
       count: 3,
       total: 3,
-      elapsed: 4,
+      elapsed_ms: 4000,
       desc: '',
       error_msg: '',
     }
@@ -215,7 +218,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
             restart_requested: false,
             count: 0,
             total: 1,
-            elapsed: 1,
+            elapsed_ms: 1000,
             desc: '',
             error_msg: '',
           },
@@ -273,7 +276,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
           is_running: true,
           count: 3,
           total: 5,
-          elapsed: 8,
+          elapsed_ms: 8000,
           desc: '继续导出中',
           error_msg: '',
         },
@@ -335,7 +338,7 @@ describe('GlobalBackupProgressDialog 与无依赖懒挂载信号', () => {
           is_running: true,
           count: 1,
           total: 2,
-          elapsed: 1,
+          elapsed_ms: 1000,
           desc: '恢复中',
           error_msg: '',
         },

@@ -22,8 +22,8 @@ export interface BackupProgress {
   running: boolean
   status?: BackupStatus | 'unknown'
   progress?: number
-  elapsed_seconds?: number
-  estimated_seconds?: number
+  elapsed_ms?: number
+  estimated_ms?: number
   current_step?: string
   processed_tables?: number
   total_tables?: number

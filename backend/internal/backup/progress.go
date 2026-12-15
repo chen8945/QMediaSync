@@ -35,7 +35,17 @@ type BackupOrRestoreResult struct {
 	RestartRequested bool      `json:"restart_requested"`
 	IsRunning        bool      `json:"is_running"`
 	StartTime        time.Time `json:"start_time"`
-	Elapsed          float64   `json:"elapsed"`
+	ElapsedMs        int64     `json:"elapsed_ms"`
+}
+
+func elapsedMs(startTime time.Time) int64 {
+	if startTime.IsZero() {
+		return 0
+	}
+	if ms := time.Since(startTime).Milliseconds(); ms > 0 {
+		return ms
+	}
+	return 0
 }
 
 var restoreReceipt string
@@ -51,7 +61,7 @@ func GetRunningResult() *BackupOrRestoreResult {
 	result := runningResult
 	result.RestartSupported = helpers.SupportsAppRestart()
 	if result.IsRunning {
-		result.Elapsed = time.Since(result.StartTime).Seconds()
+		result.ElapsedMs = elapsedMs(result.StartTime)
 	}
 	return &result
 }
@@ -101,7 +111,7 @@ func SetRunningResult(taskType, desc string, total, count int, errorMsg string) 
 	runningResult.Total = total
 	runningResult.Count = count
 	runningResult.ErrorMsg = errorMsg
-	runningResult.Elapsed = time.Since(runningResult.StartTime).Seconds()
+	runningResult.ElapsedMs = elapsedMs(runningResult.StartTime)
 }
 
 func taskFailureMessage(taskType string) string {
@@ -115,7 +125,7 @@ func finishTask(err error) {
 	progressMu.Lock()
 	defer progressMu.Unlock()
 	runningResult.IsRunning = false
-	runningResult.Elapsed = time.Since(runningResult.StartTime).Seconds()
+	runningResult.ElapsedMs = elapsedMs(runningResult.StartTime)
 	runningResult.Status = models.BackupStatusCompleted
 	runningResult.ErrorMsg = ""
 	runningResult.ErrorCode = ""
@@ -210,7 +220,7 @@ func RestoreResultWithReceipt(receipt string) (*BackupOrRestoreResult, bool) {
 	result := runningResult
 	result.RestartSupported = helpers.SupportsAppRestart()
 	if result.IsRunning {
-		result.Elapsed = time.Since(result.StartTime).Seconds()
+		result.ElapsedMs = elapsedMs(result.StartTime)
 	}
 	return &result, true
 }

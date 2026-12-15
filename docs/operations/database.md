@@ -81,7 +81,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 ## 备份和恢复状态
 
-`POST /api/backup/create` 与 `POST /api/backup/restore`（及上传恢复）受理返回 `202`（冲突 `409`、缺失 `404`、I/O 故障 `500`）。`GET /api/backup/status`（`200`）返回 `status`（`idle`/`running`/`completed`/`failed`）、`error_code`、`error_msg`（脱敏，不含 SQL/路径/凭据）与恢复终态 `restore_outcome`（`not_started` / `rolled_back` / `committed` / `uncertain`）。
+`POST /api/backup/create` 与 `POST /api/backup/restore`（及上传恢复）受理返回 `202`（冲突 `409`、缺失 `404`、I/O 故障 `500`）。`GET /api/backup/status`（`200`）返回 `status`（`idle`/`running`/`completed`/`failed`）、`elapsed_ms`（整数毫秒耗时）、`error_code`、`error_msg`（脱敏，不含 SQL/路径/凭据）与恢复终态 `restore_outcome`（`not_started` / `rolled_back` / `committed` / `uncertain`）。
 
 - **启动收敛**：重启时将上次中断的 `pending`/`running` 备份记录收敛为 `unconfirmed`（不猜测完成结果）。
 - **恢复回执（`X-Restore-Receipt`）**：恢复启动向发起端发放内存随机 `restore_receipt`，在会话清空后仍可查询进度并由 `restart_supported=true` 时触发 `POST /api/backup/restart`；`restart_required=true` 表示处于维护态需重启——**维护态下刷新浏览器不解除维护，且会丢失仅存内存的 `restore_receipt`**（手动重启后须确认旧回执返回 `401 / RESTORE_RECEIPT_INVALID` 且 `/api/session` 正常响应后引导重新登录，各平台重启机制见 [恢复后重启应用](deployment.md#恢复后重启应用)）。

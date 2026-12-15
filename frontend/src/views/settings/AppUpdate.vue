@@ -68,7 +68,6 @@ import CronPreviewInput, { type CronPresetExample } from '@/components/common/Cr
 import PageHeader from '@/components/common/PageHeader.vue'
 import ResponsiveActionBar from '@/components/common/ResponsiveActionBar.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
-import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 
@@ -180,6 +179,30 @@ const settingsLoading = ref(false)
 const settingsLoaded = ref(false)
 const settingsSaving = ref(false)
 const settingsLoadError = ref<SettingsFeedback | null>(null)
+const settingsExpandedPanels = ref<string[]>([])
+
+const expandUpdateSettings = () => {
+  if (!settingsExpandedPanels.value.includes('update-settings')) {
+    settingsExpandedPanels.value = ['update-settings']
+  }
+}
+
+const updateSettingsSummary = computed(() => {
+  if (!settingsLoaded.value) {
+    if (settingsLoadError.value) return '加载失败，请重试加载'
+    return settingsLoading.value ? '加载中…' : '配置后台自动检查正式版与无人值守自动升级策略'
+  }
+  if (!settingsForm.auto_check_update) {
+    return '自动检查：已关闭 · 自动更新：已关闭'
+  }
+  const cronText = settingsForm.update_check_cron.trim() || UPDATE_DEFAULT_CHECK_CRON
+  const autoUpdateText = !settingsMeta.value.online_update_supported
+    ? '不支持在线安装'
+    : settingsForm.auto_update
+      ? '已开启'
+      : '已关闭'
+  return `自动检查：已开启（${cronText}）· 自动更新：${autoUpdateText}`
+})
 const updateSettingsErrorMessages = { ...updatePublicMessages, ...systemSettingsPublicMessages }
 const updateCronExamples: readonly CronPresetExample[] = [
   { expr: '0 5 * * *', desc: '每天凌晨 5 点检查（默认，避开凌晨备份与维护）' },
@@ -303,6 +326,7 @@ const loadUpdateSettings = async () => {
         type: 'error',
         description: parsed.message,
       }
+      expandUpdateSettings()
     }
   } finally {
     if (isFeedbackMounted()) {
@@ -580,99 +604,6 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       </section>
     </div>
 
-    <div v-if="isFnOSChecked && !isFnOS" class="update-settings-section">
-      <el-form
-        :model="settingsForm"
-        :disabled="settingsLoading || settingsSaving"
-        hide-required-asterisk
-        scroll-to-error
-        class="update-settings-form"
-        @submit.prevent
-      >
-        <SettingSection
-          title="更新设置"
-          description="配置后台自动检查正式版与无人值守自动升级策略"
-        >
-          <SettingRow
-            label="自动检查更新"
-            prop="auto_check_update"
-            description="开启后按设定时间检查 GitHub 最新正式版并在侧栏显示「新」提示；关闭后仍支持手动检查更新"
-          >
-            <el-switch v-model="settingsForm.auto_check_update" aria-label="自动检查更新" />
-          </SettingRow>
-
-          <SettingRow
-            label="检测时间"
-            prop="update_check_cron"
-            layout="stacked"
-            required
-            :error="cronError"
-            description="按服务端时区触发后台检查；默认每天凌晨 5 点，位于自动备份与数据库维护之后"
-            class="update-cron-field"
-          >
-            <CronPreviewInput
-              v-model="settingsForm.update_check_cron"
-              :disabled="!settingsForm.auto_check_update"
-              placeholder="输入 5 段 Cron 表达式，如：0 5 * * *"
-              :times="cronTimes"
-              :times-loading="cronTimesLoading"
-              :examples="updateCronExamples"
-            />
-          </SettingRow>
-
-          <SettingRow
-            label="自动更新"
-            prop="auto_update"
-            :description="autoUpdateDescription"
-          >
-            <el-switch
-              v-model="settingsForm.auto_update"
-              :disabled="!settingsForm.auto_check_update || !settingsMeta.online_update_supported"
-              aria-label="自动更新"
-            />
-          </SettingRow>
-
-          <ResponsiveActionBar :is-mobile="isMobile" embedded>
-            <template #actions>
-              <el-button
-                type="primary"
-                size="large"
-                :icon="Check"
-                :loading="settingsSaving"
-                :disabled="!settingsLoaded || settingsLoading"
-                @click="saveUpdateSettingsConfig"
-              >
-                保存更新设置
-              </el-button>
-              <el-button
-                v-if="!settingsLoaded"
-                size="large"
-                :loading="settingsLoading"
-                @click="loadUpdateSettings"
-              >
-                重试加载
-              </el-button>
-            </template>
-          </ResponsiveActionBar>
-        </SettingSection>
-      </el-form>
-
-      <SettingsFeedbackAlert
-        :status="settingsLoadError"
-        class="qms-settings-save-status"
-        @close="settingsLoadError = null"
-      />
-
-      <SettingsDirtyBar
-        :dirty="isDirty"
-        :saving="settingsSaving"
-        :save-disabled="!settingsLoaded || settingsLoading"
-        save-label="保存更新设置"
-        @save="saveUpdateSettingsConfig"
-        @discard="discardSettingsChanges"
-      />
-    </div>
-
     <div class="update-section" v-if="isFnOSChecked && !isFnOS">
       <section class="qms-card section-card" v-loading="isFnOSLoading || updateLoading">
         <div class="section-header">
@@ -782,6 +713,120 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
           <p>请在飞牛应用中心更新 QMediaSync。手动安装的版本，请按发布说明下载对应的 FPK 更新。</p>
         </div>
       </section>
+    </div>
+
+    <div v-if="isFnOSChecked && !isFnOS" class="update-settings-section">
+      <section class="qms-card update-settings-card">
+        <el-collapse v-model="settingsExpandedPanels" class="update-settings-collapse">
+          <el-collapse-item name="update-settings">
+            <template #title>
+              <div class="update-settings-title">
+                <span class="update-settings-title__lead">
+                  <el-icon class="section-icon"><Setting /></el-icon>
+                  <span class="update-settings-title__main">更新设置</span>
+                </span>
+                <span class="update-settings-title__sub qms-tabular">
+                  {{ updateSettingsSummary }}
+                </span>
+              </div>
+            </template>
+
+            <div class="update-settings-body">
+              <p class="update-settings-note">
+                配置后台自动检查正式版与无人值守自动升级策略，保存后即时生效。
+              </p>
+
+              <el-form
+                :model="settingsForm"
+                :disabled="settingsLoading || settingsSaving"
+                hide-required-asterisk
+                scroll-to-error
+                class="update-settings-form"
+                @submit.prevent
+              >
+                <SettingRow
+                  label="自动检查更新"
+                  prop="auto_check_update"
+                  description="开启后按设定时间检查 GitHub 最新正式版并在侧栏显示「新」提示；关闭后仍支持手动检查更新"
+                >
+                  <el-switch v-model="settingsForm.auto_check_update" aria-label="自动检查更新" />
+                </SettingRow>
+
+                <SettingRow
+                  label="检测时间"
+                  prop="update_check_cron"
+                  layout="stacked"
+                  required
+                  :error="cronError"
+                  description="按服务端时区触发后台检查；默认每天凌晨 5 点，位于自动备份与数据库维护之后"
+                  class="update-cron-field"
+                >
+                  <CronPreviewInput
+                    v-model="settingsForm.update_check_cron"
+                    :disabled="!settingsForm.auto_check_update"
+                    placeholder="输入 5 段 Cron 表达式，如：0 5 * * *"
+                    :times="cronTimes"
+                    :times-loading="cronTimesLoading"
+                    :examples="updateCronExamples"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label="自动更新"
+                  prop="auto_update"
+                  :description="autoUpdateDescription"
+                >
+                  <el-switch
+                    v-model="settingsForm.auto_update"
+                    :disabled="
+                      !settingsForm.auto_check_update || !settingsMeta.online_update_supported
+                    "
+                    aria-label="自动更新"
+                  />
+                </SettingRow>
+
+                <ResponsiveActionBar :is-mobile="isMobile" embedded>
+                  <template #actions>
+                    <el-button
+                      type="primary"
+                      size="large"
+                      :icon="Check"
+                      :loading="settingsSaving"
+                      :disabled="!settingsLoaded || settingsLoading"
+                      @click="saveUpdateSettingsConfig"
+                    >
+                      保存更新设置
+                    </el-button>
+                    <el-button
+                      v-if="!settingsLoaded"
+                      size="large"
+                      :loading="settingsLoading"
+                      @click="loadUpdateSettings"
+                    >
+                      重试加载
+                    </el-button>
+                  </template>
+                </ResponsiveActionBar>
+              </el-form>
+
+              <SettingsFeedbackAlert
+                :status="settingsLoadError"
+                class="qms-settings-save-status update-settings-feedback"
+                @close="settingsLoadError = null"
+              />
+            </div>
+          </el-collapse-item>
+        </el-collapse>
+      </section>
+
+      <SettingsDirtyBar
+        :dirty="isDirty"
+        :saving="settingsSaving"
+        :save-disabled="!settingsLoaded || settingsLoading"
+        save-label="保存更新设置"
+        @save="saveUpdateSettingsConfig"
+        @discard="discardSettingsChanges"
+      />
     </div>
 
     <!-- 更新完成弹窗 -->
@@ -950,8 +995,82 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   gap: 6px 16px;
 }
 
+.update-settings-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.update-settings-collapse {
+  border: none;
+}
+
+.update-settings-collapse :deep(.el-collapse-item__header) {
+  height: auto;
+  min-height: 56px;
+  padding: 12px 20px;
+  line-height: 1.45;
+  background: transparent;
+  border-bottom: none;
+  color: var(--qms-text-primary);
+}
+
+.update-settings-collapse :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: transparent;
+}
+
+.update-settings-collapse :deep(.el-collapse-item__content) {
+  padding: 0;
+}
+
+.update-settings-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  min-width: 0;
+  padding-right: 12px;
+}
+
+.update-settings-title__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.update-settings-title__main {
+  font-size: var(--qms-font-size-card-title, 15px);
+  font-weight: 600;
+  color: var(--qms-text-primary);
+}
+
+.update-settings-title__sub {
+  font-size: var(--qms-font-size-micro, 12px);
+  font-weight: 400;
+  color: var(--qms-text-secondary);
+}
+
+.update-settings-body {
+  border-top: 1px solid var(--qms-hairline);
+}
+
+.update-settings-note {
+  margin: 0;
+  padding: 12px 20px 4px;
+  font-size: var(--qms-font-size-micro, 12px);
+  color: var(--qms-text-secondary);
+  line-height: 1.55;
+}
+
 .update-settings-form {
   margin: 0;
+}
+
+.update-settings-feedback {
+  margin: 0 20px 16px;
 }
 
 .update-cron-field :deep(.qms-cron-preview) {
@@ -1199,6 +1318,18 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     min-height: 42px;
     padding: 8px 12px;
     line-height: 1.4;
+  }
+
+  .update-settings-collapse :deep(.el-collapse-item__header) {
+    padding: 12px 16px;
+  }
+
+  .update-settings-note {
+    padding: 12px 16px 4px;
+  }
+
+  .update-settings-feedback {
+    margin: 0 16px 14px;
   }
 
   .update-version {

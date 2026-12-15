@@ -208,7 +208,7 @@ OAuth 回调参数收集：
 设置项深链参数 `?setting=` 的消费、滚动居中、高亮提示与控件聚焦：
 
 - `SETTING_HIGHLIGHT_CLASS`（`qms-setting-highlight`）、`SETTING_HIGHLIGHT_DURATION_MS`（`2600`）、`SETTING_HIGHLIGHT_FALLBACK_BUFFER_MS`（`500`）
-- `focusSettingByQuery(router, route)`：通过 `MutationObserver`（`2600ms` 超时兜底）定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏面板），双帧布局稳定后居中滚动（尊重 `prefers-reduced-motion`）并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`），经 `IntersectionObserver` 等待入视口后施加 `2600ms` 高亮（含 `260ms` 单次异步撑高校准补滚与 `animationend` + 兜底定时器清理），收尾阶段错峰通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数）。
+- `focusSettingByQuery(router, route)`：通过 `MutationObserver`（`2600ms` 超时兜底）定位可见的 `[data-setting-key]` / `[data-setting-label]` 行（跳过 `v-show` 隐藏标签面板；若目标行仅被当前可见视图内的 `el-collapse-item` 折叠面板收起，则自动展开后继续定位），双帧布局稳定后居中滚动（尊重 `prefers-reduced-motion`）并聚焦首个可用交互控件（无控件时临时使用 `tabindex="-1"`），经 `IntersectionObserver` 等待入视口后施加 `2600ms` 高亮（含 `260ms` 单次异步撑高校准补滚与 `animationend` + 兜底定时器清理），收尾阶段错峰通过 `router.replace` 剥离 `setting` query（保留 `hash` 与其他参数）。
 - `cancelActiveSettingFocus()`、`useSettingFocusOnRoute()`：在 `App.vue` 监听路由变化触发定位，并在再次导航或卸载时清理计时器与临时属性。
 
 ## queueStatusUtils.ts
@@ -372,7 +372,7 @@ STRM 正则输入的语法预检：
 
 ## timeUtils.ts
 
-时间格式化辅助。业务与审计时间戳统一使用后端返回的 UTC Unix 毫秒（`0` 表示未设置），在前端直接 `new Date(ms)` 并按浏览器本地环境格式化；日志字符串保持原始日志格式，不强制转换。耗时统一使用毫秒（`duration_ms`、`*_duration_ms`）。
+时间格式化辅助。业务与审计时间戳统一使用后端返回的 UTC Unix 毫秒（`0` 表示未设置），在前端直接 `new Date(ms)` 并按浏览器本地环境格式化；日志字符串保持原始日志格式，不强制转换。耗时统一使用毫秒（`duration_ms`、`*_duration_ms`、`elapsed_ms`）。
 
 完整时间字段策略见 [`docs/reference/database-schema.md`](../../../docs/reference/database-schema.md#时间字段策略)，Emby 同步状态字段说明见 [`docs/architecture/emby-library-sync.md`](../../../docs/architecture/emby-library-sync.md)。
 

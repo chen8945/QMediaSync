@@ -220,31 +220,30 @@ describe('useUpdateBadge', () => {
     await router.isReady()
 
     let resolveInitialFetch!: () => void
-    const adapter = vi.fn(
-      (config) =>
-        new Promise((resolve) => {
-          resolveInitialFetch = () =>
-            resolve({
-              config,
-              status: 200,
-              statusText: 'OK',
-              headers: {},
-              data: {
-                status: 200,
-                data: {
-                  auto_check_enabled: true,
-                  has_update: false,
-                  latest_version: 'v1.0.0',
-                  current_version: 'v1.0.0',
-                  is_prerelease_current: false,
-                  checked_at: 1700000000000,
-                  online_update_supported: true,
-                  auto_update_eligible: true,
-                },
-              },
-            })
-        }),
-    )
+    const adapter = vi.fn(async (config) => {
+      await new Promise<void>((resolve) => {
+        resolveInitialFetch = resolve
+      })
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          status: 200,
+          data: {
+            auto_check_enabled: true,
+            has_update: false,
+            latest_version: 'v1.0.0',
+            current_version: 'v1.0.0',
+            is_prerelease_current: false,
+            checked_at: 1700000000000,
+            online_update_supported: true,
+            auto_update_eligible: true,
+          },
+        },
+      }
+    })
     const http = axios.create({ adapter })
 
     let api!: ReturnType<typeof useUpdateBadge>

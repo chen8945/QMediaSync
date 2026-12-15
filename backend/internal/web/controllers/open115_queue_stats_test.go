@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -133,11 +134,14 @@ func TestGetQueueStatsReturnsTotalWaitTimeWhenThrottled(t *testing.T) {
 	if got := resp.Data["is_throttled"].(bool); !got {
 		t.Fatal("is_throttled = false，期望 true")
 	}
-	if got := resp.Data["throttle_wait_time"].(string); got != "1m0s" {
-		t.Fatalf("throttle_wait_time = %q，期望 1m0s", got)
+	if got := resp.Data["throttle_wait_time"].(string); got != helpers.FormatDurationMs(time.Minute.Milliseconds()) {
+		t.Fatalf("throttle_wait_time = %q，期望 %q", got, helpers.FormatDurationMs(time.Minute.Milliseconds()))
 	}
-	if got := resp.Data["throttled_remaining_time"].(string); got == "" {
-		t.Fatal("throttled_remaining_time 为空，期望返回剩余限流时间")
+	if got := resp.Data["throttled_elapsed_time"].(string); got == "" || strings.ContainsAny(got, "µn") {
+		t.Fatalf("throttled_elapsed_time = %q，期望可读毫秒/秒中文格式", got)
+	}
+	if got := resp.Data["throttled_remaining_time"].(string); got == "" || strings.ContainsAny(got, "µn") {
+		t.Fatalf("throttled_remaining_time = %q，期望可读毫秒/秒中文格式", got)
 	}
 }
 

@@ -226,6 +226,9 @@ describe('恢复结果与重启服务交互', () => {
     const wrapper = mount(App, {
       global: {
         plugins: [pinia, router, ElementPlus],
+        provide: {
+          [httpKey]: { get: vi.fn().mockResolvedValue({ data: { status: 200, data: null } }) },
+        },
         stubs: {
           DirectoryOperations: true,
           ElDialog: {
@@ -245,7 +248,7 @@ describe('恢复结果与重启服务交互', () => {
       restart_requested: false,
       count: 2,
       total: 2,
-      elapsed: 1,
+      elapsed_ms: 1000,
       desc: '',
       error_msg: '',
       ...overrides,

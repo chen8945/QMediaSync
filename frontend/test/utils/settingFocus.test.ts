@@ -358,4 +358,72 @@ describe('settingFocus 定位、高亮与聚焦', () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(2)
     expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
   })
+
+  it('目标位于可见折叠面板内时自动展开并聚焦，不误展开隐藏标签页内的折叠面板', async () => {
+    const router = await createTestRouter('/settings/operations?setting=自动检查更新')
+
+    // 隐藏标签页内的同名折叠项：不得触发点击
+    const hiddenTab = document.createElement('div')
+    hiddenTab.style.display = 'none'
+    const hiddenCollapseItem = document.createElement('div')
+    hiddenCollapseItem.className = 'el-collapse-item'
+    const hiddenHeader = document.createElement('button')
+    hiddenHeader.type = 'button'
+    hiddenHeader.className = 'el-collapse-item__header'
+    const hiddenHeaderClick = vi.fn()
+    hiddenHeader.addEventListener('click', hiddenHeaderClick)
+    const hiddenWrap = document.createElement('div')
+    hiddenWrap.className = 'el-collapse-item__wrap'
+    hiddenWrap.style.display = 'none'
+    const hiddenRow = document.createElement('div')
+    hiddenRow.dataset.settingLabel = '自动检查更新'
+    hiddenWrap.appendChild(hiddenRow)
+    hiddenCollapseItem.append(hiddenHeader, hiddenWrap)
+    hiddenTab.appendChild(hiddenCollapseItem)
+    document.body.appendChild(hiddenTab)
+
+    // 当前可见页面内的默认收起折叠项
+    const collapseItem = document.createElement('div')
+    collapseItem.className = 'el-collapse-item'
+    const header = document.createElement('button')
+    header.type = 'button'
+    header.className = 'el-collapse-item__header'
+    const wrap = document.createElement('div')
+    wrap.className = 'el-collapse-item__wrap'
+    wrap.style.display = 'none'
+    const row = document.createElement('div')
+    row.dataset.settingLabel = '自动检查更新'
+    const switchBtn = document.createElement('button')
+    switchBtn.type = 'button'
+    switchBtn.setAttribute('role', 'switch')
+    row.appendChild(switchBtn)
+    const scrollIntoView = vi.fn()
+    row.scrollIntoView = scrollIntoView
+    wrap.appendChild(row)
+    collapseItem.append(header, wrap)
+    document.body.appendChild(collapseItem)
+
+    // 模拟 Element Plus 异步响应式展开
+    const headerClick = vi.fn(() => {
+      Promise.resolve().then(() => {
+        collapseItem.classList.add('is-active')
+        wrap.style.display = ''
+      })
+    })
+    header.addEventListener('click', headerClick)
+
+    const handle = focusSettingByQuery(router, router.currentRoute.value)
+    await flushPromises()
+    vi.advanceTimersToNextFrame()
+    await flushPromises()
+    await advanceTwoFrames()
+
+    await expect(handle!.done).resolves.toBe(true)
+    expect(hiddenHeaderClick).not.toHaveBeenCalled()
+    expect(headerClick).toHaveBeenCalledTimes(1)
+    expect(collapseItem.classList.contains('is-active')).toBe(true)
+    expect(row.classList.contains(SETTING_HIGHLIGHT_CLASS)).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(switchBtn)
+  })
 })

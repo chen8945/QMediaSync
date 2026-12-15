@@ -21,7 +21,7 @@ export interface BackupStatusResponse {
   error_code?: string
   restore_outcome?: '' | 'not_started' | 'rolled_back' | 'committed' | 'uncertain'
   is_running: boolean
-  elapsed: number
+  elapsed_ms: number
   restart_required?: boolean
   restart_supported?: boolean
   restart_requested?: boolean
