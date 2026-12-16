@@ -187,7 +187,8 @@ func testGenerationMissingUpload(t *testing.T, account *models.Account, sp *mode
 	if err := db.Db.Model(task).Updates(updates).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := models.ClearUploadSuccessAndFailed(); err != nil {
+	// 直接删除上传记录模拟缺失场景（ClearUploadSuccessAndFailed 已受活跃 STRM 依赖保护不会误删）。
+	if err := db.Db.Delete(upload).Error; err != nil {
 		t.Fatal(err)
 	}
 	healthy := retryFile(t, sp, "healthy")

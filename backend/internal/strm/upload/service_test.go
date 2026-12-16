@@ -1503,6 +1503,9 @@ func TestHandleStableFileScopeChangeUsesRelativeMemoryCacheUntilForce(t *testing
 	writeFileWithMtime(t, filePath, []byte("movie"), clock.Now())
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.RemoteRootPath = "/remote/old"
+	if err := db.Db.Model(rule).Update("remote_root_path", rule.RemoteRootPath).Error; err != nil {
+		t.Fatalf("更新旧远端根目录失败: %v", err)
+	}
 
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -1540,6 +1543,9 @@ func TestHandleStableFileScopeChangeUsesRelativeMemoryCacheUntilForce(t *testing
 	}
 
 	rule.RemoteRootPath = "/remote/new"
+	if err := db.Db.Model(rule).Update("remote_root_path", rule.RemoteRootPath).Error; err != nil {
+		t.Fatalf("更新新远端根目录失败: %v", err)
+	}
 	if err := service.HandleStableFile(context.Background(), rule, filePath); err != nil {
 		t.Fatalf("范围变更后处理稳定文件失败: %v", err)
 	}
@@ -2022,6 +2028,9 @@ func TestServiceReplacesRemoteConflictBeforeUpload(t *testing.T) {
 	writeFileWithMtime(t, filePath, []byte("movie"), time.Unix(600, 0))
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+	if err := db.Db.Model(rule).Update("overwrite_mode", rule.OverwriteMode).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	remoteClient := &fakeRemoteClient{
 		parentID: "remote-root",
@@ -2054,6 +2063,9 @@ func TestServiceWritesPendingReplaceBeforeDeletingRemoteConflict(t *testing.T) {
 	writeFileWithMtime(t, filePath, []byte("movie"), time.Unix(601, 0))
 	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
 	rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+	if err := db.Db.Model(rule).Update("overwrite_mode", rule.OverwriteMode).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	service := NewService(ServiceOptions{})
 	var sawPendingReplace bool

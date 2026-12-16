@@ -936,3 +936,87 @@ func TestUpload115RapidWaitReinitHandlesNeedSignAndFinishesRapidUpload(t *testin
 		t.Fatalf("秒传结果异常: %+v", result)
 	}
 }
+
+func TestUpload115ReplaceConflictOverridesSkipUploadAfterRapidWaitTimeout(t *testing.T) {
+	setupTransferTestDB(t)
+	localPath := filepath.Join(t.TempDir(), "replaced.mkv")
+	if err := os.WriteFile(localPath, []byte("replaced-115-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := BuildUpload115LocalFileInfo(localPath, "replaced.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DbUploadTask{
+		Source:               models.UploadSourceDirectoryMonitor,
+		SourceType:           models.SourceType115,
+		AccountId:            903,
+		FileName:             info.FileName,
+		LocalFullPath:        localPath,
+		RemotePathId:         "parent-903",
+		RemoteFullPath:       "/remote/replaced.mkv",
+		ReplacedRemoteFileId: "deleted-old-remote-id",
+		Status:               models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	session := &models.UploadSession{
+		UploadTaskId: task.ID,
+		AccountId:    task.AccountId,
+		ParentFileId: task.RemotePathId,
+		Status:       models.UploadSessionStatusInit,
+	}
+	if err := session.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var tokenCalls int
+	client := v115open.NewClient(903, "", "test-token", "")
+	client.SetTransport(upload115StubTransport(func(req *http.Request) (*http.Response, error) {
+		var resp any
+		switch req.URL.Path {
+		case "/open/upload/init":
+			resp = map[string]any{
+				"state": true,
+				"code":  0,
+				"data": map[string]any{
+					"status":    v115open.UploadInitStatusNeedUpload,
+					"pick_code": "pick-903",
+					"bucket":    "bucket-903",
+					"object":    "object-903",
+				},
+			}
+		case "/open/upload/get_token":
+			tokenCalls++
+			// 到达真实 OSS 分片上传阶段即证明未跳过上传，返回可控错误结束用例。
+			resp = map[string]any{"state": false, "code": 500, "message": "stop_at_real_upload"}
+		default:
+			return nil, fmt.Errorf("意外请求：%s %s", req.Method, req.URL.Path)
+		}
+		body, err := json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(body)),
+			Request:    req,
+		}, nil
+	}))
+
+	policy := v115open.RapidUploadWaitPolicy{
+		Enabled:    true,
+		SkipUpload: true,
+		Timeout:    25 * time.Millisecond,
+		Interval:   10 * time.Millisecond,
+	}
+	result, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, policy)
+	if result.UploadResult == models.UploadResultSkippedAfterRapidWait {
+		t.Fatal("已删除远端旧文件的覆盖任务严禁在秒传超时后跳过上传")
+	}
+	if err == nil || tokenCalls == 0 {
+		t.Fatalf("期望继续进入真实 OSS 上传获取凭证，tokenCalls=%d err=%v result=%+v", tokenCalls, err, result)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,5 +211,74 @@ func TestUploadQueueBaiduPanConcurrency(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUploadBaiduPanFileRejectsSilentAutoRenamePath(t *testing.T) {
+	prevBaiduQPS := baidupan.CurrentAPIRateLimit()
+	baidupan.SetAPIRateLimit(1000)
+	t.Cleanup(func() { baidupan.SetAPIRateLimit(prevBaiduQPS) })
+	oldHTTPClient, oldLog := http.DefaultClient, helpers.BaiduPanLog
+	t.Cleanup(func() {
+		http.DefaultClient, helpers.BaiduPanLog = oldHTTPClient, oldLog
+	})
+	setupUpload115ProcessedTestDB(t)
+	helpers.BaiduPanLog = helpers.AppLogger
+	if err := db.Db.AutoMigrate(&models.Account{}); err != nil {
+		t.Fatal(err)
+	}
+
+	localFile := filepath.Join(t.TempDir(), "movie.mkv")
+	if err := os.WriteFile(localFile, []byte("baidu-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	account := &models.Account{
+		ID:         uint(2_000_000 + baiduQueueAccountID.Add(1)),
+		Name:       "baidu-rename-guard",
+		SourceType: models.SourceTypeBaiduPan,
+		Token:      "token-rename-guard",
+	}
+	if err := db.Db.Create(account).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DbUploadTask{
+		Source:              models.UploadSourceDirectoryMonitor,
+		SourceType:          models.SourceTypeBaiduPan,
+		AccountId:           account.ID,
+		Account:             account,
+		LocalFullPath:       localFile,
+		RemoteFullPath:      "/media/movie.mkv",
+		FileName:            "movie.mkv",
+		Status:              models.UploadStatusUploading,
+		SourceCleanupStatus: models.UploadSourceCleanupStatusPending,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	http.DefaultClient = &http.Client{Transport: baiduUploadTransport(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("method") {
+		case "precreate":
+			_, _ = io.WriteString(w, `{"errno":0,"uploadid":"uid-1","block_list":[0]}`)
+		case "upload":
+			_, _ = io.WriteString(w, `{"errno":0,"md5":"chunk-md5"}`)
+		case "create":
+			// 模拟百度网盘 rtype=2 遇冲突静默重命名为 movie(1).mkv。
+			_, _ = io.WriteString(w, `{"errno":0,"fs_id":888,"mtime":1700000000,"path":"/media/movie(1).mkv","size":13}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})}
+
+	if ok := UploadBaiduPanFile(t.Context(), task); ok {
+		t.Fatal("百度网盘静默自动重命名后不应返回上传成功")
+	}
+	var reloaded models.DbUploadTask
+	if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Status != models.UploadStatusFailed || !strings.Contains(reloaded.Error, "自动重命名") {
+		t.Fatalf("百度静默重命名未正确标记失败：status=%s err=%q", reloaded.Status.String(), reloaded.Error)
 	}
 }

@@ -1636,3 +1636,171 @@ func assertUploadTaskCleanupLocksEmpty(t *testing.T) {
 		t.Fatalf("uploadTaskCleanupLocks 未回收，剩余条目数 = %d", remaining)
 	}
 }
+
+func TestDisableDirectoryUploadRuleCancelsAndBlocksSourceCleanup(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	monitorPath := t.TempDir()
+	filePath := filepath.Join(monitorPath, "disable-stop.mkv")
+	writeFileWithMtime(t, filePath, []byte("keep-on-disable"), time.Now())
+	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+	rule.StrmEnabled = false
+	rule.DeleteSourceAfterSuccess = true
+	if err := db.Db.Save(rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+	task.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+	if err := db.Db.Save(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 独立开关停用规则必须撤销已有待删源意图，并保留源文件。
+	if _, err := models.SetDirectoryUploadRuleEnabled(rule.ID, false); err != nil {
+		t.Fatalf("停用目录监控规则失败: %v", err)
+	}
+	var reloaded models.DbUploadTask
+	if err := db.Db.First(&reloaded, task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+		t.Fatalf("停用规则后待清理状态 = %s，期望 none", reloaded.SourceCleanupStatus)
+	}
+
+	// 2. 即使陈旧任务仍带 pending 落盘，停用状态下任何清理入口与补偿任务均不得删盘，并应收敛为 none。
+	staleTask := createCleanupUploadTask(t, rule, filePath, models.UploadResultMultipartUploaded)
+	staleTask.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+	if err := db.Db.Save(staleTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupSourceAfterPureUploadSuccess(staleTask.ID); err != nil {
+		t.Fatalf("停用规则清理调用不应报错: %v", err)
+	}
+	assertPathExists(t, filePath)
+	var reloadedStale models.DbUploadTask
+	if err := db.Db.First(&reloadedStale, staleTask.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloadedStale.SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+		t.Fatalf("停用规则陈旧任务状态 = %s，期望 none", reloadedStale.SourceCleanupStatus)
+	}
+
+	// 3. 补偿扫描同样应收敛孤儿 pending（如 skipped_after_rapid_wait）而非删盘。
+	skippedTask := createCleanupUploadTask(t, rule, filePath, models.UploadResultSkippedAfterRapidWait)
+	skippedTask.DirectoryUploadRuleId = models.UintPtr(rule.ID)
+	if err := db.Db.Save(skippedTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	cleaned, err := CleanupCompletedStrmDependencies(100)
+	if err != nil {
+		t.Fatalf("补偿清理失败: %v", err)
+	}
+	if cleaned != 0 {
+		t.Fatalf("停用规则与秒传跳过任务不应触发删源，cleaned=%d", cleaned)
+	}
+	assertPathExists(t, filePath)
+	var reloadedSkipped models.DbUploadTask
+	if err := db.Db.First(&reloadedSkipped, skippedTask.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if reloadedSkipped.SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+		t.Fatalf("skipped_after_rapid_wait 孤儿 pending 未收敛: %s", reloadedSkipped.SourceCleanupStatus)
+	}
+}
+
+func TestHandleStableFileRejectsStaleRuleSnapshotAndProtectsReplaceConflict(t *testing.T) {
+	t.Run("stale_rule_snapshot_aborts_enqueue_after_disable", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "stale-snapshot.mkv")
+		writeFileWithMtime(t, filePath, []byte("stale-payload"), time.Now())
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.DeleteSourceAfterSuccess = true
+		if err := db.Db.Save(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+		staleCopy := *rule
+
+		// 模拟 HandleStableFile 持旧快照执行慢网络操作期间，用户停用规则。
+		if _, err := models.SetDirectoryUploadRuleEnabled(rule.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(ServiceOptions{RemoteClient: &fakeRemoteClient{parentID: "parent-1"}})
+		if err := svc.HandleStableFile(t.Context(), &staleCopy, filePath); err != nil {
+			t.Fatalf("过期快照应静默中止入队，而非报错: %v", err)
+		}
+		var count int64
+		if err := db.Db.Model(&models.DbUploadTask{}).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("已停用规则的过期快照不应创建上传任务，实际数量 = %d", count)
+		}
+	})
+
+	t.Run("replace_conflict_skips_remote_delete_when_cross_source_active_upload_or_mode_changed", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "conflict.mkv")
+		writeFileWithMtime(t, filePath, []byte("new-version"), time.Now())
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		if err := db.Db.Save(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 规则快照仍为 replace_conflict，但数据库已改为 skip_same -> 不得删除远端旧文件。
+		staleReplaceRule := *rule
+		updated := *rule
+		updated.OverwriteMode = models.DirectoryUploadOverwriteSkipSame
+		if err := models.UpdateDirectoryUploadRule(&updated); err != nil {
+			t.Fatal(err)
+		}
+		remoteModeChanged := &fakeRemoteClient{
+			parentID: "parent-1",
+			files: map[string]*RemoteFile{
+				"conflict.mkv": {ID: "remote-old-id", Name: "conflict.mkv", Size: 999},
+			},
+		}
+		svcModeChanged := NewService(ServiceOptions{RemoteClient: remoteModeChanged})
+		if err := svcModeChanged.HandleStableFile(t.Context(), &staleReplaceRule, filePath); err != nil {
+			t.Fatalf("规则变更后应静默中止而非报错: %v", err)
+		}
+		if len(remoteModeChanged.deletedFileIDs) != 0 {
+			t.Fatalf("规则改为 skip_same 后绝不可执行覆盖删除，deleted=%v", remoteModeChanged.deletedFileIDs)
+		}
+
+		// 2. 切回 replace_conflict，但另一来源（strm_sync）已对同一远端目标存在活跃上传任务 -> 跨来源拦截删旧。
+		updated.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		if err := models.UpdateDirectoryUploadRule(&updated); err != nil {
+			t.Fatal(err)
+		}
+		existingActive := &models.DbUploadTask{
+			Source:         models.UploadSourceStrm,
+			AccountId:      updated.AccountId,
+			SourceType:     models.SourceType115,
+			LocalFullPath:  filepath.Join(t.TempDir(), "conflict.mkv"),
+			RemoteFullPath: "/remote/conflict.mkv",
+			RemotePathId:   "parent-1",
+			FileName:       "conflict.mkv",
+			Status:         models.UploadStatusUploading,
+		}
+		if err := db.Db.Create(existingActive).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		remote := &fakeRemoteClient{
+			parentID: "parent-1",
+			files: map[string]*RemoteFile{
+				"conflict.mkv": {ID: "remote-old-id", Name: "conflict.mkv", Size: 999},
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		err := svc.HandleStableFile(t.Context(), &updated, filePath)
+		if err == nil {
+			t.Fatal("跨来源活跃上传任务命中同一远端目标时，replace_conflict 应拒绝覆盖删除")
+		}
+		if len(remote.deletedFileIDs) != 0 {
+			t.Fatalf("存在跨来源活跃上传任务时绝不可先删除远端旧文件，deleted=%v", remote.deletedFileIDs)
+		}
+	})
+}

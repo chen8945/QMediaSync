@@ -100,6 +100,10 @@ func executeUploadTask(ctx context.Context, task *models.DbUploadTask) uploadTas
 		return uploadTaskExecutionResult{}
 	}
 	if err := markRemoteCompletedPendingFinalizeWithRetry(ctx, task); err != nil {
+		if errors.Is(err, models.ErrUploadTaskStateChanged) {
+			helpers.AppLogger.Debugf("[上传] 任务在收尾前已被取消或状态变更，跳过标记完成：task_id=%d", task.ID)
+			return uploadTaskExecutionResult{}
+		}
 		if ctx.Err() == nil {
 			task.Fail(fmt.Errorf("持久化远端完成待收尾状态失败：%w", err))
 		}
@@ -117,8 +121,8 @@ func markRemoteCompletedPendingFinalizeWithRetry(ctx context.Context, task *mode
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		err = task.MarkRemoteCompletedPendingFinalize()
-		if err == nil {
-			return nil
+		if err == nil || errors.Is(err, models.ErrUploadTaskStateChanged) {
+			return err
 		}
 		if attempt == attempts {
 			break
@@ -206,6 +210,10 @@ func UploadBaiduPanFile(ctx context.Context, task *models.DbUploadTask) bool {
 		failUploadTaskIfNotCancelled(ctx, task, errors.New("百度网盘上传返回空响应"))
 		return false
 	}
+	if err := verifyBaiduUploadResultPath(task.RemoteFullPath, resp.Path); err != nil {
+		failUploadTaskIfNotCancelled(ctx, task, err)
+		return false
+	}
 	mtime, hasUsableMtime := ApplyBaiduUploadResponse(task, resp)
 	task.UploadResult = models.UploadResultMultipartUploaded
 	task.UploadedBytes = resolveUploadedBytes(task, resp.Size)
@@ -255,6 +263,35 @@ func ApplyBaiduUploadResponse(task *models.DbUploadTask, response *baidupan.Uplo
 		return 0, false
 	}
 	return mtimeMs, true
+}
+
+func verifyBaiduUploadResultPath(expectedRemotePath string, actualRemotePath *string) error {
+	if actualRemotePath == nil || strings.TrimSpace(*actualRemotePath) == "" {
+		return nil
+	}
+	expected := normalizeBaiduUploadComparePath(expectedRemotePath)
+	actual := normalizeBaiduUploadComparePath(*actualRemotePath)
+	if expected != "" && actual != expected {
+		return fmt.Errorf("百度网盘远端目标路径发生冲突并被自动重命名为 %q（预期 %q），拒绝标记完成", actual, expected)
+	}
+	return nil
+}
+
+func normalizeBaiduUploadComparePath(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(raw, "\\", "/")
+	for strings.Contains(slashed, "//") {
+		slashed = strings.ReplaceAll(slashed, "//", "/")
+	}
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	if len(slashed) > 1 {
+		slashed = strings.TrimRight(slashed, "/")
+	}
+	return slashed
 }
 
 // UploadOpenListFile 执行 OpenList 流式上传并补齐 STRM 元数据详情。

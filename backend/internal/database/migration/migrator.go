@@ -351,9 +351,10 @@ func cancelDuplicateActiveUploadTasks(dbConn *gorm.DB) error {
 			result := dbConn.Model(&models.DbUploadTask{}).
 				Where("id = ? AND status IN ?", task.ID, models.ActiveUploadTaskStatuses()).
 				Updates(map[string]any{
-					"status":        models.UploadStatusCancelled,
-					"error_message": fmt.Sprintf("数据库迁移时取消：同一远端目标已存在活跃上传任务 %d", retained.ID),
-					"ended_at":      helpers.NowUnixMilli(),
+					"status":                models.UploadStatusCancelled,
+					"error_message":         fmt.Sprintf("数据库迁移时取消：同一远端目标已存在活跃上传任务 %d", retained.ID),
+					"ended_at":              helpers.NowUnixMilli(),
+					"source_cleanup_status": models.PendingSourceCleanupToNoneExpr(),
 				})
 			if result.Error != nil {
 				return fmt.Errorf("取消重复活跃上传任务 %d 失败：%w", task.ID, result.Error)

@@ -1376,10 +1376,32 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							}
 							return nil
 						case metadataMtimeActionUpload:
-							// 本地比网盘新，需要删除网盘旧文件并上传新文件
+							// 本地比网盘新，先确认本地与远端目标均无活跃上传任务，再删除网盘旧文件并上传新文件。
+							canUpload, err := models.CheckCanUploadByLocalPath(s.Context, models.UploadSourceStrm, path)
+							if err != nil {
+								s.Logger.Warnf("查询本地元数据上传任务失败：local_path=%s，错误=%v", path, err)
+								s.recordLocalFileFailure(path, err)
+								return fatalSyncError(err)
+							}
+							if !canUpload {
+								s.Logger.Debugf("本地元数据文件 %s 已存在活跃上传任务，跳过覆盖上传", path)
+								return nil
+							}
+							uploadFile := existsFile.GetSyncFile(s, s.Account.BaseUrl)
+							uploadFile.SyncPathId = s.persistedSyncPathID()
+							activeTarget, err := models.FindActiveUploadTaskForSyncFile(s.Context, uploadFile)
+							if err != nil {
+								s.Logger.Warnf("查询远端元数据活跃上传任务失败：local_path=%s，file_id=%s，错误=%v", path, existsFile.GetFileId(), err)
+								s.recordLocalFileFailure(path, err)
+								return fatalSyncError(err)
+							}
+							if activeTarget != nil {
+								s.Logger.Debugf("远端元数据目标已存在活跃上传任务（ID=%d），跳过删除旧文件：local_path=%s，file_id=%s", activeTarget.ID, path, existsFile.GetFileId())
+								return nil
+							}
 							s.Logger.Debugf("本地元数据文件 %s 由于修改时间比网盘新 %d > %d 所以需要上传", path, localMTime, existsFile.MTime)
 							// 1. 删除网盘旧文件
-							err := s.SyncDriver.DeleteFile(s.Context, existsFile.ParentId, []string{existsFile.GetFileId()})
+							err = s.SyncDriver.DeleteFile(s.Context, existsFile.ParentId, []string{existsFile.GetFileId()})
 							if err != nil {
 								s.Logger.Errorf("删除网盘旧文件 %s 失败：错误类型=%T", existsFile.GetFileId(), err)
 								s.recordLocalFileFailure(path, err)
@@ -1389,8 +1411,6 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 								return nil
 							}
 							// 2. 添加上传任务
-							uploadFile := existsFile.GetSyncFile(s, s.Account.BaseUrl)
-							uploadFile.SyncPathId = s.persistedSyncPathID()
 							if err := models.AddUploadTaskFromSyncFile(uploadFile); err != nil {
 								s.Logger.Warnf("添加元数据上传任务失败：local_path=%s，file_id=%s，错误=%v", path, existsFile.GetFileId(), err)
 								s.recordLocalFileFailure(path, err)

@@ -1707,6 +1707,10 @@ func completeStrmGenerationTaskAfterSideEffects(ctx context.Context, service *St
 	}
 	if task.Status != models.StrmGenerationStatusSkipped {
 		cleanupDirectoryUploadSourcesAfterStrmSuccess(task)
+	} else if task.UploadTaskId > 0 {
+		if err := models.ClearPendingSourceCleanupForUploadTaskIfNoActiveStrm(task.UploadTaskId); err != nil {
+			helpers.AppLogger.Warnf("STRM 任务跳过后收敛待删源状态失败：upload_task_id=%d err=%v", task.UploadTaskId, err)
+		}
 	}
 	return nil
 }

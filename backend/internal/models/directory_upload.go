@@ -363,6 +363,7 @@ func SetDirectoryUploadRuleEnabledWithDB(tx *gorm.DB, ruleID uint, enabled bool)
 		rule.LoadIgnorePatterns()
 		return &rule, nil
 	}
+	wasEnabled := rule.Enabled
 	rule.Enabled = enabled
 	if enabled {
 		checkRule := rule
@@ -370,6 +371,11 @@ func SetDirectoryUploadRuleEnabledWithDB(tx *gorm.DB, ruleID uint, enabled bool)
 			return nil, err
 		}
 		if err := ValidateDirectoryUploadRuleScopeWithDB(tx, &checkRule); err != nil {
+			return nil, err
+		}
+	} else if wasEnabled {
+		// 停用规则时必须撤销既有待删源意图，避免在途或补偿任务在规则停用后仍继续删盘。
+		if err := cancelPendingDirectoryUploadCleanupWithDB(tx, []uint{rule.ID}); err != nil {
 			return nil, err
 		}
 	}
@@ -743,6 +749,13 @@ func cleanupBoundaryChanged(existing *DirectoryUploadRule, next *DirectoryUpload
 	if existing == nil || next == nil || !existing.DeleteSourceAfterSuccess {
 		return false
 	}
+	return (existing.Enabled && !next.Enabled) || cleanupScopeBoundaryChanged(existing, next)
+}
+
+func cleanupScopeBoundaryChanged(existing *DirectoryUploadRule, next *DirectoryUploadRule) bool {
+	if existing == nil || next == nil || !existing.DeleteSourceAfterSuccess {
+		return false
+	}
 	return !next.DeleteSourceAfterSuccess ||
 		existing.StrmEnabled != next.StrmEnabled ||
 		existing.AccountId != next.AccountId ||
@@ -978,6 +991,7 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 		}
 	}
 	changedBoundaryIDs := make([]uint, 0)
+	resetProcessedIDs := make([]uint, 0)
 	for _, rule := range finalRules {
 		if rule.ID == 0 {
 			continue
@@ -985,6 +999,9 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 		existing := existingByID[rule.ID]
 		if cleanupBoundaryChanged(existing, rule) {
 			changedBoundaryIDs = append(changedBoundaryIDs, rule.ID)
+		}
+		if cleanupScopeBoundaryChanged(existing, rule) {
+			resetProcessedIDs = append(resetProcessedIDs, rule.ID)
 		}
 	}
 	affectedCleanupRuleIDs := append(append([]uint{}, deletedIDs...), changedBoundaryIDs...)
@@ -996,8 +1013,10 @@ func SaveDirectoryUploadRulesForSyncPathWithDB(tx *gorm.DB, syncPath *SyncPath, 
 			return nil, err
 		}
 	}
-	if len(affectedCleanupRuleIDs) > 0 {
-		if err := tx.Where("rule_id IN ?", affectedCleanupRuleIDs).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
+	// 仅删除规则或实质修改作用域/删源边界时清理处理账本；单纯停用规则保留账本，避免重启用时重复上传。
+	processedResetRuleIDs := append(append([]uint{}, deletedIDs...), resetProcessedIDs...)
+	if len(processedResetRuleIDs) > 0 {
+		if err := tx.Where("rule_id IN ?", processedResetRuleIDs).Delete(&DirectoryUploadProcessedFile{}).Error; err != nil {
 			return nil, err
 		}
 	}

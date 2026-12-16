@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"qmediasync/internal/cloud/baidupan"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
@@ -472,6 +473,9 @@ func TestHandleStableFileInfersStandaloneSourceTypeFromAccount(t *testing.T) {
 				StrmEnabled:              false,
 				ProcessedCacheTTLSeconds: 600,
 			}
+			if err := db.Db.Create(rule).Error; err != nil {
+				t.Fatal(err)
+			}
 			svc := NewService(ServiceOptions{
 				Now:          func() time.Time { return time.Unix(1700003100, 0) },
 				RemoteClient: &fakeRemoteClient{parentID: tt.remoteRoot},
@@ -879,6 +883,109 @@ func TestReplaceConflictPreservesLeadingSpaceFilename(t *testing.T) {
 		}
 		if len(baiduListDirs) != 1 || baiduListDirs[0] != "/apps/media/Show " || len(baiduDeletePaths) != 1 || baiduDeletePaths[0] != "/apps/media/Show /clip.mkv" {
 			t.Fatalf("BaiduPan 目录路径被裁剪：list=%v del=%v", baiduListDirs, baiduDeletePaths)
+		}
+	})
+}
+
+func TestBaiduPanEnsureDirAndFindFileConflictHandling(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+	prevBaiduQPS := baidupan.CurrentAPIRateLimit()
+	baidupan.SetAPIRateLimit(1000)
+	t.Cleanup(func() { baidupan.SetAPIRateLimit(prevBaiduQPS) })
+	oldHTTPClient := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = oldHTTPClient })
+
+	cases := []struct {
+		name           string
+		secondListBody string
+		wantNoRetry    bool
+	}{
+		{
+			name:           "mkdir_conflict_then_absent_means_non_dir_no_retry",
+			secondListBody: `{"errno":-9}`,
+			wantNoRetry:    true,
+		},
+		{
+			name:           "mkdir_conflict_then_transient_error_remains_retryable",
+			secondListBody: `{"errno":500}`,
+			wantNoRetry:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var listCalls int
+			http.DefaultClient = &http.Client{Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "application/json")
+				switch req.URL.Query().Get("method") {
+				case "list":
+					listCalls++
+					if listCalls == 1 {
+						_, _ = rec.WriteString(`{"errno":-9}`)
+					} else {
+						_, _ = rec.WriteString(tc.secondListBody)
+					}
+				case "create":
+					_, _ = rec.WriteString(`{"errno":-8}`)
+				default:
+					rec.WriteHeader(http.StatusBadRequest)
+				}
+				resp := rec.Result()
+				resp.Request = req
+				return resp, nil
+			})}
+			acc := &models.Account{
+				BaseModel:  models.BaseModel{ID: uint(3_800_000 + remoteClientTestAccountSeq.Add(1))},
+				SourceType: models.SourceTypeBaiduPan,
+				Name:       tc.name,
+				Token:      "bd-token",
+			}
+			if err := db.Db.Create(acc).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc := NewService(ServiceOptions{})
+			rule := &models.DirectoryUploadRule{AccountId: acc.ID, SourceType: models.SourceTypeBaiduPan, RemoteRootPath: "/apps/media"}
+			rc, err := svc.remote(t.Context(), rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = rc.EnsureDir(t.Context(), rule, "Show")
+			if err == nil {
+				t.Fatal("期望 EnsureDir 返回错误")
+			}
+			if gotNoRetry := errors.Is(err, errStableFileNoRetry); gotNoRetry != tc.wantNoRetry {
+				t.Fatalf("EnsureDir errors.Is(errStableFileNoRetry) = %v，期望 %v，err=%v", gotNoRetry, tc.wantNoRetry, err)
+			}
+		})
+	}
+
+	t.Run("find_file_rejects_same_name_directory", func(t *testing.T) {
+		http.DefaultClient = &http.Client{Transport: mockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			_, _ = rec.WriteString(`{"errno":0,"list":[{"fs_id":66,"path":"/apps/media/movie.mkv","server_filename":"movie.mkv","isdir":1}]}`)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		})}
+		acc := &models.Account{
+			BaseModel:  models.BaseModel{ID: uint(3_800_000 + remoteClientTestAccountSeq.Add(1))},
+			SourceType: models.SourceTypeBaiduPan,
+			Name:       "bd-same-name-dir",
+			Token:      "bd-token",
+		}
+		if err := db.Db.Create(acc).Error; err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(ServiceOptions{})
+		rc, err := svc.remote(t.Context(), &models.DirectoryUploadRule{AccountId: acc.ID, SourceType: models.SourceTypeBaiduPan})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = rc.FindFile(t.Context(), "/apps/media", "movie.mkv")
+		if !errors.Is(err, errStableFileNoRetry) {
+			t.Fatalf("同名目录应返回 errStableFileNoRetry，实际 err=%v", err)
 		}
 	})
 }

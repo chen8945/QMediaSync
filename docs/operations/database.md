@@ -55,8 +55,8 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | --- | --- | --- | --- |
 | `clean_sync_and_transfer` | `syncs`、同步日志 | **7 天** | 与每日 `00:00` `ClearExpiredSyncRecords(7)` 统一按 `created_at` 判期，仅删终态（`2–6`）且 `ledger_status` 非 `pending`/`running`；`00:00` 任务附带扫描清理孤儿 `sync_*.log` |
 | `clean_sync_and_transfer` | `download_tasks` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态，保留 `pending`/`downloading` |
-| `clean_sync_and_transfer` | `upload_tasks`、`upload_sessions` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态并级联清理 `upload_sessions`；保留活跃／待收尾任务、`source_cleanup_status='pending'` 及仍被待入队／活跃 STRM 任务引用的记录 |
-| `clean_sync_and_transfer` | `strm_generation_tasks` | **14 天** | 仅删终态且无活跃父子任务、无未决目录监控依赖及 `source_cleanup_status != 'pending'` |
+| `clean_sync_and_transfer` | `upload_tasks`、`upload_sessions` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态并级联清理 `upload_sessions`；保留活跃／待收尾任务、已完成且非 `skipped_after_rapid_wait` 的 `source_cleanup_status='pending'` 及仍被待入队／活跃 STRM 任务引用的记录（手动清空已完成与失败队列复用同等保护） |
+| `clean_sync_and_transfer` | `strm_generation_tasks` | **14 天** | 仅删终态且无活跃父子任务、无未决目录监控依赖及不关联已完成且非 `skipped_after_rapid_wait` 的 `source_cleanup_status='pending'` 上传任务 |
 | `clean_sync_and_transfer` | `strm_webhook_requests` | **14 天** | 按 `updated_at`（回退 `created_at`），仅删过期且 `parent_task_id` 与 `task_ids_json` 关联任务均不在活跃态（`pending`/`running`/`finalizing`/`waiting_children`）的记录 |
 | `clean_sync_and_transfer` | `directory_upload_processed_files` | **30 天** | 清理过期 `failed`、无活跃引用过期 `pending_replace`、本地源文件已消失的成功终态及孤儿项 |
 | `clean_media_server_history` | `media_server_webhook_records`／`targets`／`observed_evidence_indices` | **30 天** | 仅删终态（`done`/`unresolved`）收件及级联／孤儿行 |

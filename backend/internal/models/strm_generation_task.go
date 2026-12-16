@@ -635,6 +635,7 @@ func RetireStrmGenerationTasksForMissingSyncPath(ctx context.Context, syncPathID
 		}
 		missing = true
 		message := fmt.Sprintf("同步目录已删除（ID: %d），STRM 任务无法继续；保留已生成文件和上传源文件", syncPathID)
+		var retiredUploadTaskIDs []uint
 		var afterID uint
 		for {
 			var tasks []StrmGenerationTask
@@ -660,6 +661,9 @@ func RetireStrmGenerationTasksForMissingSyncPath(ctx context.Context, syncPathID
 				if result.Error != nil {
 					return result.Error
 				}
+				if result.RowsAffected > 0 && task.UploadTaskId > 0 {
+					retiredUploadTaskIDs = append(retiredUploadTaskIDs, task.UploadTaskId)
+				}
 				if result.RowsAffected == 0 || task.ParentTaskId == 0 || lockedParent == nil {
 					continue
 				}
@@ -675,7 +679,7 @@ func RetireStrmGenerationTasksForMissingSyncPath(ctx context.Context, syncPathID
 				}
 			}
 			if len(tasks) < 256 {
-				return nil
+				return ClearPendingSourceCleanupForUploadTasksWithDB(tx, retiredUploadTaskIDs)
 			}
 			afterID = tasks[len(tasks)-1].ID
 		}
@@ -965,13 +969,21 @@ func CancelStrmGenerationTask(ctx context.Context, taskID uint) (*StrmGeneration
 			}
 		}
 
+		var cancelledUploadTaskIDs []uint
+		if target.UploadTaskId > 0 {
+			cancelledUploadTaskIDs = append(cancelledUploadTaskIDs, target.UploadTaskId)
+		}
 		if target.TaskType == StrmGenerationTaskTypeBatchFiles || target.TaskType == StrmGenerationTaskTypeDirectoryScan {
-			var cancelledChildren []uint
+			type cancelledChildRow struct {
+				ID           uint `gorm:"column:id"`
+				UploadTaskID uint `gorm:"column:upload_task_id"`
+			}
+			var cancelledChildRows []cancelledChildRow
 			if err := tx.Raw(
 				`UPDATE strm_generation_tasks
 				 SET status = ?, last_error = ?, updated_at = ?
 				 WHERE parent_task_id = ? AND status IN (?, ?, ?, ?)
-				 RETURNING id`,
+				 RETURNING id, upload_task_id`,
 				StrmGenerationStatusCancelled,
 				"父任务已取消",
 				helpers.NowUnixMilli(),
@@ -980,11 +992,21 @@ func CancelStrmGenerationTask(ctx context.Context, taskID uint) (*StrmGeneration
 				StrmGenerationStatusRunning,
 				StrmGenerationStatusFinalizing,
 				StrmGenerationStatusWaitingChildren,
-			).Scan(&cancelledChildren).Error; err != nil {
+			).Scan(&cancelledChildRows).Error; err != nil {
 				return err
+			}
+			cancelledChildren := make([]uint, 0, len(cancelledChildRows))
+			for _, row := range cancelledChildRows {
+				cancelledChildren = append(cancelledChildren, row.ID)
+				if row.UploadTaskID > 0 {
+					cancelledUploadTaskIDs = append(cancelledUploadTaskIDs, row.UploadTaskID)
+				}
 			}
 			slices.Sort(cancelledChildren)
 			cancelledIDs = append(cancelledIDs, cancelledChildren...)
+		}
+		if err := ClearPendingSourceCleanupForUploadTasksWithDB(tx, cancelledUploadTaskIDs); err != nil {
+			return err
 		}
 		return nil
 	})

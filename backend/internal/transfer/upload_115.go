@@ -276,6 +276,10 @@ func (runner Open115UploadRunner) uploadByInit(
 		return Upload115TaskResult{}, fmt.Errorf("保存 115 初始化调度信息失败：%w", err)
 	}
 
+	// 若覆盖冲突策略已提前删除远端旧文件，超时后必须继续真实上传，禁止跳过导致远端文件丢失。
+	if task != nil && strings.TrimSpace(task.ReplacedRemoteFileId) != "" {
+		policy.SkipUpload = false
+	}
 	if shouldWaitForRapidUpload(initResult, policy, info.FileSize) {
 		session.Status = models.UploadSessionStatusRapidWaiting
 		session.RapidWaitUntil = time.Now().Add(policy.Timeout).UTC().UnixMilli()
@@ -305,7 +309,7 @@ func (runner Open115UploadRunner) uploadByInit(
 		if err := session.Save(); err != nil {
 			return Upload115TaskResult{}, fmt.Errorf("保存秒传等待结果失败：%w", err)
 		}
-		if outcome.TimedOut && outcome.SkipUpload {
+		if outcome.TimedOut && outcome.SkipUpload && (task == nil || strings.TrimSpace(task.ReplacedRemoteFileId) == "") {
 			return Upload115TaskResult{
 				UploadResult: models.UploadResultSkippedAfterRapidWait,
 				ResumeState:  session.ResumeState,

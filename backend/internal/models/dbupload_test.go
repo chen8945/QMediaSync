@@ -1175,3 +1175,211 @@ func TestDbUploadTaskJSONOmitsLocalMtimeNs(t *testing.T) {
 		t.Fatalf("DbUploadTask JSON file_size = %v，期望 %d", decoded["file_size"], task.FileSize)
 	}
 }
+
+func TestUploadTaskStatusGuardsAndManualClearProtection(t *testing.T) {
+	t.Run("cancelled_task_cannot_be_resurrected_and_clears_pending_cleanup", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		task := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			AccountId:           21,
+			SourceType:          SourceType115,
+			LocalFullPath:       "/watch/cancelled.mkv",
+			RemoteFullPath:      "/remote/cancelled.mkv",
+			RemotePathId:        "p-21",
+			FileName:            "cancelled.mkv",
+			Status:              UploadStatusUploading,
+			SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// 并发取消应将 source_cleanup_status 从 pending 收敛为 none。
+		cancelCopy := *task
+		cancelCopy.cancelWithError(errors.New("源文件已变动"))
+
+		var afterCancel DbUploadTask
+		if err := db.Db.First(&afterCancel, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterCancel.Status != UploadStatusCancelled || afterCancel.SourceCleanupStatus != UploadSourceCleanupStatusNone {
+			t.Fatalf("取消后状态异常: status=%s cleanup=%s", afterCancel.Status.String(), afterCancel.SourceCleanupStatus)
+		}
+
+		// 在途 worker 持旧对象调用 MarkRemoteCompletedPendingFinalize / complete / Fail 均不得复活已取消任务。
+		if err := task.MarkRemoteCompletedPendingFinalize(); !errors.Is(err, ErrUploadTaskStateChanged) {
+			t.Fatalf("已取消任务 MarkRemoteCompletedPendingFinalize err = %v，期望 ErrUploadTaskStateChanged", err)
+		}
+		if err := task.complete(); !errors.Is(err, ErrUploadTaskStateChanged) {
+			t.Fatalf("已取消任务 complete err = %v，期望 ErrUploadTaskStateChanged", err)
+		}
+		task.Fail(errors.New("late worker error"))
+
+		var final DbUploadTask
+		if err := db.Db.First(&final, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if final.Status != UploadStatusCancelled {
+			t.Fatalf("已取消任务被意外覆盖为 %s", final.Status.String())
+		}
+	})
+
+	t.Run("ClearUploadSuccessAndFailed_protects_pending_cleanup_and_active_strm_but_removes_non_cleanup_terminals", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		if err := db.Db.AutoMigrate(&DirectoryUploadProcessedFile{}, &StrmGenerationTask{}, &UploadSession{}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 已完成且待删源（有效上传）-> 必须保留
+		protectedCleanup := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			SourceType:          SourceType115,
+			AccountId:           1,
+			LocalFullPath:       "/watch/keep-cleanup.mkv",
+			RemoteFullPath:      "/remote/keep-cleanup.mkv",
+			FileName:            "keep-cleanup.mkv",
+			Status:              UploadStatusCompleted,
+			UploadResult:        UploadResultMultipartUploaded,
+			SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		}
+		// 2. 已完成但关联活跃 STRM 任务 -> 必须保留
+		protectedStrm := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			SourceType:          SourceType115,
+			AccountId:           1,
+			LocalFullPath:       "/watch/keep-strm.mkv",
+			RemoteFullPath:      "/remote/keep-strm.mkv",
+			FileName:            "keep-strm.mkv",
+			Status:              UploadStatusCompleted,
+			UploadResult:        UploadResultMultipartUploaded,
+			SourceCleanupStatus: UploadSourceCleanupStatusNone,
+		}
+		// 3. 失败任务（即使遗留 pending）-> 永不删源，允许清除并级联删会话
+		removableFailed := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			SourceType:          SourceType115,
+			AccountId:           1,
+			LocalFullPath:       "/watch/remove-failed.mkv",
+			RemoteFullPath:      "/remote/remove-failed.mkv",
+			FileName:            "remove-failed.mkv",
+			Status:              UploadStatusFailed,
+			SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		}
+		// 4. 秒传跳过任务（即使遗留 pending）-> 永不删源，允许清除
+		removableSkipped := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			SourceType:          SourceType115,
+			AccountId:           1,
+			LocalFullPath:       "/watch/remove-skipped.mkv",
+			RemoteFullPath:      "/remote/remove-skipped.mkv",
+			FileName:            "remove-skipped.mkv",
+			Status:              UploadStatusCompleted,
+			UploadResult:        UploadResultSkippedAfterRapidWait,
+			SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		}
+		for _, item := range []*DbUploadTask{protectedCleanup, protectedStrm, removableFailed, removableSkipped} {
+			if err := db.Db.Create(item).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Db.Create(&StrmGenerationTask{
+			UploadTaskId: protectedStrm.ID,
+			TaskType:     StrmGenerationTaskTypeFile,
+			Status:       StrmGenerationStatusPending,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(&UploadSession{
+			UploadTaskId: removableFailed.ID,
+			AccountId:    1,
+			Status:       UploadSessionStatusFailed,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := ClearUploadSuccessAndFailed(); err != nil {
+			t.Fatalf("ClearUploadSuccessAndFailed 失败: %v", err)
+		}
+
+		var remaining []DbUploadTask
+		if err := db.Db.Order("id ASC").Find(&remaining).Error; err != nil {
+			t.Fatal(err)
+		}
+		gotIDs := make([]uint, 0, len(remaining))
+		for _, r := range remaining {
+			gotIDs = append(gotIDs, r.ID)
+		}
+		wantIDs := []uint{protectedCleanup.ID, protectedStrm.ID}
+		if !slices.Equal(gotIDs, wantIDs) {
+			t.Fatalf("手动清空后剩余上传任务 ID = %v，期望仅保留受保护任务 %v", gotIDs, wantIDs)
+		}
+		var sessionCount int64
+		if err := db.Db.Model(&UploadSession{}).Where("upload_task_id = ?", removableFailed.ID).Count(&sessionCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if sessionCount != 0 {
+			t.Fatalf("已清除失败任务的上传会话未级联回收，count=%d", sessionCount)
+		}
+	})
+
+	t.Run("completed_task_cannot_be_cancelled_and_zero_cutoff_deletes_nothing_and_latest_completed_strm_keeps_pending", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		if err := db.Db.AutoMigrate(&DirectoryUploadProcessedFile{}, &StrmGenerationTask{}, &UploadSession{}); err != nil {
+			t.Fatal(err)
+		}
+		done := &DbUploadTask{
+			Source:              UploadSourceDirectoryMonitor,
+			SourceType:          SourceType115,
+			AccountId:           1,
+			LocalFullPath:       "/watch/done.mkv",
+			RemoteFullPath:      "/remote/done.mkv",
+			FileName:            "done.mkv",
+			Status:              UploadStatusCompleted,
+			UploadResult:        UploadResultMultipartUploaded,
+			SourceCleanupStatus: UploadSourceCleanupStatusPending,
+		}
+		if err := db.Db.Create(done).Error; err != nil {
+			t.Fatal(err)
+		}
+		// 已完成任务不可被 Cancel 回写为 cancelled，且 cutoff=0 不应误删历史记录。
+		doneCopy := *done
+		doneCopy.Cancel()
+		var reloadedDone DbUploadTask
+		if err := db.Db.First(&reloadedDone, done.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloadedDone.Status != UploadStatusCompleted || reloadedDone.SourceCleanupStatus != UploadSourceCleanupStatusPending {
+			t.Fatalf("已完成任务被 Cancel 意外修改: status=%s cleanup=%s", reloadedDone.Status.String(), reloadedDone.SourceCleanupStatus)
+		}
+		if deleted, _, err := ClearExpiredUploadTasksWithDB(db.Db, 0); err != nil || deleted != 0 {
+			t.Fatalf("cutoff=0 不应删除任何记录: deleted=%d err=%v", deleted, err)
+		}
+
+		// 旧 STRM 任务 #1 被取消，但最新 STRM 文件任务 #2 已 completed -> 必须保留 pending 供清理流程收尾。
+		oldStrm := &StrmGenerationTask{
+			UploadTaskId: done.ID,
+			TaskType:     StrmGenerationTaskTypeFile,
+			Status:       StrmGenerationStatusPending,
+		}
+		newStrm := &StrmGenerationTask{
+			UploadTaskId: done.ID,
+			TaskType:     StrmGenerationTaskTypeFile,
+			Status:       StrmGenerationStatusCompleted,
+		}
+		if err := db.Db.Create(oldStrm).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(newStrm).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := CancelStrmGenerationTask(t.Context(), oldStrm.ID); err != nil {
+			t.Fatalf("取消旧 STRM 任务失败: %v", err)
+		}
+		if err := db.Db.First(&reloadedDone, done.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloadedDone.SourceCleanupStatus != UploadSourceCleanupStatusPending {
+			t.Fatalf("最新 STRM 任务已 completed 时取消旧任务误清了 pending: %s", reloadedDone.SourceCleanupStatus)
+		}
+	})
+}

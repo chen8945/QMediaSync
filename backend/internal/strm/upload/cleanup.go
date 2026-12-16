@@ -118,7 +118,7 @@ func cleanupSourceAfterStrmSuccess(uploadTaskID uint) (bool, error) {
 		unlockCleanup()
 		return false, markCleanupFailed(&task, err)
 	}
-	if rule == nil || !rule.DeleteSourceAfterSuccess ||
+	if rule == nil || !rule.Enabled || !rule.DeleteSourceAfterSuccess ||
 		task.SourceType != rule.SourceType ||
 		(rule.AccountId != 0 && task.AccountId != rule.AccountId) {
 		unlockCleanup()
@@ -369,6 +369,7 @@ func CleanupCompletedStrmDependencies(batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = 200
 	}
+	convergeOrphanPendingUploadCleanups()
 	cleaned := 0
 	lastID := uint(0)
 	var resultErr error
@@ -422,6 +423,39 @@ func findCompletedStrmDependencyUploadTasks(lastID uint, batchSize int) ([]model
 	}
 	err := query.Order("id ASC").Limit(batchSize).Find(&tasks).Error
 	return tasks, err
+}
+
+// convergeOrphanPendingUploadCleanups 收敛永不可能再删源的孤儿 pending 状态（如 115 秒传跳过、已停用或关闭删源的规则），避免长期阻塞留存清理。
+func convergeOrphanPendingUploadCleanups() {
+	if db.Db == nil || !db.Db.Migrator().HasTable(&models.DbUploadTask{}) {
+		return
+	}
+	_ = db.Db.Model(&models.DbUploadTask{}).
+		Where("source = ? AND status = ? AND upload_result = ? AND "+models.UploadTaskPendingSourceCleanupPredicateSQL,
+			models.UploadSourceDirectoryMonitor,
+			models.UploadStatusCompleted,
+			models.UploadResultSkippedAfterRapidWait,
+		).
+		Updates(map[string]any{
+			"source_cleanup_status": models.UploadSourceCleanupStatusNone,
+		}).Error
+	if !db.Db.Migrator().HasTable(&models.DirectoryUploadRule{}) {
+		return
+	}
+	_ = db.Db.Model(&models.DbUploadTask{}).
+		Where("source = ? AND status = ? AND directory_upload_rule_id IS NOT NULL AND "+models.UploadTaskPendingSourceCleanupPredicateSQL,
+			models.UploadSourceDirectoryMonitor,
+			models.UploadStatusCompleted,
+		).
+		Where(`NOT EXISTS (
+			SELECT 1 FROM directory_upload_rules AS dur
+			WHERE dur.id = upload_tasks.directory_upload_rule_id
+				AND dur.enabled = ?
+				AND dur.delete_source_after_success = ?
+		)`, true, true).
+		Updates(map[string]any{
+			"source_cleanup_status": models.UploadSourceCleanupStatusNone,
+		}).Error
 }
 
 const completedPureUploadCondition = `

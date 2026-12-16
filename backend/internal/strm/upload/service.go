@@ -1106,6 +1106,18 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			}
 			return fmt.Errorf("%w：远端已存在同名文件且大小或内容校验不一致：%s", errStableFileNoRetry, remoteFilePath)
 		case models.DirectoryUploadOverwriteReplaceConflict:
+			if ok, err := directoryUploadRuleMatchesSnapshotWithDB(db.Db, rule); err != nil {
+				return fmt.Errorf("复核目录监控规则状态失败：%w", err)
+			} else if !ok {
+				return nil
+			}
+			existingActive, err := models.FindActiveUploadTaskByRemoteTarget(ctx, task.SourceType, task.AccountId, task.RemotePathId, task.FileName, task.RemoteFullPath)
+			if err != nil {
+				return fmt.Errorf("检查远端目标活跃上传任务失败：%w", err)
+			}
+			if existingActive != nil {
+				return fmt.Errorf("远端目标已存在活跃上传任务（ID=%d），取消覆盖删除", existingActive.ID)
+			}
 			if err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState); err != nil {
 				return fmt.Errorf("记录待覆盖远端文件失败：%w", err)
 			}
@@ -1233,12 +1245,25 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 		}
 	}
 	var created bool
-	err := db.Db.Transaction(func(tx *gorm.DB) error {
+	unlockCleanup := models.RLockDirectoryUploadCleanup()
+	defer unlockCleanup()
+	// 在 RLock 内、事务外复核规则快照：既与写锁 LockDirectoryUploadCleanupMutation 严格互斥，
+	// 又保持事务首条语句始终为写操作（避免 SQLite 读锁升级死锁 SQLITE_BUSY）。
+	stillValid, err := directoryUploadRuleMatchesSnapshotWithDB(db.Db, rule)
+	if err != nil {
+		unlockCleanup()
+		return false, fmt.Errorf("复核目录监控规则状态失败：%w", err)
+	}
+	if !stillValid {
+		unlockCleanup()
+		return false, nil
+	}
+	err = db.Db.Transaction(func(tx *gorm.DB) error {
 		claimed, supersededUploadTaskID, err := service.claimDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, option)
 		if err != nil || !claimed {
 			return err
 		}
-		if err := inheritSupersededOpenListRemoteTaskIDWithDB(tx, supersededUploadTaskID, task); err != nil {
+		if err := inheritSupersededUploadTaskStateWithDB(tx, supersededUploadTaskID, task); err != nil {
 			return err
 		}
 		if err := models.SaveDirectoryMonitorUploadTaskWithDB(tx, task); err != nil {
@@ -1261,6 +1286,7 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 		created = true
 		return nil
 	})
+	unlockCleanup()
 	if err != nil {
 		return false, fmt.Errorf("创建目录监控上传任务失败：%w", err)
 	}
@@ -1370,16 +1396,14 @@ func (service *Service) claimDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *m
 	return false, 0, nil
 }
 
-func inheritSupersededOpenListRemoteTaskIDWithDB(tx *gorm.DB, oldUploadTaskID uint, task *models.DbUploadTask) error {
+func inheritSupersededUploadTaskStateWithDB(tx *gorm.DB, oldUploadTaskID uint, task *models.DbUploadTask) error {
 	if tx == nil || oldUploadTaskID == 0 || task == nil ||
-		task.SourceType != models.SourceTypeOpenList ||
-		strings.TrimSpace(task.RemoteTaskId) != "" ||
 		task.UploadResult == models.UploadResultRemoteExists ||
 		task.SourceFingerprint == "" {
 		return nil
 	}
 	var oldTask models.DbUploadTask
-	err := tx.Select("id", "source_type", "account_id", "remote_full_path", "source_fingerprint", "remote_task_id").
+	err := tx.Select("id", "source_type", "account_id", "remote_full_path", "source_fingerprint", "remote_task_id", "replaced_remote_file_id").
 		Where("id = ? AND source = ? AND status = ?", oldUploadTaskID, models.UploadSourceDirectoryMonitor, models.UploadStatusFailed).
 		First(&oldTask).Error
 	if err != nil {
@@ -1388,17 +1412,69 @@ func inheritSupersededOpenListRemoteTaskIDWithDB(tx *gorm.DB, oldUploadTaskID ui
 		}
 		return err
 	}
-	remoteTaskID := strings.TrimSpace(oldTask.RemoteTaskId)
-	if remoteTaskID == "" {
+	if oldTask.SourceType != task.SourceType ||
+		oldTask.AccountId != task.AccountId ||
+		oldTask.RemoteFullPath != task.RemoteFullPath {
 		return nil
 	}
-	if oldTask.SourceType == models.SourceTypeOpenList &&
-		oldTask.AccountId == task.AccountId &&
-		oldTask.RemoteFullPath == task.RemoteFullPath &&
+	if task.SourceType == models.SourceTypeOpenList &&
+		strings.TrimSpace(task.RemoteTaskId) == "" &&
 		oldTask.SourceFingerprint == task.SourceFingerprint {
-		task.RemoteTaskId = remoteTaskID
+		if remoteTaskID := strings.TrimSpace(oldTask.RemoteTaskId); remoteTaskID != "" {
+			task.RemoteTaskId = remoteTaskID
+		}
+	}
+	if strings.TrimSpace(task.ReplacedRemoteFileId) == "" {
+		if replacedID := strings.TrimSpace(oldTask.ReplacedRemoteFileId); replacedID != "" {
+			task.ReplacedRemoteFileId = replacedID
+		}
 	}
 	return nil
+}
+
+func directoryUploadRuleMatchesSnapshotWithDB(tx *gorm.DB, snapshot *models.DirectoryUploadRule) (bool, error) {
+	if tx == nil || snapshot == nil || snapshot.ID == 0 {
+		return true, nil
+	}
+	var current models.DirectoryUploadRule
+	if err := tx.First(&current, snapshot.ID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if isMissingDirectoryUploadTableErr(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if !current.Enabled {
+		return false, nil
+	}
+	return current.AccountId == snapshot.AccountId &&
+		current.SyncPathIDValue() == snapshot.SyncPathIDValue() &&
+		current.SourceType == snapshot.SourceType &&
+		filepath.Clean(current.MonitorPath) == filepath.Clean(snapshot.MonitorPath) &&
+		current.Recursive == snapshot.Recursive &&
+		cleanRemoteFilePath(current.RemoteRootPath, "") == cleanRemoteFilePath(snapshot.RemoteRootPath, "") &&
+		strings.TrimSpace(current.RemoteRootId) == strings.TrimSpace(snapshot.RemoteRootId) &&
+		current.StrmEnabled == snapshot.StrmEnabled &&
+		current.DeleteSourceAfterSuccess == snapshot.DeleteSourceAfterSuccess &&
+		normalizeOverwriteMode(current.OverwriteMode) == normalizeOverwriteMode(snapshot.OverwriteMode), nil
+}
+
+func normalizeOverwriteMode(mode models.DirectoryUploadOverwriteMode) models.DirectoryUploadOverwriteMode {
+	if mode == "" {
+		return models.DirectoryUploadOverwriteSkipSame
+	}
+	return mode
+}
+
+func isMissingDirectoryUploadTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		(strings.Contains(msg, "relation") && strings.Contains(msg, "does not exist"))
 }
 
 func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldUploadTaskID uint, newUploadTaskID uint) error {
@@ -1409,12 +1485,19 @@ func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldU
 	result := tx.Model(&models.DbUploadTask{}).
 		Where("id = ? AND source = ? AND status = ?", oldUploadTaskID, models.UploadSourceDirectoryMonitor, models.UploadStatusFailed).
 		Updates(map[string]any{
-			"status":        models.UploadStatusCancelled,
-			"error_message": fmt.Sprintf("已被新的目录监控上传任务 %d 替代", newUploadTaskID),
-			"ended_at":      now,
-			"updated_at":    now,
+			"status":                models.UploadStatusCancelled,
+			"error_message":         fmt.Sprintf("已被新的目录监控上传任务 %d 替代", newUploadTaskID),
+			"ended_at":              now,
+			"updated_at":            now,
+			"source_cleanup_status": models.PendingSourceCleanupToNoneExpr(),
 		})
-	return result.Error
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected > 0 {
+		return models.DeleteUploadSessionForTaskWithDB(tx, oldUploadTaskID)
+	}
+	return nil
 }
 
 func (service *Service) updateDirectoryUploadProcessedClaimWithDB(tx *gorm.DB, existing *models.DirectoryUploadProcessedFile, claim *models.DirectoryUploadProcessedFile) (bool, error) {
@@ -2243,8 +2326,11 @@ func (client *open115RemoteClient) FindFile(ctx context.Context, parentID string
 			return nil, nil
 		}
 		for _, item := range resp.Data {
-			if item.FileCategory != v115open.TypeFile || item.FileName != fileName {
+			if item.FileName != fileName {
 				continue
+			}
+			if item.FileCategory != v115open.TypeFile {
+				return nil, fmt.Errorf("%w：远端目标路径已存在同名目录：%s", errStableFileNoRetry, fileName)
 			}
 			return &RemoteFile{
 				ID:       item.FileId,
@@ -2314,6 +2400,19 @@ func (client *baiduPanRemoteClient) EnsureDir(ctx context.Context, rule *models.
 			if !isBaiduAlreadyExistsError(mkErr) {
 				return RemoteDirectory{}, fmt.Errorf("创建远端目录 %s 失败：%w", targetPath, mkErr)
 			}
+			existsAfter, checkErr := client.client.PathExists(ctx, targetPath)
+			if checkErr != nil {
+				if ctx.Err() != nil {
+					return RemoteDirectory{}, ctx.Err()
+				}
+				if !isBaiduPathAbsentError(checkErr) {
+					return RemoteDirectory{}, fmt.Errorf("复核远端目录 %s 失败：%w", targetPath, checkErr)
+				}
+				return RemoteDirectory{}, fmt.Errorf("%w：远端路径 %s 已存在同名非目录条目", errStableFileNoRetry, targetPath)
+			}
+			if !existsAfter {
+				return RemoteDirectory{}, fmt.Errorf("%w：远端路径 %s 已存在同名非目录条目", errStableFileNoRetry, targetPath)
+			}
 		}
 	}
 	client.cache.Set(rule.AccountId, targetPath, targetPath)
@@ -2340,8 +2439,11 @@ func (client *baiduPanRemoteClient) FindFile(ctx context.Context, parentPath str
 			return nil, nil
 		}
 		for _, item := range items {
-			if item == nil || item.IsDir != 0 || item.ServerFilename != fileName {
+			if item == nil || item.ServerFilename != fileName {
 				continue
+			}
+			if item.IsDir != 0 {
+				return nil, fmt.Errorf("%w：远端目标路径已存在同名目录：%s", errStableFileNoRetry, joinRemoteFilePath(parentPath, fileName))
 			}
 			fileID := ""
 			if item.FsId > 0 {
@@ -2527,8 +2629,11 @@ func (client *openListRemoteClient) FindFile(ctx context.Context, parentPath str
 			return nil, nil
 		}
 		for _, item := range resp.Content {
-			if item.IsDir || item.Name != fileName {
+			if item.Name != fileName {
 				continue
+			}
+			if item.IsDir {
+				return nil, fmt.Errorf("%w：远端目标路径已存在同名目录：%s", errStableFileNoRetry, joinRemoteFilePath(parentPath, fileName))
 			}
 			sha1, md5Sum := openlist.KnownHashes(item.HashInfoMap)
 			var mtime int64

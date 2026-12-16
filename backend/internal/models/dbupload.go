@@ -79,7 +79,7 @@ type DbUploadTask struct {
 	RelativePath          string                    `json:"relative_path" gorm:"type:text;size:1024"`                                        // 目录监控源文件相对路径
 	SourceFingerprint     string                    `json:"source_fingerprint" gorm:"size:128;index"`                                        // 目录监控源文件签名
 	RemoteFileId          string                    `json:"remote_file_id" gorm:"index:idx_remote_file_id"`                                  // 上传完成后远端返回的稳定文件 ID
-	RemoteTaskId          string                    `json:"remote_task_id" gorm:"column:remote_task_id;type:text;not null;default:''"`        // 远端异步上传任务 ID（如 OpenList tid），用于暂停/重启后直接续等避免重复上传
+	RemoteTaskId          string                    `json:"remote_task_id" gorm:"column:remote_task_id;type:text;not null;default:''"`       // 远端异步上传任务 ID（如 OpenList tid），用于暂停/重启后直接续等避免重复上传
 	RemoteFullPath        string                    `json:"remote_full_path" gorm:"index:idx_remote_full_path"`                              // 创建任务时确定的远端完整目标路径
 	RemotePathId          string                    `json:"remote_path_id" gorm:"column:remote_parent_id"`                                   // 远端父目录 ID，仅来源实际提供时填写
 	RemotePickCode        string                    `json:"remote_pick_code" gorm:"size:128"`                                                // 115 上传完成后返回的 PickCode
@@ -349,19 +349,32 @@ func (task *DbUploadTask) Complete() {
 	}
 }
 
+var ErrUploadTaskStateChanged = errors.New("上传任务已被取消或状态已变更")
+
 func (task *DbUploadTask) complete() error {
 	if task == nil || task.ID == 0 {
 		return errors.New("上传任务为空")
 	}
-	// 标记为已完成
-	task.Status = UploadStatusCompleted
-	task.EndTime = helpers.NowUnixMilli()
-	err := db.Db.Model(&DbUploadTask{}).
-		Where("id = ?", task.ID).
-		Updates(task.executionUpdateFields()).Error
-	if err != nil {
-		return err
+	// 仅允许仍在执行或收尾中的活跃任务转为已完成，防止已取消任务复活并触发删源。
+	endTime := helpers.NowUnixMilli()
+	fields := task.executionUpdateFields()
+	fields["status"] = UploadStatusCompleted
+	fields["ended_at"] = endTime
+	result := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status IN ?", task.ID, []UploadStatus{
+			UploadStatusUploading,
+			UploadStatusRemoteCompletedPendingFinalize,
+			UploadStatusRemoteCompletedFinalizing,
+		}).
+		Updates(fields)
+	if result.Error != nil {
+		return result.Error
 	}
+	if result.RowsAffected == 0 {
+		return ErrUploadTaskStateChanged
+	}
+	task.Status = UploadStatusCompleted
+	task.EndTime = endTime
 	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
@@ -376,11 +389,15 @@ func (task *DbUploadTask) MarkRemoteCompletedPendingFinalize() error {
 	fields := task.executionUpdateFields()
 	fields["status"] = UploadStatusRemoteCompletedPendingFinalize
 	fields["ended_at"] = endTime
-	if err := db.Db.Model(&DbUploadTask{}).
-		Where("id = ?", task.ID).
-		Updates(fields).Error; err != nil {
-		helpers.AppLogger.Warnf("[上传] 持久化远端完成待收尾状态失败：%s", err.Error())
-		return err
+	result := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status = ?", task.ID, UploadStatusUploading).
+		Updates(fields)
+	if result.Error != nil {
+		helpers.AppLogger.Warnf("[上传] 持久化远端完成待收尾状态失败：%s", result.Error.Error())
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrUploadTaskStateChanged
 	}
 	task.Status = UploadStatusRemoteCompletedPendingFinalize
 	task.EndTime = endTime
@@ -451,35 +468,53 @@ func (task *DbUploadTask) Fail(err error) {
 		result = "已取消"
 	}
 	logf("[上传] 本次上传%s：task_id=%d，账号=%d，文件=%q，原因=%q，错误类型=%T", result, task.ID, task.AccountId, task.FileName, safeErr, err)
-	// 标记为失败
-	task.Status = UploadStatusFailed
-	task.EndTime = helpers.NowUnixMilli()
-	task.Error = safeErr
-	if saveErr := db.Db.Model(&DbUploadTask{}).
-		Where("id = ?", task.ID).
-		Updates(task.executionUpdateFields()).Error; saveErr != nil {
-		helpers.AppLogger.Warnf("[上传] 标记为失败失败：%s", saveErr.Error())
+	// 标记为失败（仅允许未终态任务转换，避免覆盖并发取消或已完成任务）。
+	endTime := helpers.NowUnixMilli()
+	fields := task.executionUpdateFields()
+	fields["status"] = UploadStatusFailed
+	fields["ended_at"] = endTime
+	fields["error_message"] = safeErr
+	res := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status IN ?", task.ID, activeUploadTaskStatuses()).
+		Updates(fields)
+	if res.Error != nil {
+		helpers.AppLogger.Warnf("[上传] 标记为失败失败：%s", res.Error.Error())
 		return
 	}
+	if res.RowsAffected == 0 {
+		return
+	}
+	task.Status = UploadStatusFailed
+	task.EndTime = endTime
+	task.Error = safeErr
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
 }
 
 func (task *DbUploadTask) Cancel() {
-	if task == nil {
+	if task == nil || task.ID == 0 {
 		return
 	}
-	// 标记为已取消
-	task.Status = UploadStatusCancelled
-	task.EndTime = helpers.NowUnixMilli()
-	if err := db.Db.Model(&DbUploadTask{}).
-		Where("id = ?", task.ID).
+	// 仅允许未完成且未取消的任务转为已取消，避免覆盖已完成任务或 DB 失败污染内存状态。
+	endTime := helpers.NowUnixMilli()
+	res := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status NOT IN ?", task.ID, []UploadStatus{UploadStatusCompleted, UploadStatusCancelled}).
 		Updates(map[string]any{
-			"status":   task.Status,
-			"ended_at": task.EndTime,
-		}).Error; err != nil {
-		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", err.Error())
+			"status":                UploadStatusCancelled,
+			"ended_at":              endTime,
+			"source_cleanup_status": PendingSourceCleanupToNoneExpr(),
+		})
+	if res.Error != nil {
+		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", res.Error.Error())
 		return
+	}
+	if res.RowsAffected == 0 {
+		return
+	}
+	task.Status = UploadStatusCancelled
+	task.EndTime = endTime
+	if task.SourceCleanupStatus == UploadSourceCleanupStatusPending {
+		task.SourceCleanupStatus = UploadSourceCleanupStatusNone
 	}
 	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
@@ -487,29 +522,132 @@ func (task *DbUploadTask) Cancel() {
 }
 
 func (task *DbUploadTask) cancelWithError(err error) {
-	if task == nil {
+	if task == nil || task.ID == 0 {
 		return
 	}
 	if err == nil {
 		task.Cancel()
 		return
 	}
-	task.Status = UploadStatusCancelled
-	task.EndTime = helpers.NowUnixMilli()
-	task.Error = helpers.SafeLogError(err, task.accountSecrets()...)
-	if saveErr := db.Db.Model(&DbUploadTask{}).
-		Where("id = ?", task.ID).
+	endTime := helpers.NowUnixMilli()
+	safeErr := helpers.SafeLogError(err, task.accountSecrets()...)
+	res := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status NOT IN ?", task.ID, []UploadStatus{UploadStatusCompleted, UploadStatusCancelled}).
 		Updates(map[string]any{
-			"status":        task.Status,
-			"ended_at":      task.EndTime,
-			"error_message": task.Error,
-		}).Error; saveErr != nil {
-		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", saveErr.Error())
+			"status":                UploadStatusCancelled,
+			"ended_at":              endTime,
+			"error_message":         safeErr,
+			"source_cleanup_status": PendingSourceCleanupToNoneExpr(),
+		})
+	if res.Error != nil {
+		helpers.AppLogger.Warnf("[上传] 标记为已取消失败：%s", res.Error.Error())
 		return
+	}
+	if res.RowsAffected == 0 {
+		return
+	}
+	task.Status = UploadStatusCancelled
+	task.EndTime = endTime
+	task.Error = safeErr
+	if task.SourceCleanupStatus == UploadSourceCleanupStatusPending {
+		task.SourceCleanupStatus = UploadSourceCleanupStatusNone
 	}
 	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
+}
+
+// PendingSourceCleanupToNoneExpr 仅将 source_cleanup_status='pending' 原地收敛为 'none'，保留其他清理终态。
+func PendingSourceCleanupToNoneExpr() any {
+	return gorm.Expr(
+		"CASE WHEN COALESCE(source_cleanup_status, '') = ? THEN ? ELSE source_cleanup_status END",
+		UploadSourceCleanupStatusPending,
+		UploadSourceCleanupStatusNone,
+	)
+}
+
+// DeleteUploadSessionForTaskWithDB 在指定事务中删除单个上传任务关联的分片会话。
+func DeleteUploadSessionForTaskWithDB(tx *gorm.DB, uploadTaskID uint) error {
+	if tx == nil || uploadTaskID == 0 {
+		return nil
+	}
+	if !tx.Migrator().HasTable(&UploadSession{}) {
+		return nil
+	}
+	return tx.Where("upload_task_id = ?", uploadTaskID).Delete(&UploadSession{}).Error
+}
+
+// ClearPendingSourceCleanupForUploadTasksWithDB 在指定事务中为无活跃 STRM 任务的上传记录收敛 pending 删源状态。
+func ClearPendingSourceCleanupForUploadTasksWithDB(tx *gorm.DB, uploadTaskIDs []uint) error {
+	if tx == nil || len(uploadTaskIDs) == 0 {
+		return nil
+	}
+	dedup := make([]uint, 0, len(uploadTaskIDs))
+	seen := make(map[uint]struct{}, len(uploadTaskIDs))
+	for _, id := range uploadTaskIDs {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	if len(dedup) == 0 {
+		return nil
+	}
+	hasStrmTasks := tx.Migrator().HasTable(&StrmGenerationTask{})
+	terminalStrmStatuses := []StrmGenerationStatus{
+		StrmGenerationStatusCompleted,
+		StrmGenerationStatusSkipped,
+		StrmGenerationStatusFailed,
+		StrmGenerationStatusCancelled,
+	}
+	const batchSize = 500
+	for start := 0; start < len(dedup); start += batchSize {
+		end := min(start+batchSize, len(dedup))
+		q := tx.Model(&DbUploadTask{}).
+			Where("id IN ?", dedup[start:end]).
+			Where(UploadTaskPendingSourceCleanupPredicateSQL)
+		if hasStrmTasks {
+			// 无活跃 STRM 任务且最新文件级 STRM 任务未处于 completed 时，才收敛 pending；
+			// 若最新 STRM 任务已完成（仅旧任务被取消/跳过/退役），必须保留 pending 交由源文件清理流程收尾。
+			q = q.Where(
+				"NOT EXISTS (SELECT 1 FROM strm_generation_tasks s WHERE s.upload_task_id = upload_tasks.id AND s.status NOT IN ?)",
+				terminalStrmStatuses,
+			).Where(
+				`NOT EXISTS (
+					SELECT 1 FROM strm_generation_tasks latest
+					WHERE latest.upload_task_id = upload_tasks.id
+						AND latest.task_type = ?
+						AND latest.status = ?
+						AND latest.id = (
+							SELECT MAX(s2.id) FROM strm_generation_tasks s2
+							WHERE s2.upload_task_id = upload_tasks.id
+								AND s2.task_type = ?
+						)
+				)`,
+				StrmGenerationTaskTypeFile,
+				StrmGenerationStatusCompleted,
+				StrmGenerationTaskTypeFile,
+			)
+		}
+		if err := q.Updates(map[string]any{
+			"source_cleanup_status": UploadSourceCleanupStatusNone,
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClearPendingSourceCleanupForUploadTaskIfNoActiveStrm 在无活跃 STRM 任务时将单个上传任务的待删源状态收敛为 none。
+func ClearPendingSourceCleanupForUploadTaskIfNoActiveStrm(uploadTaskID uint) error {
+	if uploadTaskID == 0 || db.Db == nil {
+		return nil
+	}
+	return ClearPendingSourceCleanupForUploadTasksWithDB(db.Db, []uint{uploadTaskID})
 }
 
 func (task *DbUploadTask) claimPendingUpload(ctx context.Context) (bool, error) {
@@ -877,6 +1015,62 @@ func PublishUploadTaskChanged(task *DbUploadTask, reason string) {
 	signalGlobalUploadQueue()
 }
 
+// FindActiveUploadTaskByRemoteTarget 跨来源（directory_monitor / strm_sync / scrape 等）检查同一账号下远端目标是否已有活跃上传任务。
+// 遵循 fail-closed：DB 查询失败或上下文取消时必须返回错误，严禁在覆盖删除远端旧文件前静默视为无冲突。
+func FindActiveUploadTaskByRemoteTarget(
+	ctx context.Context,
+	sourceType SourceType,
+	accountID uint,
+	remoteParentID string,
+	fileName string,
+	remoteFullPath string,
+) (*DbUploadTask, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if db.Db == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	probe := &DbUploadTask{
+		SourceType:     sourceType,
+		AccountId:      accountID,
+		RemotePathId:   uploadRemoteParentID(sourceType, remoteParentID),
+		FileName:       fileName,
+		RemoteFullPath: remoteFullPath,
+	}
+	var task DbUploadTask
+	query := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+		Where("source_type = ? AND account_id = ? AND "+uploadTaskTargetSQL+" = ?",
+			probe.SourceType, probe.AccountId, probe.targetKey())
+	if probe.RemoteFullPath != "" {
+		query = query.Where(activeUploadTaskPredicateSQL)
+	} else {
+		query = query.Where("status IN ?", activeUploadTaskStatuses())
+	}
+	if err := query.First(&task).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &task, nil
+}
+
+// FindActiveUploadTaskForSyncFile 跨来源检查同步元数据文件对应的远端目标是否已有活跃上传任务（fail-closed）。
+func FindActiveUploadTaskForSyncFile(ctx context.Context, file *SyncFile) (*DbUploadTask, error) {
+	if file == nil {
+		return nil, nil
+	}
+	targetFullPath := remoteFullPath(file.RemoteDirPath, file.FileName)
+	if file.SourceType == SourceType115 && file.RemoteDirPath != "" && file.FileName != "" {
+		targetFullPath = helpers.Join115RemotePath(file.RemoteDirPath, file.FileName)
+	}
+	return FindActiveUploadTaskByRemoteTarget(ctx, file.SourceType, file.AccountId, file.ParentId, file.FileName, targetFullPath)
+}
+
 // 添加 STRM 同步产生的上传任务
 func AddUploadTaskFromSyncFile(file *SyncFile) error {
 	remoteFullPath := remoteFullPath(file.RemoteDirPath, file.FileName)
@@ -1103,12 +1297,7 @@ func ClearPendingUploadTasks() error {
 	return nil
 }
 
-// ClearExpiredUploadTasksWithDB 删除指定截止时间之前的终态上传任务（跳过待清理源文件、待补发 STRM 与存在活跃 STRM 任务保护的记录），级联删除其上传会话并清理孤儿上传会话。
-func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted int64, sessionsDeleted int64, err error) {
-	if conn == nil {
-		return 0, 0, errors.New("数据库连接为空")
-	}
-	statuses := terminalUploadTaskStatuses()
+func applyUploadTaskCleanupEligibility(tx *gorm.DB, statuses []UploadStatus, applyCutoff bool, cutoff int64) *gorm.DB {
 	awaitingStrmResults := []DirectoryUploadProcessedResult{
 		DirectoryUploadProcessedResultUploadedPendingStrm,
 		DirectoryUploadProcessedResultRemoteExistsPendingStrm,
@@ -1120,30 +1309,44 @@ func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted in
 		StrmGenerationStatusFailed,
 		StrmGenerationStatusCancelled,
 	}
+	hasProcessed := tx.Migrator().HasTable(&DirectoryUploadProcessedFile{})
+	hasStrmTasks := tx.Migrator().HasTable(&StrmGenerationTask{})
+
+	// 仅已完成且确实发生上传/命中的待删源任务需要保护；失败、取消及秒传跳过任务永不删源，不阻塞留存或手动清理。
+	q := tx.Model(&DbUploadTask{}).
+		Where("status IN ?", statuses).
+		Where(
+			"NOT (status = ? AND COALESCE(upload_result, '') <> ? AND COALESCE(source_cleanup_status, '') = ?)",
+			UploadStatusCompleted,
+			UploadResultSkippedAfterRapidWait,
+			UploadSourceCleanupStatusPending,
+		)
+	if applyCutoff {
+		q = q.Where("(CASE WHEN ended_at > 0 THEN ended_at ELSE created_at END) < ?", cutoff)
+	}
+	if hasProcessed {
+		q = q.Where(
+			"NOT EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = upload_tasks.id AND p.result IN ?)",
+			awaitingStrmResults,
+		)
+	}
+	if hasStrmTasks {
+		q = q.Where(
+			"NOT EXISTS (SELECT 1 FROM strm_generation_tasks s WHERE s.upload_task_id = upload_tasks.id AND s.status NOT IN ?)",
+			terminalStrmStatuses,
+		)
+	}
+	return q
+}
+
+// ClearExpiredUploadTasksWithDB 删除指定截止时间之前的终态上传任务（跳过待清理源文件、待补发 STRM 与存在活跃 STRM 任务保护的记录），级联删除其上传会话并清理孤儿上传会话。
+func ClearExpiredUploadTasksWithDB(conn *gorm.DB, cutoff int64) (tasksDeleted int64, sessionsDeleted int64, err error) {
+	if conn == nil {
+		return 0, 0, errors.New("数据库连接为空")
+	}
+	statuses := terminalUploadTaskStatuses()
 	err = conn.Transaction(func(tx *gorm.DB) error {
-		hasProcessed := tx.Migrator().HasTable(&DirectoryUploadProcessedFile{})
-		hasStrmTasks := tx.Migrator().HasTable(&StrmGenerationTask{})
-
-		applyEligibility := func(q *gorm.DB) *gorm.DB {
-			q = q.Where("status IN ?", statuses).
-				Where("(CASE WHEN ended_at > 0 THEN ended_at ELSE created_at END) < ?", cutoff).
-				Where("COALESCE(source_cleanup_status, '') <> ?", UploadSourceCleanupStatusPending)
-			if hasProcessed {
-				q = q.Where(
-					"NOT EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = upload_tasks.id AND p.result IN ?)",
-					awaitingStrmResults,
-				)
-			}
-			if hasStrmTasks {
-				q = q.Where(
-					"NOT EXISTS (SELECT 1 FROM strm_generation_tasks s WHERE s.upload_task_id = upload_tasks.id AND s.status NOT IN ?)",
-					terminalStrmStatuses,
-				)
-			}
-			return q
-		}
-
-		taskRes := applyEligibility(tx.Model(&DbUploadTask{})).Delete(&DbUploadTask{})
+		taskRes := applyUploadTaskCleanupEligibility(tx, statuses, true, cutoff).Delete(&DbUploadTask{})
 		if taskRes.Error != nil {
 			return taskRes.Error
 		}
@@ -1180,9 +1383,7 @@ func ClearExpireUploadTasks() error {
 func ClearUploadSuccessAndFailed() error {
 	statuses := []UploadStatus{UploadStatusCompleted, UploadStatusFailed}
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&DbUploadTask{}).
-			Where("status IN ?", statuses).
-			Delete(&DbUploadTask{}).Error; err != nil {
+		if err := applyUploadTaskCleanupEligibility(tx, statuses, false, 0).Delete(&DbUploadTask{}).Error; err != nil {
 			return err
 		}
 		_, err := deleteOrphanUploadSessionsWithDB(tx)

@@ -424,7 +424,12 @@ func (s *CleanupService) cleanExpiredStrmGenerationTasks(ctx context.Context, co
 					q = q.Where("(upload_task_id = 0 OR NOT EXISTS (SELECT 1 FROM directory_upload_processed_files p WHERE p.upload_task_id = strm_generation_tasks.upload_task_id AND p.result IN ?))", pendingProcessedResults)
 				}
 				if hasUploadTasks {
-					q = q.Where("(upload_task_id = 0 OR NOT EXISTS (SELECT 1 FROM upload_tasks u WHERE u.id = strm_generation_tasks.upload_task_id AND u.source_cleanup_status = ?))", models.UploadSourceCleanupStatusPending)
+					q = q.Where(
+						"(upload_task_id = 0 OR NOT EXISTS (SELECT 1 FROM upload_tasks u WHERE u.id = strm_generation_tasks.upload_task_id AND u.status = ? AND COALESCE(u.upload_result, '') <> ? AND u.source_cleanup_status = ?))",
+						models.UploadStatusCompleted,
+						models.UploadResultSkippedAfterRapidWait,
+						models.UploadSourceCleanupStatusPending,
+					)
 				}
 				return q
 			}
