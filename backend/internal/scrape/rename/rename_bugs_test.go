@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -4672,6 +4674,64 @@ func TestRenameDriversRejectCollisionOnMoveFilesAndRename(t *testing.T) {
 		persistedInter.DecodeJson()
 		if len(persistedInter.SubtitleFiles) != 1 || persistedInter.SubtitleFiles[0].FileId != "2002" || persistedInter.SubtitleFiles[0].FileName != "New.zh.srt" {
 			t.Fatalf("115 Copy 中转字幕重试后 DB 字幕记录异常：%+v", persistedInter.SubtitleFiles)
+		}
+	})
+}
+
+func TestRenameLocalExistsAndRenameRejectsDanglingSymlinkOrJunction(t *testing.T) {
+	setupRenameBugTestEnv(t)
+	renamer := NewRenameLocal(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeLocal})
+
+	// 1. 悬空目录联接/目录软链（Windows 无需管理员权限也可经 mklink /J 实测，POSIX 走 os.Symlink）。
+	t.Run("broken_dir_link_rejected", func(t *testing.T) {
+		base := t.TempDir()
+		realTarget := filepath.Join(base, "real-dir")
+		if err := os.MkdirAll(realTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		brokenLink := filepath.Join(base, "broken-dir-link")
+		if runtime.GOOS == "windows" {
+			cmd := exec.Command("cmd", "/C", "mklink", "/J", brokenLink, realTarget)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Skipf("当前环境无法创建目录联接：%v (%s)", err, string(out))
+			}
+		} else {
+			if err := os.Symlink(realTarget, brokenLink); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.RemoveAll(realTarget); err != nil {
+			t.Fatal(err)
+		}
+		got, err := renamer.ExistsAndRename(brokenLink, "restored-dir")
+		if err == nil || got != "" {
+			t.Fatalf("悬空目录软链/联接必须报错中止回滚，got=(%q, %v)", got, err)
+		}
+	})
+
+	// 2. 悬空文件软链（POSIX 必跑，Windows 有软链权限时实跑）。
+	t.Run("broken_file_symlink_rejected", func(t *testing.T) {
+		base := t.TempDir()
+		realFile := filepath.Join(base, "origin.mkv")
+		if err := os.WriteFile(realFile, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		brokenFileLink := filepath.Join(base, "raw.mkv")
+		if err := os.Symlink(realFile, brokenFileLink); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("当前 Windows 环境无文件符号链接权限：%v", err)
+			}
+			t.Fatal(err)
+		}
+		if err := os.Remove(realFile); err != nil {
+			t.Fatal(err)
+		}
+		got, err := renamer.ExistsAndRename(brokenFileLink, "Movie.mkv")
+		if err == nil || got != "" {
+			t.Fatalf("悬空文件软链必须报错中止回滚以防删除整理目录唯一有效副本，got=(%q, %v)", got, err)
+		}
+		if _, lerr := os.Lstat(brokenFileLink); lerr != nil {
+			t.Fatalf("中止回滚后原悬空链接不应被改名或删除：%v", lerr)
 		}
 	})
 }

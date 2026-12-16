@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"qmediasync/internal/cloud/openlist"
 	v115open "qmediasync/internal/cloud/v115/openapi"
@@ -1124,4 +1125,111 @@ func TestLocalDriverFollowsSymlinkDirsAndStopsCycles(t *testing.T) {
 	if got := canonicalLocalCycleKeyForOS(`\\?\UNC\srv\share\Show`, true); got != canonicalLocalCycleKeyForOS(`\\srv\share\show`, true) {
 		t.Fatalf("Windows UNC 扩展前缀键归一化不一致：%q vs %q", got, canonicalLocalCycleKeyForOS(`\\srv\share\show`, true))
 	}
+}
+
+func TestLocalSymlinkDirAllowsReadOnlyStrmButBlocksExternalMetadataWriteAndDelete(t *testing.T) {
+	_, _ = setupStrmGenerationServiceTestDB(t)
+
+	sourceRoot := t.TempDir()
+	outsideDir := t.TempDir()
+	targetRoot := t.TempDir()
+
+	outsideVideo := filepath.Join(outsideDir, "ep01.mkv")
+	outsideNFO := filepath.Join(outsideDir, "ep01.nfo")
+	if err := os.WriteFile(outsideVideo, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideNFO, []byte("outside-old-nfo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(outsideNFO, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	linkDir := filepath.Join(sourceRoot, "LinkedShow")
+	createTestDirLink(t, linkDir, outsideDir)
+
+	// 输出侧放一份更新的 ep01.nfo（触发 mtime 上传覆盖分支）与一份新的 extra.nfo（触发缺失上传分支）。
+	targetShowDir := filepath.Join(targetRoot, "LinkedShow")
+	if err := os.MkdirAll(targetShowDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetNFO := filepath.Join(targetShowDir, "ep01.nfo")
+	if err := os.WriteFile(targetNFO, []byte("target-newer-nfo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newTime := time.Now().Truncate(time.Second)
+	if err := os.Chtimes(targetNFO, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+	targetExtraNFO := filepath.Join(targetShowDir, "extra.nfo")
+	if err := os.WriteFile(targetExtraNFO, []byte("target-extra-nfo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &SyncStrm{
+		Context:       t.Context(),
+		Account:       &models.Account{SourceType: models.SourceTypeLocal},
+		SourcePath:    sourceRoot,
+		SourcePathId:  sourceRoot,
+		TargetPath:    targetRoot,
+		TmpSyncPath:   true,
+		Sync:          &models.Sync{},
+		Logger:        &helpers.QLogger{Logger: log.New(io.Discard, "", 0)},
+		memSyncCache:  NewMemorySyncCache(4),
+		PathErrChan:   make(chan error, 1),
+		PathWorkerMax: 1,
+		Config: SyncStrmConfig{
+			VideoExt:              []string{".mkv"},
+			MetaExt:               []string{".nfo"},
+			EnableDownloadMeta:    1,
+			NetNotFoundFileAction: models.SyncTreeItemMetaActionUpload,
+			CheckMetaMtime:        1,
+		},
+	}
+	driver := NewLocalDriver()
+	driver.SetSyncStrm(s)
+	s.SyncDriver = driver
+
+	s.StartOther()
+	if err := s.compareLocalFilesWithTempTable(); err != nil {
+		t.Fatalf("compareLocalFilesWithTempTable 失败：%v", err)
+	}
+	if len(s.scanResultSnapshot().Failures) < 2 {
+		t.Fatalf("同步本地核对阶段必须真正拦截 ep01.nfo 覆盖与 extra.nfo 回写两处越界元数据操作，实际 failures=%#v", s.scanResultSnapshot().Failures)
+	}
+
+	// 1. 只读扫描与 STRM 生成正常保留。
+	requireScopeFile(t, filepath.Join(targetShowDir, "ep01.strm"), true)
+
+	// 2. 外部目录的原 ep01.nfo 绝不能被 DeleteFile 删除或改写。
+	gotOutsideNFO, err := os.ReadFile(outsideNFO)
+	if err != nil {
+		t.Fatalf("软链指向的源根目录外 ep01.nfo 被误删：%v", err)
+	}
+	if string(gotOutsideNFO) != "outside-old-nfo" {
+		t.Fatalf("源根目录外 ep01.nfo 内容被篡改：%q", string(gotOutsideNFO))
+	}
+
+	// 3. 绝不能为越界目标入队本地元数据上传任务。
+	var uploadCount int64
+	if err := db.Db.Model(&models.DbUploadTask{}).Count(&uploadCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if uploadCount != 0 {
+		t.Fatalf("经目录软链指向源根目录外时不应创建上传任务，实际 count=%d", uploadCount)
+	}
+
+	// 4. CreateDirRecursively 与 DeleteFile 直接调用同样拦截越界路径。
+	if _, _, err := driver.CreateDirRecursively(t.Context(), filepath.Join(targetShowDir, "extrafanart")); err == nil {
+		t.Fatal("CreateDirRecursively 经目录软链落出 SourcePath 时必须拒绝")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "extrafanart")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("源根目录外不应创建目录 extrafanart：err=%v", err)
+	}
+	if err := driver.DeleteFile(t.Context(), linkDir, []string{filepath.Join(linkDir, "ep01.nfo")}); err == nil {
+		t.Fatal("DeleteFile 经目录软链落出 SourcePath 时必须拒绝")
+	}
+	requireScopeFile(t, outsideNFO, true)
 }

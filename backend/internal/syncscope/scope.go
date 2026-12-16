@@ -230,3 +230,34 @@ func pathsOverlap(a, b string) bool {
 		strings.HasPrefix(a, strings.TrimSuffix(b, "/")+"/") ||
 		strings.HasPrefix(b, strings.TrimSuffix(a, "/")+"/"))
 }
+
+// EnsureLocalPathWithinRoot 校验目标本地路径在解析符号链接后严格位于给定根目录内部（排除根目录自身）。
+func EnsureLocalPathWithinRoot(rootPath, targetPath string) error {
+	if rootPath == "" || targetPath == "" {
+		return errors.New("本地根目录或目标路径为空")
+	}
+	resolvedRoot, err := ResolveLocalPath(rootPath)
+	if err != nil {
+		return fmt.Errorf("无法解析本地根目录：%w", err)
+	}
+	return EnsureLocalPathWithinResolvedRoot(resolvedRoot, targetPath)
+}
+
+// EnsureLocalPathWithinResolvedRoot 校验目标本地路径在解析符号链接后严格位于已解析根目录内部（排除根目录自身）。
+func EnsureLocalPathWithinResolvedRoot(resolvedRoot, targetPath string) error {
+	if resolvedRoot == "" || targetPath == "" {
+		return errors.New("本地根目录或目标路径为空")
+	}
+	resolvedTarget, err := ResolveLocalPath(targetPath)
+	if err != nil {
+		return fmt.Errorf("无法解析本地目标路径：%w", err)
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil {
+		return fmt.Errorf("检查本地路径边界失败：%w", err)
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("本地目标路径超出允许根目录：%s", resolvedTarget)
+	}
+	return nil
+}

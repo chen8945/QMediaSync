@@ -490,7 +490,10 @@ func prepareStrmGenerationAfterUploadWithRule(ctx context.Context, task *models.
 	if syncPathID == 0 {
 		if task.Source == models.UploadSourceDirectoryMonitor {
 			if ruleIDPtr == nil || *ruleIDPtr == 0 {
-				return nil, errors.New("目录监控上传任务缺少同步目录或监控规则 ID")
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Infof("[目录上传] 上传任务已脱离目录监控规则且无绑定同步目录，跳过 STRM 生成直接完成收尾：task_id=%d remote_path=%s", task.ID, task.RemoteFullPath)
+				}
+				return nil, nil
 			}
 		} else {
 			return nil, nil

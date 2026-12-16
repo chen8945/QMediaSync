@@ -13,6 +13,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/models"
 	"qmediasync/internal/platform/testfs"
+	"qmediasync/internal/transfer"
 )
 
 func TestCleanupSourceAfterStrmSuccessConcurrentTriggersConverge(t *testing.T) {
@@ -1801,6 +1802,378 @@ func TestHandleStableFileRejectsStaleRuleSnapshotAndProtectsReplaceConflict(t *t
 		}
 		if len(remote.deletedFileIDs) != 0 {
 			t.Fatalf("存在跨来源活跃上传任务时绝不可先删除远端旧文件，deleted=%v", remote.deletedFileIDs)
+		}
+	})
+}
+
+func TestReplaceConflictRuleDisabledOrDeletedDuringDeleteStillQueuesSafeReplacement(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+
+	t.Run("delete_during_rule_disable_queues_replacement_without_source_cleanup", func(t *testing.T) {
+		monitorDir := t.TempDir()
+		filePath := filepath.Join(monitorDir, "movie.mkv")
+		if err := os.WriteFile(filePath, []byte("new-movie-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{Name: "a1-disable", SourceType: models.SourceType115, UserId: "u-a1-1"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:                     "replace-disable-race",
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			MonitorPath:              monitorDir,
+			RemoteRootPath:           "/remote",
+			RemoteRootId:             "parent-1",
+			Enabled:                  true,
+			OverwriteMode:            models.DirectoryUploadOverwriteReplaceConflict,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		var disableErr error
+		remote := &fakeRemoteClient{
+			parentID: "parent-1",
+			files: map[string]*RemoteFile{
+				"movie.mkv": {ID: "old-remote-id-1", Name: "movie.mkv", Size: 999},
+			},
+			onDelete: func(string) {
+				// 模拟在远端 DeleteFile 发出期间用户停用规则（必须不因读锁跨 HTTP 产生死锁）。
+				_, disableErr = models.SetDirectoryUploadRuleEnabled(rule.ID, false)
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		if err := svc.HandleStableFile(t.Context(), rule, filePath); err != nil {
+			t.Fatalf("HandleStableFile 失败：%v", err)
+		}
+		if disableErr != nil {
+			t.Fatalf("删除远端期间停用规则失败：%v", disableErr)
+		}
+		if len(remote.deletedFileIDs) != 1 {
+			t.Fatalf("预期删除 1 次远端旧文件，实际=%v", remote.deletedFileIDs)
+		}
+
+		var tasks []models.DbUploadTask
+		if err := db.Db.Where("local_full_path = ?", filePath).Find(&tasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 1 {
+			t.Fatalf("远端已删除旧文件后必须创建替代上传任务，实际任务数=%d", len(tasks))
+		}
+		if tasks[0].ReplacedRemoteFileId != "old-remote-id-1" {
+			t.Fatalf("替代上传任务必须保留 ReplacedRemoteFileId，got=%q", tasks[0].ReplacedRemoteFileId)
+		}
+		if tasks[0].SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+			t.Fatalf("规则已停用时替代上传任务必须关闭删源，got=%q", tasks[0].SourceCleanupStatus)
+		}
+
+		var processed models.DirectoryUploadProcessedFile
+		if err := db.Db.Where("rule_id = ?", rule.ID).First(&processed).Error; err != nil {
+			t.Fatalf("查询处理账本失败：%v", err)
+		}
+		if processed.Result != models.DirectoryUploadProcessedResultQueued || processed.UploadTaskId != tasks[0].ID {
+			t.Fatalf("账本应推进为 queued 且关联上传任务：result=%s upload_task_id=%d want=%d", processed.Result, processed.UploadTaskId, tasks[0].ID)
+		}
+	})
+
+	t.Run("delete_during_rule_deletion_queues_replacement_without_orphan_processed", func(t *testing.T) {
+		monitorDir := t.TempDir()
+		filePath := filepath.Join(monitorDir, "movie2.mkv")
+		if err := os.WriteFile(filePath, []byte("new-movie-payload-2"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{Name: "a1-delete", SourceType: models.SourceType115, UserId: "u-a1-2"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:                     "replace-delete-race",
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			MonitorPath:              monitorDir,
+			RemoteRootPath:           "/remote",
+			RemoteRootId:             "parent-2",
+			Enabled:                  true,
+			OverwriteMode:            models.DirectoryUploadOverwriteReplaceConflict,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		var deleteRuleErr error
+		remote := &fakeRemoteClient{
+			parentID: "parent-2",
+			files: map[string]*RemoteFile{
+				"movie2.mkv": {ID: "old-remote-id-2", Name: "movie2.mkv", Size: 888},
+			},
+			onDelete: func(string) {
+				deleteRuleErr = models.DeleteDirectoryUploadRule(rule.ID)
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		if err := svc.HandleStableFile(t.Context(), rule, filePath); err != nil {
+			t.Fatalf("HandleStableFile 失败：%v", err)
+		}
+		if deleteRuleErr != nil {
+			t.Fatalf("删除远端期间删除规则失败：%v", deleteRuleErr)
+		}
+
+		var tasks []models.DbUploadTask
+		if err := db.Db.Where("local_full_path = ?", filePath).Find(&tasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 1 || tasks[0].ReplacedRemoteFileId != "old-remote-id-2" ||
+			tasks[0].SourceCleanupStatus != models.UploadSourceCleanupStatusNone || tasks[0].DirectoryUploadRuleId != nil {
+			t.Fatalf("规则被删后替代任务属性异常：%+v", tasks)
+		}
+		var processedCount int64
+		if err := db.Db.Model(&models.DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&processedCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processedCount != 0 {
+			t.Fatalf("规则已删除时不应残留孤儿处理账本记录，count=%d", processedCount)
+		}
+
+		// 验证已脱离独立规则的补传任务完成上传后能正常收敛为 completed，绝不卡死在 status=5。
+		task := tasks[0]
+		if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+			"status":         models.UploadStatusUploading,
+			"upload_result":  models.UploadResultMultipartUploaded,
+			"remote_file_id": "new-remote-id-2",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		task.Status = models.UploadStatusUploading
+		task.UploadResult = models.UploadResultMultipartUploaded
+		task.RemoteFileId = "new-remote-id-2"
+		if err := task.MarkRemoteCompletedPendingFinalize(); err != nil {
+			t.Fatalf("MarkRemoteCompletedPendingFinalize 失败：%v", err)
+		}
+		if err := transfer.FinalizeRemoteCompletedUploadWithClaim(t.Context(), &task); err != nil {
+			t.Fatalf("已删独立规则补传任务收尾失败（不应卡死在 status=5）：%v", err)
+		}
+		var finalized models.DbUploadTask
+		if err := db.Db.First(&finalized, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if finalized.Status != models.UploadStatusCompleted || finalized.SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+			t.Fatalf("补传任务收尾终态异常：status=%s cleanup=%s", finalized.Status.String(), finalized.SourceCleanupStatus)
+		}
+		var strmCount int64
+		if err := db.Db.Model(&models.StrmGenerationTask{}).Where("upload_task_id = ?", task.ID).Count(&strmCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if strmCount != 0 {
+			t.Fatalf("已删独立规则补传任务不应生成孤儿 STRM 任务，count=%d", strmCount)
+		}
+	})
+
+	t.Run("openlist_empty_remote_id_delete_during_disable_still_queues_replacement", func(t *testing.T) {
+		monitorDir := t.TempDir()
+		filePath := filepath.Join(monitorDir, "ol_movie.mkv")
+		if err := os.WriteFile(filePath, []byte("openlist-new-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{Name: "a1-ol-disable", SourceType: models.SourceTypeOpenList, BaseUrl: "http://openlist.local"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:                     "replace-ol-empty-id",
+			AccountId:                account.ID,
+			SourceType:               models.SourceTypeOpenList,
+			MonitorPath:              monitorDir,
+			RemoteRootPath:           "/alist",
+			Enabled:                  true,
+			OverwriteMode:            models.DirectoryUploadOverwriteReplaceConflict,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		var disableErr error
+		remote := &fakeRemoteClient{
+			parentID: "/alist",
+			files: map[string]*RemoteFile{
+				"ol_movie.mkv": {ID: "", Name: "ol_movie.mkv", Path: "/alist/ol_movie.mkv", Size: 777},
+			},
+			onDelete: func(string) {
+				_, disableErr = models.SetDirectoryUploadRuleEnabled(rule.ID, false)
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		if err := svc.HandleStableFile(t.Context(), rule, filePath); err != nil {
+			t.Fatalf("OpenList HandleStableFile 失败：%v", err)
+		}
+		if disableErr != nil {
+			t.Fatalf("OpenList 删除远端期间停用规则失败：%v", disableErr)
+		}
+		var tasks []models.DbUploadTask
+		if err := db.Db.Where("local_full_path = ?", filePath).Find(&tasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 1 || tasks[0].SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+			t.Fatalf("OpenList 空 ID 删旧后即使规则停用也必须创建无删源补传任务：%+v", tasks)
+		}
+	})
+
+	t.Run("delete_during_monitor_path_change_detaches_rule_and_validates_fingerprint", func(t *testing.T) {
+		monitorDirA := t.TempDir()
+		monitorDirB := t.TempDir()
+		filePath := filepath.Join(monitorDirA, "moved_rule.mkv")
+		if err := os.WriteFile(filePath, []byte("moved-rule-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{Name: "a1-monitor-change", SourceType: models.SourceType115, UserId: "u-a1-3"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:                     "replace-monitor-change",
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			MonitorPath:              monitorDirA,
+			RemoteRootPath:           "/remote",
+			RemoteRootId:             "parent-3",
+			Enabled:                  true,
+			OverwriteMode:            models.DirectoryUploadOverwriteReplaceConflict,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		var updateErr error
+		remote := &fakeRemoteClient{
+			parentID: "parent-3",
+			files: map[string]*RemoteFile{
+				"moved_rule.mkv": {ID: "old-remote-id-3", Name: "moved_rule.mkv", Size: 666},
+			},
+			onDelete: func(string) {
+				updated := *rule
+				updated.MonitorPath = monitorDirB
+				updateErr = models.UpdateDirectoryUploadRule(&updated)
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		if err := svc.HandleStableFile(t.Context(), rule, filePath); err != nil {
+			t.Fatalf("HandleStableFile 失败：%v", err)
+		}
+		if updateErr != nil {
+			t.Fatalf("删除远端期间修改 MonitorPath 失败：%v", updateErr)
+		}
+
+		var tasks []models.DbUploadTask
+		if err := db.Db.Where("local_full_path = ?", filePath).Find(&tasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 1 || tasks[0].DirectoryUploadRuleId != nil || tasks[0].SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+			t.Fatalf("MonitorPath 变更后补传任务应脱离规则且关闭删源：%+v", tasks)
+		}
+		if err := tasks[0].ValidateDirectoryMonitorSourceFingerprint(); err != nil {
+			t.Fatalf("MonitorPath 变更后脱离规则的补传任务不应在执行前被新 MonitorPath 误取消：%v", err)
+		}
+		var pendingReplaceCount int64
+		if err := db.Db.Model(&models.DirectoryUploadProcessedFile{}).
+			Where("rule_id = ? AND result = ?", rule.ID, models.DirectoryUploadProcessedResultPendingReplace).
+			Count(&pendingReplaceCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if pendingReplaceCount != 0 {
+			t.Fatalf("MonitorPath 变更后旧 pending_replace 记录应被清理，count=%d", pendingReplaceCount)
+		}
+	})
+
+	t.Run("delete_during_remote_root_change_detaches_unbound_rule_and_finalizes_completed", func(t *testing.T) {
+		monitorDir := t.TempDir()
+		filePath := filepath.Join(monitorDir, "remote_root_changed.mkv")
+		if err := os.WriteFile(filePath, []byte("remote-root-change-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		account := &models.Account{Name: "a1-remote-root-change", SourceType: models.SourceType115, UserId: "u-a1-4"}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+		rule := &models.DirectoryUploadRule{
+			Name:                     "replace-remote-root-change",
+			AccountId:                account.ID,
+			SourceType:               models.SourceType115,
+			MonitorPath:              monitorDir,
+			RemoteRootPath:           "/remote-a",
+			RemoteRootId:             "parent-a",
+			StrmEnabled:              true,
+			LocalStrmPath:            t.TempDir(),
+			Enabled:                  true,
+			OverwriteMode:            models.DirectoryUploadOverwriteReplaceConflict,
+			DeleteSourceAfterSuccess: true,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		var updateErr error
+		remote := &fakeRemoteClient{
+			parentID: "parent-a",
+			files: map[string]*RemoteFile{
+				"remote_root_changed.mkv": {ID: "old-remote-id-4", Name: "remote_root_changed.mkv", Size: 555},
+			},
+			onDelete: func(string) {
+				updated := *rule
+				updated.RemoteRootPath = "/remote-b"
+				updated.RemoteRootId = "parent-b"
+				updateErr = models.UpdateDirectoryUploadRule(&updated)
+			},
+		}
+		svc := NewService(ServiceOptions{RemoteClient: remote})
+		if err := svc.HandleStableFile(t.Context(), rule, filePath); err != nil {
+			t.Fatalf("HandleStableFile 失败：%v", err)
+		}
+		if updateErr != nil {
+			t.Fatalf("删除远端期间修改 RemoteRootPath 失败：%v", updateErr)
+		}
+
+		var tasks []models.DbUploadTask
+		if err := db.Db.Where("local_full_path = ?", filePath).Find(&tasks).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 1 || tasks[0].DirectoryUploadRuleId != nil || tasks[0].SourceCleanupStatus != models.UploadSourceCleanupStatusNone {
+			t.Fatalf("RemoteRootPath 变更后补传任务应脱离规则且关闭删源：%+v", tasks)
+		}
+		var processedCount int64
+		if err := db.Db.Model(&models.DirectoryUploadProcessedFile{}).Where("rule_id = ?", rule.ID).Count(&processedCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if processedCount != 0 {
+			t.Fatalf("RemoteRootPath 变更后不应残留旧 scope_hash 账本记录，count=%d", processedCount)
+		}
+		task := tasks[0]
+		if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+			"status":         models.UploadStatusUploading,
+			"upload_result":  models.UploadResultMultipartUploaded,
+			"remote_file_id": "new-remote-id-4",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		task.Status = models.UploadStatusUploading
+		task.UploadResult = models.UploadResultMultipartUploaded
+		task.RemoteFileId = "new-remote-id-4"
+		if err := task.MarkRemoteCompletedPendingFinalize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := transfer.FinalizeRemoteCompletedUploadWithClaim(t.Context(), &task); err != nil {
+			t.Fatalf("脱离独立规则的补传任务收尾失败：%v", err)
+		}
+		var finalized models.DbUploadTask
+		if err := db.Db.First(&finalized, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if finalized.Status != models.UploadStatusCompleted {
+			t.Fatalf("补传任务收尾应进入 completed，got=%s", finalized.Status.String())
 		}
 	})
 }

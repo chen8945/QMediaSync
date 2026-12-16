@@ -1,8 +1,6 @@
 package syncstrm
 
 import (
-	"errors"
-	"fmt"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -308,31 +306,10 @@ func MatchedMetadataNames(videoName string, metaExt []string) map[string]bool {
 
 // EnsureLocalPathWithinRoot 校验目标本地路径在解析软链接后严格位于给定根目录内部。
 func EnsureLocalPathWithinRoot(rootPath, targetPath string) error {
-	if rootPath == "" || targetPath == "" {
-		return errors.New("STRM 目标根路径或文件路径为空")
-	}
-	resolvedRoot, err := syncscope.ResolveLocalPath(rootPath)
-	if err != nil {
-		return fmt.Errorf("无法确定 STRM 根目录：%w", err)
-	}
-	return EnsureLocalPathWithinResolvedRoot(resolvedRoot, targetPath)
+	return syncscope.EnsureLocalPathWithinRoot(rootPath, targetPath)
 }
 
 // EnsureLocalPathWithinResolvedRoot 校验目标本地路径在解析软链接后严格位于已解析根目录内部。
 func EnsureLocalPathWithinResolvedRoot(resolvedRoot, targetPath string) error {
-	if resolvedRoot == "" || targetPath == "" {
-		return errors.New("STRM 目标根路径或文件路径为空")
-	}
-	resolvedTarget, err := syncscope.ResolveLocalPath(targetPath)
-	if err != nil {
-		return fmt.Errorf("无法确定 STRM 文件路径：%w", err)
-	}
-	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
-	if err != nil {
-		return fmt.Errorf("检查 STRM 文件路径失败：%w", err)
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("文件路径超出 STRM 目录：%s", resolvedTarget)
-	}
-	return nil
+	return syncscope.EnsureLocalPathWithinResolvedRoot(resolvedRoot, targetPath)
 }

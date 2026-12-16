@@ -1315,6 +1315,14 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						if s.Account.SourceType == models.SourceType115 {
 							remoteName = s.remote115UploadName(path)
 						}
+						if s.Account.SourceType == models.SourceTypeLocal && s.SourcePath != "" {
+							targetRemotePath := filepath.Join(remotePath, remoteName)
+							if err := ensureLocalSourcePathWithinRoot(s.SourcePath, targetRemotePath); err != nil {
+								s.Logger.Warnf("跳过回写源根目录外本地元数据：local_path=%s，target=%s，错误=%v", path, targetRemotePath, err)
+								s.recordLocalFileFailure(path, err)
+								return nil
+							}
+						}
 						db115File := &models.SyncFile{
 							AccountId:     s.Account.ID,
 							SyncPathId:    s.persistedSyncPathID(),

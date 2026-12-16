@@ -21,6 +21,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/syncscope"
 )
 
 var (
@@ -649,6 +650,19 @@ func resolveUploadedBytes(task *models.DbUploadTask, remoteSize *int64) int64 {
 func UploadLocalFile(task *models.DbUploadTask) bool {
 	if task == nil {
 		return false
+	}
+	if task.SyncPathId > 0 && db.Db != nil {
+		syncPath := models.GetSyncPathById(task.SyncPathId)
+		if syncPath == nil {
+			task.Fail(fmt.Errorf("本地同步目录 %d 不存在，拒绝写入目标路径：%s", task.SyncPathId, task.RemoteFullPath))
+			return false
+		}
+		if syncPath.RemotePath != "" {
+			if err := syncscope.EnsureLocalPathWithinRoot(syncPath.RemotePath, task.RemoteFullPath); err != nil {
+				task.Fail(fmt.Errorf("拒绝向同步源根目录外写入本地文件：%w", err))
+				return false
+			}
+		}
 	}
 	err := helpers.CopyFile(task.LocalFullPath, task.RemoteFullPath)
 	if err != nil {

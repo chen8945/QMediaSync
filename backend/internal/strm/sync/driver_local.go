@@ -158,6 +158,11 @@ func (d *localDriver) CreateDirRecursively(ctx context.Context, path string) (pa
 		return "", "", fmt.Errorf("目录超出 STRM 同步范围：%s", path)
 	}
 	targetPath := filepath.ToSlash(filepath.Join(d.s.SourcePath, relPath))
+	if d.s != nil && d.s.SourcePath != "" {
+		if err := ensureLocalSourcePathWithinRoot(d.s.SourcePath, targetPath); err != nil {
+			return "", "", fmt.Errorf("拒绝在源根目录外创建目录：%w", err)
+		}
+	}
 	if err := os.MkdirAll(targetPath, 0755); err != nil {
 		return "", "", fmt.Errorf("创建目录失败：%s，错误：%v", targetPath, err)
 	}
@@ -223,10 +228,31 @@ func (d *localDriver) DetailByFileId(ctx context.Context, fileId string) (*SyncF
 	return fileItem, nil
 }
 
+// ensureLocalSourcePathWithinRoot 校验本地源侧写删目标在解析符号链接后严格位于配置的源根目录内部，
+// 允许目录软链用于只读扫描与 STRM 生成，但禁止经软链删除或回写源根目录之外的文件与目录。
+func ensureLocalSourcePathWithinRoot(sourceRoot, targetPath string) error {
+	if sourceRoot == "" || targetPath == "" {
+		return errors.New("本地源根目录或目标路径为空")
+	}
+	if err := EnsureLocalPathWithinRoot(sourceRoot, targetPath); err != nil {
+		return fmt.Errorf("本地源目标路径超出配置源根目录（可能经符号链接逃逸）：%s：%w", targetPath, err)
+	}
+	return nil
+}
+
 // 删除目录下的某些文件
 func (d *localDriver) DeleteFile(ctx context.Context, parentId string, fileIds []string) error {
 	var errs []error
 	for _, fileId := range fileIds {
+		if d.s != nil && d.s.SourcePath != "" {
+			if err := ensureLocalSourcePathWithinRoot(d.s.SourcePath, fileId); err != nil {
+				if d.s.Logger != nil {
+					d.s.Logger.Warnf("拒绝删除源根目录外文件：%v", err)
+				}
+				errs = append(errs, err)
+				continue
+			}
+		}
 		if err := os.Remove(fileId); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if d.s != nil && d.s.Logger != nil {
 				d.s.Logger.Errorf("删除文件 %s 失败，错误：%v", fileId, err)

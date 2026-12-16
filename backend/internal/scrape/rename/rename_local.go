@@ -893,12 +893,21 @@ func (r *RenameLocal) Rename(fileId, newName string) error {
 
 // 检查文件是否存在，存在就重命名，并返回新的文件路径
 func (r *RenameLocal) ExistsAndRename(fileId, newName string) (string, error) {
-	// 使用 os.Lstat 检查条目本身，避免悬空软链被误判为不存在。
-	if _, statErr := os.Lstat(fileId); errors.Is(statErr, os.ErrNotExist) {
+	// 先用 os.Lstat 检查条目本身；若为符号链接或重解析点（如 Windows 目录联接），
+	// 再用 os.Stat 验证目标可达，避免悬空软链被误判为有效原文件而导致复制模式回滚删除整理目录中的唯一副本。
+	linfo, statErr := os.Lstat(fileId)
+	if errors.Is(statErr, os.ErrNotExist) {
 		helpers.AppLogger.Debugf("本地文件不存在，无需重命名：路径：%s", fileId)
 		return "", nil
-	} else if statErr != nil {
+	}
+	if statErr != nil {
 		return "", statErr
+	}
+	if linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		if _, err := os.Stat(fileId); err != nil {
+			helpers.AppLogger.Errorf("本地符号链接目标不可访问，拒绝视为有效源文件：%s，错误：%v", fileId, err)
+			return "", fmt.Errorf("源符号链接目标不可访问，拒绝回滚覆盖或删除目标副本：%s：%w", fileId, err)
+		}
 	}
 	// 如果文件名未变化，则不需要重命名
 	if filepath.Base(fileId) == newName {

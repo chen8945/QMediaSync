@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -522,4 +524,60 @@ func TestExecuteUploadTaskMarkRemoteCompletedPendingFinalizeFailure(t *testing.T
 			t.Fatalf("关闭取消后数据库状态 = %s，期望回退为 pending", stored.Status.String())
 		}
 	})
+}
+
+func TestUploadLocalFileRejectsSymlinkEscapeOutsideSyncRoot(t *testing.T) {
+	setupTransferTestDB(t)
+	if err := db.Db.AutoMigrate(&models.SyncPath{}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceRoot := t.TempDir()
+	outsideDir := t.TempDir()
+	targetRoot := t.TempDir()
+
+	linkDir := filepath.Join(sourceRoot, "LinkedShow")
+	if runtime.GOOS == "windows" {
+		cmd := exec.Command("cmd", "/C", "mklink", "/J", linkDir, outsideDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("当前 Windows 环境无法创建目录联接：%v (%s)", err, string(out))
+		}
+	} else {
+		if err := os.Symlink(outsideDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	syncPath := &models.SyncPath{
+		SourceType: models.SourceTypeLocal,
+		RemotePath: sourceRoot,
+		LocalPath:  targetRoot,
+	}
+	if err := db.Db.Create(syncPath).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	localFile := filepath.Join(targetRoot, "ep01.nfo")
+	if err := os.WriteFile(localFile, []byte("new-nfo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DbUploadTask{
+		Source:         models.UploadSourceStrm,
+		SyncPathId:     syncPath.ID,
+		SourceType:     models.SourceTypeLocal,
+		LocalFullPath:  localFile,
+		RemoteFullPath: filepath.Join(linkDir, "ep01.nfo"),
+		FileName:       "ep01.nfo",
+		Status:         models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if UploadLocalFile(task) {
+		t.Fatal("UploadLocalFile 经目录软链写往 SyncPath.RemotePath 之外时必须失败")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "ep01.nfo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("源根目录外不应被写入 ep01.nfo：err=%v", err)
+	}
 }

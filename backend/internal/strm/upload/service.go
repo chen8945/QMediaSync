@@ -79,7 +79,8 @@ var defaultIgnoredRecycleDirNames = map[string]struct{}{
 
 // HandleStableFileOptions 是处理稳定文件的内部选项。
 type HandleStableFileOptions struct {
-	Force bool
+	Force          bool
+	replacedRemote bool
 }
 
 type handleStableFileOptions = HandleStableFileOptions
@@ -1053,6 +1054,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if err := ensureStableFileStillWithinMonitor(rule.MonitorPath, filePath); err != nil {
 		return err
 	}
+	replacedRemote := false
 	if hasRemoteFile(remoteFile) {
 		if isSameRemoteFile(remoteFile, filePath, info.Size()) {
 			task.Status = models.UploadStatusCompleted
@@ -1106,9 +1108,9 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			}
 			return fmt.Errorf("%w：远端已存在同名文件且大小或内容校验不一致：%s", errStableFileNoRetry, remoteFilePath)
 		case models.DirectoryUploadOverwriteReplaceConflict:
-			if ok, err := directoryUploadRuleMatchesSnapshotWithDB(db.Db, rule); err != nil {
+			if snapStatus, err := directoryUploadRuleSnapshotStatusWithDB(db.Db, rule); err != nil {
 				return fmt.Errorf("复核目录监控规则状态失败：%w", err)
-			} else if !ok {
+			} else if snapStatus != directoryUploadRuleSnapshotMatched {
 				return nil
 			}
 			existingActive, err := models.FindActiveUploadTaskByRemoteTarget(ctx, task.SourceType, task.AccountId, task.RemotePathId, task.FileName, task.RemoteFullPath)
@@ -1118,13 +1120,16 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			if existingActive != nil {
 				return fmt.Errorf("远端目标已存在活跃上传任务（ID=%d），取消覆盖删除", existingActive.ID)
 			}
-			if err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState); err != nil {
+			if written, err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState); err != nil {
 				return fmt.Errorf("记录待覆盖远端文件失败：%w", err)
+			} else if !written {
+				return nil
 			}
 			deleteTarget := remoteFileDeleteTarget(sourceType, remoteFile, remoteFilePath, fileName)
 			if err := remoteClient.DeleteFile(ctx, remoteDir.ID, deleteTarget); err != nil {
 				return fmt.Errorf("删除远端同名文件失败：%w", err)
 			}
+			replacedRemote = true
 			task.ReplacedRemoteFileId = remoteFile.ID
 		default:
 			return fmt.Errorf("%w：不支持的同名文件处理方式：%s", errStableFileNoRetry, rule.OverwriteMode)
@@ -1134,6 +1139,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 	if err := ensureStableFileStillWithinMonitor(rule.MonitorPath, filePath); err != nil {
 		return err
 	}
+	options.replacedRemote = replacedRemote
 	created, err := service.createDirectoryUploadTaskWithProcessedClaim(task, rule, rel, filePath, sourceState, options)
 	if err != nil {
 		return err
@@ -1249,16 +1255,47 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 	defer unlockCleanup()
 	// 在 RLock 内、事务外复核规则快照：既与写锁 LockDirectoryUploadCleanupMutation 严格互斥，
 	// 又保持事务首条语句始终为写操作（避免 SQLite 读锁升级死锁 SQLITE_BUSY）。
-	stillValid, err := directoryUploadRuleMatchesSnapshotWithDB(db.Db, rule)
+	snapStatus, err := directoryUploadRuleSnapshotStatusWithDB(db.Db, rule)
 	if err != nil {
 		unlockCleanup()
 		return false, fmt.Errorf("复核目录监控规则状态失败：%w", err)
 	}
-	if !stillValid {
-		unlockCleanup()
-		return false, nil
+	detachRule := snapStatus == directoryUploadRuleSnapshotDeleted || snapStatus == directoryUploadRuleSnapshotScopeChanged
+	if snapStatus != directoryUploadRuleSnapshotMatched {
+		if !option.replacedRemote && strings.TrimSpace(task.ReplacedRemoteFileId) == "" {
+			unlockCleanup()
+			return false, nil
+		}
+		// 覆盖上传已删除远端旧文件：此时绝不跨远端 HTTP 持锁，也不静默丢弃补传；
+		// 强制关闭本次删源权限后继续创建替代上传任务，确保远端不丢副本且本地不被误删。
+		// 当规则已删除或作用域（MonitorPath/RemoteRoot/Account/SourceType）变更时同步脱离规则绑定，
+		// 避免执行前按新 MonitorPath 误取消或对已改目标生成失效独立 STRM 任务。
+		task.SourceCleanupStatus = models.UploadSourceCleanupStatusNone
+		if detachRule {
+			task.DirectoryUploadRuleId = nil
+		}
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf(
+				"[目录上传] 覆盖删除远端旧文件期间规则已变更或停用，已关闭本次删源并继续入队补传：rule_id=%d path=%s remote_path=%s replaced_remote_file_id=%s",
+				rule.ID,
+				task.LocalFullPath,
+				task.RemoteFullPath,
+				task.ReplacedRemoteFileId,
+			)
+		}
 	}
 	err = db.Db.Transaction(func(tx *gorm.DB) error {
+		if detachRule {
+			if err := tx.Where("source_key = ? AND result = ? AND upload_task_id = 0", state.sourceKey, models.DirectoryUploadProcessedResultPendingReplace).
+				Delete(&models.DirectoryUploadProcessedFile{}).Error; err != nil {
+				return err
+			}
+			if err := models.SaveDirectoryMonitorUploadTaskWithDB(tx, task); err != nil {
+				return err
+			}
+			created = true
+			return nil
+		}
 		claimed, supersededUploadTaskID, err := service.claimDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, option)
 		if err != nil || !claimed {
 			return err
@@ -1432,33 +1469,48 @@ func inheritSupersededUploadTaskStateWithDB(tx *gorm.DB, oldUploadTaskID uint, t
 	return nil
 }
 
-func directoryUploadRuleMatchesSnapshotWithDB(tx *gorm.DB, snapshot *models.DirectoryUploadRule) (bool, error) {
+type directoryUploadRuleSnapshotStatus int
+
+const (
+	directoryUploadRuleSnapshotMatched directoryUploadRuleSnapshotStatus = iota
+	directoryUploadRuleSnapshotChanged
+	directoryUploadRuleSnapshotScopeChanged
+	directoryUploadRuleSnapshotDeleted
+)
+
+func directoryUploadRuleSnapshotStatusWithDB(tx *gorm.DB, snapshot *models.DirectoryUploadRule) (directoryUploadRuleSnapshotStatus, error) {
 	if tx == nil || snapshot == nil || snapshot.ID == 0 {
-		return true, nil
+		return directoryUploadRuleSnapshotMatched, nil
 	}
 	var current models.DirectoryUploadRule
 	if err := tx.First(&current, snapshot.ID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
+			return directoryUploadRuleSnapshotDeleted, nil
 		}
 		if isMissingDirectoryUploadTableErr(err) {
-			return true, nil
+			return directoryUploadRuleSnapshotMatched, nil
 		}
-		return false, err
+		return directoryUploadRuleSnapshotChanged, err
+	}
+	if filepath.Clean(current.MonitorPath) != filepath.Clean(snapshot.MonitorPath) ||
+		cleanRemoteFilePath(current.RemoteRootPath, "") != cleanRemoteFilePath(snapshot.RemoteRootPath, "") ||
+		strings.TrimSpace(current.RemoteRootId) != strings.TrimSpace(snapshot.RemoteRootId) ||
+		current.AccountId != snapshot.AccountId ||
+		current.SourceType != snapshot.SourceType {
+		return directoryUploadRuleSnapshotScopeChanged, nil
 	}
 	if !current.Enabled {
-		return false, nil
+		return directoryUploadRuleSnapshotChanged, nil
 	}
-	return current.AccountId == snapshot.AccountId &&
-		current.SyncPathIDValue() == snapshot.SyncPathIDValue() &&
-		current.SourceType == snapshot.SourceType &&
-		filepath.Clean(current.MonitorPath) == filepath.Clean(snapshot.MonitorPath) &&
+	matched := current.SyncPathIDValue() == snapshot.SyncPathIDValue() &&
 		current.Recursive == snapshot.Recursive &&
-		cleanRemoteFilePath(current.RemoteRootPath, "") == cleanRemoteFilePath(snapshot.RemoteRootPath, "") &&
-		strings.TrimSpace(current.RemoteRootId) == strings.TrimSpace(snapshot.RemoteRootId) &&
 		current.StrmEnabled == snapshot.StrmEnabled &&
 		current.DeleteSourceAfterSuccess == snapshot.DeleteSourceAfterSuccess &&
-		normalizeOverwriteMode(current.OverwriteMode) == normalizeOverwriteMode(snapshot.OverwriteMode), nil
+		normalizeOverwriteMode(current.OverwriteMode) == normalizeOverwriteMode(snapshot.OverwriteMode)
+	if !matched {
+		return directoryUploadRuleSnapshotChanged, nil
+	}
+	return directoryUploadRuleSnapshotMatched, nil
 }
 
 func normalizeOverwriteMode(mode models.DirectoryUploadOverwriteMode) models.DirectoryUploadOverwriteMode {
@@ -1535,10 +1587,28 @@ func (service *Service) upsertDirectoryUploadProcessed(rule *models.DirectoryUpl
 	return service.upsertDirectoryUploadProcessedWithDB(db.Db, rule, rel, filePath, state, result, uploadTaskID)
 }
 
-func (service *Service) writePendingReplaceProcessed(rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState) error {
-	return db.Db.Transaction(func(tx *gorm.DB) error {
+func (service *Service) writePendingReplaceProcessed(rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState) (bool, error) {
+	unlockCleanup := models.RLockDirectoryUploadCleanup()
+	defer unlockCleanup()
+	// 在 RLock 内、写优先事务外复核规则快照，与规则删除/修改串行互斥，
+	// 防止对已删除或已变更规则写入孤儿 pending_replace 或继续发起远端 DeleteFile，且写完即刻释放读锁绝不跨 HTTP。
+	snapStatus, err := directoryUploadRuleSnapshotStatusWithDB(db.Db, rule)
+	if err != nil {
+		unlockCleanup()
+		return false, err
+	}
+	if snapStatus != directoryUploadRuleSnapshotMatched {
+		unlockCleanup()
+		return false, nil
+	}
+	err = db.Db.Transaction(func(tx *gorm.DB) error {
 		return service.upsertDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, models.DirectoryUploadProcessedResultPendingReplace, 0)
 	})
+	unlockCleanup()
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (service *Service) upsertDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState, result models.DirectoryUploadProcessedResult, uploadTaskID uint) error {
