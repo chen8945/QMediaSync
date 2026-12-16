@@ -498,7 +498,6 @@ import {
   directoryUploadPublicMessages,
   getDirectoryUpload,
   updateDirectoryUpload,
-  type SaveDirectoryUploadPayload,
 } from '@/api/directoryUploads'
 import { fetchSyncPaths, type SyncPath } from '@/api/syncPaths'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
@@ -513,13 +512,18 @@ import { FETCH_ALL_PAGE_SIZE } from '@/constants/http'
 import { useHttpClient } from '@/http/client'
 import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
 import type { CloudAccount } from '@/types/account'
-import type {
-  DirectoryUploadOverwriteMode,
-  DirectoryUploadRule,
-  DirectoryUploadSourceType,
-  DirectoryUploadWatchMode,
-} from '@/types/directoryUpload'
+import type { DirectoryUploadRule, DirectoryUploadSourceType } from '@/types/directoryUpload'
 import type { DirInfo } from '@/types/files'
+import {
+  buildDirectoryUploadSavePayload,
+  createDefaultDirectoryUploadFormState,
+  directoryUploadRuleToFormState,
+  isDirectoryUploadRemotePathWithin,
+  normalizeDirectoryUploadFormForDirty,
+  resolveSyncPathBindingPatch,
+  type DirectoryUploadBindingMode,
+  type DirectoryUploadFormState,
+} from '@/utils/directoryUploadFormMapper'
 import { navigateBackOrReplace } from '@/utils/navigation'
 import { createErrorReporter, showOperationResult } from '@/utils/operationFeedback'
 import type { SettingsFeedback } from '@/utils/settingsFeedback'
@@ -533,7 +537,6 @@ import {
 } from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
 
-type BindingMode = 'bound' | 'unbound'
 type DirTarget = 'monitor' | 'remote' | 'strmLocal'
 
 const uploadSourceTypeOptions: Array<{ label: string; value: DirectoryUploadSourceType }> = [
@@ -585,38 +588,10 @@ const syncPathsLoading = ref(false)
 const accounts = ref<CloudAccount[]>([])
 const accountsLoading = ref(false)
 
-const bindingMode = ref<BindingMode>('unbound')
+const bindingMode = ref<DirectoryUploadBindingMode>('unbound')
 const fieldErrors = ref<Record<string, string>>({})
 
-const form = reactive({
-  sync_path_id: undefined as number | undefined,
-  source_type: '115' as DirectoryUploadSourceType | '',
-  account_id: undefined as number | undefined,
-  name: '',
-  enabled: true,
-  monitor_path: '',
-  remote_root_path: '',
-  remote_root_id: '',
-  recursive: true,
-  upload_metadata: false,
-  watch_mode: 'auto' as DirectoryUploadWatchMode,
-  startup_scan_enabled: true,
-  processed_cache_ttl_seconds: 600,
-  delete_source_after_success: false,
-  ignore_patterns: [] as string[],
-  overwrite_mode: 'skip_same' as DirectoryUploadOverwriteMode,
-  strm_enabled: true,
-  local_strm_path: '',
-  custom_strm_config: false,
-  strm_base_url: '',
-  strm_url_path_mode: -1 as -1 | 1 | 2 | 3,
-  video_exts: [] as string[],
-  meta_exts: [] as string[],
-  exclude_names: [] as string[],
-  exclude_name_regexes: [] as string[],
-  min_video_size_mib: -1,
-  refresh_media_servers: true,
-})
+const form = reactive<DirectoryUploadFormState>(createDefaultDirectoryUploadFormState())
 
 const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
   createLosslessMiBBaseline(null, { inheritValue: -1 }),
@@ -629,36 +604,7 @@ const formDirty = useSettingsDirty(
     ...form,
   }),
   {
-    normalize: (value) => ({
-      bindingMode: value.bindingMode,
-      sync_path_id: value.bindingMode === 'bound' ? (value.sync_path_id ?? null) : null,
-      source_type: value.source_type,
-      account_id: value.account_id ?? null,
-      name: value.name.trim(),
-      enabled: value.enabled,
-      monitor_path: value.monitor_path.trim(),
-      remote_root_path: value.remote_root_path,
-      remote_root_id: value.remote_root_id.trim(),
-      recursive: value.recursive,
-      upload_metadata: value.upload_metadata,
-      watch_mode: value.watch_mode,
-      startup_scan_enabled: value.startup_scan_enabled,
-      processed_cache_ttl_seconds: Number(value.processed_cache_ttl_seconds) || 0,
-      delete_source_after_success: value.delete_source_after_success,
-      ignore_patterns: [...value.ignore_patterns],
-      overwrite_mode: value.overwrite_mode,
-      strm_enabled: value.strm_enabled,
-      local_strm_path: value.local_strm_path.trim(),
-      custom_strm_config: value.custom_strm_config,
-      strm_base_url: value.strm_base_url.trim(),
-      strm_url_path_mode: value.strm_url_path_mode,
-      video_exts: [...value.video_exts],
-      meta_exts: [...value.meta_exts],
-      exclude_names: [...value.exclude_names],
-      exclude_name_regexes: [...value.exclude_name_regexes],
-      min_video_size_mib: value.min_video_size_mib,
-      refresh_media_servers: value.refresh_media_servers,
-    }),
+    normalize: normalizeDirectoryUploadFormForDirty,
   },
 )
 const isDirty = computed(
@@ -750,37 +696,6 @@ const clearFieldError = (field: string) => {
     delete next[field]
     fieldErrors.value = next
   }
-}
-
-const parseJsonStringArray = (raw?: string): string[] => {
-  if (!raw) return []
-  const trimmed = raw.trim()
-  if (!trimmed) return []
-  try {
-    const parsed = JSON.parse(trimmed)
-    if (Array.isArray(parsed)) {
-      return parsed.filter((item): item is string => typeof item === 'string')
-    }
-  } catch {
-    // 忽略无法解析的历史内容，按空数组处理。
-  }
-  return []
-}
-
-const normalizeRemotePath = (value: string): string => {
-  if (!value.trim()) return ''
-  let normalized = value.replace(/\\/g, '/').replace(/\/+/g, '/')
-  if (!normalized.startsWith('/')) normalized = `/${normalized}`
-  if (normalized.length > 1) normalized = normalized.replace(/\/+$/, '')
-  return normalized
-}
-
-const isRemotePathWithin = (child: string, parent: string): boolean => {
-  const c = normalizeRemotePath(child)
-  const p = normalizeRemotePath(parent)
-  if (!c || !p) return false
-  if (p === '/') return c.startsWith('/')
-  return c === p || c.startsWith(`${p}/`)
 }
 
 const formRules: FormRules = {
@@ -890,29 +805,13 @@ const formRules: FormRules = {
 }
 
 const applySyncPathToForm = (syncPath: SyncPath, resetRemoteIfOutside = true) => {
-  const previousSourceType = form.source_type
-  const previousAccountId = form.account_id
-  const nextSourceType = (syncPath.source_type as DirectoryUploadSourceType) || ''
-  const nextAccountId = syncPath.account_id
-  const sourceOrAccountChanged =
-    previousSourceType !== nextSourceType || previousAccountId !== nextAccountId
-
-  form.source_type = nextSourceType
-  form.account_id = nextAccountId
-  form.local_strm_path = syncPath.local_path
+  const { patch, resetRemote } = resolveSyncPathBindingPatch(form, syncPath, resetRemoteIfOutside)
+  Object.assign(form, patch)
   clearFieldError('source_type')
   clearFieldError('account_id')
   clearFieldError('local_strm_path')
 
-  if (
-    resetRemoteIfOutside &&
-    (sourceOrAccountChanged ||
-      !form.remote_root_path.trim() ||
-      (nextSourceType === '115' && !form.remote_root_id.trim()) ||
-      !isRemotePathWithin(form.remote_root_path, syncPath.remote_path))
-  ) {
-    form.remote_root_path = syncPath.remote_path
-    form.remote_root_id = syncPath.base_cid
+  if (resetRemote) {
     clearFieldError('remote_root_path')
     clearFieldError('remote_root_id')
   }
@@ -1021,87 +920,21 @@ const toFieldErrorMap = (parsed: ParsedHttpError): Record<string, string> => {
 }
 
 const applyRuleToForm = (rule: DirectoryUploadRule) => {
-  const hasSyncPath = typeof rule.sync_path_id === 'number' && rule.sync_path_id > 0
-  bindingMode.value = hasSyncPath ? 'bound' : 'unbound'
-  form.sync_path_id = hasSyncPath ? (rule.sync_path_id ?? undefined) : undefined
-  form.source_type = (rule.source_type as DirectoryUploadSourceType) || '115'
-  form.account_id = rule.account_id > 0 ? rule.account_id : undefined
-  form.name = rule.name || ''
-  form.enabled = rule.enabled !== false
-  form.monitor_path = rule.monitor_path || ''
-  form.remote_root_path = rule.remote_root_path || ''
-  form.remote_root_id = rule.remote_root_id || ''
-  form.recursive = rule.recursive !== false
-  form.upload_metadata = rule.upload_metadata === true
-  form.watch_mode = rule.watch_mode || 'auto'
-  form.startup_scan_enabled = rule.startup_scan_enabled !== false
-  form.processed_cache_ttl_seconds =
-    typeof rule.processed_cache_ttl_seconds === 'number' ? rule.processed_cache_ttl_seconds : 600
-  form.delete_source_after_success = rule.delete_source_after_success === true
-  form.ignore_patterns = Array.isArray(rule.ignore_patterns) ? [...rule.ignore_patterns] : []
-  form.overwrite_mode = rule.overwrite_mode || 'skip_same'
-  form.strm_enabled = rule.strm_enabled !== false
-  form.local_strm_path = rule.local_strm_path || ''
-  form.custom_strm_config = rule.custom_strm_config === true
-  form.strm_base_url = rule.strm_base_url || ''
-  form.strm_url_path_mode = rule.strm_url_path_mode ?? -1
-  form.video_exts = parseJsonStringArray(rule.video_exts_json)
-  form.meta_exts = parseJsonStringArray(rule.meta_exts_json)
-  form.exclude_names = parseJsonStringArray(rule.exclude_names_json)
-  form.exclude_name_regexes = parseJsonStringArray(rule.exclude_name_regexes_json)
-  Object.assign(
-    minVideoSizeBaseline,
-    createLosslessMiBBaseline(rule.min_video_size_bytes, { inheritValue: -1 }),
-  )
-  form.min_video_size_mib = minVideoSizeBaseline.displayMiB
-  form.refresh_media_servers = rule.refresh_media_servers !== false
+  const mapped = directoryUploadRuleToFormState(rule)
+  bindingMode.value = mapped.bindingMode
+  Object.assign(form, mapped.form)
+  Object.assign(minVideoSizeBaseline, mapped.minVideoSizeBaseline)
   if (bindingMode.value === 'bound' && selectedSyncPath.value) {
     applySyncPathToForm(selectedSyncPath.value, false)
   }
 }
 
-const buildPayload = (): SaveDirectoryUploadPayload => {
-  const isBound = bindingMode.value === 'bound'
-  const syncPath = isBound ? selectedSyncPath.value : undefined
-  const includeStrmUrlConfig = form.strm_enabled && (!isBound || form.custom_strm_config)
-  const includeCustomStrmFilters = form.strm_enabled && form.custom_strm_config
-  return {
-    sync_path_id: isBound ? (form.sync_path_id ?? null) : null,
-    account_id: isBound ? (syncPath?.account_id ?? form.account_id ?? 0) : (form.account_id ?? 0),
-    name: form.name.trim(),
-    source_type: isBound
-      ? (syncPath?.source_type as DirectoryUploadSourceType) || form.source_type
-      : form.source_type,
-    enabled: form.enabled,
-    monitor_path: form.monitor_path.trim(),
-    remote_root_path: form.remote_root_path,
-    remote_root_id: form.remote_root_id.trim(),
-    recursive: form.recursive,
-    upload_metadata: form.upload_metadata,
-    watch_mode: form.watch_mode,
-    startup_scan_enabled: form.startup_scan_enabled,
-    processed_cache_ttl_seconds: Number(form.processed_cache_ttl_seconds) || 0,
-    delete_source_after_success: form.delete_source_after_success,
-    ignore_patterns: [...form.ignore_patterns],
-    overwrite_mode: form.overwrite_mode,
-    strm_enabled: form.strm_enabled,
-    local_strm_path: isBound
-      ? (syncPath?.local_path ?? form.local_strm_path.trim())
-      : form.local_strm_path.trim(),
-    custom_strm_config: includeCustomStrmFilters,
-    strm_base_url: includeStrmUrlConfig ? form.strm_base_url.trim() : '',
-    strm_url_path_mode: includeStrmUrlConfig ? form.strm_url_path_mode : -1,
-    video_exts: includeCustomStrmFilters ? [...form.video_exts] : [],
-    meta_exts: includeCustomStrmFilters ? [...form.meta_exts] : [],
-    exclude_names: includeCustomStrmFilters ? [...form.exclude_names] : [],
-    exclude_name_regexes: includeCustomStrmFilters ? [...form.exclude_name_regexes] : [],
-    min_video_size_bytes:
-      form.min_video_size_mib < 0
-        ? null
-        : resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib),
-    refresh_media_servers: form.refresh_media_servers,
-  }
-}
+const buildPayload = () =>
+  buildDirectoryUploadSavePayload(form, {
+    bindingMode: bindingMode.value,
+    selectedSyncPath: selectedSyncPath.value,
+    minVideoSizeBaseline,
+  })
 
 const loadSyncPaths = async () => {
   if (!syncPathsGate.isActive()) return
@@ -1200,7 +1033,9 @@ const handleSubmit = async () => {
   }
 
   if (bindingMode.value === 'bound' && selectedSyncPath.value) {
-    if (!isRemotePathWithin(form.remote_root_path, selectedSyncPath.value.remote_path)) {
+    if (
+      !isDirectoryUploadRemotePathWithin(form.remote_root_path, selectedSyncPath.value.remote_path)
+    ) {
       fieldErrors.value = {
         remote_root_path: `远端上传目录必须位于 ${selectedSyncPath.value.remote_path} 下`,
       }

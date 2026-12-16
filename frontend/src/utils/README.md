@@ -68,6 +68,18 @@ const { isMobile } = useDeviceType()
 
 按 `is_running`（2 运行中 / 1 等待中 / 其他 空闲）返回状态类名、`EntityCard` 色调（`'running' | 'waiting' | 'idle'`）或文本；类名对应的卡片样式由各页面自身定义。
 
+## directoryUploadFormMapper.ts
+
+目录监控上传规则表单（`AppDirectoryUploadForm.vue`）的无状态 `form ↔ DTO` 纯映射与路径边界辅助：
+
+- `DirectoryUploadBindingMode` / `DirectoryUploadFormState` / `DirectoryUploadDirtyInput` / `DirectoryUploadFormBackfill` / `DirectoryUploadSyncPathPatchResult`
+- `createDefaultDirectoryUploadFormState()`
+- `parseDirectoryUploadJsonStringArray(raw)`
+- `normalizeDirectoryUploadRemotePath(value)` / `isDirectoryUploadRemotePathWithin(child, parent)`
+- `directoryUploadRuleToFormState(rule)`：将后端规则 DTO 回填为表单初始值与无损 MiB 基线（`min_video_size_bytes: null` 映射为 `-1` 继承语义，非法 JSON 字符串数组安全回退空数组）。
+- `resolveSyncPathBindingPatch(form, syncPath, resetRemoteIfOutside)`：绑定同步目录时同步来源／账号／本地目录，并按远端目录归属决定是否重置远端上传目录。
+- `normalizeDirectoryUploadFormForDirty(value)` / `buildDirectoryUploadSavePayload(form, options)`：统一脏检查快照与提交 DTO 构造；**`remote_root_path` 严格保留首尾空格**（与后端边界一致），并按绑定／独立模式与 `strm_enabled`/`custom_strm_config` 开关裁剪 STRM 字段。
+
 ## directoryUploadRules.ts
 
 目录监控上传规则的页面展示辅助：
@@ -348,6 +360,17 @@ STRM 正则输入的语法预检：
 稳定机器值、队列 API / SSE 暴露和迁移边界见 [任务来源枚举](../../../docs/reference/task-sources.md)。
 
 `getSyncTaskTypeName` 保留 `directory_monitor` 的展示映射，但当前后端同步调度任务类型只有 `strm_sync` 和 `scrape_organize`；不要据此把 `directory_monitor` 当作同步调度器可入队的任务类型。
+
+## syncDirectoryFormMapper.ts
+
+同步目录表单（`AppSyncDirectoryForm.vue`）的无状态 `form ↔ DTO` 纯映射与派生计算辅助：
+
+- `SyncDirectoryFormState` / `SyncDirectoryFormBackfill`
+- `createDefaultSyncDirectoryFormState()`
+- `syncPathToFormState(directory)`：将 `SyncPath` DTO 拷贝回填为表单状态、`selectedDirPath`、`selectedRootLocalPath` 及无损 MiB 基线（`-1` 继承全局设置，数组与 `root_path_parts` 独立拷贝避免回写源对象）。
+- `normalizeSyncDirectoryFormForDirty(value)` / `buildSaveSyncPathPayload(form, options)`：统一脏检查快照与 `SaveSyncPathPayload` 构造；`remote_path` 保留原始首尾空格。
+- `calculateSyncDirectoryStrmPath(options)`：按来源类型（本地 / 115 `root_local_path` / 其他云盘）与宿主系统（Windows / POSIX）计算 STRM 输出路径预览。
+- `mapSyncPathFieldError(field, message)`：将后端字段错误（含 `exclude_name_regex_arr[n]`、`remote_path`、`min_video_size_bytes`）映射为表单字段名与展示文案。
 
 ## uploadQueueDisplayUtils.ts
 

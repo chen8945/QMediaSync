@@ -637,7 +637,7 @@ import {
   createDirectoryOperationIdempotencyKey,
   shouldRotateDirectoryOperationIdempotencyKey,
 } from '@/api/directoryOperations'
-import { fetchSyncPath, syncPathPublicMessages, type SaveSyncPathPayload } from '@/api/syncPaths'
+import { fetchSyncPath, syncPathPublicMessages } from '@/api/syncPaths'
 import { useSyncDirectorySave } from '@/composables/useSyncDirectorySave'
 import MetadataExtInput from '@/components/common/MetadataExtInput.vue'
 import SettingsFeedbackAlert, {
@@ -655,6 +655,15 @@ import {
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
+import {
+  buildSaveSyncPathPayload as buildSyncDirectorySavePayload,
+  calculateSyncDirectoryStrmPath,
+  createDefaultSyncDirectoryFormState,
+  mapSyncPathFieldError,
+  normalizeSyncDirectoryFormForDirty,
+  syncPathToFormState,
+  type SyncDirectoryFormState,
+} from '@/utils/syncDirectoryFormMapper'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
 import type { CloudAccount } from '@/types/account'
 import type { DirInfo } from '@/types/files'
@@ -689,30 +698,7 @@ const rotateIdempotencyKey = () => {
 }
 
 const formRef = useTemplateRef<FormInstance>('formRef')
-const form = reactive({
-  id: 0,
-  local_path: '',
-  base_cid: '',
-  strm_path: '',
-  source_type: '',
-  account_id: '' as string | number,
-  custom_config: false,
-  video_ext: [] as string[],
-  meta_ext: [] as string[],
-  exclude_name: [] as string[],
-  exclude_name_regex: [] as string[],
-  remote_path: '',
-  root_path_parts: undefined as DirInfo['root_path_parts'],
-  min_video_size_mib: -1,
-  upload_meta: STRM_CUSTOM_OPTIONS.uploadMeta[0] as -1 | 0 | 1 | 2,
-  download_meta: STRM_CUSTOM_OPTIONS.downloadMeta[0] as -1 | 0 | 1,
-  delete_dir: STRM_CUSTOM_OPTIONS.deleteDir[0] as -1 | 0 | 1,
-  add_path: STRM_CUSTOM_OPTIONS.addPath[0] as -1 | 1 | 2 | 3,
-  check_meta_mtime: STRM_CUSTOM_OPTIONS.checkMetaMtime[0] as -1 | 0 | 1,
-  cron: '',
-  enable_cron: false,
-  strm_base_url: '',
-})
+const form = reactive<SyncDirectoryFormState>(createDefaultSyncDirectoryFormState())
 
 const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
   createLosslessMiBBaseline(-1, { inheritValue: -1 }),
@@ -720,28 +706,7 @@ const minVideoSizeBaseline = reactive<LosslessMiBBaseline>(
 const minVideoSizeExactHint = computed(() => formatExactBytesHint(minVideoSizeBaseline))
 
 const formDirty = useSettingsDirty(form, {
-  normalize: (value) => ({
-    source_type: value.source_type.trim(),
-    account_id: Number(value.account_id) || 0,
-    base_cid: value.base_cid.trim(),
-    local_path: value.local_path.trim(),
-    remote_path: value.remote_path.trim(),
-    root_path_parts: value.root_path_parts ?? null,
-    custom_config: value.custom_config,
-    video_ext: [...value.video_ext],
-    meta_ext: [...value.meta_ext],
-    exclude_name: [...value.exclude_name],
-    exclude_name_regex: [...value.exclude_name_regex],
-    min_video_size_mib: value.min_video_size_mib,
-    upload_meta: value.upload_meta,
-    download_meta: value.download_meta,
-    delete_dir: value.delete_dir,
-    add_path: value.add_path,
-    check_meta_mtime: value.check_meta_mtime,
-    cron: value.cron.trim(),
-    enable_cron: value.enable_cron,
-    strm_base_url: value.strm_base_url.trim(),
-  }),
+  normalize: normalizeSyncDirectoryFormForDirty,
 })
 const isDirty = computed(
   () =>
@@ -892,21 +857,9 @@ const clearSyncPathFieldError = (field: keyof typeof form) => {
 }
 
 const setSyncPathFieldError = (field: string, message: string) => {
-  const regexField = field.match(/^exclude_name_regex_arr(?:\[(\d+)\])?$/)
-  if (regexField) {
-    syncPathFieldErrors.value.exclude_name_regex = regexField[1]
-      ? `第 ${Number(regexField[1]) + 1} 条：${message}`
-      : message
-    return
-  }
-  const normalizedField =
-    field === 'remote_path'
-      ? 'base_cid'
-      : field === 'min_video_size_bytes'
-        ? 'min_video_size_mib'
-        : field
-  if (normalizedField in form) {
-    syncPathFieldErrors.value[normalizedField as keyof typeof form] = message
+  const mapped = mapSyncPathFieldError(field, message)
+  if (mapped) {
+    syncPathFieldErrors.value[mapped.key] = mapped.message
   }
 }
 
@@ -1015,37 +968,11 @@ const editBoundDirectoryUpload = (ruleId: number) => {
   })
 }
 
-const buildSaveSyncPathPayload = (): SaveSyncPathPayload => ({
-  sync_path: {
-    source_type: form.source_type.trim(),
-    account_id: Number(form.account_id) || 0,
-    base_cid: form.base_cid.trim(),
-    local_path: form.local_path.trim(),
-    remote_path: selectedDirPath.value,
-    ...(form.root_path_parts ? { root_path_parts: form.root_path_parts } : {}),
-    enable_cron: form.enable_cron,
-    custom_config: form.custom_config,
-    setting: {
-      local_proxy: 0,
-      strm_base_url: form.strm_base_url.trim(),
-      cron: form.cron.trim(),
-      min_video_size_bytes:
-        form.min_video_size_mib < 0
-          ? -1
-          : (resolveLosslessBytes(minVideoSizeBaseline, form.min_video_size_mib) ?? 0),
-      video_ext_arr: form.video_ext,
-      meta_ext_arr: form.meta_ext,
-      exclude_name_arr: form.exclude_name,
-      exclude_name_regex_arr: form.exclude_name_regex,
-      upload_meta: form.upload_meta,
-      download_meta: form.download_meta,
-      delete_dir: form.delete_dir,
-      add_path: form.add_path,
-      check_meta_mtime: form.check_meta_mtime,
-    },
-  },
-  directory_upload: null,
-})
+const buildSaveSyncPathPayload = () =>
+  buildSyncDirectorySavePayload(form, {
+    selectedDirPath: selectedDirPath.value,
+    minVideoSizeBaseline,
+  })
 
 const {
   cronTimes,
@@ -1210,33 +1137,11 @@ const loadDirectoryData = async (id: number) => {
     syncPathFieldErrors.value = {}
     const directory = await fetchSyncPath(http, id)
     if (!directoryRequestGate.isCurrent(requestId)) return
-    form.id = directory.id
-    form.account_id = directory.account_id
-    form.local_path = directory.local_path
-    form.base_cid = directory.base_cid
-    form.root_path_parts = directory.root_path_parts
-    selectedRootLocalPath.value = directory.root_local_path || ''
-    form.source_type = directory.source_type
-    form.custom_config = directory.custom_config
-    form.video_ext = directory.video_ext_arr || []
-    form.meta_ext = directory.meta_ext_arr || []
-    form.exclude_name = directory.exclude_name_arr || []
-    form.exclude_name_regex = directory.exclude_name_regex_arr || []
-    form.remote_path = directory.remote_path
-    selectedDirPath.value = directory.remote_path
-    Object.assign(
-      minVideoSizeBaseline,
-      createLosslessMiBBaseline(directory.min_video_size_bytes, { inheritValue: -1 }),
-    )
-    form.min_video_size_mib = minVideoSizeBaseline.displayMiB
-    form.upload_meta = directory.upload_meta
-    form.download_meta = directory.download_meta
-    form.delete_dir = directory.delete_dir
-    form.add_path = directory.add_path
-    form.check_meta_mtime = directory.check_meta_mtime
-    form.cron = directory.cron || ''
-    form.enable_cron = directory.enable_cron !== false
-    form.strm_base_url = directory.strm_base_url || ''
+    const mapped = syncPathToFormState(directory)
+    Object.assign(form, mapped.form)
+    selectedDirPath.value = mapped.selectedDirPath
+    selectedRootLocalPath.value = mapped.selectedRootLocalPath
+    Object.assign(minVideoSizeBaseline, mapped.minVideoSizeBaseline)
     updateStrmPath()
     if (form.strm_base_url) {
       updateStrmExample()
@@ -1266,30 +1171,14 @@ const loadDirectoryData = async (id: number) => {
   }
 }
 
-const calculateStrmPath = (localPath: string, dirPath: string): string => {
-  if (!localPath || !dirPath) return ''
-
-  dirPath =
-    form.source_type === '115' && selectedRootLocalPath.value
-      ? selectedRootLocalPath.value
-      : dirPath
-  let cleanDirPath = dirPath
-  if (versionInfo.value?.isWindows) {
-    cleanDirPath = dirPath.replace(/^[/\\]+/, '').replace(/\//g, '\\')
-  }
-  let pathSeparator = '/'
-  if (versionInfo.value?.isWindows) {
-    pathSeparator = '\\'
-  }
-  return dirPath ? `${localPath}${pathSeparator}${cleanDirPath}` : localPath
-}
-
 const updateStrmPath = () => {
-  if (form.source_type !== 'local') {
-    form.strm_path = calculateStrmPath(form.local_path, selectedDirPath.value)
-  } else {
-    form.strm_path = form.local_path
-  }
+  form.strm_path = calculateSyncDirectoryStrmPath({
+    sourceType: form.source_type,
+    localPath: form.local_path,
+    remotePath: selectedDirPath.value,
+    rootLocalPath: selectedRootLocalPath.value,
+    isWindows: versionInfo.value?.isWindows,
+  })
 }
 
 const openDirSelector = async (isLocalPath: boolean = false) => {
