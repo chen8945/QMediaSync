@@ -8,7 +8,6 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -265,15 +264,29 @@ func (service *StrmGenerationService) generate(ctx context.Context, input StrmGe
 	if err := models.SaveSyncFilePosition(db.Db.WithContext(ctx), syncFile); err != nil {
 		return nil, fmt.Errorf("保存 SyncFile 失败：%w", err)
 	}
-	if changed {
-		if err := cleanupOldGeneratedStrm(syncer.TargetPath, oldLocalPath, newLocalPath); err != nil {
-			helpers.AppLogger.Warnf("清理旧 STRM 文件失败：%v", err)
-		}
-	}
-	// STRM、账本和旧路径已处理完；后续工作仍由外层范围保护。
+	// 先释放新路径目标锁，再执行目录缓存失效与旧路径清理（外层仍持有目录范围保护），避免持锁拉长与双向移动 AB-BA 死锁。
 	if unlockTarget != nil {
 		unlockTarget()
 		unlockTarget = nil
+	}
+	if err := invalidateStale115DirCache(ctx, syncFile); err != nil && helpers.AppLogger != nil {
+		helpers.AppLogger.Warnf("清理失效 115 目录缓存失败：%v", err)
+	}
+	if file.IsVideo && existing != nil && oldLocalPath != "" && oldLocalPath != newLocalPath {
+		if err := cleanupOldGeneratedStrm(ctx, oldStrmCleanupOptions{
+			LocalBaseDir:    syncer.GetLocalBaseDir(),
+			ScopeLocalRoot:  syncPath.ScopeLocalRoot,
+			OldLocalPath:    oldLocalPath,
+			NewLocalPath:    newLocalPath,
+			SyncPathID:      task.SyncPathId,
+			SourceType:      file.SourceType,
+			Existing:        existing,
+			Account:         syncer.Account,
+			StrmBaseURL:     syncer.Config.StrmBaseUrl,
+			StrmUrlNeedPath: syncer.Config.StrmUrlNeedPath,
+		}); err != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("清理旧 STRM 文件失败：%v", err)
+		}
 	}
 	newMeta := 0
 	if isWebhookFile && task.DownloadMeta && file.IsVideo {
@@ -370,6 +383,10 @@ func (service *StrmGenerationService) downloadMatchedMetadata(ctx context.Contex
 	}
 
 	wanted := matchedMetadataNames(video.FileName, syncer.Config.MetaExt)
+	checked115Dirs := make(map[string]struct{}, 1)
+	if video != nil && video.SourceType == models.SourceType115 && video.ParentId != "" && video.Path != "" {
+		checked115Dirs[video.ParentId+"\x00"+normalizeStrmRemotePath(video.Path)] = struct{}{}
+	}
 	created := 0
 	for _, item := range files {
 		if item == nil || item.FileType == cloudtypes.TypeDir {
@@ -422,6 +439,18 @@ func (service *StrmGenerationService) downloadMatchedMetadata(ctx context.Contex
 		}
 		if err := models.SaveSyncFilePosition(db.Db.WithContext(ctx), syncFile); err != nil {
 			return created, fmt.Errorf("保存元数据 SyncFile 失败：%w", err)
+		}
+		if syncFile.SourceType == models.SourceType115 && syncFile.ParentId != "" && syncFile.RemoteDirPath != "" {
+			dirKey := syncFile.ParentId + "\x00" + normalizeStrmRemotePath(syncFile.RemoteDirPath)
+			if _, seen := checked115Dirs[dirKey]; !seen {
+				if err := invalidateStale115DirCache(ctx, syncFile); err != nil {
+					if helpers.AppLogger != nil {
+						helpers.AppLogger.Warnf("清理失效 115 目录缓存失败：%v", err)
+					}
+				} else {
+					checked115Dirs[dirKey] = struct{}{}
+				}
+			}
 		}
 		if err := models.AddDownloadTaskFromSyncFile(syncFile); err != nil {
 			if errors.Is(err, models.ErrActiveDownloadTaskExists) {
@@ -1194,39 +1223,119 @@ func findExistingGeneratedSyncFile(ctx context.Context, syncPathID uint, fileID 
 	return &existing, nil
 }
 
-func cleanupOldGeneratedStrm(targetRoot string, oldLocalPath string, newLocalPath string) error {
-	if oldLocalPath == "" || newLocalPath == "" {
+type oldStrmCleanupOptions struct {
+	LocalBaseDir    string
+	ScopeLocalRoot  string
+	OldLocalPath    string
+	NewLocalPath    string
+	SyncPathID      uint
+	SourceType      models.SourceType
+	Existing        *models.SyncFile
+	Account         *models.Account
+	StrmBaseURL     string
+	StrmUrlNeedPath int
+}
+
+func cleanupOldGeneratedStrm(ctx context.Context, opts oldStrmCleanupOptions) error {
+	if opts.OldLocalPath == "" || opts.NewLocalPath == "" {
 		return nil
 	}
-	targetRoot = filepath.Clean(targetRoot)
-	oldLocalPath = filepath.Clean(oldLocalPath)
-	newLocalPath = filepath.Clean(newLocalPath)
+	oldLocalPath := filepath.Clean(opts.OldLocalPath)
+	newLocalPath := filepath.Clean(opts.NewLocalPath)
 	if oldLocalPath == newLocalPath {
 		return nil
 	}
 	if !strings.EqualFold(filepath.Ext(oldLocalPath), ".strm") {
 		return fmt.Errorf("%w: 旧路径不是 .strm 文件：%s", errOldStrmCleanupFailed, oldLocalPath)
 	}
-	if err := ensureGeneratedStrmPathWithinRoot(targetRoot, oldLocalPath); err != nil {
+	if opts.ScopeLocalRoot != "" {
+		if err := ensureGeneratedStrmPathWithinResolvedRoot(opts.ScopeLocalRoot, oldLocalPath); err != nil {
+			return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
+		}
+	} else if err := ensureGeneratedStrmPathWithinRoot(opts.LocalBaseDir, oldLocalPath); err != nil {
 		return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
 	}
-	if runtime.GOOS == "windows" {
-		oldInfo, err := os.Stat(oldLocalPath)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+
+	unlockOld := lockStrmTarget(oldLocalPath)
+	defer unlockOld()
+
+	oldInfo, err := os.Stat(oldLocalPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
+	}
+	newInfo, err := os.Stat(newLocalPath)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
+	}
+	// 全平台（含 Windows NTFS / macOS APFS 大小写不敏感与硬链接）先确认旧、新路径不指向同一物理文件。
+	if os.SameFile(oldInfo, newInfo) {
+		return nil
+	}
+
+	openlistBaseURL := ""
+	if opts.SourceType == models.SourceTypeOpenList {
+		openlistBaseURL = strings.TrimSpace(opts.StrmBaseURL)
+		if openlistBaseURL == "" && opts.Account != nil {
+			openlistBaseURL = strings.TrimSpace(opts.Account.BaseUrl)
 		}
-		if err != nil {
-			return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
+	}
+
+	var remainingRows []models.SyncFile
+	if opts.SyncPathID > 0 {
+		rows, qErr := querySyncFilesByTargetLocalPath(ctx, opts.SyncPathID, oldLocalPath, true)
+		if qErr != nil {
+			return fmt.Errorf("%w: 查询旧路径剩余视频记录失败：%v", errOldStrmCleanupFailed, qErr)
 		}
-		newInfo, err := os.Stat(newLocalPath)
-		if err != nil {
-			return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
+		for _, row := range rows {
+			if opts.Existing != nil && opts.Existing.ID != 0 && row.ID == opts.Existing.ID {
+				// SaveSyncFilePosition 已先将该记录写到新路径；若旧路径锁内重新查到同一记录，
+				// 说明并发反向移动已将文件迁回旧路径，立即中止旧路径清理。
+				return nil
+			}
+			remainingRows = append(remainingRows, row)
 		}
-		// 大小写不同的 Windows 路径可能仍指向刚写入的同一个文件。
-		if os.SameFile(oldInfo, newInfo) {
+	}
+
+	rawContent, readErr := os.ReadFile(oldLocalPath)
+	if errors.Is(readErr, os.ErrNotExist) {
+		return nil
+	}
+	if readErr != nil {
+		return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, readErr)
+	}
+
+	if opts.Existing != nil {
+		oldFileID, oldPickCode, oldFileName, oldRemoteDir := deletedTargetIdentity(opts.SourceType, opts.Existing, nil)
+		if other, reason := strmContentExplicitlyPointsToOtherFile(string(rawContent), opts.SourceType, oldFileID, oldPickCode, oldFileName, oldRemoteDir, openlistBaseURL); other {
+			if helpers.AppLogger != nil {
+				helpers.AppLogger.Infof("旧路径 STRM 已指向其他文件，跳过清理：path=%s reason=%s", oldLocalPath, reason)
+			}
 			return nil
 		}
 	}
+
+	if len(remainingRows) > 0 {
+		winner := selectWinnerSyncFileForStrm(remainingRows, opts.SourceType)
+		if winner == nil {
+			return fmt.Errorf("%w: 旧路径仍存在剩余视频记录但无法选举新版本：%s", errOldStrmCleanupFailed, oldLocalPath)
+		}
+		builder := NewStrmContentBuilder(winner.SourceType, opts.StrmBaseURL, opts.StrmUrlNeedPath, opts.Account)
+		rewriteContent, err := builder.Build(winner)
+		if err != nil {
+			return fmt.Errorf("%w: 构建剩余视频版本 STRM 内容失败：%v", errOldStrmCleanupFailed, err)
+		}
+		if strings.TrimSpace(string(rawContent)) == strings.TrimSpace(rewriteContent) {
+			return nil
+		}
+		if err := NewStrmWriter().WriteAtomic(oldLocalPath, rewriteContent, winner.MTime); err != nil {
+			return fmt.Errorf("%w: 切换重写旧路径剩余视频版本 STRM 失败：%v", errOldStrmCleanupFailed, err)
+		}
+		return nil
+	}
+
 	if err := os.Remove(oldLocalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w: %v", errOldStrmCleanupFailed, err)
 	}

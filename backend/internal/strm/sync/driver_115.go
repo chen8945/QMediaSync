@@ -281,17 +281,18 @@ func (d *open115Driver) CreateDirRecursively(ctx context.Context, path string) (
 }
 
 func (d *open115Driver) createMappedDirectories(ctx context.Context, local string) (string, string, error) {
-	root := normalizedScanPath(d.s.GetLocalBaseDir())
+	rootKey := strmTargetKey(normalizedScanPath(d.s.GetLocalBaseDir()))
 	var suffix []string
-	for dir := normalizedScanPath(local); pathWithin(root, dir); dir = normalizedScanPath(filepath.Dir(dir)) {
+	for dir := normalizedScanPath(local); pathWithin(rootKey, strmTargetKey(dir)); {
 		var cached *SyncFileCache
 		if d.s.memSyncCache != nil {
 			cached, _ = d.s.memSyncCache.GetByLocalPath(dir)
 		}
 		id, remote := "", ""
+		isRoot := strmTargetKey(dir) == rootKey
 		if cached != nil && cached.FileType == v115open.TypeDir {
 			id, remote = cached.FileId, cached.GetFullRemotePath()
-		} else if dir == root {
+		} else if isRoot {
 			id, remote = d.s.SourcePathId, d.s.SourcePath
 		}
 		if id != "" {
@@ -326,10 +327,15 @@ func (d *open115Driver) createMappedDirectories(ctx context.Context, local strin
 			}
 			return id, remote, nil
 		}
-		if dir == root {
+		if isRoot {
 			break
 		}
 		suffix = append(suffix, filepath.Base(dir))
+		next := normalizedScanPath(filepath.Dir(dir))
+		if next == dir {
+			break
+		}
+		dir = next
 	}
 	return "", "", fmt.Errorf("115 无法定位本地元数据目录：%q", local)
 }

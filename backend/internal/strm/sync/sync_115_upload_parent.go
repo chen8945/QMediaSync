@@ -21,7 +21,7 @@ import (
 func (s *SyncStrm) confirm115LocalUploadParent(localDir string) error {
 	if s.Account.SourceType != models.SourceType115 || s.Config.EnableDownloadMeta == 0 ||
 		s.Config.NetNotFoundFileAction != models.SyncTreeItemMetaActionUpload ||
-		s.missingCleanupReason != "" || normalizedScanPath(localDir) == normalizedScanPath(s.GetLocalBaseDir()) {
+		s.missingCleanupReason != "" || strmTargetKey(normalizedScanPath(localDir)) == strmTargetKey(normalizedScanPath(s.GetLocalBaseDir())) {
 		return nil
 	}
 	if cached, _ := s.memSyncCache.GetByLocalPath(localDir); cached != nil {
@@ -89,7 +89,7 @@ func (s *SyncStrm) has115UploadCandidate(localDir string) (bool, error) {
 	}
 	for _, entry := range entries {
 		local := filepath.ToSlash(filepath.Join(localDir, entry.Name()))
-		if s.localSourceExcluded(local) {
+		if s.cleanupProtected(local, false) {
 			continue
 		}
 		if entry.IsDir() {
@@ -434,8 +434,13 @@ func (s *SyncStrm) previous115UploadDirectoryID(remotePath string) (string, erro
 // confirm115UploadHost 附属目录只能在已存在的普通宿主之下补建。
 func (s *SyncStrm) confirm115UploadHost(localDir string) (bool, error) {
 	host := filepath.Dir(localDir)
-	for normalizedScanPath(host) != normalizedScanPath(s.GetLocalBaseDir()) && slices.Contains(uploadDirNames, strings.ToLower(filepath.Base(host))) {
-		host = filepath.Dir(host)
+	baseKey := strmTargetKey(normalizedScanPath(s.GetLocalBaseDir()))
+	for strmTargetKey(normalizedScanPath(host)) != baseKey && slices.Contains(uploadDirNames, strings.ToLower(filepath.Base(host))) {
+		next := filepath.Dir(host)
+		if next == host {
+			break
+		}
+		host = next
 	}
 	remote := s.remotePathForLocal(host)
 	if normalizeStrmRemotePath(remote) == normalizeStrmRemotePath(s.SourcePath) {

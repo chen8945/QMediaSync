@@ -623,16 +623,22 @@ func (s *SyncStrm) prepareCleanupProtection() error {
 
 func (s *SyncStrm) mapped115LocalDirectory(local string) (*SyncFileCache, string) {
 	if s.has115MappedLocalPaths() && s.memSyncCache != nil {
-		for dir := local; pathWithin(s.GetLocalBaseDir(), dir); dir = filepath.Dir(dir) {
+		baseKey := strmTargetKey(normalizedScanPath(s.GetLocalBaseDir()))
+		for dir := local; pathWithin(baseKey, strmTargetKey(normalizedScanPath(dir))); {
 			if cached, _ := s.memSyncCache.GetByLocalPath(filepath.ToSlash(dir)); cached != nil && cached.FileType == v115open.TypeDir {
 				rel, err := filepath.Rel(dir, local)
 				if err == nil {
 					return cached, filepath.ToSlash(rel)
 				}
 			}
-			if normalizedScanPath(dir) == normalizedScanPath(s.GetLocalBaseDir()) {
+			if strmTargetKey(normalizedScanPath(dir)) == baseKey {
 				break
 			}
+			next := filepath.Dir(dir)
+			if next == dir {
+				break
+			}
+			dir = next
 		}
 	}
 	return nil, ""

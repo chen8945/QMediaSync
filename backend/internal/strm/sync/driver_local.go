@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/syncscope"
 )
 
 type localDriver struct {
@@ -63,7 +65,21 @@ func (d *localDriver) GetNetFileFiles(ctx context.Context, parentPath, parentPat
 				MTime:      stat.ModTime().UTC().UnixMilli(),
 				SourceType: models.SourceTypeLocal,
 			}
-			if file.IsDir() {
+			if stat.IsDir() {
+				if !file.IsDir() {
+					if d.s.IsExcludeName(file.Name()) || d.s.IsExcludePath(filePath) {
+						continue
+					}
+					realTarget, cycle, cycleErr := hasLocalSymlinkDirCycle(d.s.SourcePath, parentPath, filePath)
+					if cycleErr != nil {
+						d.s.recordScanFailure(parentPath, fmt.Errorf("解析符号链接目录 %s 失败：%w", filePath, cycleErr))
+						continue
+					}
+					if cycle {
+						d.s.recordScanFailure(filePath, fmt.Errorf("检测到符号链接目录循环：%s -> %s", filePath, realTarget))
+						continue
+					}
+				}
 				fileItem.FileType = cloudtypes.TypeDir
 				fileItem.IsVideo = false
 				fileItem.IsMeta = false
@@ -72,6 +88,65 @@ func (d *localDriver) GetNetFileFiles(ctx context.Context, parentPath, parentPat
 		}
 	}
 	return fileItems, nil
+}
+
+// canonicalLocalCycleKey 统一用于循环检测的路径比较键，剥离 Windows \\?\ 扩展前缀差异。
+func canonicalLocalCycleKey(p string) string {
+	return canonicalLocalCycleKeyForOS(p, runtime.GOOS == "windows")
+}
+
+func canonicalLocalCycleKeyForOS(p string, isWindows bool) string {
+	if isWindows {
+		if runtime.GOOS == "windows" {
+			p = filepath.Clean(p)
+		}
+		key := helpers.WindowsPathKey(p)
+		if strings.HasPrefix(key, "//?/unc/") {
+			key = "//" + key[len("//?/unc/"):]
+		} else if strings.HasPrefix(key, "//?/") {
+			key = key[len("//?/"):]
+		}
+		if len(key) > 3 || (len(key) > 1 && key[1] != ':') {
+			key = strings.TrimRight(key, "/")
+		}
+		return key
+	}
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
+// hasLocalSymlinkDirCycle 检测指向目录的符号链接或目录联接是否指向自身或任意逻辑祖先的真实目录，
+// 仅在 !entry.IsDir() && stat.IsDir() 时触发，普通目录零额外系统调用。
+func hasLocalSymlinkDirCycle(sourceRoot, parentPath, filePath string) (string, bool, error) {
+	realTarget, err := syncscope.ResolveLocalPath(filepath.Clean(filePath))
+	if err != nil {
+		return "", false, err
+	}
+	targetKey := canonicalLocalCycleKey(realTarget)
+	rootKey := ""
+	if sourceRoot != "" {
+		rootKey = canonicalLocalCycleKey(sourceRoot)
+	}
+	// 保持原生路径分隔符与 Windows \\?\ 扩展前缀，避免 ResolveLocalPath 丢失尾空格/点保护。
+	cur := filepath.Clean(parentPath)
+	for {
+		realCur, err := syncscope.ResolveLocalPath(cur)
+		if err != nil {
+			return "", false, err
+		}
+		curKey := canonicalLocalCycleKey(realCur)
+		if pathWithin(targetKey, curKey) {
+			return realTarget, true, nil
+		}
+		if rootKey != "" && canonicalLocalCycleKey(cur) == rootKey {
+			break
+		}
+		next := filepath.Clean(filepath.Dir(cur))
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return realTarget, false, nil
 }
 
 func (d *localDriver) CreateDirRecursively(ctx context.Context, path string) (pathId, remotePath string, err error) {

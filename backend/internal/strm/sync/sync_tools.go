@@ -33,6 +33,20 @@ func (s *SyncStrm) MakeFullLocalPath(file *models.SyncFile) string {
 	return localPath
 }
 
+func (s *SyncStrm) isProtectedLocalRootDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	dirKey := strmTargetKey(normalizedScanPath(dir))
+	if s.TargetPath != "" && dirKey == strmTargetKey(normalizedScanPath(s.TargetPath)) {
+		return true
+	}
+	if baseDir := s.GetLocalBaseDir(); baseDir != "" && dirKey == strmTargetKey(normalizedScanPath(baseDir)) {
+		return true
+	}
+	return false
+}
+
 func (s *SyncStrm) removeLocalFile(filePath string, removedFileParents map[string]bool) error {
 	if err := s.Context.Err(); err != nil {
 		return err
@@ -44,7 +58,7 @@ func (s *SyncStrm) removeLocalFile(filePath string, removedFileParents map[strin
 		return fmt.Errorf("删除文件失败：%w", err)
 	}
 	if removedFileParents != nil {
-		removedFileParents[filepath.ToSlash(filepath.Dir(filePath))] = true
+		removedFileParents[strmTargetKey(normalizedScanPath(filepath.Dir(filePath)))] = true
 	}
 	s.Logger.Infof("删除文件成功：%s", filePath)
 	return nil
@@ -65,6 +79,10 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 		dir := dirs[i]
 		if !s.Config.DelEmptyLocalDir || s.missingCleanupReason != "" {
 			s.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", dir)
+			continue
+		}
+		if s.isProtectedLocalRootDir(dir) {
+			s.Logger.Debugf("跳过本地同步根目录，不允许删除：%s", dir)
 			continue
 		}
 		if s.cleanupProtected(dir, true) {
@@ -94,7 +112,7 @@ func (s *SyncStrm) removeEmptyLocalDirs(dirs []string, removedFileParents map[st
 		}
 		s.Logger.Infof("删除空目录成功：%s", dir)
 		// 原本已空或仅因子目录删除变空的目录，保留本轮确认的远端账本。
-		if !removedFileParents[dir] {
+		if !removedFileParents[strmTargetKey(normalizedScanPath(dir))] {
 			continue
 		}
 		file, err := s.memSyncCache.GetByLocalPath(dir)

@@ -1747,6 +1747,11 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 
 	file := *req.File
 	file.SourceType = sourceType
+	if file.FileType == "" {
+		file.FileType = cloudtypes.TypeFile
+	} else if file.FileType == cloudtypes.TypeDir {
+		return nil, errors.New("单文件 STRM 生成不支持目录条目")
+	}
 	file.LocalFilePath = "" // 始终由唯一 StrmPathResolver 统一计算本地路径，杜绝旧 Engine D 手拼错位
 	if !file.IsVideo && !file.IsMeta {
 		file.IsVideo = filterEval.IsVideoExt(file.FileName)
@@ -1819,6 +1824,7 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 	}
 
 	var savedSyncFile *models.SyncFile
+	var existing *models.SyncFile
 	var oldLocalPath string
 	if req.SyncPathID > 0 {
 		// 仅绑定同步目录（sync_path_id > 0）更新 sync_files 账本；未绑定模式绝不写 sync_files。
@@ -1829,7 +1835,7 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 			TargetPath: req.LocalRootPath,
 		}
 		sf := file.GetSyncFile(syncHelper, account.BaseUrl)
-		existing, err := findExistingGeneratedSyncFile(ctx, req.SyncPathID, file.GetFileId(), file.PickCode)
+		existing, err = findExistingGeneratedSyncFile(ctx, req.SyncPathID, file.GetFileId(), file.PickCode)
 		if err != nil {
 			return nil, fmt.Errorf("查询已有 SyncFile 失败：%w", err)
 		}
@@ -1840,16 +1846,39 @@ func (service *StrmGenerationService) GenerateDirect(ctx context.Context, req Di
 		if err := models.SaveSyncFilePosition(db.Db.WithContext(ctx), sf); err != nil {
 			return nil, fmt.Errorf("保存 SyncFile 失败：%w", err)
 		}
-		if oldLocalPath != "" && oldLocalPath != localPath {
-			if err := cleanupOldGeneratedStrm(req.LocalRootPath, oldLocalPath, localPath); err != nil {
-				helpers.AppLogger.Warnf("清理旧 STRM 文件失败：%v", err)
-			}
-		}
 		savedSyncFile = sf
 	}
 
+	// 先释放新路径目标锁，再执行目录缓存失效与旧路径清理，避免持锁拉长与双向移动 AB-BA 死锁。
 	unlock()
 	unlock = nil
+
+	if savedSyncFile != nil {
+		if err := invalidateStale115DirCache(ctx, savedSyncFile); err != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("清理失效 115 目录缓存失败：%v", err)
+		}
+	}
+
+	if req.SyncPathID > 0 && oldLocalPath != "" && oldLocalPath != localPath {
+		scopeLocalRoot := ""
+		if syncPath != nil {
+			scopeLocalRoot = syncPath.ScopeLocalRoot
+		}
+		if err := cleanupOldGeneratedStrm(ctx, oldStrmCleanupOptions{
+			LocalBaseDir:    resolver.LocalBaseDir(),
+			ScopeLocalRoot:  scopeLocalRoot,
+			OldLocalPath:    oldLocalPath,
+			NewLocalPath:    localPath,
+			SyncPathID:      req.SyncPathID,
+			SourceType:      sourceType,
+			Existing:        existing,
+			Account:         account,
+			StrmBaseURL:     cfg.StrmBaseUrl,
+			StrmUrlNeedPath: cfg.StrmUrlNeedPath,
+		}); err != nil && helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("清理旧 STRM 文件失败：%v", err)
+		}
+	}
 
 	res := &DirectStrmGenerationResult{
 		LocalStrmPath: localPath,

@@ -7,7 +7,7 @@ import (
 )
 
 // collectMissingLocalVideos 在删除任何子文件前保留缺失视频的名称，避免元数据处理依赖遍历顺序。
-func (s *SyncStrm) collectMissingLocalVideos(dir string, missing map[string]struct{}) error {
+func (s *SyncStrm) collectMissingLocalVideos(dir string, missing map[string]string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -18,13 +18,13 @@ func (s *SyncStrm) collectMissingLocalVideos(dir string, missing map[string]stru
 		}
 		local := filepath.ToSlash(filepath.Join(dir, entry.Name()))
 		if !s.memSyncCache.ExistsByLocalPath(local) {
-			missing[local] = struct{}{}
+			missing[strmTargetKey(normalizedScanPath(local))] = local
 		}
 	}
 	return nil
 }
 
-func (s *SyncStrm) missingMetadataVideoOwner(local string, missing map[string]struct{}) string {
+func (s *SyncStrm) missingMetadataVideoOwner(local string, missing map[string]string) string {
 	ext := strings.ToLower(filepath.Ext(local))
 	image := false
 	switch ext {
@@ -60,8 +60,8 @@ func (s *SyncStrm) missingMetadataVideoOwner(local string, missing map[string]st
 		if s.memSyncCache.ExistsByLocalPath(video) {
 			return "", true
 		}
-		if _, exists := missing[video]; exists {
-			return video, true
+		if missingPath, exists := missing[strmTargetKey(normalizedScanPath(video))]; exists {
+			return missingPath, true
 		}
 		return "", false
 	}

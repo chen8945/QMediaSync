@@ -3,6 +3,7 @@ package syncstrm
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
@@ -195,6 +196,9 @@ type MemorySyncCache struct {
 
 	// 同步路径 ID（用于过滤）
 	syncPathId uint
+
+	// Windows 等大小写不敏感本地文件系统上对 localPathIndex 统一折叠大小写与分隔符。
+	caseInsensitive bool
 }
 
 // NewMemorySyncCache 创建内存同步缓存
@@ -205,8 +209,20 @@ func NewMemorySyncCache(syncPathId uint) *MemorySyncCache {
 		localPathIndex: make(map[string]*SyncFileCache),
 		parentIndex:    make(map[string][]*SyncFileCache),
 		// orderedFiles:   make([]string, 0),
-		syncPathId: syncPathId,
+		syncPathId:      syncPathId,
+		caseInsensitive: runtime.GOOS == "windows",
 	}
+}
+
+func (c *MemorySyncCache) localPathKey(localPath string) string {
+	if localPath == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(localPath)
+	if c.caseInsensitive {
+		return helpers.WindowsPathKey(cleaned)
+	}
+	return filepath.ToSlash(cleaned)
 }
 
 // Insert 插入单条记录
@@ -214,18 +230,25 @@ func (c *MemorySyncCache) Insert(file *SyncFileCache) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if file.GetFileId() == "" {
+	fileID := file.GetFileId()
+	if fileID == "" {
 		return fmt.Errorf("file_id 不能为空")
 	}
 
+	if prev, exists := c.fileIndex[fileID]; exists && prev != nil && prev.LocalFilePath != "" {
+		if prevKey := c.localPathKey(prev.LocalFilePath); prevKey != "" && c.localPathIndex[prevKey] == prev {
+			delete(c.localPathIndex, prevKey)
+		}
+	}
+
 	// 主索引
-	c.fileIndex[file.GetFileId()] = file
+	c.fileIndex[fileID] = file
 
 	// 本地路径索引（有 Path 一定有 LocalFilePath）
 	// helpers.AppLogger.Infof("缓存文件：%s 路径：%s 本地路径：%s", file.GetFileId(), file.GetPath(), file.LocalFilePath)
-	if file.GetPath() != "" {
+	if file.GetPath() != "" && file.LocalFilePath != "" {
 		// helpers.AppLogger.Infof("加入本地文件索引：%s 路径：%s 本地路径：%s", file.GetFileId(), file.GetPath(), file.LocalFilePath)
-		c.localPathIndex[file.LocalFilePath] = file
+		c.localPathIndex[c.localPathKey(file.LocalFilePath)] = file
 	}
 
 	// 父目录索引
@@ -303,7 +326,7 @@ func (c *MemorySyncCache) GetByLocalPath(localFilePath string) (*SyncFileCache, 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	file, ok := c.localPathIndex[localFilePath]
+	file, ok := c.localPathIndex[c.localPathKey(localFilePath)]
 	if !ok {
 		return nil, fmt.Errorf("未找到记录：local_file_path=%s", localFilePath)
 	}
@@ -328,7 +351,7 @@ func (c *MemorySyncCache) ExistsByLocalPath(localFilePath string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	_, ok := c.localPathIndex[localFilePath]
+	_, ok := c.localPathIndex[c.localPathKey(localFilePath)]
 	return ok
 }
 
@@ -345,10 +368,9 @@ func (c *MemorySyncCache) DeleteByFileId(fileId string) error {
 	// 删除主索引
 	delete(c.fileIndex, fileId)
 
-	// 删除本地路径索引（使用实时生成的 GetLocalFilePath()）
-	localPath := file.LocalFilePath
-	if localPath != "" {
-		delete(c.localPathIndex, localPath)
+	// 删除本地路径索引（仅清理当前记录占用的槽位，避免误删同路径胜出 owner）
+	if key := c.localPathKey(file.LocalFilePath); key != "" && c.localPathIndex[key] == file {
+		delete(c.localPathIndex, key)
 	}
 
 	// 删除父目录索引中的引用
@@ -387,10 +409,9 @@ func (c *MemorySyncCache) DeleteByParentId(parentId string) error {
 			// 删除主索引
 			delete(c.fileIndex, file.GetFileId())
 
-			// 删除本地路径索引（使用实时生成的 GetLocalFilePath()）
-			localPath := file.LocalFilePath
-			if localPath != "" {
-				delete(c.localPathIndex, localPath)
+			// 删除本地路径索引（仅清理当前记录占用的槽位）
+			if key := c.localPathKey(file.LocalFilePath); key != "" && c.localPathIndex[key] == file {
+				delete(c.localPathIndex, key)
 			}
 		}
 	}
@@ -419,7 +440,9 @@ func (c *MemorySyncCache) update115PathByParentID(parentId, newPath, localParent
 		if file, exists := c.fileIndex[file.GetFileId()]; exists {
 			file.Path = newPath
 			if localParent != "" {
-				delete(c.localPathIndex, file.LocalFilePath)
+				if oldKey := c.localPathKey(file.LocalFilePath); oldKey != "" && c.localPathIndex[oldKey] == file {
+					delete(c.localPathIndex, oldKey)
+				}
 				file.LocalFilePath = ""
 				file.local115Parent = localParent
 				file.trusted115Path = true
@@ -431,7 +454,9 @@ func (c *MemorySyncCache) update115PathByParentID(parentId, newPath, localParent
 			// 更新完整本地路径
 			file.GetLocalFilePath(targetPath, sourcePath)
 			// 加入本地路径索引
-			c.localPathIndex[file.LocalFilePath] = file
+			if newKey := c.localPathKey(file.LocalFilePath); newKey != "" {
+				c.localPathIndex[newKey] = file
+			}
 		}
 	}
 
@@ -477,8 +502,9 @@ func (c *MemorySyncCache) SetLocalPathOwner(localFilePath string, file *SyncFile
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if localFilePath == "" || file == nil {
+	key := c.localPathKey(localFilePath)
+	if key == "" || file == nil {
 		return
 	}
-	c.localPathIndex[localFilePath] = file
+	c.localPathIndex[key] = file
 }

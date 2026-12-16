@@ -898,12 +898,9 @@ func TestCleanupOldGeneratedStrm(t *testing.T) {
 		{name: "旧文件缺失", oldName: "old.strm", newName: "new.strm", missingOld: true},
 		{name: "文件名大小写", oldName: "Show/Movie.strm", newName: "Show/movie.strm", caseChange: true},
 		{name: "父目录大小写", oldName: "Show/movie.strm", newName: "show/movie.strm", caseChange: true},
-		{name: "Windows 新文件不可确认", oldName: "old.strm", newName: "new.strm", missingNew: true},
+		{name: "新文件不可确认", oldName: "old.strm", newName: "new.strm", missingNew: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.missingNew && runtime.GOOS != "windows" {
-				t.Skip("仅验证 Windows 文件身份保护")
-			}
 			root := filepath.Join(t.TempDir(), "剧集")
 			oldPath := filepath.Join(root, filepath.FromSlash(tt.oldName))
 			newPath := filepath.Join(root, filepath.FromSlash(tt.newName))
@@ -937,7 +934,11 @@ func TestCleanupOldGeneratedStrm(t *testing.T) {
 					t.Skip("POSIX 对照需要区分大小写的目录")
 				}
 			}
-			err := cleanupOldGeneratedStrm(root, filepath.ToSlash(oldPath), newPath)
+			err := cleanupOldGeneratedStrm(context.Background(), oldStrmCleanupOptions{
+				LocalBaseDir: root,
+				OldLocalPath: filepath.ToSlash(oldPath),
+				NewLocalPath: newPath,
+			})
 			if tt.missingNew {
 				if !errors.Is(err, errOldStrmCleanupFailed) {
 					t.Fatalf("新文件不可确认应报告清理失败，got %v", err)
@@ -969,7 +970,7 @@ func TestStrmGenerationServiceCleansOldStrmAfterRemotePathChanges(t *testing.T) 
 		oldName      string
 		sameFile     bool
 	}{
-		{name: "真实移动", oldDirectory: "old", oldName: "movie.strm"},
+		{name: "真实移动", oldDirectory: "remote/old", oldName: "movie.strm"},
 		{name: "Windows 文件名大小写", oldDirectory: "remote", oldName: "Movie.strm", sameFile: true},
 		{name: "Windows 父目录大小写", oldDirectory: "REMOTE", oldName: "movie.strm", sameFile: true},
 	} {
@@ -978,7 +979,7 @@ func TestStrmGenerationServiceCleansOldStrmAfterRemotePathChanges(t *testing.T) 
 				t.Skip("仅验证 Windows 同文件大小写别名")
 			}
 			account, syncPath := setupStrmGenerationServiceTestDB(t)
-			oldStrmPath := filepath.Join(syncPath.LocalPath, tt.oldDirectory, tt.oldName)
+			oldStrmPath := filepath.Join(syncPath.LocalPath, filepath.FromSlash(tt.oldDirectory), tt.oldName)
 			if err := os.MkdirAll(filepath.Dir(oldStrmPath), 0o755); err != nil {
 				t.Fatalf("创建旧 STRM 目录失败: %v", err)
 			}
@@ -992,7 +993,7 @@ func TestStrmGenerationServiceCleansOldStrmAfterRemotePathChanges(t *testing.T) 
 				FileId:        "file-move",
 				ParentId:      "old-parent",
 				FileName:      "movie.mkv",
-				RemoteDirPath: "/old",
+				RemoteDirPath: "/" + tt.oldDirectory,
 				V115PickCode:  "pick-move",
 				LocalFilePath: filepath.ToSlash(oldStrmPath),
 				IsVideo:       true,

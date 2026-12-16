@@ -60,6 +60,7 @@ func (s *SyncStrm) protectExcludedSyncFile(file *models.SyncFile) {
 		return
 	}
 	local = normalizedScanPath(local)
+	localKey := strmTargetKey(local)
 	if s.excludedLocalPaths == nil {
 		s.excludedLocalPaths = make(map[string]bool)
 	}
@@ -67,7 +68,7 @@ func (s *SyncStrm) protectExcludedSyncFile(file *models.SyncFile) {
 		s.protectedLocalPaths = make(map[string]bool)
 	}
 	isDir := file.FileType == cloudtypes.TypeDir
-	s.excludedLocalPaths[local] = s.excludedLocalPaths[local] || isDir
+	s.excludedLocalPaths[localKey] = s.excludedLocalPaths[localKey] || isDir
 	s.protectedLocalPaths[local] = true
 	if isDir {
 		if s.protectedLocalDirectories == nil {
@@ -95,16 +96,17 @@ func (s *SyncStrm) localPathExcluded(local string) bool {
 		return true
 	}
 	local = normalizedScanPath(local)
+	localKey := strmTargetKey(local)
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	if len(s.excludedLocalPaths) == 0 {
 		return false
 	}
-	if _, excluded := s.excludedLocalPaths[local]; excluded {
+	if _, excluded := s.excludedLocalPaths[localKey]; excluded {
 		return true
 	}
 	for parent := filepath.Dir(local); ; parent = filepath.Dir(parent) {
-		if s.excludedLocalPaths[normalizedScanPath(parent)] {
+		if s.excludedLocalPaths[strmTargetKey(normalizedScanPath(parent))] {
 			return true
 		}
 		if next := filepath.Dir(parent); next == parent {

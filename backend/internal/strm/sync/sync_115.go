@@ -1,6 +1,8 @@
 package syncstrm
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
+	"qmediasync/internal/realtime"
 )
 
 // 115 网盘的同步器
@@ -151,48 +154,119 @@ func (s *SyncStrm) releaseSync115ScanMaps() {
 
 // GetExistsPath 载入增量同步可复用的目录；排除规则在路径收集结束后按本轮配置应用。
 func (s *SyncStrm) GetExistsPath() (int64, error) {
-	if s.TmpSyncPath || s.FullSync {
+	if s.TmpSyncPath || s.FullSync || s.SyncPathId == 0 || s.Account == nil {
 		return 0, nil
 	}
 	if s.sync115 == nil {
 		s.sync115 = &Sync115{}
 	}
+	// 上一次需要后台账本的同步未完整落库（interrupted/failed/pending/running）时，
+	// sync_files 中的历史 TypeDir 可能已落后于真实目录结构，本轮跳过历史复用重新确认位置。
+	latestQuery := db.Db.WithContext(s.Context).
+		Select("id", "ledger_status").
+		Where("sync_path_id = ? AND ledger_status IS NOT NULL AND ledger_status <> ?", s.SyncPathId, realtime.SyncLedgerNotRequired)
+	if s.Sync != nil && s.Sync.ID > 0 {
+		latestQuery = latestQuery.Where("id <> ?", s.Sync.ID)
+	}
+	var latestSync models.Sync
+	if err := latestQuery.Order("id DESC").First(&latestSync).Error; err == nil {
+		if latestSync.LedgerStatus != nil && *latestSync.LedgerStatus != realtime.SyncLedgerCompleted {
+			if s.Logger != nil {
+				s.Logger.Infof("上次同步后台账本未完成（sync_id=%d，ledger_status=%s），跳过 115 历史目录复用并重新确认目录位置", latestSync.ID, *latestSync.LedgerStatus)
+			}
+			s.sync115.pathMu.Lock()
+			s.sync115.historicalPaths = nil
+			s.sync115.pathMu.Unlock()
+			return 0, nil
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, fatalSyncError(fmt.Errorf("查询最近同步账本状态失败：%w", err))
+	}
 	facts := make(map[string]verified115Path)
 	pathIDs := make(map[string]string)
 	invalid := make(map[string]bool)
+	fileParentPaths := make(map[string]string)
+	conflictingFileParents := make(map[string]bool)
+	filePathOwners := make(map[string]string)
+	conflictingFilePaths := make(map[string]bool)
 	var rows []models.SyncFile
+	// 单次键集分页同时收集 TypeDir 与 TypeFile 父目录事实，避免增量同步二次全分区扫描与 DB 侧 DISTINCT 聚合。
 	err := db.Db.WithContext(s.Context).
-		Select("id", "file_id", "parent_id", "remote_dir_path", "file_name", "modified_at").
-		Where("file_type = ? AND sync_path_id = ? AND account_id = ? AND source_type = ?",
-			cloudtypes.TypeDir, s.SyncPathId, s.Account.ID, models.SourceType115).
-		FindInBatches(&rows, 256, func(_ *gorm.DB, _ int) error {
+		Select("id", "file_type", "file_id", "parent_id", "remote_dir_path", "file_name", "modified_at").
+		Where("sync_path_id = ? AND account_id = ? AND source_type = ?",
+			s.SyncPathId, s.Account.ID, models.SourceType115).
+		FindInBatches(&rows, 512, func(_ *gorm.DB, _ int) error {
 			for _, row := range rows {
-				fullPath := helpers.Join115RemotePath(row.RemoteDirPath, row.FileName)
-				if row.FileId == "" || !valid115FileName(row.FileName) || !strmRemotePathWithin(fullPath, s.SourcePath) {
-					invalid[row.FileId] = true
-					continue
-				}
+				switch row.FileType {
+				case cloudtypes.TypeDir:
+					fullPath := helpers.Join115RemotePath(row.RemoteDirPath, row.FileName)
+					if row.FileId == "" || !valid115FileName(row.FileName) || !strmRemotePathWithin(fullPath, s.SourcePath) {
+						invalid[row.FileId] = true
+						continue
+					}
 
-				fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), name: row.FileName, parentPath: row.RemoteDirPath, parentID: row.ParentId,
-					within: true, root: row.FileId == s.SourcePathId, mtime: row.ModifiedAt}
-				if old, ok := facts[row.FileId]; ok && (old.path != fact.path || old.parentID != fact.parentID) {
-					invalid[row.FileId] = true
+					fact := verified115Path{path: strings.TrimPrefix(fullPath, "/"), name: row.FileName, parentPath: row.RemoteDirPath, parentID: row.ParentId,
+						within: true, root: row.FileId == s.SourcePathId, mtime: row.ModifiedAt}
+					if old, ok := facts[row.FileId]; ok && (old.path != fact.path || old.parentID != fact.parentID) {
+						invalid[row.FileId] = true
+					}
+					key := normalizeStrmRemotePath(fact.path)
+					if oldID, ok := pathIDs[key]; ok && oldID != row.FileId {
+						invalid[oldID], invalid[row.FileId] = true, true
+					}
+					facts[row.FileId], pathIDs[key] = fact, row.FileId
+				case cloudtypes.TypeFile, "":
+					if row.ParentId == "" || row.RemoteDirPath == "" {
+						continue
+					}
+					normPath := normalizeStrmRemotePath(row.RemoteDirPath)
+					if prev, ok := fileParentPaths[row.ParentId]; ok && prev != normPath {
+						conflictingFileParents[row.ParentId] = true
+					} else {
+						fileParentPaths[row.ParentId] = normPath
+					}
+					if owner, ok := filePathOwners[normPath]; ok && owner != row.ParentId {
+						conflictingFilePaths[normPath] = true
+					} else {
+						filePathOwners[normPath] = row.ParentId
+					}
 				}
-				key := normalizeStrmRemotePath(fact.path)
-				if oldID, ok := pathIDs[key]; ok && oldID != row.FileId {
-					invalid[oldID], invalid[row.FileId] = true, true
-				}
-				facts[row.FileId], pathIDs[key] = fact, row.FileId
 			}
 			return nil
 		}).Error
 	if err != nil {
 		return 0, fatalSyncError(fmt.Errorf("查询已存在路径失败：%w", err))
 	}
+	// 交叉核对单文件/Webhook 已更新的 TypeFile 位置事实（含同路径换主与后代父路径一致性），冲突目录及后代均淘汰重查。
+	if len(facts) > 0 {
+		for parentID := range conflictingFileParents {
+			invalid[parentID] = true
+		}
+		for parentID, normPath := range fileParentPaths {
+			if fact, ok := facts[parentID]; ok && normalizeStrmRemotePath(fact.path) != normPath {
+				invalid[parentID] = true
+			}
+		}
+		for normPath, owner := range filePathOwners {
+			if oldID, ok := pathIDs[normPath]; ok && (conflictingFilePaths[normPath] || oldID != owner) {
+				invalid[oldID] = true
+			}
+		}
+		for id, fact := range facts {
+			if conflictingFileParents[fact.parentID] {
+				invalid[id] = true
+				continue
+			}
+			if expectedParent, ok := fileParentPaths[fact.parentID]; ok &&
+				normalize115HistoricalParentPath(fact.parentID, fact.parentPath) != expectedParent {
+				invalid[id] = true
+			}
+		}
+	}
 	// 不一致的旧关系不能用于推断后代位置；它们按需进入普通详情补全。
 	for id, fact := range facts {
 		if parent, ok := facts[fact.parentID]; ok &&
-			normalizeStrmRemotePath(fact.parentPath) != normalizeStrmRemotePath(parent.path) {
+			normalize115HistoricalParentPath(fact.parentID, fact.parentPath) != normalizeStrmRemotePath(parent.path) {
 			invalid[id] = true
 		}
 	}
@@ -246,4 +320,129 @@ func (s *SyncStrm) GetExistsPath() (int64, error) {
 	s.sync115.historicalPaths = facts
 	s.sync115.pathMu.Unlock()
 	return count, nil
+}
+
+// normalize115HistoricalParentPath 统一 115 历史目录记录的父路径表示：
+// 115 根目录（parent_id="0"）下的一级目录落库时 remote_dir_path 为空串，而根目录直属文件落库为 "/"，两者等价。
+func normalize115HistoricalParentPath(parentID, parentPath string) string {
+	if parentPath == "" && parentID == "0" {
+		return "/"
+	}
+	return normalizeStrmRemotePath(parentPath)
+}
+
+// invalidateStale115DirCache 在单文件/Webhook 更新 115 文件位置后，若 sync_files 中对应父目录或同路径旧目录的
+// TypeDir 历史缓存已与新位置矛盾，则单次拉取该目录 TypeDir 在内存中 BFS 级联清理，防止后续增量同步复用旧路径。
+func invalidateStale115DirCache(ctx context.Context, syncFile *models.SyncFile) error {
+	if syncFile == nil || syncFile.SourceType != models.SourceType115 || syncFile.FileType != cloudtypes.TypeFile ||
+		syncFile.SyncPathId == 0 || syncFile.ParentId == "" || syncFile.RemoteDirPath == "" {
+		return nil
+	}
+	wantPath := normalizeStrmRemotePath(syncFile.RemoteDirPath)
+	staleIDSet := make(map[uint]struct{})
+	frontier := make([]string, 0, 2)
+	visited := make(map[string]bool)
+	markStale := func(row models.SyncFile) {
+		staleIDSet[row.ID] = struct{}{}
+		if row.FileId != "" && !visited[row.FileId] {
+			visited[row.FileId] = true
+			frontier = append(frontier, row.FileId)
+		}
+	}
+
+	var dirRows []models.SyncFile
+	if err := db.Db.WithContext(ctx).
+		Select("id", "file_id", "remote_dir_path", "file_name").
+		Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND file_type = ? AND file_id = ?",
+			syncFile.SyncPathId, syncFile.AccountId, models.SourceType115, cloudtypes.TypeDir, syncFile.ParentId).
+		Find(&dirRows).Error; err != nil {
+		return err
+	}
+	for _, row := range dirRows {
+		fullPath := helpers.Join115RemotePath(row.RemoteDirPath, row.FileName)
+		if normalizeStrmRemotePath(fullPath) != wantPath {
+			markStale(row)
+		}
+	}
+
+	// 同路径换主检查（利用 idx_sync_files_remote_dir_path 索引）：若旧 TypeDir 仍占据同一路径但 file_id 不同，一并淘汰。
+	if trimmed := strings.TrimPrefix(wantPath, "/"); trimmed != "" {
+		var parentCandidates []string
+		dirName := trimmed
+		if idx := strings.LastIndexByte(trimmed, '/'); idx < 0 {
+			parentCandidates = []string{"", "/", "."}
+		} else {
+			dirParent := trimmed[:idx]
+			dirName = trimmed[idx+1:]
+			parentCandidates = []string{dirParent, "/" + dirParent}
+		}
+		var swappedRows []models.SyncFile
+		if err := db.Db.WithContext(ctx).
+			Select("id", "file_id", "remote_dir_path", "file_name").
+			Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND file_type = ? AND remote_dir_path IN ? AND file_name = ? AND file_id <> ?",
+				syncFile.SyncPathId, syncFile.AccountId, models.SourceType115, cloudtypes.TypeDir, parentCandidates, dirName, syncFile.ParentId).
+			Find(&swappedRows).Error; err != nil {
+			return err
+		}
+		for _, row := range swappedRows {
+			fullPath := helpers.Join115RemotePath(row.RemoteDirPath, row.FileName)
+			if normalizeStrmRemotePath(fullPath) == wantPath {
+				markStale(row)
+			}
+		}
+	}
+
+	if len(staleIDSet) == 0 {
+		return nil
+	}
+
+	// 仅在确认存在过时目录时单次拉取当前同步目录的全部 TypeDir 并在内存中 BFS，避免按深度反复扫无索引 parent_id。
+	type dirNode struct {
+		ID       uint
+		FileId   string
+		ParentId string
+	}
+	var allDirs []dirNode
+	if err := db.Db.WithContext(ctx).
+		Model(&models.SyncFile{}).
+		Select("id", "file_id", "parent_id").
+		Where("sync_path_id = ? AND account_id = ? AND source_type = ? AND file_type = ?",
+			syncFile.SyncPathId, syncFile.AccountId, models.SourceType115, cloudtypes.TypeDir).
+		Find(&allDirs).Error; err != nil {
+		return err
+	}
+	childrenByParent := make(map[string][]dirNode, len(allDirs))
+	for _, node := range allDirs {
+		if node.ParentId != "" {
+			childrenByParent[node.ParentId] = append(childrenByParent[node.ParentId], node)
+		}
+	}
+	for len(frontier) > 0 {
+		parentID := frontier[len(frontier)-1]
+		frontier = frontier[:len(frontier)-1]
+		for _, child := range childrenByParent[parentID] {
+			staleIDSet[child.ID] = struct{}{}
+			if child.FileId != "" && !visited[child.FileId] {
+				visited[child.FileId] = true
+				frontier = append(frontier, child.FileId)
+			}
+		}
+	}
+
+	staleIDs := make([]uint, 0, len(staleIDSet))
+	for id := range staleIDSet {
+		staleIDs = append(staleIDs, id)
+	}
+	const batchSize = 500
+	finishMutation := models.BeginSyncPositionPathMutation(syncFile.SyncPathId)
+	defer finishMutation()
+	for start := 0; start < len(staleIDs); start += batchSize {
+		end := min(start+batchSize, len(staleIDs))
+		if err := db.Db.WithContext(ctx).
+			Where("sync_path_id = ? AND id IN ?", syncFile.SyncPathId, staleIDs[start:end]).
+			Delete(&models.SyncFile{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

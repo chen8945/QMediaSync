@@ -1097,9 +1097,9 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 		if s.Config.DelEmptyLocalDir && s.missingCleanupReason == "" {
 			removedFileParents = make(map[string]bool)
 		}
-		var missingVideos map[string]struct{}
+		var missingVideos map[string]string
 		if s.Config.EnableDownloadMeta != 0 && s.Config.NetNotFoundFileAction == models.SyncTreeItemMetaActionUpload && s.missingCleanupReason == "" {
-			missingVideos = make(map[string]struct{})
+			missingVideos = make(map[string]string)
 		}
 		walkErr := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			path = filepath.ToSlash(path)
@@ -1145,9 +1145,6 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							return filepath.SkipDir
 						}
 					}
-					if s.cleanupProtected(path, true) {
-						return nil
-					}
 					if err := s.confirm115LocalUploadParent(path); err != nil {
 						s.recordScanFailure(s.remotePathForLocal(path), err)
 						if isFatalSyncError(err) {
@@ -1155,10 +1152,13 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						}
 						return nil
 					}
-					if s.Config.DelEmptyLocalDir && s.missingCleanupReason == "" {
+					if s.cleanupProtected(path, true) {
+						return nil
+					}
+					if s.Config.DelEmptyLocalDir && s.missingCleanupReason == "" && !s.isProtectedLocalRootDir(path) {
 						localDirs = append(localDirs, path)
 					} else {
-						s.Logger.Debugf("当前设置不允许删除空目录，跳过本地目录 %s", path)
+						s.Logger.Debugf("当前设置不允许删除空目录或为同步根目录，跳过本地目录 %s", path)
 					}
 					return nil
 				}
@@ -1254,7 +1254,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 							}
 							return nil
 						}
-						localRootPath := normalizedScanPath(s.GetLocalBaseDir())
+						localRootKey := strmTargetKey(normalizedScanPath(s.GetLocalBaseDir()))
 						// 添加上传任务
 						// 检查文件是否可以上传
 						// 普通元数据文件需要父目录存在才可以上传，允许上传目录下的文件需要循环创建目录上传
@@ -1263,11 +1263,12 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						if parentDir != "" {
 							parentDir = filepath.ToSlash(parentDir)
 						}
+						parentIsRoot := strmTargetKey(normalizedScanPath(parentDir)) == localRootKey
 						isAllowedUploadDir := slices.Contains(uploadDirNames, strings.ToLower(parentName))
 						// 检查父目录是否在网盘存在
 						existsPath, _ := s.memSyncCache.GetByLocalPath(parentDir)
 						// 先处理不能上传的缺失目录，确认可上传后再准备任务。
-						if existsPath == nil && parentDir != localRootPath {
+						if existsPath == nil && !parentIsRoot {
 							if isAllowedUploadDir && s.Account.SourceType == models.SourceType115 {
 								isAllowedUploadDir, err = s.confirm115UploadHost(parentDir)
 								if err != nil {
@@ -1289,7 +1290,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 						}
 						var parentPathId, remotePath string
 						s.Logger.Debugf("准备上传本地元数据文件 %s，父目录：%s", path, parentDir)
-						if existsPath == nil && parentDir != localRootPath {
+						if existsPath == nil && !parentIsRoot {
 							// 递归创建目录，调用对应的 driver
 							parentPathId, remotePath, err = s.SyncDriver.CreateDirRecursively(s.Context, parentDir)
 							if err != nil {
@@ -1301,7 +1302,7 @@ func (s *SyncStrm) compareLocalFilesWithTempTable() error {
 								return nil
 							}
 						} else {
-							if parentDir == localRootPath {
+							if parentIsRoot {
 								parentPathId = s.SourcePathId
 								remotePath = s.SourcePath
 							} else {

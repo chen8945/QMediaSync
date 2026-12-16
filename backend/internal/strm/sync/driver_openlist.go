@@ -30,10 +30,16 @@ func (d *openListDriver) SetSyncStrm(s *SyncStrm) {
 	d.s = s
 }
 
+func isValidOpenListEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\") && !strings.ContainsRune(name, 0)
+}
+
 func (d *openListDriver) GetNetFileFiles(ctx context.Context, parentPath, parentPathId string) ([]*SyncFileCache, error) {
 	page := 1
 	pageSize := 50 // 每次取 50 条
-	var fileItems []*SyncFileCache = make([]*SyncFileCache, 0)
+	fileItems := make([]*SyncFileCache, 0)
+	seenNames := make(map[string]struct{})
+	var expectedTotal int64
 mainloop:
 	for {
 		select {
@@ -46,11 +52,44 @@ mainloop:
 				d.s.Logger.Errorf("获取 OpenList 文件列表失败：目录=%s，page=%d，page_size=%d，错误类型=%T", parentPath, page, pageSize, err)
 				return nil, err
 			}
-			if resp.Total == 0 {
-				// 取完了
-				break mainloop
+			if resp == nil {
+				return nil, fmt.Errorf("OpenList 文件列表响应为空：目录=%s，page=%d", parentPath, page)
 			}
+			if resp.Total < 0 {
+				return nil, fmt.Errorf("OpenList 文件列表总数非法：目录=%s，page=%d，total=%d", parentPath, page, resp.Total)
+			}
+			if page == 1 {
+				expectedTotal = resp.Total
+				if expectedTotal == 0 {
+					if len(resp.Content) != 0 {
+						return nil, fmt.Errorf("OpenList 文件列表总数与条目数不一致：目录=%s，total=0，实际=%d", parentPath, len(resp.Content))
+					}
+					break mainloop
+				}
+			} else if resp.Total != expectedTotal {
+				return nil, fmt.Errorf("OpenList 文件列表分页总数发生变化：目录=%s，page=%d，期望=%d，实际=%d", parentPath, page, expectedTotal, resp.Total)
+			}
+
+			remaining := expectedTotal - int64(page-1)*int64(pageSize)
+			if remaining <= 0 {
+				return nil, fmt.Errorf("OpenList 文件列表分页超出总数：目录=%s，page=%d，total=%d", parentPath, page, expectedTotal)
+			}
+			expectedPageLen := min(int64(pageSize), remaining)
+			gotLen := int64(len(resp.Content))
+			fullSinglePage := page == 1 && gotLen == expectedTotal
+			if gotLen == 0 || (!fullSinglePage && gotLen != expectedPageLen) {
+				return nil, fmt.Errorf("OpenList 文件列表分页返回条目数异常：目录=%s，page=%d，期望=%d，实际=%d，total=%d", parentPath, page, expectedPageLen, gotLen, expectedTotal)
+			}
+
 			for _, file := range resp.Content {
+				if !isValidOpenListEntryName(file.Name) {
+					return nil, fmt.Errorf("OpenList 文件列表包含非法名称：目录=%s，page=%d，name=%q", parentPath, page, file.Name)
+				}
+				if _, dup := seenNames[file.Name]; dup {
+					return nil, fmt.Errorf("OpenList 文件列表出现重复条目：目录=%s，page=%d，name=%q", parentPath, page, file.Name)
+				}
+				seenNames[file.Name] = struct{}{}
+
 				atomic.AddInt64(&d.s.TotalFile, 1)
 				d.s.PublishProgress(false)
 				// 将 ISO 8601 格式的日期字符串转换为 Unix 毫秒时间戳
@@ -78,13 +117,18 @@ mainloop:
 					fileItem.IsMeta = false
 				}
 				fileItems = append(fileItems, &fileItem)
-
 			}
-			if resp.Total <= int64(page*pageSize) {
+			if int64(len(fileItems)) == expectedTotal {
 				break mainloop
+			}
+			if int64(len(fileItems)) > expectedTotal {
+				return nil, fmt.Errorf("OpenList 文件列表累计条目超出总数：目录=%s，已收=%d，total=%d", parentPath, len(fileItems), expectedTotal)
 			}
 		}
 		page += 1
+	}
+	if int64(len(fileItems)) != expectedTotal {
+		return nil, fmt.Errorf("OpenList 文件列表不完整：目录=%s，已收=%d，期望=%d", parentPath, len(fileItems), expectedTotal)
 	}
 	return fileItems, nil
 }
