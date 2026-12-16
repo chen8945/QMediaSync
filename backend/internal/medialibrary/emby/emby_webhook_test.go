@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -940,6 +941,94 @@ func TestEmbyWebhookSavedSuccessCannotFinalizeReadmittedOrRestoredIdentity(t *te
 			assertWebhookCount(t, &models.EmbyMediaItem{}, 1)
 			assertWebhookCount(t, &models.EmbyMediaSyncFile{}, 1)
 		})
+	}
+}
+
+func TestRegisterEmbyDeletionTargetsSyncsWebhookDeletionRevisionOnRetry(t *testing.T) {
+	_, token, file1 := setupEmbyWebhookModelTest(t)
+	file2 := file1
+	file2.ID = 0
+	file2.FileId = "f-102"
+	file2.V115PickCode = "pk-102"
+	file2.FileName = "ep02.mkv"
+	file2.LocalFilePath = filepath.Join(filepath.Dir(file1.LocalFilePath), "ep02.strm")
+	if err := db.Db.Create(&file2).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap1 := snapshotForFile(file1)
+	snap1.Item.ItemId = "101"
+	snap1.Item.Type = "Episode"
+	snap1.Item.ParentId = "201"
+	snap1.Item.SeasonId = "201"
+	snap1.Item.SeriesId = "200"
+	snap2 := snapshotForFile(file2)
+	snap2.Item.ItemId = "102"
+	snap2.Item.Type = "Episode"
+	snap2.Item.ParentId = "201"
+	snap2.Item.SeasonId = "201"
+	snap2.Item.SeriesId = "200"
+	snap2.Sources[0].ID = "source-102"
+	snap2.Sources[0].ItemID = "102"
+	if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snap1, snap2}); err != nil {
+		t.Fatal(err)
+	}
+	env := webhookModelEnvelope("library.deleted", file1)
+	env.ItemID = "201"
+	env.ItemType = "Season"
+	env.ItemPath = ""
+	if _, err := SaveEmbyWebhook(t.Context(), env); err != nil {
+		t.Fatal(err)
+	}
+	record := webhookModelClaim(t)
+	initialRev := record.DeletionRevision
+	plan := webhookModelPlan(t, record)
+	if len(plan.Targets) < 2 {
+		t.Fatalf("期望 2 个视频目标，实际=%d", len(plan.Targets))
+	}
+	if err := SaveEmbyWebhookPlan(t.Context(), record, plan); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 1 轮：ep1(101) 被检出存活并由 AdmitEmbyWebhookSurvivors 释放屏障（Deleted=false），ep2(102) 保持 Deleted=true@R1。
+	if err := AdmitEmbyWebhookSurvivors(t.Context(), record, []string{"101"}); err != nil {
+		t.Fatalf("第 1 轮放行存活条目失败：%v", err)
+	}
+
+	// 第 2 轮重试：重新登记 ep1 目标屏障，必须同步更新 record.DeletionRevision 并将仍处于 R1 的 ep2 一并提升到 R2。
+	var ep1Target models.EmbyDeletionTarget
+	for _, target := range plan.Targets {
+		if len(target.Owners) > 0 && target.Owners[0].ItemID == "101" {
+			ep1Target = target
+			break
+		}
+	}
+	retryCtx := withEmbyDeletionWebhookRecord(t.Context(), record)
+	if err := registerEmbyDeletionTargets(retryCtx, plan, []models.EmbyDeletionTarget{ep1Target}); err != nil {
+		t.Fatalf("第 2 轮 registerEmbyDeletionTargets 失败：%v", err)
+	}
+
+	var updatedRecord models.EmbyWebhookRecord
+	if err := db.Db.First(&updatedRecord, record.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updatedRecord.DeletionRevision <= initialRev {
+		t.Fatalf("重试刷新屏障后 record.DeletionRevision 应推进：before=%d after=%d", initialRev, updatedRecord.DeletionRevision)
+	}
+
+	// 第 2 轮中 ep1 再次检出存活时 AdmitEmbyWebhookSurvivors 必须成功（不再因 Revision 不匹配返回 ErrEmbySnapshotStale）。
+	if err := AdmitEmbyWebhookSurvivors(t.Context(), record, []string{"101"}); err != nil {
+		t.Fatalf("第 2 轮 AdmitEmbyWebhookSurvivors 不应卡死在 ErrEmbySnapshotStale：%v", err)
+	}
+	// 同时处于 R2 的 ep2 仍可被 FinalizeEmbyWebhookLocal 正常清理（未因主记录版本漂移而跳过）。
+	if err := FinalizeEmbyWebhookLocal(t.Context(), record, []string{"102"}); err != nil {
+		t.Fatalf("第 2 轮 FinalizeEmbyWebhookLocal(102) 失败：%v", err)
+	}
+	var count102 int64
+	if err := db.Db.Model(&models.EmbyMediaItem{}).Where("item_id = ?", "102").Count(&count102).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count102 != 0 {
+		t.Fatalf("同步提升 Revision 后 ep2(102) 应已被 FinalizeEmbyWebhookLocal 清理，剩余=%d", count102)
 	}
 }
 

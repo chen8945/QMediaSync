@@ -425,7 +425,11 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, rawURL string, req *open
 	if req == nil {
 		req = newOpenAPIRequest(http.MethodGet)
 	}
-	defer beginRequestDirectoryWrite(c.AccountId, rawURL, req)()
+	// 携带 BeforeSend 的守卫请求（如 DelOnceGuarded）会在队列派发前校验目录写版本；
+	// 避免在排队阶段提前自失效 parent_id 写版本导致守卫误拒，实际发送前由 queue_executor.executeRequest 登记写版本。
+	if options.BeforeSend == nil {
+		defer beginRequestDirectoryWrite(c.AccountId, rawURL, req)()
+	}
 	method := req.spec.Method
 	credentials := c.credentialSnapshot()
 	logSecrets := []string{credentials.accessToken, credentials.refreshToken}

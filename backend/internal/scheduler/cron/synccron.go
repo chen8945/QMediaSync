@@ -79,10 +79,10 @@ var pendingTokenPersists = make(map[uint]pendingToken)
 
 var GlobalCron *cron.Cron
 var (
-	globalCronMu       sync.Mutex
-	globalCronCtx      context.Context
-	globalCronCancel   context.CancelFunc
-	retiredCronStops   []context.Context
+	globalCronMu           sync.Mutex
+	globalCronCtx          context.Context
+	globalCronCancel       context.CancelFunc
+	retiredCronStops       []context.Context
 	strmCronPlan           *cron.Cron
 	strmCronEntry          cron.EntryID
 	strmCronExpression     string
@@ -862,9 +862,8 @@ func InitCron() {
 		helpers.AppLogger.Warnf("初始化 STRM 全局定时同步失败：%v", err)
 	}
 	if entry, err := GlobalCron.AddFunc("0 0 * * *", func() {
-		// 每天 0 点清理过期的同步记录
-		// helpers.AppLogger.Info("清理过期的同步记录")
-		models.ClearExpiredSyncRecords(syncRecordRetentionDays) // 保留最近 7 天的同步记录和对应日志
+		// 每天 0 点清理过期的同步记录，透传 cronCtx 以响应优雅停机与维护排空取消。
+		models.ClearExpiredSyncRecordsContext(cronCtx, syncRecordRetentionDays) // 保留最近 7 天的同步记录和对应日志
 	}); err == nil {
 		syncCleanupCronEntry = entry
 	}

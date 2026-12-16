@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -98,28 +99,87 @@ func copyOpenedFileWithMode(srcFile *os.File, dst string, perm os.FileMode, buf 
 	return nil
 }
 
-// 移动文件
+// 移动文件；覆盖模式下绝不先删除目标再复制，防止源缺失或跨设备复制失败丢失既有目标文件。
 func MoveFile(src, dst string, overwrite bool) error {
-	if PathExists(dst) {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if dstInfo, dstErr := os.Stat(dst); dstErr == nil {
+		if os.SameFile(srcInfo, dstInfo) {
+			return nil
+		}
 		if !overwrite {
 			return nil
 		}
-		os.Remove(dst)
+	} else if !errors.Is(dstErr, os.ErrNotExist) {
+		return dstErr
 	}
-	// Try os.Rename first (will work on same filesystem)
-	err := os.Rename(src, dst)
+	// 同文件系统优先使用 os.Rename（POSIX 与 Windows 均原生原子替换已有目标文件）。
+	err = os.Rename(src, dst)
 	if err == nil {
 		return nil
 	}
-
-	// If cross-device error, use copy+delete
+	// 跨设备移动：先流式复制到目标同目录临时文件，保留权限后原子替换目标，最后删除源文件。
 	if isCrossDeviceError(err) || isDiffrentDriver(err) {
-		if cerr := CopyFile(src, dst); cerr != nil {
-			return cerr
-		}
-		return os.Remove(src)
+		return moveFileCrossDevice(src, dst, srcInfo.Mode().Perm())
 	}
 	return err
+}
+
+func moveFileCrossDevice(src, dst string, srcPerm os.FileMode) error {
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	srcClosed := false
+	defer func() {
+		if !srcClosed {
+			_ = srcFile.Close()
+		}
+	}()
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(dst), ".qms-move-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建跨设备移动临时文件失败：%w", err)
+	}
+	tmpPath := tmpFile.Name()
+	tmpClosed := false
+	removeTmp := true
+	defer func() {
+		if !tmpClosed {
+			_ = tmpFile.Close()
+		}
+		if removeTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	buf := make([]byte, streamCopyBufferSize)
+	if _, err := io.CopyBuffer(tmpFile, srcFile, buf); err != nil {
+		return fmt.Errorf("跨设备复制文件内容失败：%w", err)
+	}
+	if runtime.GOOS != "windows" && srcPerm != 0 {
+		if err := tmpFile.Chmod(srcPerm); err != nil {
+			return fmt.Errorf("恢复目标文件权限失败：%w", err)
+		}
+	}
+	if err := tmpFile.Close(); err != nil {
+		tmpClosed = true
+		return fmt.Errorf("关闭跨设备移动临时文件失败：%w", err)
+	}
+	tmpClosed = true
+	if err := srcFile.Close(); err != nil {
+		srcClosed = true
+		return fmt.Errorf("关闭源文件失败：%w", err)
+	}
+	srcClosed = true
+
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	removeTmp = false
+	return os.Remove(src)
 }
 
 func WriteJsonFile(filePath string, data any) error {

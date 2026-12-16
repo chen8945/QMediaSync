@@ -703,17 +703,31 @@ func ClearExpiredSyncRecordsWithDB(ctx context.Context, conn *gorm.DB, cutoff in
 
 // 清除过期的终态同步记录和相关文件，默认保留最近 7 天的记录
 func ClearExpiredSyncRecords(days int) {
+	ClearExpiredSyncRecordsContext(context.Background(), days)
+}
+
+// ClearExpiredSyncRecordsContext 按上下文清理过期的终态同步记录和孤儿同步日志，支持停机与维护排空取消。
+func ClearExpiredSyncRecordsContext(ctx context.Context, days int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	cutoff := time.Now().AddDate(0, 0, -days).UTC().UnixMilli()
-	deleted, err := ClearExpiredSyncRecordsWithDB(context.Background(), db.Db, cutoff)
+	deleted, err := ClearExpiredSyncRecordsWithDB(ctx, db.Db, cutoff)
 	if err != nil {
-		if helpers.AppLogger != nil {
+		if helpers.AppLogger != nil && !errors.Is(err, context.Canceled) {
 			helpers.AppLogger.Errorf("清理过期的同步记录失败：%v", err)
 		}
 	} else if helpers.AppLogger != nil {
 		helpers.AppLogger.Debugf("清理过期终态同步记录完成：deleted=%d", deleted)
 	}
-	if err := clearOrphanSyncLogs(context.Background()); err != nil {
-		if helpers.AppLogger != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := clearOrphanSyncLogs(ctx); err != nil {
+		if helpers.AppLogger != nil && !errors.Is(err, context.Canceled) {
 			helpers.AppLogger.Warnf("清理孤立同步日志失败：%s", helpers.SafeLogError(err))
 		}
 	}

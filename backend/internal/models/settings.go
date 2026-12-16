@@ -1,7 +1,6 @@
 package models
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -532,20 +531,6 @@ func (s *ScrapeSettings) GetProxyUrl(httpProxy string) string {
 		return httpProxy
 	}
 	return ""
-}
-
-func (s *ScrapeSettings) GetTmdbClient(httpProxy string) (*tmdb.Client, error) {
-	return tmdb.NewClient(s.GetTmdbApiKey(), s.GetTmdbAccessToken(), s.GetTmdbApiUrl(), s.GetTmdbLanguage(), s.GetProxyUrl(httpProxy))
-}
-
-// TestTmdb 测试独立草稿客户端，不发布业务配置。
-func (s *ScrapeSettings) TestTmdb(ctx context.Context, httpProxy string) bool {
-	client, err := s.GetTmdbClient(httpProxy)
-	if err != nil {
-		return false
-	}
-	defer client.Close()
-	return client.TestToken(ctx)
 }
 
 // ImageURL 将本轮元数据的图片路径转换为当前配置地址。

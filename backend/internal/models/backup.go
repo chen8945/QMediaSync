@@ -199,6 +199,11 @@ func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
 	}
 
 	for i, record := range records {
+		// 导出前预清理至少保留最新 1 份 completed 备份，避免 max_count=1 或全量过期时
+		// 因新备份导出/压缩/发布失败导致系统归零；新备份落盘后再按精确策略清理旧份。
+		if reserveNewBackup && i == 0 {
+			continue
+		}
 		shouldDelete := false
 		reason := ""
 

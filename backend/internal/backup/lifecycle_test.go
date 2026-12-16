@@ -31,8 +31,12 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 				BaseModel: models.BaseModel{CreatedAt: time.Now().Add(-48 * time.Hour).UnixMilli()},
 				Status:    models.BackupStatusCompleted, FilePath: filepath.Join(backupDir, "old.zip"),
 			}
+			latestOld := models.BackupRecord{
+				BaseModel: models.BaseModel{CreatedAt: time.Now().Add(-2 * time.Hour).UnixMilli()},
+				Status:    models.BackupStatusCompleted, FilePath: filepath.Join(backupDir, "latest-old.zip"),
+			}
 			failed := models.BackupRecord{Status: models.BackupStatusFailed, FilePath: filepath.Join(backupDir, "failed.zip")}
-			for _, record := range []*models.BackupRecord{&old, &failed} {
+			for _, record := range []*models.BackupRecord{&old, &latestOld, &failed} {
 				if err := conn.Create(record).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -45,10 +49,16 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 			zipDir = func(source, destination string) error {
 				exportStarted = true
 				if _, err := os.Stat(old.FilePath); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("导出前应已清理旧文件：%v", err)
+					t.Fatalf("导出前应已清理多余旧文件：%v", err)
 				}
 				if err := conn.First(&models.BackupRecord{}, old.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
-					t.Fatalf("导出前应已清理旧记录：%v", err)
+					t.Fatalf("导出前应已清理多余旧记录：%v", err)
+				}
+				if _, err := os.Stat(latestOld.FilePath); err != nil {
+					t.Fatalf("导出完成前应至少保留最新 1 份既有备份文件：%v", err)
+				}
+				if err := conn.First(&models.BackupRecord{}, latestOld.ID).Error; err != nil {
+					t.Fatalf("导出完成前应至少保留最新 1 份既有备份记录：%v", err)
 				}
 				if scenario == "panic" {
 					panic("zip interrupted")
@@ -121,12 +131,30 @@ func TestBackupRetentionRunsBeforeExport(t *testing.T) {
 				if err := conn.First(&models.BackupRecord{}, old.ID).Error; err != nil {
 					t.Fatalf("清理失败应保留记录：%v", err)
 				}
+				if err := conn.First(&models.BackupRecord{}, latestOld.ID).Error; err != nil {
+					t.Fatalf("清理失败应保留最新旧备份记录：%v", err)
+				}
 			} else {
 				if _, err := os.Stat(old.FilePath); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("旧文件被恢复：%v", err)
 				}
 				if err := conn.First(&models.BackupRecord{}, old.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
 					t.Fatalf("旧记录被恢复：%v", err)
+				}
+				if scenario == "success" {
+					if _, err := os.Stat(latestOld.FilePath); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("新备份落盘成功后应按 max_count=1 清理被取代的最新旧备份文件：%v", err)
+					}
+					if err := conn.First(&models.BackupRecord{}, latestOld.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+						t.Fatalf("新备份落盘成功后应按 max_count=1 清理被取代的最新旧备份记录：%v", err)
+					}
+				} else {
+					if _, err := os.Stat(latestOld.FilePath); err != nil {
+						t.Fatalf("备份失败场景(%s)必须保留最新 1 份既有备份文件：%v", scenario, err)
+					}
+					if err := conn.First(&models.BackupRecord{}, latestOld.ID).Error; err != nil {
+						t.Fatalf("备份失败场景(%s)必须保留最新 1 份既有备份记录：%v", scenario, err)
+					}
 				}
 			}
 			if _, err := os.Stat(failed.FilePath); err != nil {

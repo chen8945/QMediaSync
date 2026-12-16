@@ -3,6 +3,7 @@ package cleanup
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -594,27 +595,44 @@ type mediaServerTargetItemKey struct {
 }
 
 type mediaServerWebhookRefs struct {
-	evidenceIDs        map[uint]struct{}
-	stateIDs           map[uint]struct{}
-	stateKeys          map[mediaServerStateKey]struct{}
-	targetItemKeys     map[mediaServerTargetItemKey]struct{}
-	unsafeServerIDs    map[string]struct{}
-	hasWebhookRecords  bool
-	hasWebhookTargets  bool
-	maxRecordID        uint
-	maxRecordUpdatedAt int64
-	maxTargetID        uint
-	maxTargetUpdatedAt int64
+	evidenceIDs         map[uint]struct{}
+	stateIDs            map[uint]struct{}
+	stateKeys           map[mediaServerStateKey]struct{}
+	targetItemKeys      map[mediaServerTargetItemKey]struct{}
+	unsafeServerIDs     map[string]struct{}
+	hasWebhookRecords   bool
+	hasWebhookTargets   bool
+	sampledAt           int64
+	maxRecordID         uint
+	maxRecordUpdatedAt  int64
+	maxTargetID         uint
+	maxTargetUpdatedAt  int64
+	recentRecordDigests map[uint][sha256.Size]byte
+	recentTargetDigests map[uint][sha256.Size]byte
 }
 
 func newMediaServerWebhookRefs() *mediaServerWebhookRefs {
 	return &mediaServerWebhookRefs{
-		evidenceIDs:     make(map[uint]struct{}),
-		stateIDs:        make(map[uint]struct{}),
-		stateKeys:       make(map[mediaServerStateKey]struct{}),
-		targetItemKeys:  make(map[mediaServerTargetItemKey]struct{}),
-		unsafeServerIDs: make(map[string]struct{}),
+		evidenceIDs:         make(map[uint]struct{}),
+		stateIDs:            make(map[uint]struct{}),
+		stateKeys:           make(map[mediaServerStateKey]struct{}),
+		targetItemKeys:      make(map[mediaServerTargetItemKey]struct{}),
+		unsafeServerIDs:     make(map[string]struct{}),
+		recentRecordDigests: make(map[uint][sha256.Size]byte),
+		recentTargetDigests: make(map[uint][sha256.Size]byte),
 	}
+}
+
+func hashWebhookRecordFields(inputJSON, planJSON, observationJSON string) [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(inputJSON))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(planJSON))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(observationJSON))
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 func (r *mediaServerWebhookRefs) markEvidence(id uint) {
@@ -847,6 +865,7 @@ func (s *CleanupService) cleanExpiredWebhookRecords(ctx context.Context, conn *g
 
 func (s *CleanupService) collectRetainedWebhookRefs(ctx context.Context, conn *gorm.DB) (*mediaServerWebhookRefs, error) {
 	refs := newMediaServerWebhookRefs()
+	refs.sampledAt = s.now().UTC().UnixMilli()
 
 	// 先采样当前 Webhook 记录与目标表的高水位，用于后续删除事务检测并发新写入/更新。
 	type webhookHighWater struct {
@@ -888,7 +907,7 @@ func (s *CleanupService) collectRetainedWebhookRefs(ctx context.Context, conn *g
 			var batchLen int
 			if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 				var records []models.EmbyWebhookRecord
-				if err := c.Select("id", "media_server_type", "server_id", "item_id", "input_json", "plan_json", "observation_json").
+				if err := c.Select("id", "updated_at", "media_server_type", "server_id", "item_id", "input_json", "plan_json", "observation_json").
 					Where("id > ?", lastRecordID).
 					Order("id ASC").
 					Limit(cleanupWebhookBatchSize).
@@ -898,6 +917,9 @@ func (s *CleanupService) collectRetainedWebhookRefs(ctx context.Context, conn *g
 				batchLen = len(records)
 				for _, rec := range records {
 					lastRecordID = rec.ID
+					if rec.UpdatedAt >= refs.sampledAt {
+						refs.recentRecordDigests[rec.ID] = hashWebhookRecordFields(rec.InputJSON, rec.PlanJSON, rec.ObservationJSON)
+					}
 					refs.markStateKey(rec.MediaServerType, rec.ServerID, rec.ItemID)
 					if rec.ObservationJSON != "" {
 						var obsRefs []struct {
@@ -967,7 +989,7 @@ func (s *CleanupService) collectRetainedWebhookRefs(ctx context.Context, conn *g
 			var batchLen int
 			if err := withOperationGate(ctx, conn, func(c *gorm.DB) error {
 				var targets []models.EmbyWebhookTarget
-				if err := c.Select("id", "server_id", "target_json").
+				if err := c.Select("id", "updated_at", "server_id", "target_json").
 					Where("id > ?", lastTargetID).
 					Order("id ASC").
 					Limit(cleanupWebhookBatchSize).
@@ -977,6 +999,9 @@ func (s *CleanupService) collectRetainedWebhookRefs(ctx context.Context, conn *g
 				batchLen = len(targets)
 				for _, row := range targets {
 					lastTargetID = row.ID
+					if row.UpdatedAt >= refs.sampledAt {
+						refs.recentTargetDigests[row.ID] = sha256.Sum256([]byte(row.TargetJSON))
+					}
 					if row.TargetJSON == "" {
 						continue
 					}
@@ -1012,6 +1037,7 @@ func webhookRefsStaleTx(tx *gorm.DB, refs *mediaServerWebhookRefs) (bool, error)
 		return false, nil
 	}
 	if refs.hasWebhookRecords {
+		// 快路径：先用 EXISTS 短路检测新插入或更高毫秒更新，零 JSON 列读取。
 		var changed bool
 		if err := tx.Raw(
 			"SELECT EXISTS (SELECT 1 FROM media_server_webhook_records WHERE id > ? OR updated_at > ?)",
@@ -1021,6 +1047,22 @@ func webhookRefsStaleTx(tx *gorm.DB, refs *mediaServerWebhookRefs) (bool, error)
 		}
 		if changed {
 			return true, nil
+		}
+		// 仅当高水位落在采样同毫秒边界内时，再对当前毫秒内记录做摘要核验，防止同毫秒原地更新漏检。
+		if refs.maxRecordUpdatedAt >= refs.sampledAt {
+			var rows []models.EmbyWebhookRecord
+			if err := tx.Model(&models.EmbyWebhookRecord{}).
+				Select("id", "input_json", "plan_json", "observation_json").
+				Where("updated_at >= ?", refs.sampledAt).
+				Find(&rows).Error; err != nil {
+				return false, err
+			}
+			for _, row := range rows {
+				prev, ok := refs.recentRecordDigests[row.ID]
+				if !ok || prev != hashWebhookRecordFields(row.InputJSON, row.PlanJSON, row.ObservationJSON) {
+					return true, nil
+				}
+			}
 		}
 	}
 	if refs.hasWebhookTargets {
@@ -1033,6 +1075,21 @@ func webhookRefsStaleTx(tx *gorm.DB, refs *mediaServerWebhookRefs) (bool, error)
 		}
 		if changed {
 			return true, nil
+		}
+		if refs.maxTargetUpdatedAt >= refs.sampledAt {
+			var rows []models.EmbyWebhookTarget
+			if err := tx.Model(&models.EmbyWebhookTarget{}).
+				Select("id", "target_json").
+				Where("updated_at >= ?", refs.sampledAt).
+				Find(&rows).Error; err != nil {
+				return false, err
+			}
+			for _, row := range rows {
+				prev, ok := refs.recentTargetDigests[row.ID]
+				if !ok || prev != sha256.Sum256([]byte(row.TargetJSON)) {
+					return true, nil
+				}
+			}
 		}
 	}
 	return false, nil

@@ -348,9 +348,36 @@ func embySameBatchParent(left, right models.EmbyFrozenFile) bool {
 		left.ParentID == right.ParentID && models.EmbyRemoteDirectoriesMatch(left.SourceType, left.Path, right.Path)
 }
 
+type embyDeletionWebhookRecordKey struct{}
+
+func withEmbyDeletionWebhookRecord(ctx context.Context, record models.EmbyWebhookRecord) context.Context {
+	if record.ID == 0 || record.ClaimToken == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, embyDeletionWebhookRecordKey{}, record)
+}
+
+func embyDeletionWebhookRecordFromContext(ctx context.Context) (models.EmbyWebhookRecord, bool) {
+	if ctx == nil {
+		return models.EmbyWebhookRecord{}, false
+	}
+	record, ok := ctx.Value(embyDeletionWebhookRecordKey{}).(models.EmbyWebhookRecord)
+	return record, ok && record.ID > 0 && record.ClaimToken != ""
+}
+
 func registerEmbyDeletionTargets(ctx context.Context, plan models.EmbyDeletionPlan, targets []models.EmbyDeletionTarget) error {
+	webhookRecord, hasWebhookRecord := embyDeletionWebhookRecordFromContext(ctx)
 	return db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		indexState, err := models.LockEmbyIndexStateTx(tx, plan.Input.MediaServerType)
+		var (
+			currentRecord *models.EmbyWebhookRecord
+			indexState    *models.EmbyIndexState
+			err           error
+		)
+		if hasWebhookRecord {
+			currentRecord, indexState, err = lockEmbyWebhookClaimWithState(tx, webhookRecord)
+		} else {
+			indexState, err = models.LockEmbyIndexStateTx(tx, plan.Input.MediaServerType)
+		}
 		if err != nil {
 			return err
 		}
@@ -383,11 +410,55 @@ func registerEmbyDeletionTargets(ctx context.Context, plan models.EmbyDeletionPl
 				}
 			}
 		}
-		if len(ids) > 0 {
-			_, err := registerEmbyDeletionLockedTx(tx, indexState, plan.Input.MediaServerType, plan.Input.ServerID, ids)
-			return err
+		if len(ids) == 0 {
+			return nil
 		}
-		return nil
+		if currentRecord != nil {
+			// 重试轮次刷新删除屏障时，将本通知仍处于当前 DeletionRevision 的其余已删除条目一并提升到新版本，
+			// 并同步写回 record.DeletionRevision，避免后续 AdmitEmbyWebhookSurvivors / FinalizeEmbyWebhookLocal
+			// 因 state.Revision != current.DeletionRevision 卡死在 ErrEmbySnapshotStale。
+			syncIDs := slices.Clone(ids)
+			candidateIDs := make([]string, 0, len(plan.Input.Owners)+1)
+			if currentRecord.ItemID != "" && !slices.Contains(syncIDs, currentRecord.ItemID) {
+				candidateIDs = append(candidateIDs, currentRecord.ItemID)
+			}
+			ownerByID := make(map[string]models.EmbyDeletionOwner, len(plan.Input.Owners))
+			for _, owner := range plan.Input.Owners {
+				ownerByID[owner.Item.ItemId] = owner
+				if owner.Item.ItemId != "" && !slices.Contains(syncIDs, owner.Item.ItemId) && !slices.Contains(candidateIDs, owner.Item.ItemId) {
+					candidateIDs = append(candidateIDs, owner.Item.ItemId)
+				}
+			}
+			if len(candidateIDs) > 0 {
+				otherStates, loadErr := loadEmbyItemStatesByIDTx(tx, plan.Input.MediaServerType, plan.Input.ServerID, candidateIDs)
+				if loadErr != nil {
+					return loadErr
+				}
+				for _, id := range candidateIDs {
+					st, ok := otherStates[id]
+					if !ok || !st.Deleted || st.Revision != currentRecord.DeletionRevision {
+						continue
+					}
+					if owner, isOwner := ownerByID[id]; isOwner {
+						if st.SnapshotID != owner.Evidence.ID || st.Generation != owner.Evidence.Generation {
+							continue
+						}
+					}
+					syncIDs = append(syncIDs, id)
+				}
+			}
+			slices.Sort(syncIDs)
+			newRev, regErr := registerEmbyDeletionLockedTx(tx, indexState, plan.Input.MediaServerType, plan.Input.ServerID, slices.Compact(syncIDs))
+			if regErr != nil {
+				return regErr
+			}
+			return tx.Model(&models.EmbyWebhookRecord{}).
+				Where("media_server_type = ? AND id = ? AND claim_token = ? AND status = ?",
+					currentRecord.MediaServerType, currentRecord.ID, currentRecord.ClaimToken, models.EmbyWebhookRunning).
+				Update("deletion_revision", newRev).Error
+		}
+		_, err = registerEmbyDeletionLockedTx(tx, indexState, plan.Input.MediaServerType, plan.Input.ServerID, ids)
+		return err
 	})
 }
 

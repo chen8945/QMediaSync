@@ -53,7 +53,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 | 分类开关 | 覆盖表 | 保留窗口 | 安全边界（绝不删除） |
 | --- | --- | --- | --- |
-| `clean_sync_and_transfer` | `syncs`、同步日志 | **7 天** | 与每日 `00:00` `ClearExpiredSyncRecords(7)` 统一按 `created_at` 判期，仅删终态（`2–6`）且 `ledger_status` 非 `pending`/`running`；`00:00` 任务附带扫描清理孤儿 `sync_*.log` |
+| `clean_sync_and_transfer` | `syncs`、同步日志 | **7 天** | 与每日 `00:00` `ClearExpiredSyncRecordsContext(cronCtx, 7)` 统一按 `created_at` 判期（透传上下文支持停机与维护排空取消），仅删终态（`2–6`）且 `ledger_status` 非 `pending`/`running`；`00:00` 任务附带扫描清理孤儿 `sync_*.log` |
 | `clean_sync_and_transfer` | `download_tasks` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态，保留 `pending`/`downloading` |
 | `clean_sync_and_transfer` | `upload_tasks`、`upload_sessions` | **7 天** | 按 `ended_at`（回退 `created_at`），仅删终态并级联清理 `upload_sessions`；保留活跃／待收尾任务、已完成且非 `skipped_after_rapid_wait` 的 `source_cleanup_status='pending'` 及仍被待入队／活跃 STRM 任务引用的记录（手动清空已完成与失败队列复用同等保护） |
 | `clean_sync_and_transfer` | `strm_generation_tasks` | **14 天** | 仅删终态且无活跃父子任务、无未决目录监控依赖及不关联已完成且非 `skipped_after_rapid_wait` 的 `source_cleanup_status='pending'` 上传任务 |
@@ -76,7 +76,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 - **存储与逻辑格式 v2**：备份文件固定写入 `ConfigDir/backups/backup_<manual|auto>_<时间>.zip`（Deflate 压缩，根目录 `manifest.json` + `tables/<模型名>.json` JSON Lines）。按 `models.AllTables` 持久化列导出（含 `json:"-"` 凭据，排除 `gorm:"-"`、`user_sessions`、`media_server_observed_evidence_indices`、`media_server_item_memberships` 与 `directory_operations`），导出在单一致读事务快照完成（PG 用 `REPEATABLE READ`；SQLite 用独立短生命周期只读 WAL 连接避免占锁业务单连接，仍受维护门禁约束）。
 - **权限、原子发布与启动清扫**：受管目录及临时文件在 Unix 设 `0700`/`0600` 并拒绝符号链接；先写临时文件同步关闭后不覆盖原子重命名发布。进程启动时在实例锁内清理命名遗留临时文件（不删正式 ZIP 或猜测未知目录）。
-- **保留策略与删除边界**：每次新备份先清理 `completed` 本地记录与对应当前目录根层普通 ZIP（天数与 `N-1` 上限独立触发，按创建与 ID 倒序保留）；手动删除 `backup_records` 与自动留存共护栏：历史路径不属于当前备份目录时仅删记录、不碰磁盘文件，也不按同名去删当前目录文件；当前目录内的嵌套路径、非 ZIP、符号链接或非普通文件拒删并保留记录；解除关联或手工复制的 ZIP 不受自动清理管理。
+- **保留策略与删除边界**：每次新备份导出前先按保留策略清理多余的 `completed` 本地记录与对应当前目录根层普通 ZIP（天数与 `N-1` 上限独立触发，按创建与 ID 倒序保留，但导出前强制至少保留最新 1 份 `completed` 备份以防 `max_count=1` 或全量过期时导出失败导致备份归零；新备份发布并落库为 `completed` 后再按准确 `max_count`/天数清理被取代的旧份）；手动删除 `backup_records` 与自动留存共护栏：历史路径不属于当前备份目录时仅删记录、不碰磁盘文件，也不按同名去删当前目录文件；当前目录内的嵌套路径、非 ZIP、符号链接或非普通文件拒删并保留记录；解除关联或手工复制的 ZIP 不受自动清理管理。
 - **密钥与配置分离**：ZIP **绝不包含** `config/` 与 `encryption.key`；跨机迁移须在启动前先就位原 `encryption.key`（恢复预检校验非空 TOTP 密文能否被已加载密钥解密，失败即在改库前报 `RESTORE_KEY_MISMATCH`）。
 
 ## 备份和恢复状态

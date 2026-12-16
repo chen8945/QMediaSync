@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -1122,6 +1123,57 @@ func TestCleanupServiceMediaServerHighWaterStaleRefDetection(t *testing.T) {
 		}
 		assertCount(t, conn, &models.EmbyItemState{}, "id = ?", []any{tomb.ID}, 1, "跳过批次后墓碑保留")
 		assertCount(t, conn, &models.EmbyItemEvidence{}, "id IN ?", []any{[]uint{ev.ID, evOnly.ID}}, 2, "跳过批次后证据保留")
+	})
+
+	t.Run("同毫秒原地更新Webhook记录引用快照应触发重扫保护不误删", func(t *testing.T) {
+		conn, svc := setupCleanupTestDB(t, false)
+		now := time.Unix(1_800_000_000, 0).UTC()
+		svc.nowFn = func() time.Time { return now }
+		old40d := now.AddDate(0, 0, -40).UnixMilli()
+		sameMs := now.UnixMilli()
+
+		ev := &models.EmbyItemEvidence{BaseModel: models.BaseModel{CreatedAt: old40d, UpdatedAt: old40d}, MediaServerType: models.MediaServerEmby, ServerID: "srv-1", ItemID: "401"}
+		if err := conn.Create(ev).Error; err != nil {
+			t.Fatal(err)
+		}
+		rec := &models.EmbyWebhookRecord{
+			BaseModel:       models.BaseModel{CreatedAt: sameMs, UpdatedAt: sameMs},
+			MediaServerType: models.MediaServerEmby,
+			ServerID:        "srv-1",
+			ItemID:          "401",
+			Status:          models.EmbyWebhookPending,
+			ObservationJSON: "[]",
+		}
+		if err := conn.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		updatedOnce := false
+		svc.beforeMediaServerDeleteTxHook = func(_ context.Context, stage string, c *gorm.DB) {
+			if stage != "evidences" || updatedOnce {
+				return
+			}
+			updatedOnce = true
+			// 在相同 updated_at 毫秒内原地更新 observation_json 写入对 ev.ID 的引用（无新行插入、updated_at 不增）。
+			obs := fmt.Sprintf(`[{"evidence_id":%d,"expected_state_id":0,"expected_snapshot_id":%d}]`, ev.ID, ev.ID)
+			if err := c.Model(&models.EmbyWebhookRecord{}).
+				Where("id = ?", rec.ID).
+				UpdateColumn("observation_json", obs).Error; err != nil {
+				t.Errorf("模拟同毫秒原地更新 observation_json 失败: %v", err)
+			}
+		}
+
+		res, err := svc.Run(t.Context(), CleanupOptions{CleanMediaServerHistory: true})
+		if err != nil {
+			t.Fatalf("清理执行失败: %v", err)
+		}
+		if !updatedOnce {
+			t.Fatal("未触发同毫秒原地更新钩子")
+		}
+		if res.MediaServerHistory != 0 {
+			t.Fatalf("同毫秒原地新增引用后不应删除证据快照，deleted=%d", res.MediaServerHistory)
+		}
+		assertCount(t, conn, &models.EmbyItemEvidence{}, "id = ?", []any{ev.ID}, 1, "同毫秒新引用的证据快照必须保留")
 	})
 }
 

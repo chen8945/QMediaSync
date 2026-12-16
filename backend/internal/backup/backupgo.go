@@ -35,10 +35,19 @@ func backup(backupType, reason string) (err error) {
 		return fmt.Errorf("创建备份记录失败：%w", err)
 	}
 	startTime := time.Now()
+	finalized := false
 	// 每个退出分支（包括 panic）均落下历史终态，完成记录写入失败也不能报告成功。
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if finalized {
+				// 新备份已发布并落库为 completed，后置清理异常不影响本次备份成功结果。
+				helpers.AppLogger.Warnf("备份完成后置清理发生异常，已完成的新备份不受影响：%v", recovered)
+				return
+			}
 			err = errors.New("备份任务异常")
+		}
+		if finalized {
+			return
 		}
 		record.Status = models.BackupStatusCompleted
 		record.CompletedAt = helpers.NowUnixMilli()
@@ -109,6 +118,15 @@ func backup(backupType, reason string) (err error) {
 	record.FilePath = filePath
 	record.FileSize = stat.Size()
 	record.TableCount = totalTable
-	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %.2f MB", totalTable, helpers.FormatDurationMs(time.Since(startTime).Milliseconds()), float64(stat.Size())/1024/1024)
+	record.Status = models.BackupStatusCompleted
+	record.CompletedAt = helpers.NowUnixMilli()
+	record.DurationMs = time.Since(startTime).Milliseconds()
+	if saveErr := db.Db.Save(record).Error; saveErr != nil {
+		return fmt.Errorf("保存备份终态失败：%w", saveErr)
+	}
+	finalized = true
+	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %.2f MB", totalTable, helpers.FormatDurationMs(record.DurationMs), float64(stat.Size())/1024/1024)
+	// 新备份已发布并入库为 completed，此时按精确保留策略清理预清理阶段保护的最新旧备份（如 max_count=1）。
+	models.GetBackupService().CleanupOldBackups()
 	return nil
 }

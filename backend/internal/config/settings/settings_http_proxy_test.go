@@ -149,7 +149,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	oldConfig := GetScrapeSettingsSnapshot()
-	oldClient, err := oldConfig.GetTmdbClient(GetHTTPProxy())
+	oldClient, err := NewTmdbClient(&oldConfig, GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	newConfig := GetScrapeSettingsSnapshot()
-	newClient, err := newConfig.GetTmdbClient(GetHTTPProxy())
+	newClient, err := NewTmdbClient(&newConfig, GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestUpdateHttpProxyAffectsNewRequestsAndPreservesCapturedClient(t *testing.
 		t.Fatal(err)
 	}
 	directConfig := GetScrapeSettingsSnapshot()
-	directClient, err := directConfig.GetTmdbClient(GetHTTPProxy())
+	directClient, err := NewTmdbClient(&directConfig, GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,9 +338,9 @@ func TestSaveHTTPProxyExcludesCloudDrivesAndPropagatesToExternalServices(t *test
 		t.Fatalf("GetAIProxyURL(disabled) = %q, want empty", got)
 	}
 
-	tmdbClient, err := scrapeCfg.GetTmdbClient(GetHTTPProxy())
+	tmdbClient, err := NewTmdbClient(&scrapeCfg, GetHTTPProxy())
 	if err != nil {
-		t.Fatalf("GetTmdbClient() error = %v", err)
+		t.Fatalf("NewTmdbClient() error = %v", err)
 	}
 	defer tmdbClient.Close()
 	if !tmdbClient.TestToken(ctx) {

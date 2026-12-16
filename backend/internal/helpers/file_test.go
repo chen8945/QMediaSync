@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -499,4 +500,96 @@ func TestOpenRegularFileInRoot(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestMoveFileOverwritePreservesTargetOnMissingSourceAndSameFile(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "existing.nfo")
+	if err := os.WriteFile(dst, []byte("original-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 源文件不存在时，overwrite=true 绝不可先删目标文件。
+	if err := MoveFile(filepath.Join(dir, "missing.nfo"), dst, true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("源文件不存在应返回 ErrNotExist，got=%v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "original-content" {
+		t.Fatalf("源文件缺失时既有目标被误删或改写：content=%q err=%v", string(got), err)
+	}
+
+	// 2. src 与 dst 指向同一物理文件时，overwrite=true 不得自删。
+	if err := MoveFile(dst, dst, true); err != nil {
+		t.Fatalf("同路径 MoveFile 不应失败：%v", err)
+	}
+	got, err = os.ReadFile(dst)
+	if err != nil || string(got) != "original-content" {
+		t.Fatalf("同路径 MoveFile 破坏了原文件：content=%q err=%v", string(got), err)
+	}
+
+	// 3. 正常覆盖移动：替换目标内容并移除源文件。
+	src := filepath.Join(dir, "fresh.nfo")
+	if err := os.WriteFile(src, []byte("new-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MoveFile(src, dst, true); err != nil {
+		t.Fatalf("覆盖移动失败：%v", err)
+	}
+	got, err = os.ReadFile(dst)
+	if err != nil || string(got) != "new-content" {
+		t.Fatalf("覆盖移动后目标内容不符：content=%q err=%v", string(got), err)
+	}
+	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("覆盖移动后源文件应已移除：err=%v", err)
+	}
+}
+
+func TestMoveFileCrossDeviceCopiesContentPreservesPermAndProtectsTargetOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "movie.nfo")
+	if err := os.WriteFile(dst, []byte("old-nfo-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 源缺失时跨设备移动失败且保留既有目标与零临时残留。
+	if err := moveFileCrossDevice(filepath.Join(dir, "missing.nfo"), dst, 0o644); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("源缺失应返回 ErrNotExist，got=%v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "old-nfo-content" {
+		t.Fatalf("跨设备失败不应破坏既有目标：content=%q err=%v", string(got), err)
+	}
+
+	// 2. 正常跨设备覆盖：完整复制源字节（绝非 0 字节）、替换目标、删除源并保留权限。
+	src := filepath.Join(dir, "fresh.nfo")
+	payload := strings.Repeat("tmdb-metadata-line\n", 2048)
+	if err := os.WriteFile(src, []byte(payload), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moveFileCrossDevice(src, dst, srcInfo.Mode().Perm()); err != nil {
+		t.Fatalf("moveFileCrossDevice 失败：%v", err)
+	}
+	got, err = os.ReadFile(dst)
+	if err != nil || string(got) != payload {
+		t.Fatalf("跨设备移动后目标内容长度=%d 期望=%d err=%v", len(got), len(payload), err)
+	}
+	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("跨设备移动成功后源文件应已移除：err=%v", err)
+	}
+	if runtime.GOOS != "windows" {
+		dstInfo, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dstInfo.Mode().Perm() != srcInfo.Mode().Perm() {
+			t.Fatalf("跨设备移动未保留文件权限：got=%o want=%o", dstInfo.Mode().Perm(), srcInfo.Mode().Perm())
+		}
+	}
+	if leftover, _ := filepath.Glob(filepath.Join(dir, ".qms-move-*.tmp")); len(leftover) != 0 {
+		t.Fatalf("不应残留临时文件：%v", leftover)
+	}
 }

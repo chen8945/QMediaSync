@@ -166,3 +166,55 @@ func TestDirectoryReadVersionMultipartScope(t *testing.T) {
 		t.Fatal("upload invalidated other account")
 	}
 }
+
+func TestDelOnceGuardedDoesNotSelfInvalidateBeforeSend(t *testing.T) {
+	withUnlimitedOpenAPIRequests(t)
+	const accountID uint = 105
+	const parentID = "205"
+
+	client := NewClient(accountID, "app", "token", "refresh")
+	var httpCalls int
+	setPlaybackTestTransport(t, client, playbackTransportFunc(func(req *http.Request) (*http.Response, error) {
+		httpCalls++
+		return playbackTestResponse(req, http.StatusOK, `{"state":true,"data":{}}`), nil
+	}))
+
+	before, idle := DirectoryReadVersion(accountID, parentID)
+	if !idle {
+		t.Fatal("初始目录应为空闲态")
+	}
+
+	// 1. 无外部并发写时，BeforeSend 必须观察到目录仍空闲且写版本未自失效，删除正常发送并推进写版本。
+	guardObservedIdle := false
+	guardObservedVersion := uint64(0)
+	ok, err := client.DelOnceGuarded(t.Context(), []string{"9001"}, parentID, func() error {
+		guardObservedVersion, guardObservedIdle = DirectoryReadVersion(accountID, parentID)
+		if !guardObservedIdle || guardObservedVersion != before {
+			return errors.New("parent directory invalidated before send")
+		}
+		return nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("DelOnceGuarded 无并发写时应成功发送：ok=%v err=%v", ok, err)
+	}
+	if !guardObservedIdle || guardObservedVersion != before || httpCalls != 1 {
+		t.Fatalf("BeforeSend 观测异常：idle=%v ver=%d before=%d httpCalls=%d", guardObservedIdle, guardObservedVersion, before, httpCalls)
+	}
+	after, afterIdle := DirectoryReadVersion(accountID, parentID)
+	if !afterIdle || after == before {
+		t.Fatalf("DelOnceGuarded 实际发送后必须推进目录写版本：before=%d after=%d idle=%v", before, after, afterIdle)
+	}
+
+	// 2. 存在真实外部写时，BeforeSend 仍应检测到非空闲并阻断发送，且不递增版本。
+	endExternalWrite := beginDirectoryWrite(accountID, parentID)
+	ok, err = client.DelOnceGuarded(t.Context(), []string{"9002"}, parentID, func() error {
+		if _, isIdle := DirectoryReadVersion(accountID, parentID); !isIdle {
+			return errors.New("external write in progress")
+		}
+		return nil
+	})
+	endExternalWrite()
+	if err == nil || ok || httpCalls != 1 {
+		t.Fatalf("存在外部并发写时 DelOnceGuarded 应被守卫阻断且不发 HTTP：ok=%v err=%v httpCalls=%d", ok, err, httpCalls)
+	}
+}

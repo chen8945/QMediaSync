@@ -72,7 +72,7 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 		ai       *ai.Client
 	}
 	oldSettings := GetScrapeSettingsSnapshot()
-	oldClient, err := oldSettings.GetTmdbClient(GetHTTPProxy())
+	oldClient, err := NewTmdbClient(&oldSettings, GetHTTPProxy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestSettingsSavesApplyToNewHTTPScopesAndPreserveCapturedClients(t *testing.
 	draft.TmdbApiKey, draft.TmdbLanguage = "draft-tmdb", "ja-JP"
 	draft.AiApiKey, draft.AiModelName = "draft-ai", "draft-model"
 	for _, config := range []models.ScrapeSettings{current, draft} {
-		client, err := config.GetTmdbClient(GetHTTPProxy())
+		client, err := NewTmdbClient(&config, GetHTTPProxy())
 		if err != nil {
 			t.Fatal(err)
 		}

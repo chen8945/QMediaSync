@@ -200,6 +200,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 	if err != nil {
 		return err
 	}
+	ctx = withEmbyDeletionWebhookRecord(ctx, record)
 	// 根操作在前；正常成功后，覆盖成员与根在一个事务中完成，后续没有子项 Stat。
 	for _, target := range plan.Targets {
 		state, found := states[target.Key]

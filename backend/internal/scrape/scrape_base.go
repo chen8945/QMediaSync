@@ -132,7 +132,7 @@ func newScrapeBase(scrapePath *models.ScrapePath, categoryState *CategoryState, 
 	settings := configsettings.GetScrapeSettingsSnapshot()
 	httpProxy := configsettings.GetHTTPProxy()
 	tmdbProxy := settings.GetProxyUrl(httpProxy)
-	tmdbClient, err := settings.GetTmdbClient(httpProxy)
+	tmdbClient, err := configsettings.NewTmdbClient(&settings, httpProxy)
 	if err != nil {
 		return ScrapeBase{}, err
 	}
