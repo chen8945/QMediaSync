@@ -37,20 +37,21 @@ const (
 // DirectoryUploadProcessedFile 保存目录监控源文件处理账本。
 type DirectoryUploadProcessedFile struct {
 	BaseModel
-	RuleId            uint                           `json:"rule_id" gorm:"index"`
-	SyncPathId        uint                           `json:"sync_path_id" gorm:"index"`
-	AccountId         uint                           `json:"account_id" gorm:"index"`
-	ScopeHash         string                         `json:"scope_hash" gorm:"size:64;index"`
-	SourceKey         string                         `json:"source_key" gorm:"size:64;uniqueIndex"`
-	RelativePath      string                         `json:"relative_path" gorm:"type:text;size:1024"`
-	LocalFullPath     string                         `json:"local_full_path" gorm:"type:text;size:1024"`
-	SourceFingerprint string                         `json:"source_fingerprint" gorm:"size:128;index"`
-	FileSize          int64                          `json:"file_size"`
-	LocalMtimeNs      int64                          `json:"-" gorm:"default:0"`
-	Result            DirectoryUploadProcessedResult `json:"result" gorm:"size:32;index"`
-	UploadTaskId      uint                           `json:"upload_task_id" gorm:"index"`
-	ProcessedAt       int64                          `json:"processed_at" gorm:"index"` // 处理时间（Unix 毫秒）
-	LastSeenAt        int64                          `json:"last_seen_at" gorm:"index"` // 最近发现时间（Unix 毫秒）
+	RuleId               uint                           `json:"rule_id" gorm:"index"`
+	SyncPathId           uint                           `json:"sync_path_id" gorm:"index"`
+	AccountId            uint                           `json:"account_id" gorm:"index"`
+	ScopeHash            string                         `json:"scope_hash" gorm:"size:64;index"`
+	SourceKey            string                         `json:"source_key" gorm:"size:64;uniqueIndex"`
+	RelativePath         string                         `json:"relative_path" gorm:"type:text;size:1024"`
+	LocalFullPath        string                         `json:"local_full_path" gorm:"type:text;size:1024"`
+	SourceFingerprint    string                         `json:"source_fingerprint" gorm:"size:128;index"`
+	FileSize             int64                          `json:"file_size"`
+	LocalMtimeNs         int64                          `json:"-" gorm:"default:0"`
+	Result               DirectoryUploadProcessedResult `json:"result" gorm:"size:32;index"`
+	UploadTaskId         uint                           `json:"upload_task_id" gorm:"index"`
+	ReplacedRemoteFileId string                         `json:"replaced_remote_file_id" gorm:"size:128;not null;default:''"`
+	ProcessedAt          int64                          `json:"processed_at" gorm:"index"` // 处理时间（Unix 毫秒）
+	LastSeenAt           int64                          `json:"last_seen_at" gorm:"index"` // 最近发现时间（Unix 毫秒）
 }
 
 // BuildDirectoryUploadSourceFingerprint 生成目录监控源文件签名。
@@ -393,6 +394,7 @@ func UpsertDirectoryUploadProcessedFileWithDB(tx *gorm.DB, record *DirectoryUplo
 			"local_mtime_ns",
 			"result",
 			"upload_task_id",
+			"replaced_remote_file_id",
 			"processed_at",
 			"last_seen_at",
 			"updated_at",
@@ -415,10 +417,11 @@ func MarkDirectoryUploadProcessedUploadedWithDB(tx *gorm.DB, uploadTaskID uint, 
 	}
 	now := helpers.NowUnixMilli()
 	updates := map[string]any{
-		"result":       result,
-		"processed_at": now,
-		"last_seen_at": now,
-		"updated_at":   now,
+		"result":                  result,
+		"replaced_remote_file_id": "",
+		"processed_at":            now,
+		"last_seen_at":            now,
+		"updated_at":              now,
 	}
 	return tx.Model(&DirectoryUploadProcessedFile{}).
 		Where("upload_task_id = ?", uploadTaskID).

@@ -203,7 +203,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 			if existingActive != nil {
 				return fmt.Errorf("远端目标已存在活跃上传任务（ID=%d），取消覆盖删除", existingActive.ID)
 			}
-			if written, err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState); err != nil {
+			if written, err := service.writePendingReplaceProcessed(rule, rel, filePath, sourceState, remoteFile.ID); err != nil {
 				return fmt.Errorf("记录待覆盖远端文件失败：%w", err)
 			} else if !written {
 				return nil
@@ -213,7 +213,7 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 				return fmt.Errorf("删除远端同名文件失败：%w", err)
 			}
 			replacedRemote = true
-			task.ReplacedRemoteFileId = remoteFile.ID
+			task.ReplacedRemoteFileId = strings.TrimSpace(remoteFile.ID)
 		default:
 			return fmt.Errorf("%w：不支持的同名文件处理方式：%s", errStableFileNoRetry, rule.OverwriteMode)
 		}
@@ -379,11 +379,16 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 			created = true
 			return nil
 		}
-		claimed, supersededUploadTaskID, err := service.claimDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, option)
-		if err != nil || !claimed {
+		claimResult, err := service.claimDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, option)
+		if err != nil || !claimResult.claimed {
 			return err
 		}
-		if err := inheritSupersededUploadTaskStateWithDB(tx, supersededUploadTaskID, task); err != nil {
+		if task.UploadResult != models.UploadResultRemoteExists &&
+			strings.TrimSpace(task.ReplacedRemoteFileId) == "" &&
+			claimResult.replacedRemoteFileID != "" {
+			task.ReplacedRemoteFileId = claimResult.replacedRemoteFileID
+		}
+		if err := inheritSupersededUploadTaskStateWithDB(tx, claimResult.supersededUploadTaskID, task); err != nil {
 			return err
 		}
 		if err := models.SaveDirectoryMonitorUploadTaskWithDB(tx, task); err != nil {
@@ -400,7 +405,7 @@ func (service *Service) createDirectoryUploadTaskWithProcessedClaim(task *models
 		if err := service.upsertDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, initialProcessedResult, task.ID); err != nil {
 			return err
 		}
-		if err := service.cancelSupersededFailedUploadTaskWithDB(tx, supersededUploadTaskID, task.ID); err != nil {
+		if err := service.cancelSupersededFailedUploadTaskWithDB(tx, claimResult.supersededUploadTaskID, task.ID); err != nil {
 			return err
 		}
 		created = true
@@ -459,61 +464,85 @@ func latestStrmGenerationTaskIDForUpload(uploadTaskID uint) uint {
 	return task.ID
 }
 
-func (service *Service) claimDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState, options handleStableFileOptions) (bool, uint, error) {
+type directoryUploadProcessedClaim struct {
+	claimed                bool
+	supersededUploadTaskID uint
+	replacedRemoteFileID   string
+}
+
+func (service *Service) claimDirectoryUploadProcessedWithDB(tx *gorm.DB, rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState, options handleStableFileOptions) (directoryUploadProcessedClaim, error) {
 	claim := service.newDirectoryUploadProcessedRecord(rule, rel, filePath, state, models.DirectoryUploadProcessedResultQueued, 0)
 	insert := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "source_key"}},
 		DoNothing: true,
 	}).Create(claim)
 	if insert.Error != nil {
-		return false, 0, insert.Error
+		return directoryUploadProcessedClaim{}, insert.Error
 	}
 	if insert.RowsAffected > 0 {
-		return true, 0, nil
+		return directoryUploadProcessedClaim{claimed: true}, nil
 	}
 
 	var existing models.DirectoryUploadProcessedFile
 	if err := tx.Where("source_key = ?", state.sourceKey).First(&existing).Error; err != nil {
-		return false, 0, err
+		return directoryUploadProcessedClaim{}, err
+	}
+	pendingReplacedRemoteID := ""
+	if existing.Result == models.DirectoryUploadProcessedResultPendingReplace {
+		pendingReplacedRemoteID = strings.TrimSpace(existing.ReplacedRemoteFileId)
 	}
 	if existing.SourceFingerprint != state.sourceFingerprint ||
 		existing.Result == models.DirectoryUploadProcessedResultFailed {
 		claimed, err := service.updateDirectoryUploadProcessedClaimWithDB(tx, &existing, claim)
 		if err != nil || claimed {
-			return claimed, existing.UploadTaskId, err
+			return directoryUploadProcessedClaim{
+				claimed:                claimed,
+				supersededUploadTaskID: existing.UploadTaskId,
+				replacedRemoteFileID:   pendingReplacedRemoteID,
+			}, err
 		}
-		return false, 0, nil
+		return directoryUploadProcessedClaim{}, nil
 	}
 	if existing.Result == models.DirectoryUploadProcessedResultPendingReplace {
 		claimed, err := service.updateDirectoryUploadProcessedClaimWithDB(tx, &existing, claim)
 		if err != nil || claimed {
-			return claimed, existing.UploadTaskId, err
+			return directoryUploadProcessedClaim{
+				claimed:                claimed,
+				supersededUploadTaskID: existing.UploadTaskId,
+				replacedRemoteFileID:   pendingReplacedRemoteID,
+			}, err
 		}
-		return false, 0, nil
+		return directoryUploadProcessedClaim{}, nil
 	}
 	if existing.Result == models.DirectoryUploadProcessedResultQueued {
 		active, err := hasActiveDirectoryUploadTaskWithDB(tx, existing.UploadTaskId, filePath)
 		if err != nil || active {
-			return false, 0, err
+			return directoryUploadProcessedClaim{}, err
 		}
 		claimed, err := service.updateDirectoryUploadProcessedClaimWithDB(tx, &existing, claim)
 		if err != nil || claimed {
-			return claimed, existing.UploadTaskId, err
+			return directoryUploadProcessedClaim{
+				claimed:                claimed,
+				supersededUploadTaskID: existing.UploadTaskId,
+			}, err
 		}
-		return false, 0, nil
+		return directoryUploadProcessedClaim{}, nil
 	}
 	if options.Force {
 		active, err := hasActiveDirectoryUploadTaskWithDB(tx, existing.UploadTaskId, filePath)
 		if err != nil || active {
-			return false, 0, err
+			return directoryUploadProcessedClaim{}, err
 		}
 		claimed, err := service.updateDirectoryUploadProcessedClaimWithDB(tx, &existing, claim)
 		if err != nil || claimed {
-			return claimed, existing.UploadTaskId, err
+			return directoryUploadProcessedClaim{
+				claimed:                claimed,
+				supersededUploadTaskID: existing.UploadTaskId,
+			}, err
 		}
-		return false, 0, nil
+		return directoryUploadProcessedClaim{}, nil
 	}
-	return false, 0, nil
+	return directoryUploadProcessedClaim{}, nil
 }
 
 func inheritSupersededUploadTaskStateWithDB(tx *gorm.DB, oldUploadTaskID uint, task *models.DbUploadTask) error {
@@ -637,28 +666,30 @@ func (service *Service) cancelSupersededFailedUploadTaskWithDB(tx *gorm.DB, oldU
 
 func (service *Service) updateDirectoryUploadProcessedClaimWithDB(tx *gorm.DB, existing *models.DirectoryUploadProcessedFile, claim *models.DirectoryUploadProcessedFile) (bool, error) {
 	result := tx.Model(&models.DirectoryUploadProcessedFile{}).
-		Where("source_key = ? AND source_fingerprint = ? AND result = ? AND upload_task_id = ?",
+		Where("source_key = ? AND source_fingerprint = ? AND result = ? AND upload_task_id = ? AND replaced_remote_file_id = ?",
 			existing.SourceKey,
 			existing.SourceFingerprint,
 			existing.Result,
 			existing.UploadTaskId,
+			existing.ReplacedRemoteFileId,
 		).
 		Updates(map[string]any{
-			"rule_id":            claim.RuleId,
-			"sync_path_id":       claim.SyncPathId,
-			"account_id":         claim.AccountId,
-			"scope_hash":         claim.ScopeHash,
-			"source_key":         claim.SourceKey,
-			"relative_path":      claim.RelativePath,
-			"local_full_path":    claim.LocalFullPath,
-			"source_fingerprint": claim.SourceFingerprint,
-			"file_size":          claim.FileSize,
-			"local_mtime_ns":     claim.LocalMtimeNs,
-			"result":             claim.Result,
-			"upload_task_id":     claim.UploadTaskId,
-			"processed_at":       claim.ProcessedAt,
-			"last_seen_at":       claim.LastSeenAt,
-			"updated_at":         claim.UpdatedAt,
+			"rule_id":                 claim.RuleId,
+			"sync_path_id":            claim.SyncPathId,
+			"account_id":              claim.AccountId,
+			"scope_hash":              claim.ScopeHash,
+			"source_key":              claim.SourceKey,
+			"relative_path":           claim.RelativePath,
+			"local_full_path":         claim.LocalFullPath,
+			"source_fingerprint":      claim.SourceFingerprint,
+			"file_size":               claim.FileSize,
+			"local_mtime_ns":          claim.LocalMtimeNs,
+			"result":                  claim.Result,
+			"upload_task_id":          claim.UploadTaskId,
+			"replaced_remote_file_id": claim.ReplacedRemoteFileId,
+			"processed_at":            claim.ProcessedAt,
+			"last_seen_at":            claim.LastSeenAt,
+			"updated_at":              claim.UpdatedAt,
 		})
 	if result.Error != nil {
 		return false, result.Error
@@ -670,7 +701,7 @@ func (service *Service) upsertDirectoryUploadProcessed(rule *models.DirectoryUpl
 	return service.upsertDirectoryUploadProcessedWithDB(db.Db, rule, rel, filePath, state, result, uploadTaskID)
 }
 
-func (service *Service) writePendingReplaceProcessed(rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState) (bool, error) {
+func (service *Service) writePendingReplaceProcessed(rule *models.DirectoryUploadRule, rel string, filePath string, state processedSourceState, replacedRemoteFileID string) (bool, error) {
 	unlockCleanup := models.RLockDirectoryUploadCleanup()
 	defer unlockCleanup()
 	// 在 RLock 内、写优先事务外复核规则快照，与规则删除/修改串行互斥，
@@ -685,7 +716,9 @@ func (service *Service) writePendingReplaceProcessed(rule *models.DirectoryUploa
 		return false, nil
 	}
 	err = db.Db.Transaction(func(tx *gorm.DB) error {
-		return service.upsertDirectoryUploadProcessedWithDB(tx, rule, rel, filePath, state, models.DirectoryUploadProcessedResultPendingReplace, 0)
+		record := service.newDirectoryUploadProcessedRecord(rule, rel, filePath, state, models.DirectoryUploadProcessedResultPendingReplace, 0)
+		record.ReplacedRemoteFileId = strings.TrimSpace(replacedRemoteFileID)
+		return models.UpsertDirectoryUploadProcessedFileWithDB(tx, record)
 	})
 	unlockCleanup()
 	if err != nil {

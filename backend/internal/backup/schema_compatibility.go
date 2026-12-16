@@ -991,6 +991,8 @@ func targetV75ModelForV74Table(v74Table string, fallback any) any {
 		return &models.SyncFile{}
 	case "directory_upload_rules":
 		return &models.DirectoryUploadRule{}
+	case "directory_upload_processed_files":
+		return &models.DirectoryUploadProcessedFile{}
 	case "scrape_settings":
 		return &models.ScrapeSettings{}
 	case "scrape_paths":
@@ -1395,6 +1397,7 @@ func v74ToV75RowTransform(
 			if err := scaleCompatBaseModelTimestamps("directory_upload_processed_files", old, dst); err != nil {
 				return err
 			}
+			dst["replaced_remote_file_id"] = ""
 			return scaleCompatTimestampColumns("directory_upload_processed_files", old, dst,
 				[2]string{"processed_at", "processed_at"},
 				[2]string{"last_seen_at", "last_seen_at"},

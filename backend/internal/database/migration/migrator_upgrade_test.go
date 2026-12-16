@@ -312,6 +312,27 @@ type v74DirectoryUploadRule struct {
 
 func (v74DirectoryUploadRule) TableName() string { return "directory_upload_rules" }
 
+type v74DirectoryUploadProcessedFile struct {
+	V74BaseModel
+
+	RuleId            uint                                  `json:"rule_id" gorm:"index"`
+	SyncPathId        uint                                  `json:"sync_path_id" gorm:"index"`
+	AccountId         uint                                  `json:"account_id" gorm:"index"`
+	ScopeHash         string                                `json:"scope_hash" gorm:"size:64;index"`
+	SourceKey         string                                `json:"source_key" gorm:"size:64;uniqueIndex"`
+	RelativePath      string                                `json:"relative_path" gorm:"type:text;size:1024"`
+	LocalFullPath     string                                `json:"local_full_path" gorm:"type:text;size:1024"`
+	SourceFingerprint string                                `json:"source_fingerprint" gorm:"size:128;index"`
+	FileSize          int64                                 `json:"file_size"`
+	LocalMtimeNs      int64                                 `json:"local_mtime_ns" gorm:"default:0"`
+	Result            models.DirectoryUploadProcessedResult `json:"result" gorm:"size:32;index"`
+	UploadTaskId      uint                                  `json:"upload_task_id" gorm:"index"`
+	ProcessedAt       int64                                 `json:"processed_at" gorm:"index"`
+	LastSeenAt        int64                                 `json:"last_seen_at" gorm:"index"`
+}
+
+func (v74DirectoryUploadProcessedFile) TableName() string { return "directory_upload_processed_files" }
+
 type v74DbDownloadTask struct {
 	V74BaseModel
 
@@ -1052,13 +1073,13 @@ type v74NotificationRule struct {
 
 func (v74NotificationRule) TableName() string { return "notification_rules" }
 
-// allV74ShadowTables 返回完整 54 张 v74 表模型（46 张影子表 + 8 张结构未变表）。
+// allV74ShadowTables 返回完整 54 张 v74 表模型（47 张影子表 + 7 张结构未变表）。
 func allV74ShadowTables() []any {
 	return []any{
 		&v74Migrator{}, &models.DirectoryOperation{},
 		&v74BackupConfig{}, &v74BackupRecord{},
 		&v74User{}, &v74ApiKey{}, &models.UserSession{}, &v74Settings{}, &v74FnosProxyConfig{}, &v74Sync{}, &v74Account{},
-		&v74SyncPath{}, &v74SyncFile{}, &models.SyncRootEvidence{}, &models.SyncPathScrapePath{}, &v74DirectoryUploadRule{}, &models.DirectoryUploadProcessedFile{}, &models.SyncPathIdempotencyRecord{},
+		&v74SyncPath{}, &v74SyncFile{}, &models.SyncRootEvidence{}, &models.SyncPathScrapePath{}, &v74DirectoryUploadRule{}, &v74DirectoryUploadProcessedFile{}, &models.SyncPathIdempotencyRecord{},
 		&v74ScrapeSettings{}, &v74ScrapePath{}, &v74MovieCategory{}, &v74TvShowCategory{}, &v74ScrapePathCategory{},
 		&v74ScrapeMediaFile{}, &v74Media{}, &models.MediaSeason{}, &v74MediaEpisode{}, &v74ScrapeStrmPath{},
 		&v74RequestStat{}, &v74EmbyConfig{}, &v74JellyfinConfig{}, &v74EmbyMediaItem{}, &v74EmbyMediaSyncFile{}, &v74EmbyLibrary{}, &v74EmbyLibrarySyncPath{}, &v74EmbyLibraryRefreshTask{},
@@ -1324,7 +1345,7 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	if err := conn.Create(&uploadTasks).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&models.DirectoryUploadProcessedFile{BaseModel: models.BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, RuleId: 1, SyncPathId: 1, AccountId: 1, ScopeHash: "s1", SourceKey: "k1", UploadTaskId: 1}).Error; err != nil {
+	if err := conn.Create(&v74DirectoryUploadProcessedFile{V74BaseModel: V74BaseModel{ID: 1, CreatedAt: v74Sec, UpdatedAt: v74Sec}, RuleId: 1, SyncPathId: 1, AccountId: 1, ScopeHash: "s1", SourceKey: "k1", UploadTaskId: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// UploadSession：1 条有效（task 1），1 条孤儿（task 999）
@@ -1772,6 +1793,10 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	}
 	if !conn.Migrator().HasColumn(&models.DbUploadTask{}, "remote_task_id") {
 		t.Fatal("upload_tasks 升级后缺少 remote_task_id 列")
+	}
+	var dp models.DirectoryUploadProcessedFile
+	if err := conn.First(&dp, 1).Error; err != nil || !conn.Migrator().HasColumn(&models.DirectoryUploadProcessedFile{}, "replaced_remote_file_id") || dp.ReplacedRemoteFileId != "" {
+		t.Fatalf("directory_upload_processed_files.replaced_remote_file_id 升级异常：%+v err=%v", dp, err)
 	}
 	if err := conn.First(&ut2, 2).Error; err != nil || ut2.DirectoryUploadRuleId == nil || *ut2.DirectoryUploadRuleId != 1 {
 		t.Fatalf("upload_tasks 2 按单规则回填异常：%+v err=%v", ut2, err)

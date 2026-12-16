@@ -182,12 +182,13 @@ func TestMarkDirectoryUploadProcessedUploaded(t *testing.T) {
 	setupDirectoryUploadProcessedFileTestDB(t)
 
 	record := &DirectoryUploadProcessedFile{
-		SourceKey:         "source-key-mark",
-		SourceFingerprint: "v1:5:100",
-		Result:            DirectoryUploadProcessedResultQueued,
-		UploadTaskId:      23,
-		ProcessedAt:       100,
-		LastSeenAt:        100,
+		SourceKey:            "source-key-mark",
+		SourceFingerprint:    "v1:5:100",
+		Result:               DirectoryUploadProcessedResultQueued,
+		UploadTaskId:         23,
+		ReplacedRemoteFileId: "stale-replaced-id",
+		ProcessedAt:          100,
+		LastSeenAt:           100,
 	}
 	if err := db.Db.Create(record).Error; err != nil {
 		t.Fatalf("创建 processed 记录失败: %v", err)
@@ -201,8 +202,8 @@ func TestMarkDirectoryUploadProcessedUploaded(t *testing.T) {
 	if err := db.Db.Where("upload_task_id = ?", 23).First(&got).Error; err != nil {
 		t.Fatalf("读取 processed 记录失败: %v", err)
 	}
-	if got.Result != DirectoryUploadProcessedResultUploaded || got.ProcessedAt == 100 || got.LastSeenAt == 100 {
-		t.Fatalf("processed 记录 = %+v，期望 result 和时间已更新", got)
+	if got.Result != DirectoryUploadProcessedResultUploaded || got.ReplacedRemoteFileId != "" || got.ProcessedAt == 100 || got.LastSeenAt == 100 {
+		t.Fatalf("processed 记录 = %+v，期望 result 和时间已更新且清空 replaced_remote_file_id", got)
 	}
 }
 

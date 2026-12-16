@@ -773,11 +773,25 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 		t.Fatalf("backup_configs mismatch: %+v err=%v", backupCfg, err)
 	}
 
-	// 9. 验证全部 54 张 v75 表存在、瞬态表已清空，以及其余 5 张业务表完整恢复。
+	// 9. 验证全部 54 张 v75 表存在、全部逻辑备份表的持久化列完整对齐 v75 模型（防漏配 targetV75ModelForV74Table）、
+	// 瞬态表已清空，以及其余业务表完整恢复。
 	for _, model := range registered {
 		if !conn.Migrator().HasTable(model) {
 			t.Fatalf("restored v75 schema missing table for %T", model)
 		}
+	}
+	v75LogicalTables, _, err := logicalTables(conn)
+	if err != nil {
+		t.Fatalf("build logicalTables after v74->v75 restore failed: %v", err)
+	}
+	for _, table := range v75LogicalTables {
+		if err := validateLogicalSourceColumns(conn, table); err != nil {
+			t.Fatalf("restored v75 table %s failed logical column validation: %v", table.Name, err)
+		}
+	}
+	var dp models.DirectoryUploadProcessedFile
+	if err := conn.First(&dp, 1).Error; err != nil || !conn.Migrator().HasColumn(&models.DirectoryUploadProcessedFile{}, "replaced_remote_file_id") || dp.ReplacedRemoteFileId != "" {
+		t.Fatalf("directory_upload_processed_files mismatch after v74 restore: %+v err=%v", dp, err)
 	}
 	var userSessionsCount, dirOpsCount int64
 	if err := conn.Model(&models.UserSession{}).Count(&userSessionsCount).Error; err != nil || userSessionsCount != 0 {
@@ -1129,6 +1143,10 @@ func TestCompatEmptyDirectoryUploadRulesPrunesProcessedRuleByTask(t *testing.T) 
 		if strmTask.DirectoryUploadRuleId == nil || *strmTask.DirectoryUploadRuleId != 99 {
 			t.Fatalf("expected preserved rule_id=99 on strm_generation_tasks when rules table absent, got %+v", strmTask)
 		}
+		var dp models.DirectoryUploadProcessedFile
+		if err := conn.First(&dp, 1).Error; err != nil || !conn.Migrator().HasColumn(&models.DirectoryUploadProcessedFile{}, "replaced_remote_file_id") || dp.ReplacedRemoteFileId != "" {
+			t.Fatalf("expected replaced_remote_file_id column defaulting to empty after v1 partial restore, got %+v err=%v", dp, err)
+		}
 	})
 }
 
@@ -1357,6 +1375,54 @@ func TestCompatStrmGenerationTaskLocalTargetDirRoundTripAndV74Restore(t *testing
 			t.Fatalf("v75 备份恢复后 manual 任务字段异常：%+v", restored)
 		}
 	})
+}
+
+func TestCompatDirectoryUploadProcessedReplacedRemoteFileIDRoundTrip(t *testing.T) {
+	conn := setupBackupTest(t)
+	models.AllTables = []any{&models.Migrator{}, &models.DirectoryUploadProcessedFile{}}
+	if err := conn.AutoMigrate(models.AllTables...); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Where("1 = 1").Delete(&models.Migrator{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&models.Migrator{BaseModel: models.BaseModel{ID: 1}, SchemaVersion: models.MaxVersionCode}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seed := &models.DirectoryUploadProcessedFile{
+		RuleId:               3,
+		AccountId:            2,
+		ScopeHash:            "scope-v75",
+		SourceKey:            "src-key-pending-replace",
+		RelativePath:         "movie.mkv",
+		LocalFullPath:        "/watch/movie.mkv",
+		SourceFingerprint:    "v1:1024:999",
+		FileSize:             1024,
+		Result:               models.DirectoryUploadProcessedResultPendingReplace,
+		ReplacedRemoteFileId: "old-115-file-id-999",
+		ProcessedAt:          1700000000000,
+		LastSeenAt:           1700000000000,
+	}
+	if err := conn.Create(seed).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	archivePath := logicalArchiveForRestore(t, conn)
+	if err := conn.Where("1 = 1").Delete(&models.DirectoryUploadProcessedFile{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(archivePath); err != nil {
+		t.Fatalf("restore v75 logical backup failed: %v", err)
+	}
+
+	var restored models.DirectoryUploadProcessedFile
+	if err := conn.Where("source_key = ?", "src-key-pending-replace").First(&restored).Error; err != nil {
+		t.Fatalf("query restored processed row failed: %v", err)
+	}
+	if restored.Result != models.DirectoryUploadProcessedResultPendingReplace ||
+		restored.ReplacedRemoteFileId != "old-115-file-id-999" {
+		t.Fatalf("v75 导出恢复后 pending_replace.replaced_remote_file_id 丢失：%+v", restored)
+	}
 }
 
 func TestV74BackupNotificationRuleDedupSubSecondPrecision(t *testing.T) {

@@ -2082,8 +2082,10 @@ func TestServiceWritesPendingReplaceBeforeDeletingRemoteConflict(t *testing.T) {
 			if err := db.Db.First(&record).Error; err != nil {
 				t.Fatalf("删除远端前应已写入 processed 账本: %v", err)
 			}
-			if record.Result != models.DirectoryUploadProcessedResult("pending_replace") || record.UploadTaskId != 0 {
-				t.Fatalf("删除远端前 processed = %+v，期望 pending_replace 且未绑定上传任务", record)
+			if record.Result != models.DirectoryUploadProcessedResult("pending_replace") ||
+				record.UploadTaskId != 0 ||
+				record.ReplacedRemoteFileId != "remote-file" {
+				t.Fatalf("删除远端前 processed = %+v，期望 pending_replace、未绑定上传任务且记录真实 replaced_remote_file_id=remote-file", record)
 			}
 			sawPendingReplace = true
 		},
@@ -2100,9 +2102,317 @@ func TestServiceWritesPendingReplaceBeforeDeletingRemoteConflict(t *testing.T) {
 	if err := db.Db.First(&record).Error; err != nil {
 		t.Fatalf("读取 processed 账本失败: %v", err)
 	}
-	if record.Result != models.DirectoryUploadProcessedResultQueued || record.UploadTaskId == 0 {
-		t.Fatalf("创建上传任务后 processed = %+v，期望 queued 并绑定上传任务", record)
+	if record.Result != models.DirectoryUploadProcessedResultQueued ||
+		record.UploadTaskId == 0 ||
+		record.ReplacedRemoteFileId != "" {
+		t.Fatalf("创建上传任务后 processed = %+v，期望 queued、绑定上传任务并清空 replaced_remote_file_id", record)
 	}
+	var task models.DbUploadTask
+	if err := db.Db.First(&task, record.UploadTaskId).Error; err != nil {
+		t.Fatalf("读取上传任务失败: %v", err)
+	}
+	if task.ReplacedRemoteFileId != "remote-file" {
+		t.Fatalf("上传任务 ReplacedRemoteFileId = %q，期望 remote-file", task.ReplacedRemoteFileId)
+	}
+}
+
+func TestServicePendingReplaceCrashRecoveryRestoresReplacedRemoteFileID(t *testing.T) {
+	t.Run("same_fingerprint_after_delete_crash", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "movie.mkv")
+		writeFileWithMtime(t, filePath, []byte("new-movie"), time.Unix(611, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		if err := db.Db.Model(rule).Update("overwrite_mode", rule.OverwriteMode).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(ServiceOptions{})
+		state := buildProcessedSourceState(rule, "movie.mkv", info)
+		if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, state, "old-115-id-1"); err != nil || !written {
+			t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+		}
+
+		// 模拟进程在 DeleteFile 成功之后、建单之前崩溃：重启重扫时远端已无旧文件。
+		service.SetRemoteClient(&fakeRemoteClient{parentID: "remote-root"})
+		if err := service.HandleStableFile(context.Background(), rule, filePath); err != nil {
+			t.Fatalf("崩溃重扫创建替代上传任务失败: %v", err)
+		}
+
+		var task models.DbUploadTask
+		if err := db.Db.First(&task).Error; err != nil {
+			t.Fatalf("读取恢复上传任务失败: %v", err)
+		}
+		if task.Status != models.UploadStatusPending || task.ReplacedRemoteFileId != "old-115-id-1" {
+			t.Fatalf("恢复上传任务 = %+v，期望 pending 且还原 ReplacedRemoteFileId=old-115-id-1", task)
+		}
+		var record models.DirectoryUploadProcessedFile
+		if err := db.Db.First(&record).Error; err != nil {
+			t.Fatalf("读取 processed 账本失败: %v", err)
+		}
+		if record.Result != models.DirectoryUploadProcessedResultQueued ||
+			record.UploadTaskId != task.ID ||
+			record.ReplacedRemoteFileId != "" {
+			t.Fatalf("认领后 processed = %+v，期望 queued、绑定任务并清空 replaced_remote_file_id", record)
+		}
+	})
+
+	t.Run("changed_fingerprint_after_delete_crash", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "movie.mkv")
+		writeFileWithMtime(t, filePath, []byte("v1-movie"), time.Unix(612, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		if err := db.Db.Model(rule).Update("overwrite_mode", rule.OverwriteMode).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		oldInfo, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(ServiceOptions{})
+		oldState := buildProcessedSourceState(rule, "movie.mkv", oldInfo)
+		if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, oldState, "old-115-id-2"); err != nil || !written {
+			t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+		}
+
+		// 崩溃期间本地文件又被更新（指纹变化），仍须从 pending_replace 继承旧远端文件 ID。
+		writeFileWithMtime(t, filePath, []byte("v2-movie-updated"), time.Unix(613, 0))
+		service.SetRemoteClient(&fakeRemoteClient{parentID: "remote-root"})
+		if err := service.HandleStableFile(context.Background(), rule, filePath); err != nil {
+			t.Fatalf("指纹变化后崩溃重扫创建任务失败: %v", err)
+		}
+
+		var task models.DbUploadTask
+		if err := db.Db.First(&task).Error; err != nil {
+			t.Fatalf("读取恢复上传任务失败: %v", err)
+		}
+		if task.ReplacedRemoteFileId != "old-115-id-2" {
+			t.Fatalf("指纹变化后恢复任务 ReplacedRemoteFileId = %q，期望 old-115-id-2", task.ReplacedRemoteFileId)
+		}
+		var record models.DirectoryUploadProcessedFile
+		if err := db.Db.First(&record).Error; err != nil {
+			t.Fatalf("读取 processed 账本失败: %v", err)
+		}
+		if record.ReplacedRemoteFileId != "" {
+			t.Fatalf("认领后账本应清空 replaced_remote_file_id，实际=%q", record.ReplacedRemoteFileId)
+		}
+	})
+
+	t.Run("remote_exists_does_not_inherit_replaced_id", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "movie.mkv")
+		content := []byte("already-uploaded-elsewhere")
+		writeFileWithMtime(t, filePath, content, time.Unix(614, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		rule.StrmEnabled = false
+		if err := db.Db.Model(rule).Updates(map[string]any{
+			"overwrite_mode": rule.OverwriteMode,
+			"strm_enabled":   false,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sha1Hex, err := helpers.FileSHA1(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(ServiceOptions{})
+		state := buildProcessedSourceState(rule, "movie.mkv", info)
+		if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, state, "old-115-id-3"); err != nil || !written {
+			t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+		}
+
+		service.SetRemoteClient(&fakeRemoteClient{
+			parentID: "remote-root",
+			files: map[string]*RemoteFile{
+				"movie.mkv": {ID: "new-remote-id", PickCode: "new-pick", SHA1: sha1Hex, Size: int64(len(content))},
+			},
+		})
+		if err := service.HandleStableFile(context.Background(), rule, filePath); err != nil {
+			t.Fatalf("远端已存在同内容文件处理失败: %v", err)
+		}
+
+		var task models.DbUploadTask
+		if err := db.Db.First(&task).Error; err != nil {
+			t.Fatalf("读取上传任务失败: %v", err)
+		}
+		if task.UploadResult != models.UploadResultRemoteExists || task.ReplacedRemoteFileId != "" {
+			t.Fatalf("remote_exists 任务不应继承旧 ReplacedRemoteFileId：%+v", task)
+		}
+		var record models.DirectoryUploadProcessedFile
+		if err := db.Db.First(&record).Error; err != nil {
+			t.Fatalf("读取 processed 账本失败: %v", err)
+		}
+		if record.ReplacedRemoteFileId != "" {
+			t.Fatalf("远端已存在收敛后应清空账本 replaced_remote_file_id，实际=%q", record.ReplacedRemoteFileId)
+		}
+	})
+
+	t.Run("tx_rollback_preserves_pending_replace_id", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "movie.mkv")
+		writeFileWithMtime(t, filePath, []byte("rollback-movie"), time.Unix(615, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		rule.OverwriteMode = models.DirectoryUploadOverwriteReplaceConflict
+		if err := db.Db.Model(rule).Update("overwrite_mode", rule.OverwriteMode).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(ServiceOptions{})
+		state := buildProcessedSourceState(rule, "movie.mkv", info)
+		if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, state, "old-115-rollback"); err != nil || !written {
+			t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+		}
+
+		// 通过复用已存在任务的主键触发 SaveDirectoryMonitorUploadTaskWithDB 失败并回滚事务。
+		conflictTask := &models.DbUploadTask{
+			Source:         models.UploadSourceDirectoryMonitor,
+			AccountId:      rule.AccountId,
+			SyncPathId:     rule.SyncPathIDValue(),
+			SourceType:     rule.SourceType,
+			LocalFullPath:  filepath.Join(monitorPath, "other.mkv"),
+			RemoteFullPath: cleanRemoteFilePath(rule.RemoteRootPath, "movie.mkv"),
+			RemotePathId:   "remote-root",
+			FileName:       "movie.mkv",
+			Status:         models.UploadStatusPending,
+		}
+		if err := db.Db.Create(conflictTask).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		newTask := &models.DbUploadTask{
+			BaseModel:         models.BaseModel{ID: conflictTask.ID},
+			Source:            models.UploadSourceDirectoryMonitor,
+			AccountId:         rule.AccountId,
+			SyncPathId:        rule.SyncPathIDValue(),
+			SourceType:        rule.SourceType,
+			LocalFullPath:     filePath,
+			RelativePath:      "movie.mkv",
+			SourceFingerprint: state.sourceFingerprint,
+			RemoteFullPath:    cleanRemoteFilePath(rule.RemoteRootPath, "movie.mkv"),
+			RemotePathId:      "remote-root",
+			FileName:          "movie.mkv",
+			Status:            models.UploadStatusPending,
+		}
+		if created, err := service.createDirectoryUploadTaskWithProcessedClaim(newTask, rule, "movie.mkv", filePath, state); err == nil || created {
+			t.Fatalf("存在活跃目标冲突时应回滚失败：created=%v err=%v", created, err)
+		}
+
+		var record models.DirectoryUploadProcessedFile
+		if err := db.Db.Where("source_key = ?", state.sourceKey).First(&record).Error; err != nil {
+			t.Fatalf("读取 processed 账本失败: %v", err)
+		}
+		if record.Result != models.DirectoryUploadProcessedResultPendingReplace ||
+			record.ReplacedRemoteFileId != "old-115-rollback" {
+			t.Fatalf("事务回滚后账本应保持 pending_replace 与 replaced_remote_file_id=old-115-rollback，实际=%+v", record)
+		}
+	})
+
+	t.Run("switch_overwrite_mode_clears_stale_replaced_id", func(t *testing.T) {
+		for _, mode := range []models.DirectoryUploadOverwriteMode{
+			models.DirectoryUploadOverwriteSkipSame,
+			models.DirectoryUploadOverwriteFailConflict,
+		} {
+			t.Run(string(mode), func(t *testing.T) {
+				setupDirectoryUploadServiceTestDB(t)
+				monitorPath := t.TempDir()
+				filePath := filepath.Join(monitorPath, "movie.mkv")
+				writeFileWithMtime(t, filePath, []byte("local-v2"), time.Unix(616, 0))
+				_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+				rule.OverwriteMode = mode
+				if err := db.Db.Model(rule).Update("overwrite_mode", mode).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				info, err := os.Stat(filePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				service := NewService(ServiceOptions{})
+				state := buildProcessedSourceState(rule, "movie.mkv", info)
+				if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, state, "stale-old-id"); err != nil || !written {
+					t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+				}
+
+				service.SetRemoteClient(&fakeRemoteClient{
+					parentID: "remote-root",
+					files: map[string]*RemoteFile{
+						"movie.mkv": {ID: "existing-remote", SHA1: "different", Size: 999},
+					},
+				})
+				err = service.HandleStableFile(context.Background(), rule, filePath)
+				if mode == models.DirectoryUploadOverwriteSkipSame && err != nil {
+					t.Fatalf("skip_same 意外失败: %v", err)
+				}
+				if mode == models.DirectoryUploadOverwriteFailConflict && err == nil {
+					t.Fatal("fail_conflict 期望返回冲突错误")
+				}
+
+				var record models.DirectoryUploadProcessedFile
+				if err := db.Db.Where("source_key = ?", state.sourceKey).First(&record).Error; err != nil {
+					t.Fatalf("读取 processed 账本失败: %v", err)
+				}
+				if record.ReplacedRemoteFileId != "" {
+					t.Fatalf("切换策略 %s 后应清空旧 replaced_remote_file_id，实际=%q", mode, record.ReplacedRemoteFileId)
+				}
+			})
+		}
+	})
+
+	t.Run("cas_rejects_stale_replaced_remote_file_id", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		monitorPath := t.TempDir()
+		filePath := filepath.Join(monitorPath, "movie.mkv")
+		writeFileWithMtime(t, filePath, []byte("cas-movie"), time.Unix(617, 0))
+		_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+		info, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(ServiceOptions{})
+		state := buildProcessedSourceState(rule, "movie.mkv", info)
+		if written, err := service.writePendingReplaceProcessed(rule, "movie.mkv", filePath, state, "old-id-v1"); err != nil || !written {
+			t.Fatalf("预置 pending_replace 失败: written=%v err=%v", written, err)
+		}
+
+		var snapshot models.DirectoryUploadProcessedFile
+		if err := db.Db.Where("source_key = ?", state.sourceKey).First(&snapshot).Error; err != nil {
+			t.Fatal(err)
+		}
+		// 并发更新 replaced_remote_file_id 后，旧快照 CAS 必须返回 false。
+		if err := db.Db.Model(&models.DirectoryUploadProcessedFile{}).
+			Where("source_key = ?", state.sourceKey).
+			Update("replaced_remote_file_id", "old-id-v2").Error; err != nil {
+			t.Fatal(err)
+		}
+		claim := service.newDirectoryUploadProcessedRecord(rule, "movie.mkv", filePath, state, models.DirectoryUploadProcessedResultQueued, 0)
+		claimed, err := service.updateDirectoryUploadProcessedClaimWithDB(db.Db, &snapshot, claim)
+		if err != nil {
+			t.Fatalf("CAS 更新意外报错: %v", err)
+		}
+		if claimed {
+			t.Fatal("replaced_remote_file_id 并发变化后 CAS 应返回 false")
+		}
+	})
 }
 
 func TestHandleStableFileRejectsSymlinkEscapingMonitor(t *testing.T) {

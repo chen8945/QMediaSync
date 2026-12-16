@@ -180,6 +180,8 @@ func projectV75ModelToV74Models(model any) []any {
 		return []any{&v74SyncFile{}}
 	case models.DirectoryUploadRule, *models.DirectoryUploadRule:
 		return []any{&v74DirectoryUploadRule{}}
+	case models.DirectoryUploadProcessedFile, *models.DirectoryUploadProcessedFile:
+		return []any{&v74DirectoryUploadProcessedFile{}}
 	case models.ScrapeSettings, *models.ScrapeSettings:
 		return []any{&v74ScrapeSettings{}}
 	case models.ScrapePath, *models.ScrapePath:
@@ -520,6 +522,29 @@ type v74DirectoryUploadRule struct {
 
 func (v74DirectoryUploadRule) TableName() string        { return "directory_upload_rules" }
 func (v74DirectoryUploadRule) LogicalModelName() string { return "DirectoryUploadRule" }
+
+type v74DirectoryUploadProcessedFile struct {
+	models.BaseModel
+	RuleId            uint                                  `json:"rule_id" gorm:"index"`
+	SyncPathId        uint                                  `json:"sync_path_id" gorm:"index"`
+	AccountId         uint                                  `json:"account_id" gorm:"index"`
+	ScopeHash         string                                `json:"scope_hash" gorm:"size:64;index"`
+	SourceKey         string                                `json:"source_key" gorm:"size:64;uniqueIndex"`
+	RelativePath      string                                `json:"relative_path" gorm:"type:text;size:1024"`
+	LocalFullPath     string                                `json:"local_full_path" gorm:"type:text;size:1024"`
+	SourceFingerprint string                                `json:"source_fingerprint" gorm:"size:128;index"`
+	FileSize          int64                                 `json:"file_size"`
+	LocalMtimeNs      int64                                 `json:"local_mtime_ns" gorm:"default:0"`
+	Result            models.DirectoryUploadProcessedResult `json:"result" gorm:"size:32;index"`
+	UploadTaskId      uint                                  `json:"upload_task_id" gorm:"index"`
+	ProcessedAt       int64                                 `json:"processed_at" gorm:"index"`
+	LastSeenAt        int64                                 `json:"last_seen_at" gorm:"index"`
+}
+
+func (v74DirectoryUploadProcessedFile) TableName() string { return "directory_upload_processed_files" }
+func (v74DirectoryUploadProcessedFile) LogicalModelName() string {
+	return "DirectoryUploadProcessedFile"
+}
 
 type v74ScrapeSettings struct {
 	models.BaseModel
