@@ -103,7 +103,7 @@ uploaded_pending_strm / remote_exists_pending_strm ──▶ [入队失败: strm
 - **最小存储驱动与可选能力接口（`driver_interface.go`）**：`StorageDriver` 仅定义 7 个核心方法（`115`、`baidupan`、`openlist`、`local` 全实现）；按特性拆分 4 个可选接口：`Flat115Scanner`、`IncrementalScanner`（百度）、`PathDetailResolver`（115）与 `DirByPathLister`（115）。
 - **双执行管道**：
   - **批量同步管道（Bulk Sync，`SyncStrm`）**：承接保存型与临时同步的全量／增量目录对账、缺项清理及后台 `SyncFile` 更新（见 [同步编排](sync-orchestration.md)）。
-  - **事件驱动多 worker 生成管道（`StrmGenerationPipeline`，`generation_pipeline.go`）**：承接上传完成、远端已存在、STRM Webhook（含 `upsert`/`delete`）、刮削整理（`source=scrape`）与手动单文件同步（`source=manual`，通过 `local_target_dir` 持久化本地输出根目录并复用 `GenerateDirect`）等文件／批量／目录任务；默认 `2` 路（有界支持 `2–4` 路）worker，入队通过 `models.NotifyStrmGenerationEnqueued()` → `syncstrm.NotifyStrmGenerationQueue` 即时唤醒（保留兜底轮询），支持 `POST /api/strm/tasks/:id/cancel` 实时取消在途任务与子任务（所有涉及父子两行的事务均严格先锁父行再改子行防 PG 并发死锁；取消父任务原子级联取消全部活跃子项，取消 `pending`/`running` 单个子任务在活跃父任务下推进父跳过计数且不重复计入已 `finalizing` 子项）。不创建 `syncs` 记录、不进入按来源同步队列；对未绑定同步目录的独立规则与手动单文件任务**零写入 `sync_files`**（手动单文件同步亦不触发媒体库刷新）。
+  - **事件驱动多 worker 生成管道（`StrmGenerationPipeline`，`generation_pipeline.go` + 外部入队与直写入口 `generation_enqueue.go`）**：承接上传完成、远端已存在、STRM Webhook（含 `upsert`/`delete`）、刮削整理（`source=scrape`）与手动单文件同步（`source=manual`，通过 `local_target_dir` 持久化本地输出根目录并复用 `GenerateDirect`）等文件／批量／目录任务；默认 `2` 路（有界支持 `2–4` 路）worker，入队通过 `models.NotifyStrmGenerationEnqueued()` → `syncstrm.NotifyStrmGenerationQueue` 即时唤醒（保留兜底轮询），支持 `POST /api/strm/tasks/:id/cancel` 实时取消在途任务与子任务（所有涉及父子两行的事务均严格先锁父行再改子行防 PG 并发死锁；取消父任务原子级联取消全部活跃子项，取消 `pending`/`running` 单个子任务在活跃父任务下推进父跳过计数且不重复计入已 `finalizing` 子项）。不创建 `syncs` 记录、不进入按来源同步队列；对未绑定同步目录的独立规则与手动单文件任务**零写入 `sync_files`**（手动单文件同步亦不触发媒体库刷新）。
 
 ### 单文件后处理、元数据复制与刷新提交规则
 

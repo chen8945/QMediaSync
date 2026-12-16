@@ -6,7 +6,7 @@
 >
 > 修改时机：修改 STRM Webhook 路由、鉴权、请求字段、批量上限、幂等哈希、父子任务、取消或刷新状态契约时同步更新本文档。
 >
-> 相关代码：`backend/internal/web/controllers/{strm_webhook,strm_results}.go`、`backend/internal/web/requests/{strm_webhook,strm_results}.go`、`backend/internal/strm/sync/webhook_service.go`、`backend/internal/models/{strm_generation_task,strm_webhook_request}.go`。
+> 相关代码：`backend/internal/web/controllers/{strm_webhook,strm_results}.go`、`backend/internal/web/requests/{strm_webhook,strm_results}.go`、`backend/internal/strm/sync/{webhook_service,webhook_dedup,strm_task_query}.go`、`backend/internal/models/{strm_generation_task,strm_webhook_request}.go`。
 
 旧单端点 `POST /api/strm/webhook` 与历史字段 `refresh_emby` 已硬切换下线。Webhook 入口仅做校验与持久化入队（零 HTTP N+1、零同步写盘或刷新媒体库），STRM 写入／删除、`sync_files` 更新、元数据下载与媒体刷新均由后台 `StrmGenerationPipeline` 异步完成。
 
