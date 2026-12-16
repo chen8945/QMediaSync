@@ -3,6 +3,7 @@ package rename
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	posixpath "path"
@@ -71,69 +72,102 @@ func (r *RenameBaiduPan) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPa
 	return nil
 }
 
+func isBaiduPanNotFoundError(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	apiErr, ok := errors.AsType[*baidupan.APIError](err)
+	return ok && apiErr.Errno == -9
+}
+
+func isRecordedBaiduVideoRetry(mediaFile *models.ScrapeMediaFile, destFullPath string, fsDetail *baidupan.FileInfo) bool {
+	if fsDetail == nil || fsDetail.FsId <= 0 {
+		return false
+	}
+	_, videoFileID, videoPickCode, _, _ := recordedScrapeVideoTarget(mediaFile)
+	if videoFileID == "" || videoPickCode == "" {
+		return false
+	}
+	return normalizeBaiduRemotePath(videoFileID) == destFullPath && helpers.Int64ToString(int64(fsDetail.FsId)) == videoPickCode
+}
+
+func isRecordedBaiduSubtitle(mediaFile *models.ScrapeMediaFile, destSubPath string) bool {
+	_, _, _, _, subs := recordedScrapeVideoTarget(mediaFile)
+	for _, sub := range subs {
+		if sub != nil && sub.FileId != "" && normalizeBaiduRemotePath(sub.FileId) == destSubPath {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *RenameBaiduPan) move(mediaFile *models.ScrapeMediaFile, newName, newPathId, oldPath string) error {
 	newPathId = normalizeBaiduRemotePath(newPathId)
 	oldPath = normalizeBaiduRemotePath(oldPath)
 	helpers.AppLogger.Debugf("百度网盘准备将文件 %s 从 %s 移动到新文件夹 %s", newName, oldPath, newPathId)
 	// 检查是否存在
+	srcFullPath := joinBaiduRemotePath(oldPath, mediaFile.VideoFilename)
 	destFullPath := joinBaiduRemotePath(newPathId, newName)
-	fsDetail, _ := r.client.FileExists(r.ctx, destFullPath)
+	fsDetail, existsErr := r.client.FileExists(r.ctx, destFullPath)
+	if existsErr != nil && !isBaiduPanNotFoundError(r.ctx, existsErr) {
+		return existsErr
+	}
 	fileList := make([]baidupan.MoveOrCopyItem, 0)
 	videoPickCode := mediaFile.VideoPickCode
+	recordedRetry := false
 	if fsDetail != nil && fsDetail.ServerFilename != "" {
-		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", destFullPath)
+		sameLocation := srcFullPath == destFullPath
+		sameFsID := fsDetail.FsId > 0 && mediaFile.VideoPickCode != "" && helpers.Int64ToString(int64(fsDetail.FsId)) == mediaFile.VideoPickCode
+		recordedRetry = isRecordedBaiduVideoRetry(mediaFile, destFullPath, fsDetail)
+		if !sameLocation && !sameFsID && !recordedRetry {
+			return fmt.Errorf("目标文件已存在，拒绝覆盖或绑定无关文件：%s", destFullPath)
+		}
+		helpers.AppLogger.Debugf("文件 %s 已在目标位置，无需移动", destFullPath)
 		if fsDetail.FsId > 0 {
 			videoPickCode = helpers.Int64ToString(int64(fsDetail.FsId))
 		}
 	} else {
 		fileList = append(fileList, baidupan.MoveOrCopyItem{
-			Path:    joinBaiduRemotePath(oldPath, mediaFile.VideoFilename),
+			Path:    srcFullPath,
 			Dest:    newPathId,
 			NewName: newName,
 		})
-	}
-	if mediaFile.MediaType != models.MediaTypeTvShow {
-		if mediaFile.Media != nil {
-			mediaFile.Media.VideoFileId = destFullPath
-			mediaFile.Media.VideoPickCode = videoPickCode
-		}
-	} else {
-		if mediaFile.MediaEpisode != nil {
-			mediaFile.MediaEpisode.VideoFileId = destFullPath
-			mediaFile.MediaEpisode.VideoPickCode = videoPickCode
-		}
 	}
 	oldBaseName := strings.TrimSuffix(mediaFile.VideoFilename, mediaFile.VideoExt)
 	// 移动字幕文件到新目录
 	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
 		mediaFile.DecodeJson()
 	}
+	var movedSubs []*models.MediaMetaFiles
+	hasMovedSubs := false
 	if len(mediaFile.SubtitleFiles) > 0 {
-		movedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
+		hasMovedSubs = true
+		movedSubs = make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
 			if sub == nil {
 				continue
 			}
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			fileList = append(fileList, baidupan.MoveOrCopyItem{
-				Path:    joinBaiduRemotePath(oldPath, sub.FileName),
-				Dest:    newPathId,
-				NewName: newSubName,
-			})
+			srcSubPath := joinBaiduRemotePath(oldPath, sub.FileName)
+			destSubPath := joinBaiduRemotePath(newPathId, newSubName)
+			if srcSubPath != destSubPath && (!recordedRetry || !isRecordedBaiduSubtitle(mediaFile, destSubPath)) {
+				fileList = append(fileList, baidupan.MoveOrCopyItem{
+					Path:    srcSubPath,
+					Dest:    newPathId,
+					NewName: newSubName,
+				})
+			}
 			movedSubs = append(movedSubs, &models.MediaMetaFiles{
 				FileName: newSubName,
-				FileId:   joinBaiduRemotePath(newPathId, newSubName),
+				FileId:   destSubPath,
 				PickCode: sub.PickCode,
 			})
-		}
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			if mediaFile.Media != nil {
-				mediaFile.Media.SubtitleFiles = movedSubs
-			}
-		} else {
-			if mediaFile.MediaEpisode != nil {
-				mediaFile.MediaEpisode.SubtitleFiles = movedSubs
-			}
 		}
 	}
 
@@ -142,8 +176,20 @@ func (r *RenameBaiduPan) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 		if mediaFile.ImageFilesJson != "" {
 			for _, imageFile := range mediaFile.ImageFiles {
 				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+				srcImgPath := joinBaiduRemotePath(oldPath, imageFile.FileName)
+				destImgPath := joinBaiduRemotePath(newPathId, newImageName)
+				if srcImgPath == destImgPath {
+					continue
+				}
+				if recordedRetry {
+					if existImg, checkErr := r.client.FileExists(r.ctx, destImgPath); checkErr != nil && !isBaiduPanNotFoundError(r.ctx, checkErr) {
+						return checkErr
+					} else if checkErr == nil && existImg != nil && existImg.ServerFilename != "" {
+						continue
+					}
+				}
 				fileList = append(fileList, baidupan.MoveOrCopyItem{
-					Path:    joinBaiduRemotePath(oldPath, imageFile.FileName),
+					Path:    srcImgPath,
 					Dest:    newPathId,
 					NewName: newImageName,
 				})
@@ -152,14 +198,26 @@ func (r *RenameBaiduPan) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 		// 移动 NFO 文件
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			fileList = append(fileList, baidupan.MoveOrCopyItem{
-				Path:    joinBaiduRemotePath(oldPath, mediaFile.NfoFileName),
-				Dest:    newPathId,
-				NewName: newNfoName,
-			})
+			srcNfoPath := joinBaiduRemotePath(oldPath, mediaFile.NfoFileName)
+			destNfoPath := joinBaiduRemotePath(newPathId, newNfoName)
+			skipNfo := srcNfoPath == destNfoPath
+			if !skipNfo && recordedRetry {
+				if existNfo, checkErr := r.client.FileExists(r.ctx, destNfoPath); checkErr != nil && !isBaiduPanNotFoundError(r.ctx, checkErr) {
+					return checkErr
+				} else if checkErr == nil && existNfo != nil && existNfo.ServerFilename != "" {
+					skipNfo = true
+				}
+			}
+			if !skipNfo {
+				fileList = append(fileList, baidupan.MoveOrCopyItem{
+					Path:    srcNfoPath,
+					Dest:    newPathId,
+					NewName: newNfoName,
+				})
+			}
 		}
 	}
-	// 移动文件
+	// 移动文件（成功后再写回内存模型与 DB，避免批处理失败时在内存中残留虚假已落库状态）
 	if len(fileList) > 0 {
 		err := r.client.MoveBatch(r.ctx, fileList)
 		if err != nil {
@@ -169,10 +227,20 @@ func (r *RenameBaiduPan) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 	}
 	if mediaFile.MediaType != models.MediaTypeTvShow {
 		if mediaFile.Media != nil {
+			mediaFile.Media.VideoFileId = destFullPath
+			mediaFile.Media.VideoPickCode = videoPickCode
+			if hasMovedSubs {
+				mediaFile.Media.SubtitleFiles = movedSubs
+			}
 			mediaFile.Media.Save()
 		}
 	} else {
 		if mediaFile.MediaEpisode != nil {
+			mediaFile.MediaEpisode.VideoFileId = destFullPath
+			mediaFile.MediaEpisode.VideoPickCode = videoPickCode
+			if hasMovedSubs {
+				mediaFile.MediaEpisode.SubtitleFiles = movedSubs
+			}
 			mediaFile.MediaEpisode.Save()
 		}
 	}
@@ -182,25 +250,27 @@ func (r *RenameBaiduPan) move(mediaFile *models.ScrapeMediaFile, newName, newPat
 func (r *RenameBaiduPan) copy(mediaFile *models.ScrapeMediaFile, newName, newPathId, oldPath string) error {
 	newPathId = normalizeBaiduRemotePath(newPathId)
 	oldPath = normalizeBaiduRemotePath(oldPath)
+	srcFullPath := joinBaiduRemotePath(oldPath, mediaFile.VideoFilename)
 	destFullPath := joinBaiduRemotePath(newPathId, newName)
-	fsDetail, _ := r.client.FileExists(r.ctx, destFullPath)
+	fsDetail, existsErr := r.client.FileExists(r.ctx, destFullPath)
+	if existsErr != nil && !isBaiduPanNotFoundError(r.ctx, existsErr) {
+		return existsErr
+	}
 	fileList := make([]baidupan.MoveOrCopyItem, 0)
+	recordedRetry := false
+	hasExistingVideo := false
+	existingVideoPickCode := mediaFile.VideoPickCode
 	if fsDetail != nil && fsDetail.ServerFilename != "" {
-		helpers.AppLogger.Debugf("文件 %s 已存在，无需复制", destFullPath)
-		videoPickCode := mediaFile.VideoPickCode
-		if fsDetail.FsId > 0 {
-			videoPickCode = helpers.Int64ToString(int64(fsDetail.FsId))
+		sameLocation := srcFullPath == destFullPath
+		sameFsID := fsDetail.FsId > 0 && mediaFile.VideoPickCode != "" && helpers.Int64ToString(int64(fsDetail.FsId)) == mediaFile.VideoPickCode
+		recordedRetry = isRecordedBaiduVideoRetry(mediaFile, destFullPath, fsDetail)
+		if !sameLocation && !sameFsID && !recordedRetry {
+			return fmt.Errorf("目标文件已存在，拒绝覆盖或绑定无关文件：%s", destFullPath)
 		}
-		if mediaFile.MediaType != models.MediaTypeTvShow {
-			if mediaFile.Media != nil {
-				mediaFile.Media.VideoFileId = destFullPath
-				mediaFile.Media.VideoPickCode = videoPickCode
-			}
-		} else {
-			if mediaFile.MediaEpisode != nil {
-				mediaFile.MediaEpisode.VideoFileId = destFullPath
-				mediaFile.MediaEpisode.VideoPickCode = videoPickCode
-			}
+		helpers.AppLogger.Debugf("文件 %s 已在目标位置，无需复制", destFullPath)
+		hasExistingVideo = true
+		if fsDetail.FsId > 0 {
+			existingVideoPickCode = helpers.Int64ToString(int64(fsDetail.FsId))
 		}
 	} else {
 		fileList = append(fileList, baidupan.MoveOrCopyItem{
@@ -214,24 +284,100 @@ func (r *RenameBaiduPan) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 	if len(mediaFile.SubtitleFiles) == 0 && mediaFile.SubtitleFileJson != "" {
 		mediaFile.DecodeJson()
 	}
+	var copiedSubs []*models.MediaMetaFiles
+	hasCopiedSubs := false
 	if len(mediaFile.SubtitleFiles) > 0 {
-		copiedSubs := make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
+		hasCopiedSubs = true
+		copiedSubs = make([]*models.MediaMetaFiles, 0, len(mediaFile.SubtitleFiles))
 		for _, sub := range mediaFile.SubtitleFiles {
 			if sub == nil {
 				continue
 			}
 			newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			fileList = append(fileList, baidupan.MoveOrCopyItem{
-				Path:    joinBaiduRemotePath(oldPath, sub.FileName),
-				Dest:    newPathId,
-				NewName: newSubName,
-			})
+			srcSubPath := joinBaiduRemotePath(oldPath, sub.FileName)
+			destSubPath := joinBaiduRemotePath(newPathId, newSubName)
+			if srcSubPath != destSubPath && (!recordedRetry || !isRecordedBaiduSubtitle(mediaFile, destSubPath)) {
+				fileList = append(fileList, baidupan.MoveOrCopyItem{
+					Path:    srcSubPath,
+					Dest:    newPathId,
+					NewName: newSubName,
+				})
+			}
 			copiedSubs = append(copiedSubs, &models.MediaMetaFiles{
 				FileName: newSubName,
-				FileId:   joinBaiduRemotePath(newPathId, newSubName),
+				FileId:   destSubPath,
 				PickCode: sub.PickCode,
 			})
 		}
+	}
+	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
+		// 其他类型仅整理时，也需要把图片和 NFO 一起转移过去
+		if mediaFile.ImageFilesJson != "" {
+			for _, imageFile := range mediaFile.ImageFiles {
+				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+				srcImgPath := joinBaiduRemotePath(oldPath, imageFile.FileName)
+				destImgPath := joinBaiduRemotePath(newPathId, newImageName)
+				if srcImgPath == destImgPath {
+					continue
+				}
+				if recordedRetry {
+					if existImg, checkErr := r.client.FileExists(r.ctx, destImgPath); checkErr != nil && !isBaiduPanNotFoundError(r.ctx, checkErr) {
+						return checkErr
+					} else if checkErr == nil && existImg != nil && existImg.ServerFilename != "" {
+						continue
+					}
+				}
+				fileList = append(fileList, baidupan.MoveOrCopyItem{
+					Path:    srcImgPath,
+					Dest:    newPathId,
+					NewName: newImageName,
+				})
+			}
+		}
+		// 复制 NFO 文件
+		if mediaFile.NfoFileId != "" {
+			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+			srcNfoPath := joinBaiduRemotePath(oldPath, mediaFile.NfoFileName)
+			destNfoPath := joinBaiduRemotePath(newPathId, newNfoName)
+			skipNfo := srcNfoPath == destNfoPath
+			if !skipNfo && recordedRetry {
+				if existNfo, checkErr := r.client.FileExists(r.ctx, destNfoPath); checkErr != nil && !isBaiduPanNotFoundError(r.ctx, checkErr) {
+					return checkErr
+				} else if checkErr == nil && existNfo != nil && existNfo.ServerFilename != "" {
+					skipNfo = true
+				}
+			}
+			if !skipNfo {
+				fileList = append(fileList, baidupan.MoveOrCopyItem{
+					Path:    srcNfoPath,
+					Dest:    newPathId,
+					NewName: newNfoName,
+				})
+			}
+		}
+	}
+	// 复制文件（成功后再写回内存模型与 DB，避免批处理失败时污染内存状态）
+	if len(fileList) > 0 {
+		err := r.client.CopyBatch(r.ctx, fileList)
+		if err != nil {
+			helpers.AppLogger.Errorf("百度网盘复制文件失败：%v", err)
+			return err
+		}
+	}
+	if hasExistingVideo {
+		if mediaFile.MediaType != models.MediaTypeTvShow {
+			if mediaFile.Media != nil {
+				mediaFile.Media.VideoFileId = destFullPath
+				mediaFile.Media.VideoPickCode = existingVideoPickCode
+			}
+		} else {
+			if mediaFile.MediaEpisode != nil {
+				mediaFile.MediaEpisode.VideoFileId = destFullPath
+				mediaFile.MediaEpisode.VideoPickCode = existingVideoPickCode
+			}
+		}
+	}
+	if hasCopiedSubs {
 		if mediaFile.MediaType != models.MediaTypeTvShow {
 			if mediaFile.Media != nil {
 				mediaFile.Media.SubtitleFiles = copiedSubs
@@ -240,36 +386,6 @@ func (r *RenameBaiduPan) copy(mediaFile *models.ScrapeMediaFile, newName, newPat
 			if mediaFile.MediaEpisode != nil {
 				mediaFile.MediaEpisode.SubtitleFiles = copiedSubs
 			}
-		}
-	}
-	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
-		// 其他类型仅整理时，也需要把图片和 NFO 一起转移过去
-		if mediaFile.ImageFilesJson != "" {
-			for _, imageFile := range mediaFile.ImageFiles {
-				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-				fileList = append(fileList, baidupan.MoveOrCopyItem{
-					Path:    joinBaiduRemotePath(oldPath, imageFile.FileName),
-					Dest:    newPathId,
-					NewName: newImageName,
-				})
-			}
-		}
-		// 移动 NFO 文件
-		if mediaFile.NfoFileId != "" {
-			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			fileList = append(fileList, baidupan.MoveOrCopyItem{
-				Path:    joinBaiduRemotePath(oldPath, mediaFile.NfoFileName),
-				Dest:    newPathId,
-				NewName: newNfoName,
-			})
-		}
-	}
-	// 复制文件
-	if len(fileList) > 0 {
-		err := r.client.CopyBatch(r.ctx, fileList)
-		if err != nil {
-			helpers.AppLogger.Errorf("百度网盘复制文件失败：%v", err)
-			return err
 		}
 	}
 	start := 0
@@ -370,7 +486,7 @@ func isBaiduProtectedSourceRoot(p string, mediaFile *models.ScrapeMediaFile, sp 
 
 func (r *RenameBaiduPan) inspectDirEntries(dirPath string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	return r.inspectDirEntriesWithMatcher(dirPath, func(fileName string) bool {
-		return sp != nil && sp.IsVideoFile(fileName)
+		return isRollbackVideoFile(sp, fileName)
 	}, false)
 }
 
@@ -456,8 +572,8 @@ func (r *RenameBaiduPan) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile
 		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePath)
 		return nil
 	}
-	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId == "" && hasOtherDir {
-		helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+	if hasOtherDir {
+		helpers.AppLogger.Debugf("目录 %s 下有其他目录，不删除", sourcePath)
 		return nil
 	}
 	if totalCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
@@ -543,10 +659,15 @@ func (r *RenameBaiduPan) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	destDir := normalizeBaiduRemotePath(f.PathId)
 	fileName := posixpath.Base(srcPath)
 	newFileId := joinBaiduRemotePath(destDir, fileName)
-	fsDetail, err := r.client.FileExists(r.ctx, newFileId)
-	if err == nil && fsDetail != nil && fsDetail.ServerFilename != "" {
-		helpers.AppLogger.Debugf("百度网盘文件存在，无需移动：路径：%s", newFileId)
+	if srcPath == newFileId {
 		return nil
+	}
+	fsDetail, err := r.client.FileExists(r.ctx, newFileId)
+	if err != nil && !isBaiduPanNotFoundError(r.ctx, err) {
+		return err
+	}
+	if err == nil && fsDetail != nil && fsDetail.ServerFilename != "" {
+		return fmt.Errorf("回滚目标文件已存在，拒绝覆盖：%s", newFileId)
 	}
 	// 移动文件
 	err = r.client.Move(r.ctx, srcPath, destDir, fileName)
@@ -570,7 +691,19 @@ func (r *RenameBaiduPan) DeleteDir(path, pathId string) error {
 }
 
 func (r *RenameBaiduPan) Rename(fileId, newName string) error {
-	return r.client.Rename(r.ctx, normalizeBaiduRemotePath(fileId), newName)
+	normPath := normalizeBaiduRemotePath(fileId)
+	targetPath := joinBaiduRemotePath(posixpath.Dir(normPath), newName)
+	if normPath == targetPath {
+		return nil
+	}
+	fsDetail, err := r.client.FileExists(r.ctx, targetPath)
+	if err != nil && !isBaiduPanNotFoundError(r.ctx, err) {
+		return err
+	}
+	if err == nil && fsDetail != nil && fsDetail.ServerFilename != "" {
+		return fmt.Errorf("目标文件已存在，拒绝覆盖重命名：%s", targetPath)
+	}
+	return r.client.Rename(r.ctx, normPath, newName)
 }
 
 // 检查文件是否存在，存在就重命名，并返回新的文件 ID
@@ -578,7 +711,14 @@ func (r *RenameBaiduPan) ExistsAndRename(fileId, newName string) (string, error)
 	fileId = normalizeBaiduRemotePath(fileId)
 	// 检查是否存在
 	fsDetail, err := r.client.FileExists(r.ctx, fileId)
-	if err != nil || fsDetail == nil || fsDetail.ServerFilename == "" {
+	if err != nil {
+		if isBaiduPanNotFoundError(r.ctx, err) {
+			helpers.AppLogger.Debugf("百度网盘文件不存在，无需重命名：文件 ID：%s", fileId)
+			return "", nil
+		}
+		return "", err
+	}
+	if fsDetail == nil || fsDetail.ServerFilename == "" {
 		helpers.AppLogger.Debugf("百度网盘文件不存在，无需重命名：文件 ID：%s", fileId)
 		return "", nil
 	}

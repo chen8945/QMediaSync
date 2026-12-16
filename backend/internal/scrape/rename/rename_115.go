@@ -44,11 +44,150 @@ func (r *Rename115) RenameAndMove(mediaFile *models.ScrapeMediaFile, destPath, d
 	return nil
 }
 
+func is115NotFoundError(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if v115open.IsAlreadyDeleted(err) || errors.Is(err, v115open.ErrEmptyPathDetail) {
+		return true
+	}
+	apiErr, ok := errors.AsType[*v115open.OpenAPIError](err)
+	return ok && (apiErr.Code == 404 || apiErr.HTTPStatus == 404)
+}
+
+func isRecorded115VideoRetry(mediaFile *models.ScrapeMediaFile, detail *v115open.FileDetail) bool {
+	if detail == nil || detail.FileId == "" {
+		return false
+	}
+	_, videoFileID, _, _, _ := recordedScrapeVideoTarget(mediaFile)
+	return videoFileID != "" && videoFileID == detail.FileId
+}
+
+func isRecorded115Subtitle(mediaFile *models.ScrapeMediaFile, fileID string) bool {
+	if fileID == "" {
+		return false
+	}
+	_, _, _, _, subs := recordedScrapeVideoTarget(mediaFile)
+	for _, sub := range subs {
+		if sub != nil && sub.FileId != "" && sub.FileId == fileID {
+			return true
+		}
+	}
+	return false
+}
+
+func findRecorded115Subtitle(mediaFile *models.ScrapeMediaFile, fileID string, names ...string) *models.MediaMetaFiles {
+	_, _, _, _, subs := recordedScrapeVideoTarget(mediaFile)
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		for _, sub := range subs {
+			if sub != nil && sub.FileName == name && sub.FileId != "" {
+				return &models.MediaMetaFiles{
+					FileName: sub.FileName,
+					FileId:   sub.FileId,
+					PickCode: sub.PickCode,
+				}
+			}
+		}
+	}
+	if fileID != "" {
+		for _, sub := range subs {
+			if sub != nil && sub.FileId == fileID {
+				return &models.MediaMetaFiles{
+					FileName: sub.FileName,
+					FileId:   sub.FileId,
+					PickCode: sub.PickCode,
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// copyAuxFile115 对「其他」类型的图片/NFO 执行防覆盖复制：预检目标与中转原名、优先采用 CopyWithResult 新 ID 并拒绝回显原 ID。
+func (r *Rename115) copyAuxFile115(kind, srcFileID, srcName, destPathId, destPath, targetName string) (string, error) {
+	if srcFileID == "" || srcName == "" {
+		return "", nil
+	}
+	destTargetPath := path.Join(destPath, targetName)
+	if existDetail, existErr := r.client.GetFsDetailByPath(r.ctx, destTargetPath); existErr != nil && !is115NotFoundError(r.ctx, existErr) {
+		helpers.AppLogger.Errorf("115 预检目标%s %s 失败：错误类型=%T", kind, destTargetPath, existErr)
+		if r.ctx.Err() != nil {
+			return "", existErr
+		}
+		return "", nil
+	} else if existErr == nil && existDetail != nil && existDetail.FileId != "" {
+		helpers.AppLogger.Debugf("115 目标%s已存在，跳过复制以避免覆盖：%s", kind, destTargetPath)
+		return "", nil
+	}
+	if targetName != srcName {
+		interPath := path.Join(destPath, srcName)
+		if interDetail, interErr := r.client.GetFsDetailByPath(r.ctx, interPath); interErr != nil && !is115NotFoundError(r.ctx, interErr) {
+			helpers.AppLogger.Errorf("115 预检中转%s %s 失败：错误类型=%T", kind, interPath, interErr)
+			if r.ctx.Err() != nil {
+				return "", interErr
+			}
+			return "", nil
+		} else if interErr == nil && interDetail != nil && interDetail.FileId != "" {
+			helpers.AppLogger.Errorf("115 目标目录已存在同名中转%s，拒绝覆盖或误改：%s", kind, interPath)
+			return "", nil
+		}
+	}
+	copyRes, err := r.client.CopyWithResult(r.ctx, []string{srcFileID}, destPathId, false)
+	if err != nil {
+		helpers.AppLogger.Errorf("115 复制%s %s 失败：错误类型=%T", kind, srcName, err)
+		if r.ctx.Err() != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	var newID string
+	if copyRes != nil && len(copyRes.Candidates) == 1 && copyRes.Candidates[0].FileID != "" {
+		newID = copyRes.Candidates[0].FileID
+	} else {
+		newDetail, newDetailErr := r.client.GetFsDetailByPath(r.ctx, path.Join(destPath, srcName))
+		if newDetailErr != nil || newDetail == nil || newDetail.FileId == "" {
+			helpers.AppLogger.Errorf("复制%s %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", kind, srcFileID, path.Join(destPath, srcName), newDetailErr)
+			if r.ctx.Err() != nil {
+				return "", newDetailErr
+			}
+			return "", nil
+		}
+		newID = newDetail.FileId
+	}
+	if newID == srcFileID {
+		helpers.AppLogger.Errorf("115 复制%s返回原文件 ID，拒绝重命名源文件：%s", kind, srcFileID)
+		return "", nil
+	}
+	if targetName != srcName {
+		if _, err := r.client.ReName(r.ctx, newID, targetName); err != nil {
+			helpers.AppLogger.Errorf("115 重命名%s %s 失败：错误类型=%T", kind, srcName, err)
+			if r.ctx.Err() != nil {
+				return "", err
+			}
+			return "", nil
+		}
+		helpers.AppLogger.Debugf("%s %s 成功重命名为 %s", kind, srcName, targetName)
+	}
+	return newID, nil
+}
+
 func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath, newName string) error {
 	// helpers.AppLogger.Infof("115 整理文件：%s 到 %s", mediaFile.Path+"/"+mediaFile.VideoFilename, destPath+"/"+newName)
 	// 先检查是否已存在，如果已存在，就不移动了
-	detail, detailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, newName))
-	if detail == nil || detailErr != nil || detail.FileId == "" {
+	detail, detailErr := r.client.GetFsDetailByPath(r.ctx, path.Join(destPath, newName))
+	if detailErr != nil && !is115NotFoundError(r.ctx, detailErr) {
+		return detailErr
+	}
+	if detailErr != nil || detail == nil || detail.FileId == "" {
 		_, err := r.client.Move(r.ctx, []string{mediaFile.VideoFileId}, destPathId)
 		if err != nil {
 			helpers.AppLogger.Errorf("115 移动文件失败：错误类型=%T", err)
@@ -78,7 +217,10 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 			}
 		}
 	} else {
-		helpers.AppLogger.Debugf("文件 %s 已存在，无需移动", destPath+"/"+newName)
+		if detail.FileId != mediaFile.VideoFileId && !isRecorded115VideoRetry(mediaFile, detail) {
+			return fmt.Errorf("目标文件已存在，拒绝覆盖或绑定无关文件：%s", path.Join(destPath, newName))
+		}
+		helpers.AppLogger.Debugf("文件 %s 已在目标位置，无需移动", destPath+"/"+newName)
 		if mediaFile.MediaType != models.MediaTypeTvShow {
 			if mediaFile.Media != nil {
 				mediaFile.Media.VideoFileId = detail.FileId
@@ -102,10 +244,45 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 			if sub == nil {
 				continue
 			}
-			// 移动字幕文件到新目录，仅在移动成功后写入目标字幕记录
+			targetSubName := sub.FileName
+			if mediaFile.VideoFilename != newName {
+				targetSubName = strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+			}
+			destSubPath := path.Join(destPath, targetSubName)
+			existSubDetail, existSubErr := r.client.GetFsDetailByPath(r.ctx, destSubPath)
+			if existSubErr != nil && !is115NotFoundError(r.ctx, existSubErr) {
+				helpers.AppLogger.Errorf("115 预检目标字幕 %s 失败：错误类型=%T", destSubPath, existSubErr)
+				if r.ctx.Err() != nil {
+					return existSubErr
+				}
+				if rec := findRecorded115Subtitle(mediaFile, sub.FileId, targetSubName, sub.FileName); rec != nil {
+					movedSubs = append(movedSubs, rec)
+				}
+				continue
+			}
+			if existSubErr == nil && existSubDetail != nil && existSubDetail.FileId != "" {
+				if existSubDetail.FileId == sub.FileId || isRecorded115Subtitle(mediaFile, existSubDetail.FileId) {
+					pickCode := existSubDetail.PickCode
+					if pickCode == "" {
+						pickCode = sub.PickCode
+					}
+					movedSubs = append(movedSubs, &models.MediaMetaFiles{
+						FileName: targetSubName,
+						FileId:   existSubDetail.FileId,
+						PickCode: pickCode,
+					})
+				} else {
+					helpers.AppLogger.Errorf("115 目标字幕已存在无关文件，拒绝覆盖或绑定：%s", destSubPath)
+				}
+				continue
+			}
+			// 移动字幕文件到新目录，仅在移动成功后写入目标字幕记录；重试失败时保留已落库记录防清空 DB。
 			_, err := r.client.Move(r.ctx, []string{sub.FileId}, destPathId)
 			if err != nil {
 				helpers.AppLogger.Errorf("115 移动字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
+				if rec := findRecorded115Subtitle(mediaFile, sub.FileId, targetSubName, sub.FileName); rec != nil {
+					movedSubs = append(movedSubs, rec)
+				}
 				continue
 			}
 			newSub := &models.MediaMetaFiles{
@@ -114,18 +291,13 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 				PickCode: sub.PickCode,
 			}
 			// 检查是否需要改名
-			if mediaFile.VideoFilename != newName {
-				// 改名
-				newSubName := strings.Replace(sub.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-				if newSubName != sub.FileName {
-					// 改名
-					_, err := r.client.ReName(r.ctx, sub.FileId, newSubName)
-					if err != nil {
-						helpers.AppLogger.Errorf("115 重命名字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
-					} else {
-						helpers.AppLogger.Debugf("字幕文件 %s 成功重命名为 %s", sub.FileName, newSubName)
-						newSub.FileName = newSubName
-					}
+			if targetSubName != sub.FileName {
+				_, err := r.client.ReName(r.ctx, sub.FileId, targetSubName)
+				if err != nil {
+					helpers.AppLogger.Errorf("115 重命名字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
+				} else {
+					helpers.AppLogger.Debugf("字幕文件 %s 成功重命名为 %s", sub.FileName, targetSubName)
+					newSub.FileName = targetSubName
 				}
 			}
 			movedSubs = append(movedSubs, newSub)
@@ -159,22 +331,38 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 				mediaFile.DecodeJson()
 			}
 			for _, imageFile := range mediaFile.ImageFiles {
+				if imageFile == nil {
+					continue
+				}
+				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+				destImagePath := path.Join(destPath, newImageName)
+				if existImg, existErr := r.client.GetFsDetailByPath(r.ctx, destImagePath); existErr != nil && !is115NotFoundError(r.ctx, existErr) {
+					helpers.AppLogger.Errorf("115 预检目标图片文件 %s 失败：错误类型=%T", destImagePath, existErr)
+					if r.ctx.Err() != nil {
+						return existErr
+					}
+					continue
+				} else if existErr == nil && existImg != nil && existImg.FileId != "" {
+					if existImg.FileId != imageFile.FileId {
+						helpers.AppLogger.Errorf("115 目标图片文件已存在无关文件，拒绝移动覆盖：%s", destImagePath)
+					}
+					continue
+				}
 				// 移动图片文件到新目录
 				_, err := r.client.Move(r.ctx, []string{imageFile.FileId}, destPathId)
 				if err != nil {
 					helpers.AppLogger.Errorf("115 移动图片文件 %s 失败：错误类型=%T", imageFile.FileName, err)
 					continue
 				}
-				newSubName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
 				// 检查是否需要改名
-				if newSubName != imageFile.FileName {
+				if newImageName != imageFile.FileName {
 					// 改名
-					_, err := r.client.ReName(r.ctx, imageFile.FileId, newSubName)
+					_, err := r.client.ReName(r.ctx, imageFile.FileId, newImageName)
 					if err != nil {
 						helpers.AppLogger.Errorf("115 重命名图片文件 %s 失败：错误类型=%T", imageFile.FileName, err)
 						continue
 					} else {
-						helpers.AppLogger.Debugf("图片文件 %s 成功重命名为 %s", imageFile.FileName, newSubName)
+						helpers.AppLogger.Debugf("图片文件 %s 成功重命名为 %s", imageFile.FileName, newImageName)
 					}
 				}
 			}
@@ -182,17 +370,33 @@ func (r *Rename115) move(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 		// 移动 NFO 文件
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			// 移动 NFO 文件到新目录，移动失败时禁止原地重命名源目录 NFO
-			_, err := r.client.Move(r.ctx, []string{mediaFile.NfoFileId}, destPathId)
-			if err != nil {
-				helpers.AppLogger.Errorf("115 移动 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
-			} else if newNfoName != mediaFile.NfoFileName {
-				// 改名
-				_, err := r.client.ReName(r.ctx, mediaFile.NfoFileId, newNfoName)
+			destNfoPath := path.Join(destPath, newNfoName)
+			skipNfo := false
+			if existNfo, existErr := r.client.GetFsDetailByPath(r.ctx, destNfoPath); existErr != nil && !is115NotFoundError(r.ctx, existErr) {
+				helpers.AppLogger.Errorf("115 预检目标 NFO 文件 %s 失败：错误类型=%T", destNfoPath, existErr)
+				if r.ctx.Err() != nil {
+					return existErr
+				}
+				skipNfo = true
+			} else if existErr == nil && existNfo != nil && existNfo.FileId != "" {
+				if existNfo.FileId != mediaFile.NfoFileId {
+					helpers.AppLogger.Errorf("115 目标 NFO 文件已存在无关文件，拒绝移动覆盖：%s", destNfoPath)
+				}
+				skipNfo = true
+			}
+			if !skipNfo {
+				// 移动 NFO 文件到新目录，移动失败时禁止原地重命名源目录 NFO
+				_, err := r.client.Move(r.ctx, []string{mediaFile.NfoFileId}, destPathId)
 				if err != nil {
-					helpers.AppLogger.Errorf("115 重命名 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
-				} else {
-					helpers.AppLogger.Debugf("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
+					helpers.AppLogger.Errorf("115 移动 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+				} else if newNfoName != mediaFile.NfoFileName {
+					// 改名
+					_, err := r.client.ReName(r.ctx, mediaFile.NfoFileId, newNfoName)
+					if err != nil {
+						helpers.AppLogger.Errorf("115 重命名 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
+					} else {
+						helpers.AppLogger.Debugf("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
+					}
 				}
 			}
 		}
@@ -206,35 +410,60 @@ func (r *Rename115) copy(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 	var videoFileId string = mediaFile.VideoFileId
 	var pickcode string = mediaFile.VideoPickCode
 	// 先检查是否已存在，如果已存在，就不移动了
-	detail, detailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, newName))
-	if detail == nil || detailErr != nil || detail.FileId == "" {
-		_, err = r.client.Copy(r.ctx, []string{mediaFile.VideoFileId}, destPathId, false)
-		if err != nil {
-			helpers.AppLogger.Errorf("115 复制文件失败：错误类型=%T", err)
-			return err
+	detail, detailErr := r.client.GetFsDetailByPath(r.ctx, path.Join(destPath, newName))
+	if detailErr != nil && !is115NotFoundError(r.ctx, detailErr) {
+		return detailErr
+	}
+	if detailErr != nil || detail == nil || detail.FileId == "" {
+		if mediaFile.VideoFilename != newName {
+			intermediatePath := path.Join(destPath, mediaFile.VideoFilename)
+			interDetail, interErr := r.client.GetFsDetailByPath(r.ctx, intermediatePath)
+			if interErr != nil && !is115NotFoundError(r.ctx, interErr) {
+				return interErr
+			}
+			if interErr == nil && interDetail != nil && interDetail.FileId != "" {
+				return fmt.Errorf("目标目录已存在同名中转文件，拒绝覆盖或误改：%s", intermediatePath)
+			}
+		}
+		copyRes, copyErr := r.client.CopyWithResult(r.ctx, []string{mediaFile.VideoFileId}, destPathId, false)
+		if copyErr != nil {
+			helpers.AppLogger.Errorf("115 复制文件失败：错误类型=%T", copyErr)
+			return copyErr
+		}
+		helpers.AppLogger.Debugf("文件 %s 成功复制到 %s", filepath.Join(mediaFile.Path, mediaFile.VideoFilename), path.Join(destPath, newName))
+		if copyRes != nil && len(copyRes.Candidates) == 1 && copyRes.Candidates[0].FileID != "" {
+			videoFileId = copyRes.Candidates[0].FileID
+			pickcode = copyRes.Candidates[0].PickCode
+			if pickcode == "" {
+				if cidDetail, cidErr := r.client.GetFsDetailByCid(r.ctx, videoFileId); cidErr == nil && cidDetail != nil && cidDetail.PickCode != "" {
+					pickcode = cidDetail.PickCode
+				}
+			}
 		} else {
-			helpers.AppLogger.Debugf("文件 %s 成功复制到 %s", filepath.Join(mediaFile.Path, mediaFile.VideoFilename), filepath.Join(destPath, newName))
-			// 查询新文件 ID
-			newDetail, newDetailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, mediaFile.VideoFilename))
+			// 复制接口未返回候选新 ID 时，按预检确认过的原名反查新副本（并确保不是原文件 ID）。
+			newDetail, newDetailErr := r.client.GetFsDetailByPath(r.ctx, path.Join(destPath, mediaFile.VideoFilename))
 			if newDetailErr != nil || newDetail == nil || newDetail.FileId == "" {
-				helpers.AppLogger.Errorf("复制文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", mediaFile.VideoFileId, filepath.Join(destPath, newName), newDetailErr)
+				helpers.AppLogger.Errorf("复制文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", mediaFile.VideoFileId, path.Join(destPath, newName), newDetailErr)
 				if newDetailErr == nil {
-					return fmt.Errorf("复制文件 %s 到 %s 后未查询到新文件 ID", mediaFile.VideoFileId, filepath.Join(destPath, mediaFile.VideoFilename))
+					return fmt.Errorf("复制文件 %s 到 %s 后未查询到新文件 ID", mediaFile.VideoFileId, path.Join(destPath, mediaFile.VideoFilename))
 				}
 				return newDetailErr
 			}
-			helpers.AppLogger.Debugf("复制文件 %s 到 %s 后，新文件 ID 为 %s", mediaFile.VideoFilename, filepath.Join(destPath, mediaFile.VideoFilename), newDetail.FileId)
+			helpers.AppLogger.Debugf("复制文件 %s 到 %s 后，新文件 ID 为 %s", mediaFile.VideoFilename, path.Join(destPath, mediaFile.VideoFilename), newDetail.FileId)
 			videoFileId = newDetail.FileId
 			pickcode = newDetail.PickCode
 		}
+		if videoFileId == mediaFile.VideoFileId {
+			return fmt.Errorf("115 复制返回了原文件 ID，拒绝重命名或绑定源文件：%s", videoFileId)
+		}
 		if mediaFile.VideoFilename != newName {
 			// 改名
-			_, err := r.client.ReName(r.ctx, videoFileId, newName)
+			_, err = r.client.ReName(r.ctx, videoFileId, newName)
 			if err != nil {
 				helpers.AppLogger.Errorf("115 重命名文件失败：%s => %s，错误类型=%T", videoFileId, newName, err)
 				return err
 			} else {
-				helpers.AppLogger.Debugf("文件 %s 成功重命名为 %s", filepath.Join(mediaFile.Path, mediaFile.VideoFilename), filepath.Join(destPath, newName))
+				helpers.AppLogger.Debugf("文件 %s 成功重命名为 %s", filepath.Join(mediaFile.Path, mediaFile.VideoFilename), path.Join(destPath, newName))
 			}
 		}
 		if mediaFile.MediaType != models.MediaTypeTvShow {
@@ -249,7 +478,10 @@ func (r *Rename115) copy(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 			}
 		}
 	} else {
-		helpers.AppLogger.Debugf("文件 %s 已存在，无需复制", destPath+"/"+newName)
+		if detail.FileId != mediaFile.VideoFileId && !isRecorded115VideoRetry(mediaFile, detail) {
+			return fmt.Errorf("目标文件已存在，拒绝覆盖或绑定无关文件：%s", path.Join(destPath, newName))
+		}
+		helpers.AppLogger.Debugf("文件 %s 已在目标位置，无需复制", destPath+"/"+newName)
 		if mediaFile.MediaType != models.MediaTypeTvShow {
 			if mediaFile.Media != nil {
 				mediaFile.Media.VideoFileId = detail.FileId
@@ -281,28 +513,84 @@ func (r *Rename115) copy(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 				PickCode: sub.PickCode,
 			}
 			// 先检查目标目录中是否已存在目标名称字幕
-			newSubDetail, newSubDetailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, newSubName))
+			destSubPath := path.Join(destPath, newSubName)
+			newSubDetail, newSubDetailErr := r.client.GetFsDetailByPath(r.ctx, destSubPath)
+			if newSubDetailErr != nil && !is115NotFoundError(r.ctx, newSubDetailErr) {
+				helpers.AppLogger.Errorf("115 预检目标字幕 %s 失败：错误类型=%T", destSubPath, newSubDetailErr)
+				if r.ctx.Err() != nil {
+					return newSubDetailErr
+				}
+				if rec := findRecorded115Subtitle(mediaFile, "", newSubName, sub.FileName); rec != nil {
+					copiedSubs = append(copiedSubs, rec)
+				}
+				continue
+			}
 			if newSubDetailErr == nil && newSubDetail != nil && newSubDetail.FileId != "" {
-				// 字幕文件已存在，无需重复复制
+				if newSubDetail.FileId != sub.FileId && !isRecorded115Subtitle(mediaFile, newSubDetail.FileId) {
+					helpers.AppLogger.Errorf("115 目标字幕已存在无关文件，拒绝覆盖或绑定：%s", destSubPath)
+					continue
+				}
+				// 同源或已落库重试字幕，无需重复复制
 				newSub.FileId = newSubDetail.FileId
 				newSub.PickCode = newSubDetail.PickCode
 				copiedSubs = append(copiedSubs, newSub)
 				continue
 			}
+			if newSubName != sub.FileName {
+				interSubPath := path.Join(destPath, sub.FileName)
+				if interSubDetail, interSubErr := r.client.GetFsDetailByPath(r.ctx, interSubPath); interSubErr != nil && !is115NotFoundError(r.ctx, interSubErr) {
+					helpers.AppLogger.Errorf("115 预检中转字幕 %s 失败：错误类型=%T", interSubPath, interSubErr)
+					if r.ctx.Err() != nil {
+						return interSubErr
+					}
+					if rec := findRecorded115Subtitle(mediaFile, "", sub.FileName); rec != nil {
+						copiedSubs = append(copiedSubs, rec)
+					}
+					continue
+				} else if interSubErr == nil && interSubDetail != nil && interSubDetail.FileId != "" {
+					if isRecorded115Subtitle(mediaFile, interSubDetail.FileId) {
+						// 首轮已复制生成中转副本但重命名失败，次轮补做重命名并保留实际记录，防止清空 DB SubtitleFiles。
+						newSub.FileId = interSubDetail.FileId
+						newSub.PickCode = interSubDetail.PickCode
+						if _, renameErr := r.client.ReName(r.ctx, newSub.FileId, newSubName); renameErr != nil {
+							helpers.AppLogger.Errorf("115 补重命名中转字幕 %s 失败：错误类型=%T", sub.FileName, renameErr)
+							newSub.FileName = sub.FileName
+						}
+						copiedSubs = append(copiedSubs, newSub)
+						continue
+					}
+					helpers.AppLogger.Errorf("115 目标目录已存在同名中转字幕，拒绝覆盖或误改：%s", interSubPath)
+					continue
+				}
+			}
 			// 复制字幕文件到新目录
-			_, err := r.client.Copy(r.ctx, []string{sub.FileId}, destPathId, false)
+			subCopyRes, err := r.client.CopyWithResult(r.ctx, []string{sub.FileId}, destPathId, false)
 			if err != nil {
 				helpers.AppLogger.Errorf("115 复制字幕文件 %s 失败：错误类型=%T", sub.FileName, err)
 				continue
 			}
-			// 查询新文件 ID
-			newSubDetail, newSubDetailErr = r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, sub.FileName))
-			if newSubDetailErr != nil || newSubDetail == nil || newSubDetail.FileId == "" {
-				helpers.AppLogger.Errorf("复制字幕文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", sub.FileId, filepath.Join(destPath, sub.FileName), newSubDetailErr)
+			if subCopyRes != nil && len(subCopyRes.Candidates) == 1 && subCopyRes.Candidates[0].FileID != "" {
+				newSub.FileId = subCopyRes.Candidates[0].FileID
+				newSub.PickCode = subCopyRes.Candidates[0].PickCode
+				if newSub.PickCode == "" {
+					if cidDetail, cidErr := r.client.GetFsDetailByCid(r.ctx, newSub.FileId); cidErr == nil && cidDetail != nil && cidDetail.PickCode != "" {
+						newSub.PickCode = cidDetail.PickCode
+					}
+				}
+			} else {
+				// 查询新文件 ID
+				newSubDetail, newSubDetailErr = r.client.GetFsDetailByPath(r.ctx, path.Join(destPath, sub.FileName))
+				if newSubDetailErr != nil || newSubDetail == nil || newSubDetail.FileId == "" {
+					helpers.AppLogger.Errorf("复制字幕文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", sub.FileId, path.Join(destPath, sub.FileName), newSubDetailErr)
+					continue
+				}
+				newSub.FileId = newSubDetail.FileId
+				newSub.PickCode = newSubDetail.PickCode
+			}
+			if newSub.FileId == sub.FileId {
+				helpers.AppLogger.Errorf("115 复制字幕返回原文件 ID，拒绝重命名源文件：%s", sub.FileId)
 				continue
 			}
-			newSub.FileId = newSubDetail.FileId
-			newSub.PickCode = newSubDetail.PickCode
 			// 检查是否需要改名
 			if newSubName != sub.FileName {
 				_, err := r.client.ReName(r.ctx, newSub.FileId, newSubName)
@@ -337,61 +625,34 @@ func (r *Rename115) copy(mediaFile *models.ScrapeMediaFile, destPathId, destPath
 		}
 	}
 	if mediaFile.ScrapeType == models.ScrapeTypeOnlyRename && mediaFile.MediaType == models.MediaTypeOther {
-		// 其他类型仅整理时，也需要把图片和 NFO 一起转移过去
+		// 其他类型仅整理时，也需要把图片和 NFO 一起安全复制过去
 		if mediaFile.ImageFilesJson != "" {
+			if len(mediaFile.ImageFiles) == 0 {
+				mediaFile.DecodeJson()
+			}
 			for _, imageFile := range mediaFile.ImageFiles {
-				// 移动图片文件到新目录
-				_, err := r.client.Copy(r.ctx, []string{imageFile.FileId}, destPathId, false)
+				if imageFile == nil {
+					continue
+				}
+				newImageName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
+				newID, err := r.copyAuxFile115("图片文件", imageFile.FileId, imageFile.FileName, destPathId, destPath, newImageName)
 				if err != nil {
-					helpers.AppLogger.Errorf("115 复制图片文件 %s 失败：错误类型=%T", imageFile.FileName, err)
-					continue
+					return err
 				}
-				// 查询新文件 ID
-				newImageDetail, newImageDetailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, imageFile.FileName))
-				if newImageDetailErr != nil || newImageDetail == nil || newImageDetail.FileId == "" {
-					helpers.AppLogger.Errorf("复制图片文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", imageFile.FileId, filepath.Join(destPath, imageFile.FileName), newImageDetailErr)
-					continue
-				}
-				imageFile.FileId = newImageDetail.FileId
-				newSubName := strings.Replace(imageFile.FileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-				// 检查是否需要改名
-				if newSubName != imageFile.FileName {
-					// 改名
-					_, err := r.client.ReName(r.ctx, imageFile.FileId, newSubName)
-					if err != nil {
-						helpers.AppLogger.Errorf("115 重命名图片文件 %s 失败：错误类型=%T", imageFile.FileName, err)
-						continue
-					} else {
-						helpers.AppLogger.Debugf("图片文件 %s 成功重命名为 %s", imageFile.FileName, newSubName)
-					}
+				if newID != "" {
+					imageFile.FileId = newID
 				}
 			}
 		}
-		// 移动 NFO 文件
+		// 复制 NFO 文件
 		if mediaFile.NfoFileId != "" {
 			newNfoName := strings.Replace(mediaFile.NfoFileName, oldBaseName, mediaFile.NewVideoBaseName, 1)
-			// 移动 NFO 文件到新目录
-			_, err := r.client.Copy(r.ctx, []string{mediaFile.NfoFileId}, destPathId, false)
+			newID, err := r.copyAuxFile115("NFO 文件", mediaFile.NfoFileId, mediaFile.NfoFileName, destPathId, destPath, newNfoName)
 			if err != nil {
-				helpers.AppLogger.Errorf("115 复制 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
-			} else {
-				// 查询新文件 ID（复制后尚未改名，目标目录中仍为原 NFO 文件名）
-				newNfoDetail, newNfoDetailErr := r.client.GetFsDetailByPath(r.ctx, filepath.Join(destPath, mediaFile.NfoFileName))
-				if newNfoDetailErr != nil || newNfoDetail == nil || newNfoDetail.FileId == "" {
-					helpers.AppLogger.Errorf("复制 NFO 文件 %s 到 %s 后，查询新文件 ID 失败：错误类型=%T", mediaFile.NfoFileId, filepath.Join(destPath, mediaFile.NfoFileName), newNfoDetailErr)
-				} else {
-					mediaFile.NfoFileId = newNfoDetail.FileId
-					// 检查是否需要改名
-					if newNfoName != mediaFile.NfoFileName {
-						// 改名
-						_, err := r.client.ReName(r.ctx, mediaFile.NfoFileId, newNfoName)
-						if err != nil {
-							helpers.AppLogger.Errorf("115 重命名 NFO 文件 %s 失败：错误类型=%T", mediaFile.NfoFileName, err)
-						} else {
-							helpers.AppLogger.Debugf("NFO 文件 %s 成功重命名为 %s", mediaFile.NfoFileName, newNfoName)
-						}
-					}
-				}
+				return err
+			}
+			if newID != "" {
+				mediaFile.NfoFileId = newID
 			}
 		}
 	}
@@ -448,7 +709,7 @@ const rename115ListPageLimit = 1150
 // 统计总条目数并检查是否仍存在视频文件或其他子目录。
 func (r *Rename115) inspectDirEntries(dirID string, sp *models.ScrapePath) (totalCount int, hasVideo bool, hasOtherDir bool, err error) {
 	return r.inspectDirEntriesWithMatcher(dirID, func(fileName string) bool {
-		return sp != nil && sp.IsVideoFile(fileName)
+		return isRollbackVideoFile(sp, fileName)
 	}, false)
 }
 
@@ -589,8 +850,8 @@ func (r *Rename115) RemoveMediaSourcePath(mediaFile *models.ScrapeMediaFile, sp 
 		helpers.AppLogger.Debugf("目录 %s 下有其他视频文件，不删除", sourcePathId)
 		return nil
 	}
-	if mediaFile.MediaType == models.MediaTypeTvShow && mediaFile.PathId == "" && hasOtherDir {
-		helpers.AppLogger.Debugf("电视剧目录 %s 下有其他目录，不删除", sourcePath)
+	if hasOtherDir {
+		helpers.AppLogger.Debugf("目录 %s 下有其他目录，不删除", sourcePath)
 		return nil
 	}
 	if sourceCount == 0 || (sp != nil && sp.ForceDeleteSourcePath) {
@@ -696,9 +957,15 @@ func (r *Rename115) CheckAndDeleteFiles(mediaFile *models.ScrapeMediaFile, files
 func (r *Rename115) MoveFiles(f models.MoveNewFileToSourceFile) error {
 	// 检查是否存在
 	fsDetail, err := r.client.GetFsDetailByPath(r.ctx, f.FileFullPath)
+	if err != nil && !is115NotFoundError(r.ctx, err) {
+		return err
+	}
 	if err == nil && (fsDetail != nil && fsDetail.FileId != "") {
-		helpers.AppLogger.Debugf("115 文件存在，无需移动：路径：%s", f.FileFullPath)
-		return nil
+		if fsDetail.FileId == f.FileId {
+			helpers.AppLogger.Debugf("115 文件已在目标路径，无需移动：路径：%s", f.FileFullPath)
+			return nil
+		}
+		return fmt.Errorf("回滚目标文件已存在，拒绝覆盖：%s", f.FileFullPath)
 	}
 	// 移动文件
 	_, err = r.client.Move(r.ctx, []string{f.FileId}, f.PathId)
@@ -772,7 +1039,14 @@ func (r *Rename115) Rename(fileId, newName string) error {
 func (r *Rename115) ExistsAndRename(fileId, newName string) (string, error) {
 	// 检查是否存在
 	fsDetail, err := r.client.GetFsDetailByCid(r.ctx, fileId)
-	if err != nil || fsDetail == nil || fsDetail.FileId == "" {
+	if err != nil {
+		if is115NotFoundError(r.ctx, err) {
+			helpers.AppLogger.Debugf("115 文件不存在，无需重命名：文件 ID：%s", fileId)
+			return "", nil
+		}
+		return "", err
+	}
+	if fsDetail == nil || fsDetail.FileId == "" {
 		helpers.AppLogger.Debugf("115 文件不存在，无需重命名：文件 ID：%s", fileId)
 		return "", nil
 	}

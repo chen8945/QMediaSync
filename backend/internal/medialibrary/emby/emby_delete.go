@@ -230,6 +230,10 @@ func BuildEmbyDeletionPlan(ctx context.Context, input models.EmbyDeletionInput, 
 
 // BuildEmbyDeletionPlanWithSupplements 将删除期补查与原收件输入分别保存，重试直接使用已保存计划。
 func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.EmbyDeletionInput, supplements []models.EmbyDeletionSupplement, factory EmbyDeleteProviderFactory, verify ...EmbyDeletionVerifier) (models.EmbyDeletionPlan, error) {
+	return buildEmbyDeletionPlan(ctx, input, supplements, nil, factory, verify...)
+}
+
+func buildEmbyDeletionPlan(ctx context.Context, input models.EmbyDeletionInput, supplements []models.EmbyDeletionSupplement, extraIssues []string, factory EmbyDeleteProviderFactory, verify ...EmbyDeletionVerifier) (models.EmbyDeletionPlan, error) {
 	plan := models.EmbyDeletionPlan{Input: input, Supplements: slices.Clone(supplements), Issues: slices.Clone(input.Issues)}
 	if !input.CleanupPolicy.AllowsJointBatch() {
 		return plan, ErrEmbyDeleteUnsupported
@@ -256,6 +260,9 @@ func BuildEmbyDeletionPlanWithSupplements(ctx context.Context, input models.Emby
 	}
 	if err := addEmbyDeletionSupplements(ctx, &plan); err != nil {
 		return plan, err
+	}
+	if len(extraIssues) > 0 {
+		plan.Issues = append(plan.Issues, extraIssues...)
 	}
 	for _, owner := range input.Owners {
 		if !slices.ContainsFunc(plan.Targets, func(target models.EmbyDeletionTarget) bool {

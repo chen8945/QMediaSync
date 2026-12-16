@@ -1840,7 +1840,7 @@ func (c *Client) Rename(ctx context.Context, path string, newName string) error 
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "fail")
 }
 
 // RenameBatch 批量重命名文件或目录。
@@ -1864,7 +1864,7 @@ func (c *Client) RenameBatch(ctx context.Context, fileList []ReNameItem) error {
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "rename", string(fileListStr), "fail")
 }
 
 // Move 移动单个文件或目录；若 newName 不等于旧文件名则同时改名。
@@ -1897,7 +1897,7 @@ func (c *Client) Move(ctx context.Context, path string, newPath string, newName 
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	return c.fileManagerRequest(ctx, "move", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "move", string(fileListStr), "fail")
 }
 
 // MoveBatch 批量移动文件或目录。
@@ -1929,7 +1929,7 @@ func (c *Client) MoveBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	if helpers.BaiduPanLog != nil {
 		helpers.BaiduPanLog.Debugf("移动文件列表：%s", string(fileListStr))
 	}
-	return c.fileManagerRequest(ctx, "move", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "move", string(fileListStr), "fail")
 }
 
 // Copy 复制单个文件或目录。
@@ -1958,7 +1958,7 @@ func (c *Client) Copy(ctx context.Context, path string, newPath string) error {
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "fail")
 }
 
 // CopyBatch 批量复制文件或目录。
@@ -1987,5 +1987,5 @@ func (c *Client) CopyBatch(ctx context.Context, fileList []MoveOrCopyItem) error
 	if err != nil {
 		return fmt.Errorf("将 fileList 转为 JSON 失败：%w", err)
 	}
-	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "skip")
+	return c.fileManagerRequest(ctx, "copy", string(fileListStr), "fail")
 }

@@ -503,7 +503,8 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 		if !input.CleanupPolicy.AllowsDirectoryContent() {
 			return models.ErrEmbyDeleteUnverified
 		}
-		if err := verifyEmbyDirectoryLiveItems(ctx, *target.Directory, snapshots); err != nil {
+		expectedDirectFiles := embyExpectedDirectDirectoryFiles(input, target)
+		if err := verifyEmbyDirectoryLiveItems(ctx, *target.Directory, snapshots, expectedDirectFiles...); err != nil {
 			return err
 		}
 	}
@@ -596,9 +597,54 @@ func embyLiveSourceDifferentAccount(ctx context.Context, source models.EmbySnaps
 	return resolved.SourceType != sourceType || resolved.AccountID != accountID || resolved.AccountIdentity != identity, nil
 }
 
-// verifyEmbyDirectoryLiveItems 将直接子项身份与存活来源交叉核验，防止账本旧路径漏掉外部移入。
+func embyExpectedDirectDirectoryFiles(input models.EmbyDeletionInput, target models.EmbyDeletionTarget) []models.EmbyFrozenFile {
+	if target.Directory == nil {
+		return nil
+	}
+	scope := *target.Directory
+	dirPath := embyDirectoryFullPath(scope)
+	seen := make(map[string]struct{})
+	var files []models.EmbyFrozenFile
+	addIfDirect := func(file models.EmbyFrozenFile) {
+		if file.Reason != "" || file.FileName == "" ||
+			file.SourceType != scope.Root.SourceType || file.AccountID != scope.Root.AccountID || file.AccountIdentity != scope.Root.AccountIdentity {
+			return
+		}
+		if !models.EmbyRemoteDirectoriesMatch(scope.Root.SourceType, file.Path, dirPath) {
+			return
+		}
+		key := EmbyDeletionFileKey(file)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		files = append(files, file)
+	}
+	for _, owner := range input.Owners {
+		if !slices.Contains(target.Owners, embyOwnerRef(owner)) {
+			continue
+		}
+		for _, file := range owner.Files {
+			addIfDirect(file)
+		}
+	}
+	for _, binding := range target.SourceBindings {
+		addIfDirect(binding.File)
+	}
+	return files
+}
+
+func embySameDirectFileName(sourceType models.SourceType, a, b string) bool {
+	if sourceType == models.SourceTypeLocal {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// verifyEmbyDirectoryLiveItems 将直接子项身份与存活来源及预期受管文件交叉核验，
+// 既防止账本旧路径漏掉外部移入，也防止同名受管文件已被替换时被整目录递归误删。
 // 不递归子目录，不查询陌生文件详情；必要时只反查明确的存活来源。
-func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirectoryScope, snapshots []EmbyItemSnapshot) error {
+func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirectoryScope, snapshots []EmbyItemSnapshot, expectedDirectFiles ...models.EmbyFrozenFile) error {
 	if !filepath.IsAbs(scope.LocalPath) || scope.Root.AccountID == 0 || scope.Root.SourceType == "" {
 		return models.ErrEmbyIdentityAmbiguous
 	}
@@ -620,6 +666,28 @@ func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirector
 	children, err := ListEmbyDeletionDirectory(ctx, scope)
 	if err != nil {
 		return err
+	}
+	if len(expectedDirectFiles) > 0 {
+		for _, child := range children {
+			if child.IsDir {
+				continue
+			}
+			hasSameNameExpected := false
+			matchedExpected := false
+			for _, expected := range expectedDirectFiles {
+				if !embySameDirectFileName(scope.Root.SourceType, expected.FileName, child.FileName) {
+					continue
+				}
+				hasSameNameExpected = true
+				if embyRemoteMatches(expected, child) {
+					matchedExpected = true
+					break
+				}
+			}
+			if hasSameNameExpected && !matchedExpected {
+				return errors.New("媒体目录内同名受管文件身份已变更，禁止整目录删除")
+			}
+		}
 	}
 	physicalIDs, sourceCodes := map[string]bool{}, map[string]bool{}
 	for _, child := range children {

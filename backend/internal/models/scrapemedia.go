@@ -369,6 +369,55 @@ func (sm *ScrapeMediaFile) queryRelation() error {
 	return relationErr
 }
 
+// HasOtherOwnerRecord 判断当前刮削记录关联的 Media / MediaEpisode 是否已被其他刮削记录共享，
+// 用于阻止不同源视频因复用同一 Media 行而被误判为本记录自身的已落库整理重试。
+func (sm *ScrapeMediaFile) HasOtherOwnerRecord() (bool, error) {
+	if sm == nil || db.Db == nil {
+		return false, nil
+	}
+	var otherID uint
+	if sm.MediaType != MediaTypeTvShow {
+		mediaID := sm.MediaId
+		if mediaID == 0 && sm.Media != nil {
+			mediaID = sm.Media.ID
+		}
+		if mediaID == 0 {
+			return false, nil
+		}
+		q := db.Db.Model(&ScrapeMediaFile{}).Where("media_id = ?", mediaID)
+		if sm.ID > 0 {
+			q = q.Where("id <> ?", sm.ID)
+		}
+		err := q.Select("id").Limit(1).Take(&otherID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	episodeID := sm.MediaEpisodeId
+	if episodeID == 0 && sm.MediaEpisode != nil {
+		episodeID = sm.MediaEpisode.ID
+	}
+	if episodeID == 0 {
+		return false, nil
+	}
+	q := db.Db.Model(&ScrapeMediaFile{}).Where("media_episode_id = ?", episodeID)
+	if sm.ID > 0 {
+		q = q.Where("id <> ?", sm.ID)
+	}
+	err := q.Select("id").Limit(1).Take(&otherID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 // 状态改为失败
 func (sm *ScrapeMediaFile) Failed(reason string) {
 	sm.Status = ScrapeMediaStatusScrapeFailed

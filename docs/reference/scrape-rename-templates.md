@@ -45,6 +45,11 @@
 2. **取值时清理**：渲染结果与分类名经 `helpers.SanitizePathSegments` 丢弃空层级、`.` 与 `..`（含网盘逻辑路径，截断 TMDB/NFO 注入字符）。
 3. **落盘前边界校验**：建立剧集/季目录前经 `helpers.EnsureWithinDir` 校验仍处目标根目录内（越界则失败并记 ERROR）；本地二级分类目录使用 `helpers.SafeJoin`。
 
+### 目标冲突、回滚与源目录清理防线
+
+- **目标冲突与合法重试**：本地／115／OpenList／百度网盘四类驱动在整理移动／复制／链接及回滚 `MoveFiles`/`Rename`/`ExistsAndRename` 阶段遇到目标路径已存在不同文件时均显式报错，拒绝覆盖或绑定无关 `VideoFileId`（本地移动优先调用单次内核原子 `platform.RenameNoReplace` 仅跨设备错误回退 `O_CREATE|O_EXCL` 独占复制，仅在不支持原生 `RenameNoReplace` 的平台或文件系统才对普通文件尝试 `os.Link`+删除并最终退回进程内互斥复检，旁车文件同受防覆盖保护且 `ExistsAndRename` 使用 `os.Lstat`；115 复制视频／字幕／图片／NFO 与 OpenList 移动／复制在异名跨目录两步法前同步预检中转原名，115 复制优先采用 `CopyWithResult` 新 ID 并校验异于源文件 ID，OpenList 视频与旁车重命名统一使用 `RenameNoReplaceContext` `overwrite:false`；百度网盘 `Rename`/`RenameBatch`/`Move`/`MoveBatch`/`Copy`/`CopyBatch` 统一传 `ondup=fail`；三类云盘预检仅将明确不存在错误——含 OpenList `APIStatusError.IsNotFound()`——视为缺失，其余错误直接失败关闭，115 单文件重命名冲突由 115 服务端约束）；仅确认是同一文件（同路径、同 inode／同软链目标、同 115 `file_id`、同百度 `fs_id`）或本条未与其他刮削记录共享 `Media`/`MediaEpisode` 的已落库整理产物（含已落库旁车）的合法幂等重试时放行。
+- **源目录清理保护**：整理后清理源目录（`RemoveMediaSourcePath`）时，无论媒体类型及是否开启 `ForceDeleteSourcePath`，只要源目录下存在任意子目录或其他视频文件即拒绝删除。
+
 ## 生成 NFO 的日期
 
 电影、电视剧、季与单集新生成 NFO 中，`dateadded` 使用生成时刻北京时间（UTC+8），格式为 `YYYY-MM-DD HH:mm:ss`（如 `2026-10-18 09:53:03`），与 Emby 一致；`premiered`、`releasedate`、`aired` 保持年月日格式。升级不重写既有 NFO，重新刮削后生效。
@@ -66,7 +71,7 @@
 - **验证命令**（命令边界见 [验证说明](../engineering/verification.md)；跨网盘落盘结果仍需人工在 115 / OpenList / 百度各核验一次）：
 
 ```bash
-(cd backend && go test -race ./internal/scrape ./internal/scrape/config ./internal/mediautil ./internal/web/requests ./internal/helpers)
+(cd backend && go test -race ./internal/scrape/... ./internal/mediautil ./internal/web/requests ./internal/helpers)
 ```
 
 > 契约覆盖范围：覆盖新旧模板语法渲染、空值回退与变量互通、`scrapeTemplateSet` 拒绝 15 类危险/循环/缓冲标签与 15 个无界/指数放大/易 panic 内置过滤器、原始模板与输出双 `4096` 字节上限及 panic 立即中断与 `defer recover()`、三层路径安全清理与根边界约束、「其他」类型 NFO 解析与番号识别及日期格式契约。

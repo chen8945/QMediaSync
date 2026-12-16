@@ -83,11 +83,10 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 		supplementRetriesExhausted = slices.ContainsFunc(supplementIssues, func(issue string) bool {
 			return strings.HasPrefix(issue, "source_unresolved:source_lookup_retries_exhausted:")
 		})
-		plan, err = BuildEmbyDeletionPlanWithSupplements(ctx, input, supplements, worker.provider, verify)
+		plan, err = buildEmbyDeletionPlan(ctx, input, supplements, supplementIssues, worker.provider, verify)
 		if err != nil {
 			return err
 		}
-		plan.Issues = append(plan.Issues, supplementIssues...)
 		var absent []models.EmbyDeletionResult
 		plan, absent, err = ConfirmEmbyDeletionPlanInventory(ctx, plan, worker.provider, verify)
 		if err != nil {

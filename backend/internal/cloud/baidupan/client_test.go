@@ -1714,3 +1714,55 @@ func TestUploadNormalizesBackslashRemotePathAndRejectsInvalid(t *testing.T) {
 		t.Fatalf("invalid remote paths should fail before HTTP requests: got %d extra calls", httpCalls.Load()-callsBeforeInvalid)
 	}
 }
+
+func TestFileManagerMoveAndRenameUseOndupFail(t *testing.T) {
+	ensureBaiduPanTestLoggers()
+
+	var (
+		mu       sync.Mutex
+		gotCalls []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = r.ParseForm()
+		mu.Lock()
+		gotCalls = append(gotCalls, r.URL.Query().Get("opera")+":"+r.FormValue("ondup"))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+	}))
+	defer server.Close()
+
+	c := newTestBaiduClient(server.URL, "tok")
+	t.Cleanup(func() { _ = c.Close() })
+
+	if err := c.Rename(t.Context(), "/dir/old.mkv", "new.mkv"); err != nil {
+		t.Fatalf("Rename failed: %v", err)
+	}
+	if err := c.RenameBatch(t.Context(), []ReNameItem{{Path: "/dir/old.mkv", NewName: "new.mkv"}}); err != nil {
+		t.Fatalf("RenameBatch failed: %v", err)
+	}
+	if err := c.Move(t.Context(), "/dir/old.mkv", "/dest", "new.mkv"); err != nil {
+		t.Fatalf("Move failed: %v", err)
+	}
+	if err := c.MoveBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/old.mkv", Dest: "/dest", NewName: "new.mkv"}}); err != nil {
+		t.Fatalf("MoveBatch failed: %v", err)
+	}
+	if err := c.Copy(t.Context(), "/dir/old.mkv", "/dest"); err != nil {
+		t.Fatalf("Copy failed: %v", err)
+	}
+	if err := c.CopyBatch(t.Context(), []MoveOrCopyItem{{Path: "/dir/old.mkv", Dest: "/dest", NewName: "new.mkv"}}); err != nil {
+		t.Fatalf("CopyBatch failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"rename:fail", "rename:fail", "move:fail", "move:fail", "copy:fail", "copy:fail"}
+	if len(gotCalls) != len(want) {
+		t.Fatalf("gotCalls=%v want=%v", gotCalls, want)
+	}
+	for i := range want {
+		if gotCalls[i] != want[i] {
+			t.Fatalf("call[%d]=%q want=%q (all=%v)", i, gotCalls[i], want[i], gotCalls)
+		}
+	}
+}

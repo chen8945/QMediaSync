@@ -3,12 +3,14 @@ package rename
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -38,7 +40,7 @@ func setupRenameBugTestEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := conn.AutoMigrate(&models.Media{}, &models.MediaEpisode{}); err != nil {
+	if err := conn.AutoMigrate(&models.Media{}, &models.MediaEpisode{}, &models.ScrapeMediaFile{}); err != nil {
 		t.Fatal(err)
 	}
 	discard := &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
@@ -299,14 +301,24 @@ func TestRename115CopyDoesNotDuplicateSubtitles(t *testing.T) {
 					SubtitleFileJson: helpers.JsonString(subs),
 				},
 			}
+			existingEnSub := &models.MediaMetaFiles{FileName: "NewName.en.srt", FileId: "2003", PickCode: "dest-sub-en-pk"}
 			if mediaType == models.MediaTypeMovie {
-				movie := &models.Media{Name: "NewName"}
+				movie := &models.Media{
+					Name:             "NewName",
+					SubtitleFiles:    []*models.MediaMetaFiles{existingEnSub},
+					SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{existingEnSub}),
+				}
 				if err := db.Db.Create(movie).Error; err != nil {
 					t.Fatal(err)
 				}
 				mediaFile.Media = movie
 			} else {
-				ep := &models.MediaEpisode{SeasonNumber: 1, EpisodeNumber: 1}
+				ep := &models.MediaEpisode{
+					SeasonNumber:     1,
+					EpisodeNumber:    1,
+					SubtitleFiles:    []*models.MediaMetaFiles{existingEnSub},
+					SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{existingEnSub}),
+				}
 				if err := db.Db.Create(ep).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -488,7 +500,7 @@ func TestRenameBaiduPanMoveFilesSendsMoveRequest(t *testing.T) {
 	}
 }
 
-// 回归验证 B-M2：目标视频已存在时，RenameBaiduPan.RenameAndMove(move/copy) 不得提前返回跳过字幕搬运与 DB 持久化。
+// 回归验证 B-M2 与 A4：目标视频为同一文件时仍须搬运字幕并落库；若为不同文件则必须报冲突错误且不得劫持 VideoFileId。
 func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testing.T) {
 	setupRenameBugTestEnv(t)
 
@@ -527,7 +539,51 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 	client.SetAPIRateLimit(0)
 	t.Cleanup(func() { _ = client.Close() })
 
-	t.Run("Move模式目标已存在且无字幕跳过MoveBatch并落库VideoFileId", func(t *testing.T) {
+	t.Run("目标已存在无关文件时Move和Copy均拒绝绑定并报错", func(t *testing.T) {
+		for _, renameType := range []models.RenameType{models.RenameTypeMove, models.RenameTypeCopy} {
+			t.Run(string(renameType), func(t *testing.T) {
+				mu.Lock()
+				moveCalls = nil
+				copyCalls = nil
+				mu.Unlock()
+
+				movie := &models.Media{Name: "MovieConflict"}
+				if err := db.Db.Create(movie).Error; err != nil {
+					t.Fatal(err)
+				}
+				mediaFile := &models.ScrapeMediaFile{
+					MediaType:        models.MediaTypeMovie,
+					SourceType:       models.SourceTypeBaiduPan,
+					RenameType:       renameType,
+					PathId:           "/src/Movie",
+					VideoFilename:    "raw.mkv",
+					VideoExt:         ".mkv",
+					VideoPickCode:    "src-pk",
+					NewVideoBaseName: "Movie (2024)",
+					Media:            movie,
+				}
+				renamer := NewRenameBaiduPan(t.Context(), &models.ScrapePath{}, client)
+				if err := renamer.RenameAndMove(mediaFile, "/dest/Movie (2024)", "/dest/Movie (2024)", "Movie (2024).mkv"); err == nil {
+					t.Fatalf("目标已存在无关文件时 %s 应报错拒绝覆盖或绑定", renameType)
+				}
+				mu.Lock()
+				gotMoves, gotCopies := len(moveCalls), len(copyCalls)
+				mu.Unlock()
+				if gotMoves != 0 || gotCopies != 0 {
+					t.Fatalf("冲突时不应调用 MoveBatch/CopyBatch，实际 moves=%d copies=%d", gotMoves, gotCopies)
+				}
+				var persisted models.Media
+				if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if persisted.VideoFileId != "" || persisted.VideoPickCode != "" {
+					t.Fatalf("冲突时不得劫持 DB VideoFileId/VideoPickCode：got=(%q, %q)", persisted.VideoFileId, persisted.VideoPickCode)
+				}
+			})
+		}
+	})
+
+	t.Run("Move模式目标已存在同一文件且无字幕跳过MoveBatch并落库VideoFileId", func(t *testing.T) {
 		mu.Lock()
 		moveCalls = nil
 		mu.Unlock()
@@ -543,7 +599,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 			PathId:           "/src/Movie",
 			VideoFilename:    "raw.mkv",
 			VideoExt:         ".mkv",
-			VideoPickCode:    "src-pk",
+			VideoPickCode:    "9001",
 			NewVideoBaseName: "Movie (2024)",
 			Media:            movie,
 		}
@@ -555,7 +611,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 		gotMoves := len(moveCalls)
 		mu.Unlock()
 		if gotMoves != 0 {
-			t.Fatalf("目标视频已存在且无字幕时不应调用 MoveBatch，实际 %d 次", gotMoves)
+			t.Fatalf("目标视频已存在同一文件且无字幕时不应调用 MoveBatch，实际 %d 次", gotMoves)
 		}
 		var persisted models.Media
 		if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
@@ -567,7 +623,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 		}
 	})
 
-	t.Run("Move模式目标已存在且有字幕时仅移动字幕并落库", func(t *testing.T) {
+	t.Run("Move模式目标已存在同一文件且有字幕时仅移动字幕并落库", func(t *testing.T) {
 		mu.Lock()
 		moveCalls = nil
 		mu.Unlock()
@@ -584,7 +640,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 			PathId:           "/src/Movie",
 			VideoFilename:    "raw.mkv",
 			VideoExt:         ".mkv",
-			VideoPickCode:    "src-pk",
+			VideoPickCode:    "9001",
 			NewVideoBaseName: "Movie (2024)",
 			MediaFiles: models.MediaFiles{
 				SubtitleFiles:    []*models.MediaMetaFiles{sub},
@@ -623,7 +679,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 		}
 	})
 
-	t.Run("Copy模式目标已存在时跳过视频CopyBatch并落库VideoFileId", func(t *testing.T) {
+	t.Run("Copy模式目标已存在同一文件时跳过视频CopyBatch并落库VideoFileId", func(t *testing.T) {
 		mu.Lock()
 		copyCalls = nil
 		mu.Unlock()
@@ -639,7 +695,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 			PathId:           "/src/Movie",
 			VideoFilename:    "raw.mkv",
 			VideoExt:         ".mkv",
-			VideoPickCode:    "src-pk",
+			VideoPickCode:    "9001",
 			NewVideoBaseName: "Movie (2024)",
 			Media:            movie,
 		}
@@ -651,7 +707,7 @@ func TestRenameBaiduPanExistingVideoStillPersistsDBAndHandlesSubtitles(t *testin
 		gotCopies := len(copyCalls)
 		mu.Unlock()
 		if gotCopies != 0 {
-			t.Fatalf("目标视频已存在且无字幕时不应调用 CopyBatch，实际 %d 次", gotCopies)
+			t.Fatalf("目标视频已存在同一文件且无字幕时不应调用 CopyBatch，实际 %d 次", gotCopies)
 		}
 		var persisted models.Media
 		if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
@@ -668,9 +724,11 @@ func TestRename115CopyNilMediaGuardAndFailedNfoSkipsLookup(t *testing.T) {
 	setupRenameBugTestEnv(t)
 
 	var (
-		mu         sync.Mutex
-		nfoLookups int
-		nfoRenames int
+		mu               sync.Mutex
+		videoCopied      bool
+		nfoCopyAttempted bool
+		nfoLookups       int
+		nfoRenames       int
 	)
 	transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
 		bodyBytes, _ := io.ReadAll(req.Body)
@@ -681,20 +739,27 @@ func TestRename115CopyNilMediaGuardAndFailedNfoSkipsLookup(t *testing.T) {
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
 			p := filepath.ToSlash(req.FormValue("path"))
-			if strings.HasSuffix(p, "NewName.mkv") {
-				return `{"state":true,"code":0,"data":{"file_id":"2001","pick_code":"dest-vid-pk","file_name":"NewName.mkv"}}`, nil
+			if videoCopied && strings.HasSuffix(p, "OldName.mkv") {
+				return `{"state":true,"code":0,"data":{"file_id":"2001","pick_code":"dest-vid-pk","file_name":"OldName.mkv"}}`, nil
 			}
-			if strings.HasSuffix(p, "OldName.nfo") {
+			if nfoCopyAttempted && strings.HasSuffix(p, "OldName.nfo") {
 				nfoLookups++
 			}
 			return `{"state":false,"code":404,"message":"not found"}`, nil
 		case strings.HasSuffix(req.URL.Path, "/open/ufile/copy"):
+			if req.FormValue("file_id") == "1001" {
+				videoCopied = true
+				return `{"state":true,"code":0}`, nil
+			}
 			if req.FormValue("file_id") == "1004" {
+				nfoCopyAttempted = true
 				return `{"state":false,"code":500,"message":"copy failed"}`, nil
 			}
 			return `{"state":true,"code":0}`, nil
 		case strings.HasSuffix(req.URL.Path, "/open/ufile/update"):
-			nfoRenames++
+			if req.FormValue("file_id") != "2001" {
+				nfoRenames++
+			}
 			return `{"state":true,"code":0}`, nil
 		default:
 			return `{"state":true,"code":0}`, nil
@@ -1745,18 +1810,30 @@ func TestRename115RemoveMediaSourcePathSubdirLooseVideoAndNilSpGuards(t *testing
 func TestRenameBaiduPanCopyListsFilesWithFolderZeroAndPopulatesIDs(t *testing.T) {
 	setupRenameBugTestEnv(t)
 
-	var seenFolderParams []string
+	var (
+		mu               sync.Mutex
+		copied           bool
+		seenFolderParams []string
+	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		method := r.URL.Query().Get("method")
 		switch method {
 		case "filemanager":
+			mu.Lock()
+			copied = true
+			mu.Unlock()
 			_, _ = io.WriteString(w, `{"errno":0,"taskid":1}`)
 		case "list":
 			folder := r.URL.Query().Get("folder")
-			seenFolderParams = append(seenFolderParams, folder)
-			if folder == "1" {
-				// 模拟真实百度 API：folder=1 仅返回目录，不包含任何文件
+			mu.Lock()
+			isCopied := copied
+			if isCopied {
+				seenFolderParams = append(seenFolderParams, folder)
+			}
+			mu.Unlock()
+			if !isCopied || folder == "1" {
+				// 复制前目标目录为空；folder=1 仅返回目录，不包含任何文件
 				_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
 				return
 			}
@@ -1968,6 +2045,32 @@ func TestRenameOpenListCopyAndMovePreserveSourceBeforeTransfer(t *testing.T) {
 					fs.files[dst] = sign
 				}
 				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"tasks":[]}}`)
+			case "/api/fs/rename":
+				var req struct {
+					Path      string `json:"path"`
+					Name      string `json:"name"`
+					Overwrite bool   `json:"overwrite"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				src := normalizeOpenListRemotePath(req.Path)
+				srcDir := path.Dir(src)
+				oldName := path.Base(src)
+				fs.ops = append(fs.ops, fmt.Sprintf("rename:%s:%s->%s", srcDir, oldName, req.Name))
+				sign, ok := fs.files[src]
+				if !ok {
+					_, _ = fmt.Fprintf(w, `{"code":500,"message":"rename source not found: %s"}`, src)
+					return
+				}
+				dst := normalizeOpenListRemotePath(srcDir + "/" + req.Name)
+				if !req.Overwrite && dst != src {
+					if _, exists := fs.files[dst]; exists {
+						_, _ = fmt.Fprintf(w, `{"code":500,"message":"target already exists: %s"}`, dst)
+						return
+					}
+				}
+				delete(fs.files, src)
+				fs.files[dst] = sign
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
 			case "/api/fs/batch_rename":
 				var req struct {
 					SrcDir        string `json:"src_dir"`
@@ -2197,9 +2300,9 @@ func TestRenameOpenListCopyAndMovePreserveSourceBeforeTransfer(t *testing.T) {
 		}
 	})
 
-	t.Run("existing_dest_video_still_persists_metadata_and_transfers_subtitles", func(t *testing.T) {
+	t.Run("existing_dest_video_rejects_unrelated_and_allows_same_location", func(t *testing.T) {
 		for _, renameType := range []models.RenameType{models.RenameTypeMove, models.RenameTypeCopy} {
-			t.Run(string(renameType), func(t *testing.T) {
+			t.Run("unrelated_conflict_"+string(renameType), func(t *testing.T) {
 				fs := &openListFS{
 					files: map[string]string{
 						"/src/Movie/raw.mkv":                  "src-vid-sign",
@@ -2208,7 +2311,7 @@ func TestRenameOpenListCopyAndMovePreserveSourceBeforeTransfer(t *testing.T) {
 					},
 				}
 				client := newOpenListTestServer(t, fs)
-				movie := &models.Media{Name: "ExistingDest"}
+				movie := &models.Media{Name: "ExistingDestConflict"}
 				if err := db.Db.Create(movie).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -2228,34 +2331,71 @@ func TestRenameOpenListCopyAndMovePreserveSourceBeforeTransfer(t *testing.T) {
 					Media: movie,
 				}
 				renamer := NewRenameOpenList(t.Context(), &models.ScrapePath{}, client)
-				if err := renamer.RenameAndMove(mediaFile, "/dest/Movie (2024)", "/dest/Movie (2024)", "Movie (2024).mkv"); err != nil {
-					t.Fatalf("RenameAndMove(%s) with existing dest video failed: %v", renameType, err)
+				if err := renamer.RenameAndMove(mediaFile, "/dest/Movie (2024)", "/dest/Movie (2024)", "Movie (2024).mkv"); err == nil {
+					t.Fatalf("RenameAndMove(%s) 面对不同目标视频必须报冲突错误", renameType)
 				}
-
-				for _, op := range fs.ops {
-					if strings.Contains(op, "raw.mkv") {
-						t.Fatalf("目标视频已存在时不应搬运或重命名视频，实际操作：%v", fs.ops)
-					}
+				if len(fs.ops) != 0 {
+					t.Fatalf("目标冲突时不应执行任何文件变更操作，实际：%v", fs.ops)
 				}
 				if _, ok := fs.files["/src/Movie/raw.mkv"]; !ok {
-					t.Fatalf("目标视频已存在时不应删除源视频：files=%v", fs.files)
+					t.Fatalf("冲突时不应删除源视频：files=%v", fs.files)
 				}
-				if _, ok := fs.files["/dest/Movie (2024)/Movie (2024).zh.srt"]; !ok {
-					t.Fatalf("目标视频已存在时字幕仍须转移并重命名：files=%v", fs.files)
+				if fs.files["/dest/Movie (2024)/Movie (2024).mkv"] != "existing-dest-sign" {
+					t.Fatalf("冲突时不应覆盖既有目标视频：files=%v", fs.files)
 				}
+				var persisted models.Media
+				if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if persisted.VideoFileId != "" {
+					t.Fatalf("冲突时不得绑定既有无关目标视频到 DB：%+v", persisted)
+				}
+			})
 
+			t.Run("same_location_idempotent_"+string(renameType), func(t *testing.T) {
+				fs := &openListFS{
+					files: map[string]string{
+						"/dest/Movie (2024)/Movie (2024).mkv":    "existing-dest-sign",
+						"/dest/Movie (2024)/Movie (2024).zh.srt": "sub-sign",
+					},
+				}
+				client := newOpenListTestServer(t, fs)
+				movie := &models.Media{Name: "SameLocation"}
+				if err := db.Db.Create(movie).Error; err != nil {
+					t.Fatal(err)
+				}
+				sub := &models.MediaMetaFiles{FileName: "Movie (2024).zh.srt", FileId: "/dest/Movie (2024)/Movie (2024).zh.srt", PickCode: "/dest/Movie (2024)/Movie (2024).zh.srt"}
+				mediaFile := &models.ScrapeMediaFile{
+					MediaType:        models.MediaTypeMovie,
+					SourceType:       models.SourceTypeOpenList,
+					RenameType:       renameType,
+					PathId:           "/dest/Movie (2024)",
+					VideoFilename:    "Movie (2024).mkv",
+					VideoExt:         ".mkv",
+					NewVideoBaseName: "Movie (2024)",
+					MediaFiles: models.MediaFiles{
+						SubtitleFiles:    []*models.MediaMetaFiles{sub},
+						SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{sub}),
+					},
+					Media: movie,
+				}
+				renamer := NewRenameOpenList(t.Context(), &models.ScrapePath{}, client)
+				if err := renamer.RenameAndMove(mediaFile, "/dest/Movie (2024)", "/dest/Movie (2024)", "Movie (2024).mkv"); err != nil {
+					t.Fatalf("RenameAndMove(%s) 同位置幂等不应失败：%v", renameType, err)
+				}
+				for _, op := range fs.ops {
+					if strings.Contains(op, "Movie (2024).mkv") {
+						t.Fatalf("同位置视频不应重复搬运或重命名，实际操作：%v", fs.ops)
+					}
+				}
 				var persisted models.Media
 				if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
 					t.Fatal(err)
 				}
 				persisted.DecodeJson()
 				wantVideoPath := "/dest/Movie (2024)/Movie (2024).mkv"
-				wantSubPath := "/dest/Movie (2024)/Movie (2024).zh.srt"
 				if persisted.VideoFileId != wantVideoPath || persisted.VideoPickCode != wantVideoPath || persisted.VideoOpenListSign != "existing-dest-sign" {
-					t.Fatalf("目标视频已存在时 DB 未落库视频元数据：%+v", persisted)
-				}
-				if len(persisted.SubtitleFiles) != 1 || persisted.SubtitleFiles[0].FileName != "Movie (2024).zh.srt" || persisted.SubtitleFiles[0].FileId != wantSubPath {
-					t.Fatalf("目标视频已存在时 DB 未落库字幕元数据：%+v", persisted.SubtitleFiles)
+					t.Fatalf("同位置视频 DB 未落库元数据：%+v", persisted)
 				}
 			})
 		}
@@ -2271,10 +2411,9 @@ func TestRenameLocalExistingDestVideoStillPersistsAndTransfersSubtitles(t *testi
 		models.RenameTypeHardSymlink,
 		models.RenameTypeSoftSymlink,
 	} {
-		t.Run(string(renameType), func(t *testing.T) {
+		t.Run("unrelated_conflict_"+string(renameType), func(t *testing.T) {
 			root := t.TempDir()
 			if renameType == models.RenameTypeSoftSymlink {
-				// 探测当前 Windows 环境是否具备创建符号链接权限，无权限时明确跳过。
 				probeTarget := filepath.Join(root, "probe-target")
 				if err := os.WriteFile(probeTarget, []byte("ok"), 0o600); err != nil {
 					t.Fatal(err)
@@ -2294,7 +2433,6 @@ func TestRenameLocalExistingDestVideoStillPersistsAndTransfersSubtitles(t *testi
 			srcVideo := filepath.Join(srcDir, "raw.mkv")
 			srcSub := filepath.Join(srcDir, "raw.zh.srt")
 			destVideo := filepath.Join(destDir, "Movie (2024).mkv")
-			destSub := filepath.Join(destDir, "Movie (2024).zh.srt")
 			if err := os.WriteFile(srcVideo, []byte("source-video"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -2305,7 +2443,7 @@ func TestRenameLocalExistingDestVideoStillPersistsAndTransfersSubtitles(t *testi
 				t.Fatal(err)
 			}
 
-			movie := &models.Media{Name: "LocalExisting"}
+			movie := &models.Media{Name: "LocalExistingConflict"}
 			if err := db.Db.Create(movie).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -2327,11 +2465,11 @@ func TestRenameLocalExistingDestVideoStillPersistsAndTransfersSubtitles(t *testi
 			}
 
 			renamer := NewRenameLocal(t.Context(), &models.ScrapePath{})
-			if err := renamer.RenameAndMove(mediaFile, destDir, destDir, "Movie (2024).mkv"); err != nil {
-				t.Fatalf("RenameLocal.RenameAndMove(%s) failed: %v", renameType, err)
+			if err := renamer.RenameAndMove(mediaFile, destDir, destDir, "Movie (2024).mkv"); err == nil {
+				t.Fatalf("RenameLocal.RenameAndMove(%s) 面对不同既有目标文件应报冲突错误", renameType)
 			}
 
-			// 源视频与既有目标视频内容均不得丢失或被覆盖。
+			// 源视频与既有目标视频内容均不得丢失或被覆盖，且 DB 不得劫持既有目标文件。
 			srcBytes, err := os.ReadFile(srcVideo)
 			if err != nil || string(srcBytes) != "source-video" {
 				t.Fatalf("源视频不应被删除或修改：content=%q err=%v", string(srcBytes), err)
@@ -2340,11 +2478,109 @@ func TestRenameLocalExistingDestVideoStillPersistsAndTransfersSubtitles(t *testi
 			if err != nil || string(destBytes) != "existing-dest-video" {
 				t.Fatalf("既有目标视频不应被覆盖：content=%q err=%v", string(destBytes), err)
 			}
-			subBytes, err := os.ReadFile(destSub)
-			if err != nil || string(subBytes) != "subtitle-body" {
-				t.Fatalf("目标字幕未成功转移：content=%q err=%v", string(subBytes), err)
+			var persisted models.Media
+			if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if persisted.VideoFileId != "" {
+				t.Fatalf("冲突时不得持久化既有目标 VideoFileId：got=%q", persisted.VideoFileId)
+			}
+		})
+
+		t.Run("same_file_idempotent_"+string(renameType), func(t *testing.T) {
+			root := t.TempDir()
+			if renameType == models.RenameTypeSoftSymlink {
+				probeTarget := filepath.Join(root, "probe-target")
+				if err := os.WriteFile(probeTarget, []byte("ok"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				testfs.Symlink(t, probeTarget, filepath.Join(root, "probe-link"))
 			}
 
+			srcDir := filepath.Join(root, "src")
+			destDir := filepath.Join(root, "dest")
+			if err := os.MkdirAll(srcDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(destDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var srcVideo, srcSub, destVideo, destSub, videoName string
+			switch renameType {
+			case models.RenameTypeMove, models.RenameTypeCopy:
+				srcDir = destDir
+				videoName = "Movie (2024).mkv"
+				srcVideo = filepath.Join(destDir, videoName)
+				destVideo = srcVideo
+				srcSub = filepath.Join(srcDir, "Movie (2024).zh.srt")
+				destSub = srcSub
+				if err := os.WriteFile(srcVideo, []byte("source-video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(srcSub, []byte("subtitle-body"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case models.RenameTypeHardSymlink:
+				videoName = "raw.mkv"
+				srcVideo = filepath.Join(srcDir, videoName)
+				destVideo = filepath.Join(destDir, "Movie (2024).mkv")
+				srcSub = filepath.Join(srcDir, "raw.zh.srt")
+				destSub = filepath.Join(destDir, "Movie (2024).zh.srt")
+				if err := os.WriteFile(srcVideo, []byte("source-video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(srcSub, []byte("subtitle-body"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(srcVideo, destVideo); err != nil {
+					t.Fatal(err)
+				}
+			case models.RenameTypeSoftSymlink:
+				videoName = "raw.mkv"
+				srcVideo = filepath.Join(srcDir, videoName)
+				destVideo = filepath.Join(destDir, "Movie (2024).mkv")
+				srcSub = filepath.Join(srcDir, "raw.zh.srt")
+				destSub = filepath.Join(destDir, "Movie (2024).zh.srt")
+				if err := os.WriteFile(srcVideo, []byte("source-video"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(srcSub, []byte("subtitle-body"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				testfs.Symlink(t, srcVideo, destVideo)
+			}
+
+			movie := &models.Media{Name: "LocalExistingSame"}
+			if err := db.Db.Create(movie).Error; err != nil {
+				t.Fatal(err)
+			}
+			sub := &models.MediaMetaFiles{FileName: filepath.Base(srcSub), FileId: srcSub, PickCode: srcSub}
+			mediaFile := &models.ScrapeMediaFile{
+				MediaType:        models.MediaTypeMovie,
+				SourceType:       models.SourceTypeLocal,
+				RenameType:       renameType,
+				Path:             srcDir,
+				PathId:           srcDir,
+				VideoFilename:    videoName,
+				VideoExt:         ".mkv",
+				NewVideoBaseName: "Movie (2024)",
+				MediaFiles: models.MediaFiles{
+					SubtitleFiles:    []*models.MediaMetaFiles{sub},
+					SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{sub}),
+				},
+				Media: movie,
+			}
+
+			renamer := NewRenameLocal(t.Context(), &models.ScrapePath{})
+			if err := renamer.RenameAndMove(mediaFile, destDir, destDir, "Movie (2024).mkv"); err != nil {
+				t.Fatalf("RenameLocal.RenameAndMove(%s) 同文件幂等不应失败：%v", renameType, err)
+			}
+
+			subBytes, err := os.ReadFile(destSub)
+			if err != nil || string(subBytes) != "subtitle-body" {
+				t.Fatalf("目标字幕未成功保留/转移：content=%q err=%v", string(subBytes), err)
+			}
 			var persisted models.Media
 			if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
 				t.Fatal(err)
@@ -2627,8 +2863,9 @@ func TestRenameOpenListMoveAndCopyErrorDoesNotPersistPhantomSubsOrRenameNfo(t *t
 			setupRenameBugTestEnv(t)
 
 			var (
-				mu          sync.Mutex
-				renameCalls []string
+				mu               sync.Mutex
+				videoTransferred bool
+				renameCalls      []string
 			)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -2639,7 +2876,10 @@ func TestRenameOpenListMoveAndCopyErrorDoesNotPersistPhantomSubsOrRenameNfo(t *t
 						Path string `json:"path"`
 					}
 					_ = json.Unmarshal(body, &req)
-					if strings.HasSuffix(req.Path, "NewName.mkv") {
+					mu.Lock()
+					transferred := videoTransferred
+					mu.Unlock()
+					if transferred && strings.HasSuffix(req.Path, "NewName.mkv") {
 						_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"NewName.mkv","sign":"sig-1"}}`)
 						return
 					}
@@ -2654,6 +2894,11 @@ func TestRenameOpenListMoveAndCopyErrorDoesNotPersistPhantomSubsOrRenameNfo(t *t
 						_, _ = io.WriteString(w, `{"code":403,"message":"permission denied"}`)
 						return
 					}
+					if len(req.Names) > 0 && strings.HasSuffix(req.Names[0], ".mkv") {
+						mu.Lock()
+						videoTransferred = true
+						mu.Unlock()
+					}
 					_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
 				case "/api/fs/rename":
 					var req struct {
@@ -2661,9 +2906,11 @@ func TestRenameOpenListMoveAndCopyErrorDoesNotPersistPhantomSubsOrRenameNfo(t *t
 						Name string `json:"name"`
 					}
 					_ = json.Unmarshal(body, &req)
-					mu.Lock()
-					renameCalls = append(renameCalls, req.Path+"->"+req.Name)
-					mu.Unlock()
+					if !strings.HasSuffix(req.Path, ".mkv") {
+						mu.Lock()
+						renameCalls = append(renameCalls, req.Path+"->"+req.Name)
+						mu.Unlock()
+					}
 					_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
 				default:
 					_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
@@ -3358,4 +3605,1073 @@ func TestRenameLocalInspectDirEarlyExitAndHandleRelease(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("target dir should be removed, stat err=%v", err)
 	}
+}
+
+func TestRemoveMediaSourcePathProtectsSubdirsAcrossDrivers(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	spForce := &models.ScrapePath{ForceDeleteSourcePath: true}
+
+	t.Run("local_movie_and_season_with_subdir_preserved", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			mediaType models.MediaType
+		}{
+			{name: "movie", mediaType: models.MediaTypeMovie},
+			{name: "tv_season", mediaType: models.MediaTypeTvShow},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				srcDir := filepath.Join(root, "item")
+				subDir := filepath.Join(srcDir, "BDMV")
+				if err := os.MkdirAll(subDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(srcDir, "movie.nfo"), []byte("<nfo/>"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mf := &models.ScrapeMediaFile{
+					MediaType:  tc.mediaType,
+					SourcePath: root, SourcePathId: root,
+					Path: srcDir, PathId: srcDir,
+					TvshowPath: root, TvshowPathId: root,
+				}
+				renamer := NewRenameLocal(t.Context(), spForce)
+				if err := renamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+					t.Fatalf("RemoveMediaSourcePath failed: %v", err)
+				}
+				if _, err := os.Stat(srcDir); err != nil {
+					t.Fatalf("存在子目录时不应删除源目录：%v", err)
+				}
+				// 移除子目录后仅剩非视频文件，ForceDeleteSourcePath=true 应正常删除源目录。
+				if err := os.RemoveAll(subDir); err != nil {
+					t.Fatal(err)
+				}
+				if err := renamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+					t.Fatalf("RemoveMediaSourcePath after subdir removed failed: %v", err)
+				}
+				if _, err := os.Stat(srcDir); !os.IsNotExist(err) {
+					t.Fatalf("无子目录且无视频时应删除源目录，stat err=%v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("115_movie_and_season_with_subdir_preserved", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			hasSubdir   bool
+			deleteCalls int
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/files"):
+				if hasSubdir {
+					return `{"state":true,"code":0,"count":2,"data":[{"fid":"301","fc":"0","fn":"Extras"},{"fid":"302","fc":"1","fn":"readme.txt"}]}`, nil
+				}
+				return `{"state":true,"code":0,"count":1,"data":[{"fid":"302","fc":"1","fn":"readme.txt"}]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				return `{"state":true,"code":0,"data":{"file_id":"201","file_name":"Item","paths":[{"file_id":"0","file_name":"root"},{"file_id":"100","file_name":"src"}]}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/delete"):
+				deleteCalls++
+				return `{"state":true,"code":0,"data":[]}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		t.Cleanup(func() { _ = client.Close() })
+		renamer := NewRename115(t.Context(), spForce, client)
+
+		for _, mediaType := range []models.MediaType{models.MediaTypeMovie, models.MediaTypeTvShow} {
+			mu.Lock()
+			hasSubdir = true
+			deleteCalls = 0
+			mu.Unlock()
+			mf := &models.ScrapeMediaFile{
+				MediaType:  mediaType,
+				SourcePath: "/src", SourcePathId: "100",
+				Path: "/src/Item", PathId: "201",
+				TvshowPath: "/src", TvshowPathId: "100",
+			}
+			if err := renamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+				t.Fatalf("115 RemoveMediaSourcePath(%s) failed: %v", mediaType, err)
+			}
+			mu.Lock()
+			got := deleteCalls
+			mu.Unlock()
+			if got != 0 {
+				t.Fatalf("115 %s 存在子目录时不得删除源目录，实际调用删除 %d 次", mediaType, got)
+			}
+		}
+
+		mu.Lock()
+		hasSubdir = false
+		deleteCalls = 0
+		mu.Unlock()
+		mf := &models.ScrapeMediaFile{
+			MediaType:  models.MediaTypeMovie,
+			SourcePath: "/src", SourcePathId: "100",
+			Path: "/src/Item", PathId: "201",
+		}
+		if err := renamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+			t.Fatalf("115 RemoveMediaSourcePath without subdir failed: %v", err)
+		}
+		mu.Lock()
+		got := deleteCalls
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("115 无子目录且无视频时 ForceDeleteSourcePath=true 应删除 1 次，实际 %d", got)
+		}
+	})
+
+	t.Run("openlist_and_baidupan_with_subdir_preserved", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			olHasSubdir bool
+			olDeletes   int
+			bdHasSubdir bool
+			bdDeletes   int
+		)
+		olServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.URL.Path {
+			case "/api/fs/list":
+				if olHasSubdir {
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"total":2,"content":[{"name":"Extras","is_dir":true},{"name":"movie.nfo","is_dir":false}]}}`)
+				} else {
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"total":1,"content":[{"name":"movie.nfo","is_dir":false}]}}`)
+				}
+			case "/api/fs/remove":
+				olDeletes++
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			default:
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			}
+		}))
+		defer olServer.Close()
+		olClient := openlist.NewClient(1, olServer.URL, "", "", "tok")
+		t.Cleanup(func() { _ = olClient.Close() })
+		olRenamer := NewRenameOpenList(t.Context(), spForce, olClient)
+
+		bdServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.URL.Query().Get("method") {
+			case "list":
+				if bdHasSubdir {
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":1,"server_filename":"Extras","isdir":1,"path":"/src/Item/Extras"},{"fs_id":2,"server_filename":"movie.nfo","isdir":0,"path":"/src/Item/movie.nfo"}]}`)
+				} else {
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":2,"server_filename":"movie.nfo","isdir":0,"path":"/src/Item/movie.nfo"}]}`)
+				}
+			case "filemanager":
+				if r.URL.Query().Get("opera") == "delete" {
+					bdDeletes++
+				}
+				_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+			default:
+				_, _ = io.WriteString(w, `{"errno":0}`)
+			}
+		}))
+		defer bdServer.Close()
+		bdClient := baidupan.NewBaiDuPanClientWithToken("tok")
+		bdClient.SetBaseURLs(bdServer.URL, bdServer.URL)
+		bdClient.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = bdClient.Close() })
+		bdRenamer := NewRenameBaiduPan(t.Context(), spForce, bdClient)
+
+		for _, mediaType := range []models.MediaType{models.MediaTypeMovie, models.MediaTypeTvShow} {
+			mu.Lock()
+			olHasSubdir, bdHasSubdir = true, true
+			olDeletes, bdDeletes = 0, 0
+			mu.Unlock()
+			mf := &models.ScrapeMediaFile{
+				MediaType:  mediaType,
+				SourcePath: "/src", SourcePathId: "/src",
+				Path: "/src/Item", PathId: "/src/Item",
+				TvshowPath: "/src", TvshowPathId: "/src",
+			}
+			if err := olRenamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+				t.Fatalf("OpenList RemoveMediaSourcePath(%s) failed: %v", mediaType, err)
+			}
+			if err := bdRenamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+				t.Fatalf("BaiduPan RemoveMediaSourcePath(%s) failed: %v", mediaType, err)
+			}
+			mu.Lock()
+			gotOL, gotBD := olDeletes, bdDeletes
+			mu.Unlock()
+			if gotOL != 0 || gotBD != 0 {
+				t.Fatalf("%s 存在子目录时 OpenList(%d)/BaiduPan(%d) 均不得删除源目录", mediaType, gotOL, gotBD)
+			}
+		}
+
+		mu.Lock()
+		olHasSubdir, bdHasSubdir = false, false
+		olDeletes, bdDeletes = 0, 0
+		mu.Unlock()
+		mf := &models.ScrapeMediaFile{
+			MediaType:  models.MediaTypeMovie,
+			SourcePath: "/src", SourcePathId: "/src",
+			Path: "/src/Item", PathId: "/src/Item",
+		}
+		if err := olRenamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+			t.Fatalf("OpenList RemoveMediaSourcePath without subdir failed: %v", err)
+		}
+		if err := bdRenamer.RemoveMediaSourcePath(mf, spForce); err != nil {
+			t.Fatalf("BaiduPan RemoveMediaSourcePath without subdir failed: %v", err)
+		}
+		mu.Lock()
+		gotOL, gotBD := olDeletes, bdDeletes
+		mu.Unlock()
+		if gotOL != 1 || gotBD != 1 {
+			t.Fatalf("无子目录且无视频时 ForceDeleteSourcePath=true 应各删除 1 次，实际 OpenList=%d BaiduPan=%d", gotOL, gotBD)
+		}
+	})
+}
+
+func TestRenameDriversRejectCollisionOnMoveFilesAndRename(t *testing.T) {
+	setupRenameBugTestEnv(t)
+
+	t.Run("local_MoveFiles_and_Rename_reject_unrelated_collision", func(t *testing.T) {
+		root := t.TempDir()
+		srcDir := filepath.Join(root, "src")
+		dstDir := filepath.Join(root, "dst")
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		srcFile := filepath.Join(srcDir, "movie.mkv")
+		dstExisting := filepath.Join(dstDir, "movie.mkv")
+		siblingExisting := filepath.Join(srcDir, "occupied.mkv")
+		for p, content := range map[string]string{
+			srcFile:         "source-body",
+			dstExisting:     "dest-unrelated",
+			siblingExisting: "sibling-unrelated",
+		} {
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		renamer := NewRenameLocal(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeLocal})
+		if err := renamer.MoveFiles(models.MoveNewFileToSourceFile{FileId: srcFile, PathId: dstDir}); err == nil {
+			t.Fatal("RenameLocal.MoveFiles 面对已存在不同文件必须报错拒绝覆盖")
+		}
+		if err := renamer.Rename(srcFile, "occupied.mkv"); err == nil {
+			t.Fatal("RenameLocal.Rename 面对已存在不同文件必须报错拒绝覆盖")
+		}
+		if b, err := os.ReadFile(srcFile); err != nil || string(b) != "source-body" {
+			t.Fatalf("源文件受损：content=%q err=%v", string(b), err)
+		}
+		if b, err := os.ReadFile(dstExisting); err != nil || string(b) != "dest-unrelated" {
+			t.Fatalf("目标无关文件被覆盖：content=%q err=%v", string(b), err)
+		}
+		if b, err := os.ReadFile(siblingExisting); err != nil || string(b) != "sibling-unrelated" {
+			t.Fatalf("同目录无关文件被覆盖：content=%q err=%v", string(b), err)
+		}
+		if err := renamer.Rename(srcFile, "movie.mkv"); err != nil {
+			t.Fatalf("同名重命名应幂等返回 nil：%v", err)
+		}
+	})
+
+	t.Run("115_move_copy_and_MoveFiles_reject_different_file_id", func(t *testing.T) {
+		var (
+			mu        sync.Mutex
+			moveCalls int
+			copyCalls int
+		)
+		transport := &stub115Transport{handler: func(req *http.Request) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				return `{"state":true,"code":0,"data":{"file_id":"9999","pick_code":"other-pk","file_name":"Movie.mkv"}}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/move"):
+				moveCalls++
+				return `{"state":true,"code":0}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/copy"):
+				copyCalls++
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}}
+		client := v115open.NewClient(1, "app", "token", "refresh")
+		client.SetTransport(transport)
+		t.Cleanup(func() { _ = client.Close() })
+		renamer := NewRename115(t.Context(), &models.ScrapePath{SourceType: models.SourceType115}, client)
+
+		for _, renameType := range []models.RenameType{models.RenameTypeMove, models.RenameTypeCopy} {
+			movie := &models.Media{Name: "Conflict115"}
+			if err := db.Db.Create(movie).Error; err != nil {
+				t.Fatal(err)
+			}
+			mf := &models.ScrapeMediaFile{
+				MediaType: models.MediaTypeMovie, SourceType: models.SourceType115, RenameType: renameType,
+				Path: "/src", VideoFilename: "raw.mkv", VideoFileId: "1001", VideoPickCode: "src-pk", VideoExt: ".mkv",
+				Media: movie,
+			}
+			if err := renamer.RenameAndMove(mf, "/dest", "3001", "Movie.mkv"); err == nil {
+				t.Fatalf("Rename115 %s 面对不同 FileId 目标文件必须报冲突错误", renameType)
+			}
+			if movie.VideoFileId != "" {
+				t.Fatalf("Rename115 冲突时不得绑定无关 FileId：%q", movie.VideoFileId)
+			}
+		}
+		if err := renamer.MoveFiles(models.MoveNewFileToSourceFile{FileId: "1001", FileFullPath: "/src/Movie.mkv", PathId: "2001"}); err == nil {
+			t.Fatal("Rename115.MoveFiles 面对不同 FileId 目标文件必须报错")
+		}
+		if err := renamer.MoveFiles(models.MoveNewFileToSourceFile{FileId: "9999", FileFullPath: "/src/Movie.mkv", PathId: "2001"}); err != nil {
+			t.Fatalf("Rename115.MoveFiles 同一 FileId 应幂等成功：%v", err)
+		}
+		mu.Lock()
+		gotMoves, gotCopies := moveCalls, copyCalls
+		mu.Unlock()
+		if gotMoves != 0 || gotCopies != 0 {
+			t.Fatalf("冲突或同文件幂等时不应触发 Move/Copy，实际 moves=%d copies=%d", gotMoves, gotCopies)
+		}
+	})
+
+	t.Run("openlist_and_baidupan_MoveFiles_and_Rename_reject_existing_target", func(t *testing.T) {
+		var (
+			olMu         sync.Mutex
+			olWriteCalls int
+		)
+		olServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := io.ReadAll(r.Body)
+			switch r.URL.Path {
+			case "/api/fs/get":
+				var req struct {
+					Path string `json:"path"`
+				}
+				_ = json.Unmarshal(body, &req)
+				switch req.Path {
+				case "/src/Movie.mkv":
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"Movie.mkv","sign":"existing-src-sig"}}`)
+				case "/dest/Renamed.mkv":
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"Renamed.mkv","sign":"existing-renamed-sig"}}`)
+				default:
+					_, _ = io.WriteString(w, `{"code":404,"message":"not found"}`)
+				}
+			case "/api/fs/move", "/api/fs/rename", "/api/fs/batch_rename":
+				olMu.Lock()
+				olWriteCalls++
+				olMu.Unlock()
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			default:
+				t.Errorf("unexpected OpenList request path: %s", r.URL.Path)
+				_, _ = io.WriteString(w, `{"code":500,"message":"unexpected"}`)
+			}
+		}))
+		defer olServer.Close()
+		olClient := openlist.NewClient(1, olServer.URL, "", "", "tok")
+		t.Cleanup(func() { _ = olClient.Close() })
+		olRenamer := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, olClient)
+		if err := olRenamer.MoveFiles(models.MoveNewFileToSourceFile{FileId: "/dest/Movie.mkv", PathId: "/src"}); err == nil {
+			t.Fatal("RenameOpenList.MoveFiles 面对已存在目标文件必须报错")
+		}
+		if err := olRenamer.Rename("/dest/Movie.mkv", "Renamed.mkv"); err == nil {
+			t.Fatal("RenameOpenList.Rename 面对已存在目标文件必须报错")
+		}
+		olMu.Lock()
+		gotOLWrites := olWriteCalls
+		olMu.Unlock()
+		if gotOLWrites != 0 {
+			t.Fatalf("OpenList 冲突时不得发起 move/rename，实际写入次数=%d", gotOLWrites)
+		}
+
+		var (
+			mu           sync.Mutex
+			bdWriteCalls int
+		)
+		bdServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				switch r.URL.Query().Get("dir") {
+				case "/src":
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":701,"server_filename":"Movie.mkv","path":"/src/Movie.mkv"}]}`)
+				case "/dest":
+					_, _ = io.WriteString(w, `{"errno":0,"list":[{"fs_id":702,"server_filename":"Renamed.mkv","path":"/dest/Renamed.mkv"}]}`)
+				default:
+					_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
+				}
+			case "filemanager":
+				mu.Lock()
+				bdWriteCalls++
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+			default:
+				_, _ = io.WriteString(w, `{"errno":0}`)
+			}
+		}))
+		defer bdServer.Close()
+		bdClient := baidupan.NewBaiDuPanClientWithToken("tok")
+		bdClient.SetBaseURLs(bdServer.URL, bdServer.URL)
+		bdClient.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = bdClient.Close() })
+		bdRenamer := NewRenameBaiduPan(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeBaiduPan}, bdClient)
+
+		if err := bdRenamer.MoveFiles(models.MoveNewFileToSourceFile{FileId: "/dest/Movie.mkv", PathId: "/src"}); err == nil {
+			t.Fatal("RenameBaiduPan.MoveFiles 面对已存在目标文件必须报错")
+		}
+		if err := bdRenamer.Rename("/dest/Movie.mkv", "Renamed.mkv"); err == nil {
+			t.Fatal("RenameBaiduPan.Rename 面对已存在目标文件必须报错")
+		}
+		mu.Lock()
+		gotWrites := bdWriteCalls
+		mu.Unlock()
+		if gotWrites != 0 {
+			t.Fatalf("BaiduPan 冲突时不得发起 filemanager 写入，实际=%d", gotWrites)
+		}
+	})
+
+	t.Run("cloud_precheck_transient_errors_fail_closed_and_intermediate_collisions_blocked", func(t *testing.T) {
+		// 1. 115：503 预检错误必须失败关闭；中转原名已存在时 Copy 必须拒绝并零写操作。
+		var (
+			mu115       sync.Mutex
+			mode115     string
+			write115Hit int
+		)
+		client115 := v115open.NewClient(1, "app", "token", "refresh")
+		client115.SetTransport(&stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			mu115.Lock()
+			m := mode115
+			mu115.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				if m == "transient" {
+					return `{"state":false,"code":503,"message":"service unavailable"}`, nil
+				}
+				p := filepath.ToSlash(req.FormValue("path"))
+				if strings.HasSuffix(p, "/raw.mkv") {
+					return `{"state":true,"code":0,"data":{"file_id":"8888","pick_code":"other-inter","file_name":"raw.mkv"}}`, nil
+				}
+				return `{"state":false,"code":231011,"message":"not found"}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/move"),
+				strings.HasSuffix(req.URL.Path, "/open/ufile/copy"),
+				strings.HasSuffix(req.URL.Path, "/open/ufile/update"):
+				mu115.Lock()
+				write115Hit++
+				mu115.Unlock()
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}})
+		t.Cleanup(func() { _ = client115.Close() })
+		r115 := NewRename115(t.Context(), &models.ScrapePath{SourceType: models.SourceType115}, client115)
+
+		mode115 = "transient"
+		mf115 := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceType115, RenameType: models.RenameTypeCopy,
+			Path: "/src", VideoFilename: "raw.mkv", VideoFileId: "1001", VideoPickCode: "pk-1001", VideoExt: ".mkv",
+		}
+		if err := r115.RenameAndMove(mf115, "/dest", "3001", "Movie.mkv"); err == nil {
+			t.Fatal("115 预检遇到 503 必须失败关闭，不得继续复制")
+		}
+		if _, err := r115.ExistsAndRename("1001", "Movie.mkv"); err == nil {
+			t.Fatal("115 ExistsAndRename 遇到 503 必须返回错误，不得伪装不存在")
+		}
+		mode115 = "intermediate"
+		if err := r115.RenameAndMove(mf115, "/dest", "3001", "Movie.mkv"); err == nil {
+			t.Fatal("115 Copy 目标目录已存在同名中转文件 raw.mkv 时必须报冲突错误")
+		}
+		if write115Hit != 0 {
+			t.Fatalf("115 瞬时错误或中转冲突均不得发起任何写操作，实际=%d", write115Hit)
+		}
+
+		// 2. OpenList：502 预检错误必须失败关闭；中转原名已存在时 Move/Copy 均必须拒绝并零写操作。
+		var (
+			muOL       sync.Mutex
+			modeOL     string
+			writeOLHit int
+		)
+		olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := io.ReadAll(r.Body)
+			muOL.Lock()
+			m := modeOL
+			muOL.Unlock()
+			switch r.URL.Path {
+			case "/api/fs/get":
+				if m == "transient" {
+					_, _ = io.WriteString(w, `{"code":502,"message":"bad gateway"}`)
+					return
+				}
+				var req struct {
+					Path string `json:"path"`
+				}
+				_ = json.Unmarshal(body, &req)
+				if req.Path == "/dest/raw.mkv" {
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"raw.mkv","sign":"other-sig"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"code":404,"message":"object not found"}`)
+			case "/api/fs/move", "/api/fs/copy", "/api/fs/rename", "/api/fs/batch_rename":
+				muOL.Lock()
+				writeOLHit++
+				muOL.Unlock()
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			default:
+				t.Errorf("unexpected OpenList path: %s", r.URL.Path)
+			}
+		}))
+		defer olSrv.Close()
+		olClient := openlist.NewClient(1, olSrv.URL, "", "", "tok")
+		t.Cleanup(func() { _ = olClient.Close() })
+		rOL := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, olClient)
+
+		modeOL = "transient"
+		mfOL := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeOpenList, RenameType: models.RenameTypeMove,
+			PathId: "/src", VideoFilename: "raw.mkv", VideoExt: ".mkv",
+		}
+		if err := rOL.RenameAndMove(mfOL, "/dest", "/dest", "Movie.mkv"); err == nil {
+			t.Fatal("OpenList 预检遇 502 必须失败关闭")
+		}
+		if _, err := rOL.ExistsAndRename("/src/raw.mkv", "Movie.mkv"); err == nil {
+			t.Fatal("OpenList ExistsAndRename 遇 502 必须返回错误")
+		}
+		modeOL = "intermediate"
+		for _, rt := range []models.RenameType{models.RenameTypeMove, models.RenameTypeCopy} {
+			mfOL.RenameType = rt
+			if err := rOL.RenameAndMove(mfOL, "/dest", "/dest", "Movie.mkv"); err == nil {
+				t.Fatalf("OpenList %s 目标目录已存在中转原名 raw.mkv 时必须拒绝", rt)
+			}
+		}
+		if writeOLHit != 0 {
+			t.Fatalf("OpenList 瞬时错误或中转冲突不得发起任何写操作，实际=%d", writeOLHit)
+		}
+
+		// 3. BaiduPan：31034 限流预检错误必须失败关闭。
+		var bdWrites int
+		bdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				_, _ = io.WriteString(w, `{"errno":31034,"errmsg":"hit freq"}`)
+			case "filemanager":
+				bdWrites++
+				_, _ = io.WriteString(w, `{"errno":0,"info":[{"errno":0}]}`)
+			}
+		}))
+		defer bdSrv.Close()
+		bdClient := baidupan.NewBaiDuPanClientWithToken("tok")
+		bdClient.SetBaseURLs(bdSrv.URL, bdSrv.URL)
+		bdClient.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = bdClient.Close() })
+		rBD := NewRenameBaiduPan(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeBaiduPan}, bdClient)
+		mfBD := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeBaiduPan, RenameType: models.RenameTypeMove,
+			PathId: "/src", VideoFilename: "raw.mkv", VideoExt: ".mkv",
+		}
+		if err := rBD.RenameAndMove(mfBD, "/dest", "/dest", "Movie.mkv"); err == nil {
+			t.Fatal("BaiduPan 预检遇 31034 限流必须失败关闭")
+		}
+		if _, err := rBD.ExistsAndRename("/src/raw.mkv", "Movie.mkv"); err == nil {
+			t.Fatal("BaiduPan ExistsAndRename 遇 31034 限流必须返回错误")
+		}
+		if bdWrites != 0 {
+			t.Fatalf("BaiduPan 预检失败不得发起任何写操作，实际=%d", bdWrites)
+		}
+	})
+
+	t.Run("local_retry_after_MediaStatusRenamed_and_cross_path_hardlink_move", func(t *testing.T) {
+		root := t.TempDir()
+		srcDir := filepath.Join(root, "src")
+		dstDir := filepath.Join(root, "dst")
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 模拟 Move 首轮成功后上传元数据失败，重入 RenameAndMove 应幂等放行。
+		dstVideo := filepath.Join(dstDir, "Movie (2024).mkv")
+		if err := os.WriteFile(dstVideo, []byte("moved-video"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		movie := &models.Media{
+			Name: "Movie", Status: models.MediaStatusRenamed,
+			VideoFileId: dstVideo, VideoPickCode: dstVideo,
+		}
+		if err := db.Db.Create(movie).Error; err != nil {
+			t.Fatal(err)
+		}
+		mf := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeLocal, RenameType: models.RenameTypeMove,
+			Path: srcDir, PathId: srcDir, VideoFilename: "raw.mkv", VideoExt: ".mkv", NewVideoBaseName: "Movie (2024)",
+			Media: movie,
+		}
+		renamer := NewRenameLocal(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeLocal})
+		if err := renamer.RenameAndMove(mf, dstDir, dstDir, "Movie (2024).mkv"); err != nil {
+			t.Fatalf("已落库 MediaStatusRenamed 的 Move 重试应幂等成功：%v", err)
+		}
+
+		// 2. 跨路径硬链接 Move 应移除源链接（防止 POSIX rename no-op 残留源文件）。
+		hlSrc := filepath.Join(srcDir, "hl.mkv")
+		hlDst := filepath.Join(dstDir, "hl.mkv")
+		if err := os.WriteFile(hlSrc, []byte("hl-body"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(hlSrc, hlDst); err != nil {
+			t.Fatal(err)
+		}
+		if err := moveLocalFileNoOverwrite(hlSrc, hlDst); err != nil {
+			t.Fatalf("跨路径同 inode 硬链接 Move 失败：%v", err)
+		}
+		if _, err := os.Lstat(hlSrc); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("跨路径硬链接 Move 后源链接必须被移除，stat err=%v", err)
+		}
+		if b, err := os.ReadFile(hlDst); err != nil || string(b) != "hl-body" {
+			t.Fatalf("目标硬链接内容受损：content=%q err=%v", string(b), err)
+		}
+	})
+
+	t.Run("openlist_404_custom_message_move_retry_preserves_subtitles_and_115_same_id_copy_rejected", func(t *testing.T) {
+		// 1. OpenList 返回 code=404 且非英文短语（如 "文件不存在"）时应识别为不存在并正常完成移动、回滚与重命名。
+		var (
+			olMu       sync.Mutex
+			olFiles    = map[string]string{"/src/raw.mkv": "vid-sig", "/src/raw.zh.srt": "sub-sig"}
+			olCopyHits int
+			olMoveHits int
+		)
+		olSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := io.ReadAll(r.Body)
+			olMu.Lock()
+			defer olMu.Unlock()
+			switch r.URL.Path {
+			case "/api/fs/get":
+				var req struct {
+					Path string `json:"path"`
+				}
+				_ = json.Unmarshal(body, &req)
+				if sig, ok := olFiles[req.Path]; ok {
+					_, _ = fmt.Fprintf(w, `{"code":200,"message":"success","data":{"name":%q,"sign":%q}}`, path.Base(req.Path), sig)
+					return
+				}
+				_, _ = io.WriteString(w, `{"code":404,"message":"文件不存在"}`)
+			case "/api/fs/move":
+				var req struct {
+					SrcDir string   `json:"src_dir"`
+					DstDir string   `json:"dst_dir"`
+					Names  []string `json:"names"`
+				}
+				_ = json.Unmarshal(body, &req)
+				olMoveHits++
+				for _, n := range req.Names {
+					src := path.Join(req.SrcDir, n)
+					sig, ok := olFiles[src]
+					if !ok {
+						_, _ = io.WriteString(w, `{"code":500,"message":"source missing"}`)
+						return
+					}
+					delete(olFiles, src)
+					olFiles[path.Join(req.DstDir, n)] = sig
+				}
+				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"tasks":[]}}`)
+			case "/api/fs/copy":
+				olCopyHits++
+				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"tasks":[]}}`)
+			case "/api/fs/rename":
+				var req struct {
+					Path      string `json:"path"`
+					Name      string `json:"name"`
+					Overwrite bool   `json:"overwrite"`
+				}
+				_ = json.Unmarshal(body, &req)
+				if req.Overwrite {
+					t.Errorf("OpenList 必须传 overwrite=false")
+				}
+				sig, ok := olFiles[req.Path]
+				if !ok {
+					_, _ = io.WriteString(w, `{"code":500,"message":"rename source missing"}`)
+					return
+				}
+				dst := path.Join(path.Dir(req.Path), req.Name)
+				delete(olFiles, req.Path)
+				olFiles[dst] = sig
+				_, _ = io.WriteString(w, `{"code":200,"message":"success"}`)
+			default:
+				t.Errorf("unexpected OpenList endpoint: %s", r.URL.Path)
+			}
+		}))
+		defer olSrv.Close()
+		olClient := openlist.NewClient(1, olSrv.URL, "", "", "tok")
+		t.Cleanup(func() { _ = olClient.Close() })
+		rOL := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, olClient)
+
+		movie := &models.Media{Name: "OpenListRetry"}
+		if err := db.Db.Create(movie).Error; err != nil {
+			t.Fatal(err)
+		}
+		srcSub := &models.MediaMetaFiles{FileName: "raw.zh.srt", FileId: "/src/raw.zh.srt", PickCode: "/src/raw.zh.srt"}
+		mf := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeOpenList, RenameType: models.RenameTypeMove,
+			PathId: "/src", VideoFilename: "raw.mkv", VideoExt: ".mkv", NewVideoBaseName: "Movie (2024)",
+			MediaFiles: models.MediaFiles{
+				SubtitleFiles:    []*models.MediaMetaFiles{srcSub},
+				SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{srcSub}),
+			},
+			Media: movie,
+		}
+		if err := rOL.RenameAndMove(mf, "/dest", "/dest", "Movie (2024).mkv"); err != nil {
+			t.Fatalf("OpenList 面对 code=404 中文消息应正常完成首轮移动：%v", err)
+		}
+		// 模拟上传元数据失败后的次轮重入：源目录文件已搬空，次轮应保留已落库字幕且不清空 DB。
+		olMu.Lock()
+		movesAfterFirst := olMoveHits
+		olMu.Unlock()
+		if err := rOL.RenameAndMove(mf, "/dest", "/dest", "Movie (2024).mkv"); err != nil {
+			t.Fatalf("OpenList Move 重试失败：%v", err)
+		}
+		olMu.Lock()
+		movesAfterSecond := olMoveHits
+		olMu.Unlock()
+		if movesAfterSecond != movesAfterFirst {
+			t.Fatalf("已落库 Move 重试不应再次发起 MoveContext：before=%d after=%d", movesAfterFirst, movesAfterSecond)
+		}
+		var persisted models.Media
+		if err := db.Db.First(&persisted, movie.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		persisted.DecodeJson()
+		if len(persisted.SubtitleFiles) != 1 || persisted.SubtitleFiles[0].FileId != "/dest/Movie (2024).zh.srt" {
+			t.Fatalf("OpenList Move 重试不得清空 DB SubtitleFiles：%+v", persisted.SubtitleFiles)
+		}
+
+		// Copy 模式同位置幂等不得触发 CopyContext。
+		mfSameCopy := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeOpenList, RenameType: models.RenameTypeCopy,
+			PathId: "/dest", VideoFilename: "Movie (2024).mkv", VideoExt: ".mkv", NewVideoBaseName: "Movie (2024)",
+			MediaFiles: models.MediaFiles{
+				SubtitleFiles:    []*models.MediaMetaFiles{{FileName: "Movie (2024).zh.srt", FileId: "/dest/Movie (2024).zh.srt"}},
+				SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{{FileName: "Movie (2024).zh.srt", FileId: "/dest/Movie (2024).zh.srt"}}),
+			},
+			Media: movie,
+		}
+		if err := rOL.RenameAndMove(mfSameCopy, "/dest", "/dest", "Movie (2024).mkv"); err != nil {
+			t.Fatalf("OpenList 同位置 Copy 不应失败：%v", err)
+		}
+		olMu.Lock()
+		gotCopies := olCopyHits
+		olMu.Unlock()
+		if gotCopies != 0 {
+			t.Fatalf("OpenList 同位置 Copy 不得调用 CopyContext，实际=%d", gotCopies)
+		}
+
+		// 2. 115 Copy 若异常返回原文件 ID，必须拒绝重命名源文件。
+		var rename115Called int
+		client115 := v115open.NewClient(1, "app", "token", "refresh")
+		client115.SetTransport(&stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				return `{"state":false,"code":231011,"message":"not found"}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/copy"):
+				return `{"state":true,"code":0,"data":[{"file_id":"1001","pick_code":"src-pk"}]}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/update"):
+				rename115Called++
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}})
+		t.Cleanup(func() { _ = client115.Close() })
+		r115 := NewRename115(t.Context(), &models.ScrapePath{SourceType: models.SourceType115}, client115)
+		mf115 := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceType115, RenameType: models.RenameTypeCopy,
+			Path: "/src", VideoFilename: "raw.mkv", VideoFileId: "1001", VideoPickCode: "src-pk", VideoExt: ".mkv",
+		}
+		if err := r115.RenameAndMove(mf115, "/dest", "3001", "Movie.mkv"); err == nil {
+			t.Fatal("115 Copy 返回原文件 ID 时必须报错拒绝重命名源文件")
+		}
+		if rename115Called != 0 {
+			t.Fatalf("115 Copy 返回原文件 ID 时不得调用 ReName，实际=%d", rename115Called)
+		}
+	})
+
+	t.Run("r3_115_aux_copy_guard_shared_media_rejection_retry_sub_preservation_and_baidu_no_memory_pollution", func(t *testing.T) {
+		// 1. 115 Copy 「其他」类型图片/NFO 中转原名冲突时，不得改名目标无关文件。
+		var (
+			muAux         sync.Mutex
+			auxRenamedIDs []string
+		)
+		clientAux := v115open.NewClient(1, "app", "token", "refresh")
+		clientAux.SetTransport(&stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			muAux.Lock()
+			defer muAux.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				p := filepath.ToSlash(req.FormValue("path"))
+				switch {
+				case strings.HasSuffix(p, "/Old.nfo"):
+					return `{"state":true,"code":0,"data":{"file_id":"9010","pick_code":"other-nfo","file_name":"Old.nfo"}}`, nil
+				case strings.HasSuffix(p, "/Old-poster.jpg"):
+					return `{"state":true,"code":0,"data":{"file_id":"9011","pick_code":"other-img","file_name":"Old-poster.jpg"}}`, nil
+				default:
+					return `{"state":false,"code":231011,"message":"not found"}`, nil
+				}
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/copy"):
+				if req.FormValue("file_id") == "1001" {
+					return `{"state":true,"code":0,"data":[{"file_id":"2001","pick_code":"copied-vid"}]}`, nil
+				}
+				return `{"state":true,"code":0}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/update"):
+				auxRenamedIDs = append(auxRenamedIDs, req.FormValue("file_id"))
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}})
+		t.Cleanup(func() { _ = clientAux.Close() })
+		rAux := NewRename115(t.Context(), &models.ScrapePath{SourceType: models.SourceType115}, clientAux)
+		imgs := []*models.MediaMetaFiles{{FileName: "Old-poster.jpg", FileId: "1002"}}
+		mfAux := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeOther, ScrapeType: models.ScrapeTypeOnlyRename,
+			SourceType: models.SourceType115, RenameType: models.RenameTypeCopy,
+			Path: "/src", VideoFilename: "Old.mkv", VideoFileId: "1001", VideoPickCode: "pk-1001", VideoExt: ".mkv",
+			NewVideoBaseName: "New",
+			MediaFiles: models.MediaFiles{
+				ImageFilesJson: helpers.JsonString(imgs),
+				NfoFileId:      "1003",
+				NfoFileName:    "Old.nfo",
+			},
+		}
+		if err := rAux.RenameAndMove(mfAux, "/dest", "3001", "New.mkv"); err != nil {
+			t.Fatalf("115 Copy 其他类型不应失败：%v", err)
+		}
+		for _, rid := range auxRenamedIDs {
+			if rid == "9010" || rid == "9011" {
+				t.Fatalf("115 Copy 中转冲突时绝不可重命名目标无关图片/NFO，实际重命名 IDs=%v", auxRenamedIDs)
+			}
+		}
+
+		// 2. 两条不同 ScrapeMediaFile 共享同一已整理 Media 行时，第二条绝不可被误判为已落库重试。
+		sharedMedia := &models.Media{
+			Name: "Shared", Status: models.MediaStatusRenamed,
+			VideoFileId: "/dest/Shared.mkv", VideoPickCode: "/dest/Shared.mkv", VideoOpenListSign: "sig-shared",
+		}
+		if err := db.Db.Create(sharedMedia).Error; err != nil {
+			t.Fatal(err)
+		}
+		firstMF := &models.ScrapeMediaFile{MediaType: models.MediaTypeMovie, MediaId: sharedMedia.ID, VideoFilename: "first.mkv"}
+		secondMF := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeOpenList, RenameType: models.RenameTypeMove,
+			PathId: "/src2", VideoFilename: "second.mkv", VideoExt: ".mkv", NewVideoBaseName: "Shared",
+			MediaId: sharedMedia.ID, Media: sharedMedia,
+		}
+		if err := db.Db.Create(firstMF).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Db.Create(secondMF).Error; err != nil {
+			t.Fatal(err)
+		}
+		sharedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/fs/get" {
+				_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"Shared.mkv","sign":"sig-shared"}}`)
+				return
+			}
+			t.Errorf("shared Media conflict must not trigger write: %s", r.URL.Path)
+		}))
+		defer sharedSrv.Close()
+		sharedClient := openlist.NewClient(1, sharedSrv.URL, "", "", "tok")
+		t.Cleanup(func() { _ = sharedClient.Close() })
+		rShared := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, sharedClient)
+		if err := rShared.RenameAndMove(secondMF, "/dest", "/dest", "Shared.mkv"); err == nil {
+			t.Fatal("共享 Media 行的另一条 ScrapeMediaFile 不得被误判为合法重试")
+		}
+
+		// 3. OpenList Move 重试期间字幕预检遇 502 瞬时错误时必须保留已落库 DB SubtitleFiles。
+		retryMovie := &models.Media{
+			Name: "Sub502", Status: models.MediaStatusRenamed,
+			VideoFileId: "/dest/Sub502.mkv", VideoPickCode: "/dest/Sub502.mkv", VideoOpenListSign: "sig-502",
+			SubtitleFiles:    []*models.MediaMetaFiles{{FileName: "Sub502.zh.srt", FileId: "/dest/Sub502.zh.srt", PickCode: "/dest/Sub502.zh.srt"}},
+			SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{{FileName: "Sub502.zh.srt", FileId: "/dest/Sub502.zh.srt", PickCode: "/dest/Sub502.zh.srt"}}),
+		}
+		if err := db.Db.Create(retryMovie).Error; err != nil {
+			t.Fatal(err)
+		}
+		var sub502Lookups int
+		sub502Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := io.ReadAll(r.Body)
+			if r.URL.Path == "/api/fs/get" {
+				var req struct {
+					Path string `json:"path"`
+				}
+				_ = json.Unmarshal(body, &req)
+				if req.Path == "/dest/Sub502.mkv" {
+					_, _ = io.WriteString(w, `{"code":200,"message":"success","data":{"name":"Sub502.mkv","sign":"sig-502"}}`)
+					return
+				}
+				sub502Lookups++
+				_, _ = io.WriteString(w, `{"code":403,"message":"permission denied"}`)
+				return
+			}
+			t.Errorf("unexpected write on 502 retry: %s", r.URL.Path)
+		}))
+		defer sub502Srv.Close()
+		sub502Client := openlist.NewClient(1, sub502Srv.URL, "", "", "tok")
+		t.Cleanup(func() { _ = sub502Client.Close() })
+		rSub502 := NewRenameOpenList(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeOpenList}, sub502Client)
+		srcSub502 := &models.MediaMetaFiles{FileName: "raw.zh.srt", FileId: "/src/raw.zh.srt"}
+		mfSub502 := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeOpenList, RenameType: models.RenameTypeMove,
+			PathId: "/src", VideoFilename: "raw.mkv", VideoExt: ".mkv", NewVideoBaseName: "Sub502",
+			MediaFiles: models.MediaFiles{SubtitleFiles: []*models.MediaMetaFiles{srcSub502}, SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{srcSub502})},
+			Media:      retryMovie,
+		}
+		if err := rSub502.RenameAndMove(mfSub502, "/dest", "/dest", "Sub502.mkv"); err != nil {
+			t.Fatalf("OpenList Move 重试遇字幕 502 不应失败：%v", err)
+		}
+		if sub502Lookups != 1 {
+			t.Fatalf("字幕 502 瞬时错应只查 1 次并保留原记录，实际查 %d 次", sub502Lookups)
+		}
+		var persistedSub502 models.Media
+		if err := db.Db.First(&persistedSub502, retryMovie.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		persistedSub502.DecodeJson()
+		if len(persistedSub502.SubtitleFiles) != 1 || persistedSub502.SubtitleFiles[0].FileId != "/dest/Sub502.zh.srt" {
+			t.Fatalf("字幕 502 瞬时错不得清空 DB SubtitleFiles：%+v", persistedSub502.SubtitleFiles)
+		}
+
+		// 4. BaiduPan MoveBatch 失败时不得提前污染内存中的 Media.VideoFileId。
+		bdFailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Query().Get("method") {
+			case "list":
+				_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
+			case "filemanager":
+				_, _ = io.WriteString(w, `{"errno":12,"info":[{"errno":-8}]}`)
+			}
+		}))
+		defer bdFailSrv.Close()
+		bdFailClient := baidupan.NewBaiDuPanClientWithToken("tok")
+		bdFailClient.SetBaseURLs(bdFailSrv.URL, bdFailSrv.URL)
+		bdFailClient.SetAPIRateLimit(0)
+		t.Cleanup(func() { _ = bdFailClient.Close() })
+		bdFailMedia := &models.Media{Name: "FailMem"}
+		if err := db.Db.Create(bdFailMedia).Error; err != nil {
+			t.Fatal(err)
+		}
+		bdFailMF := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceTypeBaiduPan, RenameType: models.RenameTypeMove,
+			PathId: "/src", VideoFilename: "raw.mkv", VideoPickCode: "src-pk", VideoExt: ".mkv", NewVideoBaseName: "FailMem",
+			Media: bdFailMedia,
+		}
+		rBDFail := NewRenameBaiduPan(t.Context(), &models.ScrapePath{SourceType: models.SourceTypeBaiduPan}, bdFailClient)
+		if err := rBDFail.RenameAndMove(bdFailMF, "/dest", "/dest", "FailMem.mkv"); err == nil {
+			t.Fatal("MoveBatch 失败应返回错误")
+		}
+		if bdFailMedia.VideoFileId != "" {
+			t.Fatalf("MoveBatch 失败不得提前改写内存中的 VideoFileId：%q", bdFailMedia.VideoFileId)
+		}
+
+		// 5. 115 Copy 首轮中转字幕已落库但 ReName 失败后，次轮重试应补重命名并保留 DB SubtitleFiles（不清空）。
+		recordedInterSub := &models.MediaMetaFiles{FileName: "raw.zh.srt", FileId: "2002", PickCode: "copied-sub-pk"}
+		interMovie := &models.Media{
+			Name:             "Inter115",
+			Status:           models.MediaStatusRenamed,
+			VideoFileId:      "2001",
+			VideoPickCode:    "copied-vid-pk",
+			SubtitleFiles:    []*models.MediaMetaFiles{recordedInterSub},
+			SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{recordedInterSub}),
+		}
+		if err := db.Db.Create(interMovie).Error; err != nil {
+			t.Fatal(err)
+		}
+		var (
+			interMu        sync.Mutex
+			interCopyCalls int
+			interRenameTo  string
+		)
+		clientInter := v115open.NewClient(1, "app", "token", "refresh")
+		clientInter.SetTransport(&stub115Transport{handler: func(req *http.Request) (string, error) {
+			if req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			}
+			_ = req.ParseForm()
+			interMu.Lock()
+			defer interMu.Unlock()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/open/folder/get_info"):
+				p := filepath.ToSlash(req.FormValue("path"))
+				switch {
+				case strings.HasSuffix(p, "/New.mkv"):
+					return `{"state":true,"code":0,"data":{"file_id":"2001","pick_code":"copied-vid-pk","file_name":"New.mkv"}}`, nil
+				case strings.HasSuffix(p, "/raw.zh.srt"):
+					return `{"state":true,"code":0,"data":{"file_id":"2002","pick_code":"copied-sub-pk","file_name":"raw.zh.srt"}}`, nil
+				default:
+					return `{"state":false,"code":231011,"message":"not found"}`, nil
+				}
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/copy"):
+				interCopyCalls++
+				return `{"state":true,"code":0}`, nil
+			case strings.HasSuffix(req.URL.Path, "/open/ufile/update"):
+				if req.FormValue("file_id") == "2002" {
+					interRenameTo = req.FormValue("file_name")
+				}
+				return `{"state":true,"code":0}`, nil
+			default:
+				return `{"state":true,"code":0}`, nil
+			}
+		}})
+		t.Cleanup(func() { _ = clientInter.Close() })
+		rInter := NewRename115(t.Context(), &models.ScrapePath{SourceType: models.SourceType115}, clientInter)
+		srcInterSub := &models.MediaMetaFiles{FileName: "raw.zh.srt", FileId: "1002", PickCode: "src-sub-pk"}
+		mfInter := &models.ScrapeMediaFile{
+			MediaType: models.MediaTypeMovie, SourceType: models.SourceType115, RenameType: models.RenameTypeCopy,
+			Path: "/src", VideoFilename: "raw.mkv", VideoFileId: "1001", VideoPickCode: "src-vid-pk", VideoExt: ".mkv",
+			NewVideoBaseName: "New",
+			MediaFiles:       models.MediaFiles{SubtitleFiles: []*models.MediaMetaFiles{srcInterSub}, SubtitleFileJson: helpers.JsonString([]*models.MediaMetaFiles{srcInterSub})},
+			Media:            interMovie,
+		}
+		if err := rInter.RenameAndMove(mfInter, "/dest", "3001", "New.mkv"); err != nil {
+			t.Fatalf("115 Copy 中转已落库字幕重试失败：%v", err)
+		}
+		interMu.Lock()
+		gotInterCopies, gotInterRename := interCopyCalls, interRenameTo
+		interMu.Unlock()
+		if gotInterCopies != 0 || gotInterRename != "New.zh.srt" {
+			t.Fatalf("115 Copy 中转已落库字幕重试应零重复 Copy 并补重命名为 New.zh.srt：copies=%d rename=%q", gotInterCopies, gotInterRename)
+		}
+		var persistedInter models.Media
+		if err := db.Db.First(&persistedInter, interMovie.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		persistedInter.DecodeJson()
+		if len(persistedInter.SubtitleFiles) != 1 || persistedInter.SubtitleFiles[0].FileId != "2002" || persistedInter.SubtitleFiles[0].FileName != "New.zh.srt" {
+			t.Fatalf("115 Copy 中转字幕重试后 DB 字幕记录异常：%+v", persistedInter.SubtitleFiles)
+		}
+	})
 }

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -84,13 +85,16 @@ func AddEmbyDirectoryTargets(ctx context.Context, plan *models.EmbyDeletionPlan,
 		if blocked || len(target.CoveredKeys) == 0 || len(target.Owners) == 0 {
 			continue
 		}
+		if embyDirectoryHasUnconfirmedOwners(*plan, scope) {
+			continue
+		}
 		if err := validateEmbyDirectoryTarget(ctx, *plan, target); err != nil {
 			continue
 		}
 		if _, _, err := embyPrepareDirectory(ctx, scope, provider); err != nil && !errors.Is(err, ErrEmbyRemoteFileAbsent) {
 			continue
 		}
-		if err := embyVerifyCompletedDirectoryMembers(ctx, plan.Input, target, factory); err != nil {
+		if err := embyVerifyCompletedDirectoryMembers(ctx, plan.Input, target, func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return provider, nil }); err != nil {
 			continue
 		}
 		if len(verifiers) > 0 && verifiers[0] != nil {
@@ -108,6 +112,98 @@ func AddEmbyDirectoryTargets(ctx context.Context, plan *models.EmbyDeletionPlan,
 		plan.Targets = append(plan.Targets, target)
 	}
 	return nil
+}
+
+func embyIssueAffectsItem(issue, itemID string) bool {
+	if itemID == "" {
+		return false
+	}
+	if !strings.HasPrefix(issue, "no_confirmed_files:") && !strings.HasPrefix(issue, "source_unresolved:") {
+		return false
+	}
+	return strings.HasSuffix(issue, ":"+itemID)
+}
+
+func embyOwnerBelongsToDirectoryScope(owner models.EmbyDeletionOwner, scope models.EmbyDirectoryScope, ownersByID map[string]models.EmbyDeletionOwner) bool {
+	switch scope.MediaType {
+	case "Movie":
+		if owner.Item.ItemId == scope.ItemID || (owner.Item.PartOfItemID != "" && owner.Item.PartOfItemID == scope.ItemID) {
+			return true
+		}
+	case "Season":
+		if owner.Item.SeasonId == scope.ItemID {
+			return true
+		}
+		if owner.Item.PartOfItemID != "" {
+			if parent, ok := ownersByID[owner.Item.PartOfItemID]; ok && parent.Item.SeasonId == scope.ItemID {
+				return true
+			}
+		}
+	case "Series":
+		if owner.Item.SeriesId == scope.ItemID {
+			return true
+		}
+		if owner.Item.PartOfItemID != "" {
+			if parent, ok := ownersByID[owner.Item.PartOfItemID]; ok && parent.Item.SeriesId == scope.ItemID {
+				return true
+			}
+		}
+	}
+	if metadata, err := DecodeEmbyMetadata(owner.Evidence.SidecarsJSON); err == nil {
+		if slices.ContainsFunc(metadata.DirectoryScopes, func(known models.EmbyDirectoryScope) bool {
+			return models.EmbyJSON(known) == models.EmbyJSON(scope)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// embyDirectoryHasUnconfirmedOwners 阻止在存在未确认成员、异常目标或补查未解决来源时将目录升级为整目录递归删除，
+// 让已确认成员安全降级回逐文件删除。
+func embyDirectoryHasUnconfirmedOwners(plan models.EmbyDeletionPlan, scope models.EmbyDirectoryScope) bool {
+	if slices.Contains(plan.Issues, "candidate_unresolved") {
+		return true
+	}
+	ownersByID := make(map[string]models.EmbyDeletionOwner, len(plan.Input.Owners))
+	for _, owner := range plan.Input.Owners {
+		if owner.Item.ItemId != "" {
+			ownersByID[owner.Item.ItemId] = owner
+		}
+	}
+	confirmedVideoOwners := make(map[models.EmbyDeletionOwnerRef]bool, len(plan.Input.Owners))
+	invalidOwners := make(map[models.EmbyDeletionOwnerRef]bool)
+	for _, member := range plan.Targets {
+		if member.Kind == "directory" {
+			continue
+		}
+		if member.Reason != "" || member.File.Reason != "" {
+			for _, ref := range member.Owners {
+				invalidOwners[ref] = true
+			}
+			continue
+		}
+		if member.Kind == "video" {
+			for _, ref := range member.Owners {
+				confirmedVideoOwners[ref] = true
+			}
+		}
+	}
+	for _, owner := range plan.Input.Owners {
+		if !embyOwnerBelongsToDirectoryScope(owner, scope, ownersByID) {
+			continue
+		}
+		ref := embyOwnerRef(owner)
+		if invalidOwners[ref] || !confirmedVideoOwners[ref] {
+			return true
+		}
+		for _, issue := range plan.Issues {
+			if embyIssueAffectsItem(issue, owner.Item.ItemId) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func embyDirectoryFullPath(scope models.EmbyDirectoryScope) string {
@@ -159,6 +255,9 @@ func validateEmbyDirectoryTarget(ctx context.Context, plan models.EmbyDeletionPl
 	if !validEmbyDirectoryScope(scope) || scope.Root != target.File || scope.MediaType != plan.Input.ItemType || scope.ItemID != plan.Input.ItemID || target.Key != "directory:"+EmbyDirectoryScopeKey(scope) ||
 		!slices.ContainsFunc(plan.Input.DirectoryScopes, func(known models.EmbyDirectoryScope) bool { return models.EmbyJSON(known) == models.EmbyJSON(scope) }) {
 		return ErrEmbyIdentityAmbiguous
+	}
+	if embyDirectoryHasUnconfirmedOwners(plan, scope) {
+		return errors.New("媒体目录仍存在未确认或未解析来源的成员，禁止整目录删除")
 	}
 	seen := map[string]bool{}
 	var sourceBindings []models.EmbyDeletionSupplement
@@ -552,15 +651,103 @@ func ValidateEmbyDirectoryTarget(ctx context.Context, plan models.EmbyDeletionPl
 	return validateEmbyDirectoryTarget(ctx, plan, target)
 }
 
-// 持久成功只排除旧关联；原对象再出现时仍须保留，不把成功当成永久缺失。
+func embyPlannedDirectoryVideos(input models.EmbyDeletionInput, target models.EmbyDeletionTarget) []models.EmbyFrozenFile {
+	if target.Directory == nil {
+		return nil
+	}
+	scope := *target.Directory
+	seen := make(map[string]struct{})
+	var videos []models.EmbyFrozenFile
+	add := func(file models.EmbyFrozenFile) {
+		if file.Reason != "" || !embyDirectoryContainsFile(scope, file) {
+			return
+		}
+		key := EmbyDeletionFileKey(file)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		videos = append(videos, file)
+	}
+	for _, owner := range input.Owners {
+		if !slices.Contains(target.Owners, embyOwnerRef(owner)) {
+			continue
+		}
+		for _, file := range owner.Files {
+			add(file)
+		}
+	}
+	for _, binding := range target.SourceBindings {
+		add(binding.File)
+	}
+	return videos
+}
+
+func embyLedgerVideoCoveredByPlan(ledger models.EmbyFrozenFile, planned []models.EmbyFrozenFile) bool {
+	ledgerPhys := embyDeletionPhysicalKey(ledger)
+	if ledgerPhys == "" {
+		return false
+	}
+	for _, p := range planned {
+		if ledger.SourceType != p.SourceType || ledger.AccountID != p.AccountID || ledger.AccountIdentity != p.AccountIdentity {
+			continue
+		}
+		if embySupplementFilesMatch(ledger, p) {
+			return true
+		}
+		if embyDeletionPhysicalKey(p) != ledgerPhys {
+			continue
+		}
+		l, r := embyRemoteFromFrozen(ledger), embyRemoteFromFrozen(p)
+		l.Path, _ = models.EmbyRemoteDirectory(l.Path)
+		r.Path, _ = models.EmbyRemoteDirectory(r.Path)
+		l.PickCode, r.PickCode = "", ""
+		if ledger.SourceType == models.SourceTypeBaiduPan {
+			if normParent, ok := models.EmbyRemoteDirectory(l.ParentID); ok {
+				l.ParentID = normParent
+			} else if l.ParentID == "" {
+				l.ParentID = l.Path
+			}
+			if normParent, ok := models.EmbyRemoteDirectory(r.ParentID); ok {
+				r.ParentID = normParent
+			} else if r.ParentID == "" {
+				r.ParentID = r.Path
+			}
+		}
+		if l.SHA1 != "" && strings.EqualFold(l.SHA1, r.SHA1) {
+			l.SHA1, r.SHA1 = "", ""
+		}
+		if l.MTime != 0 && r.MTime != 0 && helpers.SameSecondUnixMilli(l.MTime, r.MTime) {
+			l.MTime, r.MTime = 0, 0
+		}
+		if l == r {
+			return true
+		}
+	}
+	return false
+}
+
+// 持久成功只排除旧关联；原对象再出现时仍须保留，同时拒绝目录账本中存在未纳入本次删除计划的受管视频。
 func embyVerifyCompletedDirectoryMembers(ctx context.Context, input models.EmbyDeletionInput, target models.EmbyDeletionTarget, factory EmbyDeleteProviderFactory) error {
+	covered := make(map[string]struct{}, len(target.CoveredKeys))
+	for _, key := range target.CoveredKeys {
+		covered[key] = struct{}{}
+	}
+	plannedVideos := embyPlannedDirectoryVideos(input, target)
 	checked := map[string]struct{}{}
+	verifiedDeleted := map[string]struct{}{}
 	return ForEachEmbyDirectoryLedgerFilesPage(ctx, *target.Directory, EmbyDirectoryLedgerPageSize, func(page []models.SyncFile) error {
 		byKey := make(map[string]models.EmbyFrozenFile, len(page))
+		unplannedVideos := make(map[string]models.EmbyFrozenFile)
 		keys := make([]string, 0, len(page))
 		for _, file := range page {
 			frozen := embyFrozenFileFromSyncFile(file, target.File.AccountIdentity, "")
 			key := EmbyDeletionFileKey(frozen)
+			if file.IsVideo {
+				if _, inPlan := covered[key]; !inPlan && !embyLedgerVideoCoveredByPlan(frozen, plannedVideos) {
+					unplannedVideos[key] = frozen
+				}
+			}
 			if _, already := checked[key]; already {
 				continue
 			}
@@ -568,15 +755,28 @@ func embyVerifyCompletedDirectoryMembers(ctx context.Context, input models.EmbyD
 			byKey[key] = frozen
 			keys = append(keys, key)
 		}
-		if len(keys) == 0 {
-			return nil
-		}
 		var successes []string
-		if err := db.Db.WithContext(ctx).Model(&models.EmbyWebhookTarget{}).
-			Where("webhook_record_id IN (?)", db.Db.Model(&models.EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
-			Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, keys, []models.EmbyDeletionOutcome{models.EmbyDeletionDeleted, models.EmbyDeletionAlreadyAbsent}).
-			Distinct("target_key").Pluck("target_key", &successes).Error; err != nil {
-			return err
+		if len(keys) > 0 {
+			if err := db.Db.WithContext(ctx).Model(&models.EmbyWebhookTarget{}).
+				Where("webhook_record_id IN (?)", db.Db.Model(&models.EmbyWebhookRecord{}).Select("id").Where("media_server_type = ?", input.MediaServerType)).
+				Where("server_id = ? AND server_config_key = ? AND target_key IN ? AND outcome IN ?", input.ServerID, input.ServerConfigKey, keys, []models.EmbyDeletionOutcome{models.EmbyDeletionDeleted, models.EmbyDeletionAlreadyAbsent}).
+				Distinct("target_key").Pluck("target_key", &successes).Error; err != nil {
+				return err
+			}
+		}
+		successSet := make(map[string]struct{}, len(successes))
+		for _, key := range successes {
+			successSet[key] = struct{}{}
+		}
+		// 存在既不在本次计划也无历史删除记录的受管视频时立即早退，避免对本页其余历史成功项发起多余云端 Stat。
+		for key := range unplannedVideos {
+			if _, wasVerified := verifiedDeleted[key]; wasVerified {
+				continue
+			}
+			if _, hasSuccess := successSet[key]; hasSuccess {
+				continue
+			}
+			return errors.New("媒体目录存在未纳入本次删除计划的受管视频文件，禁止整目录删除")
 		}
 		for _, key := range successes {
 			provider, err := factory(byKey[key])
@@ -586,6 +786,7 @@ func embyVerifyCompletedDirectoryMembers(ctx context.Context, input models.EmbyD
 			if _, err := provider.Stat(ctx, byKey[key]); !errors.Is(err, ErrEmbyRemoteFileAbsent) {
 				return errors.New("曾完成删除的原成员尚不能确认缺失，保留媒体目录")
 			}
+			verifiedDeleted[key] = struct{}{}
 		}
 		return nil
 	})
