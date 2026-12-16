@@ -1,6 +1,6 @@
 import type { AxiosInstance } from 'axios'
 import { SERVER_URL } from '@/constants/http'
-import { HttpResponseError } from '@/http/errors'
+import { HttpResponseError, type HttpErrorResponse } from '@/http/errors'
 import type {
   DirectoryUploadOverwriteMode,
   DirectoryUploadRule,
@@ -80,6 +80,16 @@ export const directoryUploadPublicMessages: Readonly<Record<string, string>> = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
+const unwrapDirectoryUploadRule = (
+  response: HttpErrorResponse & { data: APIResponse<DirectoryUploadRule> },
+): DirectoryUploadRule => {
+  const data = unwrapResponse(response).data
+  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
+    throw new HttpResponseError(response)
+  }
+  return data
+}
+
 const baseURL = `${SERVER_URL}/directory-uploads`
 
 export async function listDirectoryUploads(
@@ -105,11 +115,7 @@ export async function getDirectoryUpload(
   id: number,
 ): Promise<DirectoryUploadRule> {
   const response = await http.get<APIResponse<DirectoryUploadRule>>(`${baseURL}/${id}`)
-  const data = unwrapResponse(response).data
-  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
-    throw new HttpResponseError(response)
-  }
-  return data
+  return unwrapDirectoryUploadRule(response)
 }
 
 export async function createDirectoryUpload(
@@ -119,11 +125,7 @@ export async function createDirectoryUpload(
   const response = await http.post<APIResponse<DirectoryUploadRule>>(baseURL, payload, {
     headers: { 'Content-Type': 'application/json' },
   })
-  const data = unwrapResponse(response).data
-  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
-    throw new HttpResponseError(response)
-  }
-  return { ...getSettingsSaveResult(response), data }
+  return { ...getSettingsSaveResult(response), data: unwrapDirectoryUploadRule(response) }
 }
 
 export async function updateDirectoryUpload(
@@ -134,11 +136,20 @@ export async function updateDirectoryUpload(
   const response = await http.put<APIResponse<DirectoryUploadRule>>(`${baseURL}/${id}`, payload, {
     headers: { 'Content-Type': 'application/json' },
   })
-  const data = unwrapResponse(response).data
-  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
-    throw new HttpResponseError(response)
-  }
-  return { ...getSettingsSaveResult(response), data }
+  return { ...getSettingsSaveResult(response), data: unwrapDirectoryUploadRule(response) }
+}
+
+export async function setDirectoryUploadEnabled(
+  http: AxiosInstance,
+  id: number,
+  enabled: boolean,
+): Promise<SettingsSaveResult & { data: DirectoryUploadRule }> {
+  const response = await http.post<APIResponse<DirectoryUploadRule>>(
+    `${baseURL}/${id}/enabled`,
+    { enabled },
+    { headers: { 'Content-Type': 'application/json' } },
+  )
+  return { ...getSettingsSaveResult(response), data: unwrapDirectoryUploadRule(response) }
 }
 
 export async function deleteDirectoryUpload(
@@ -162,11 +173,7 @@ export async function bindDirectoryUpload(
     { sync_path_id: syncPathId },
     { headers: { 'Content-Type': 'application/json' } },
   )
-  const data = unwrapResponse(response).data
-  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
-    throw new HttpResponseError(response)
-  }
-  return { ...getSettingsSaveResult(response), data }
+  return { ...getSettingsSaveResult(response), data: unwrapDirectoryUploadRule(response) }
 }
 
 export async function unbindDirectoryUpload(
@@ -174,11 +181,7 @@ export async function unbindDirectoryUpload(
   id: number,
 ): Promise<SettingsSaveResult & { data: DirectoryUploadRule }> {
   const response = await http.post<APIResponse<DirectoryUploadRule>>(`${baseURL}/${id}/unbind`)
-  const data = unwrapResponse(response).data
-  if (!isRecord(data) || typeof data.id !== 'number' || data.id <= 0) {
-    throw new HttpResponseError(response)
-  }
-  return { ...getSettingsSaveResult(response), data }
+  return { ...getSettingsSaveResult(response), data: unwrapDirectoryUploadRule(response) }
 }
 
 export async function scanDirectoryUpload(

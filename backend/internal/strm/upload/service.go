@@ -1768,7 +1768,7 @@ func cleanupInitialStatus(rule *models.DirectoryUploadRule) models.UploadSourceC
 }
 
 func cleanRemoteFilePath(rootPath string, rel string) string {
-	return joinRemoteFilePath(strings.TrimSpace(rootPath), rel)
+	return joinRemoteFilePath(rootPath, rel)
 }
 
 func joinRemoteFilePath(parentPath string, rel string) string {
@@ -2167,8 +2167,8 @@ func (client *open115RemoteClient) EnsureDir(ctx context.Context, rule *models.D
 	if parentID == "" {
 		return RemoteDirectory{}, errors.New("远端根目录 ID 为空")
 	}
-	rootPath := strings.TrimSpace(rule.RemoteRootPath)
-	if rootPath == "" {
+	rootPath := rule.RemoteRootPath
+	if strings.TrimSpace(rootPath) == "" {
 		rootPath = "/"
 	}
 	relativeDir = strings.Trim(filepath.ToSlash(relativeDir), "/")

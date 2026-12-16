@@ -682,6 +682,7 @@ func TestUploadOpenListDirectoryMonitorTaskGateSourceCleanup(t *testing.T) {
 		helpers.OpenListLog = helpers.AppLogger
 
 		var phase atomic.Int32
+		var getCalls atomic.Int32
 		pollEntered := make(chan struct{}, 1)
 		remoteModified := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -700,7 +701,8 @@ func TestUploadOpenListDirectoryMonitorTaskGateSourceCleanup(t *testing.T) {
 				}
 				writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-strm-nfo","state":2,"status":"succeeded","progress":100}}`)
 			case "/api/fs/get":
-				writeOpenListResponse(w, fmt.Sprintf(`{"code":200,"data":{"id":"f-nfo","name":"movie.nfo","size":12,"modified":"%s"}}`, remoteModified.Format(time.RFC3339)))
+				getCalls.Add(1)
+				writeOpenListResponse(w, fmt.Sprintf(`{"code":200,"data":{"id":"f-nfo","name":"movie.nfo","size":10,"modified":"%s"}}`, remoteModified.Format(time.RFC3339)))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -770,6 +772,117 @@ func TestUploadOpenListDirectoryMonitorTaskGateSourceCleanup(t *testing.T) {
 		}
 		if !infoAfter.ModTime().UTC().Equal(newerMtime) {
 			t.Fatalf("本地已修改的 STRM 元数据文件不得被旧远端时间覆盖：got=%v want=%v", infoAfter.ModTime().UTC(), newerMtime)
+		}
+		if getCalls.Load() != 1 {
+			t.Fatalf("STRM 续等核实应复用单次 /api/fs/get 详情结果，实际调用 %d 次", getCalls.Load())
+		}
+	})
+
+	t.Run("复用历史remote_task_id返回成功但远端文件已缺失或被替换时绝不删源并清空任务ID重传", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			getResp         string
+			httpStatus      int
+			wantClearedTID  bool
+			wantCompleteNow bool
+		}{
+			{
+				name:           "远端文件已删除_业务500_object_not_found",
+				getResp:        `{"code":500,"message":"object not found"}`,
+				httpStatus:     http.StatusOK,
+				wantClearedTID: true,
+			},
+			{
+				name:           "远端文件被替换为不同大小",
+				getResp:        `{"code":200,"data":{"id":"obj-other","name":"episode.mkv","size":999,"is_dir":false}}`,
+				httpStatus:     http.StatusOK,
+				wantClearedTID: true,
+			},
+			{
+				name:           "远端文件SHA1不匹配",
+				getResp:        `{"code":200,"data":{"id":"obj-bad-hash","name":"episode.mkv","size":22,"is_dir":false,"hash_info":{"sha1":"0000000000000000000000000000000000000000"}}}`,
+				httpStatus:     http.StatusOK,
+				wantClearedTID: true,
+			},
+			{
+				name:           "查详情遇临时503保留remote_task_id不删源",
+				getResp:        `{"code":503,"message":"service unavailable"}`,
+				httpStatus:     http.StatusServiceUnavailable,
+				wantClearedTID: false,
+			},
+			{
+				name:            "远端文件存在且大小一致无hash_info允许完成收尾",
+				getResp:         `{"code":200,"data":{"id":"obj-ok","name":"episode.mkv","size":22,"is_dir":false}}`,
+				httpStatus:      http.StatusOK,
+				wantCompleteNow: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var putCalls atomic.Int32
+				var getCalls atomic.Int32
+				task, _, srcFile, hookCalls := setupFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/fs/put":
+						putCalls.Add(1)
+						_, _ = io.Copy(io.Discard, r.Body)
+						writeOpenListResponse(w, `{"code":200,"data":{"task":{"id":"tid-reupload","state":2,"status":"succeeded"}}}`)
+					case "/api/task/upload/info":
+						writeOpenListResponse(w, `{"code":200,"data":{"id":"tid-old","state":2,"status":"succeeded","progress":100}}`)
+					case "/api/fs/get":
+						getCalls.Add(1)
+						w.WriteHeader(tc.httpStatus)
+						writeOpenListResponse(w, tc.getResp)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				})
+				if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Update("remote_task_id", "tid-old").Error; err != nil {
+					t.Fatal(err)
+				}
+				task.RemoteTaskId = "tid-old"
+
+				ExecuteUploadTask(t.Context(), task)
+
+				var got models.DbUploadTask
+				if err := db.Db.First(&got, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if getCalls.Load() < 1 {
+					t.Fatal("续等历史任务成功前必须调用 /api/fs/get 核实远端文件")
+				}
+				if tc.wantCompleteNow {
+					if putCalls.Load() != 0 || got.Status != models.UploadStatusCompleted || got.RemoteFileId != "obj-ok" || len(*hookCalls) != 1 {
+						t.Fatalf("远端文件核实通过时应无需重传直接收尾：put=%d status=%s remote_file_id=%q hooks=%v err=%q", putCalls.Load(), got.Status.String(), got.RemoteFileId, *hookCalls, got.Error)
+					}
+					return
+				}
+				if got.Status != models.UploadStatusFailed || len(*hookCalls) != 0 {
+					t.Fatalf("远端核实未通过时绝不可标完成或触发删源：status=%s hooks=%v", got.Status.String(), *hookCalls)
+				}
+				if _, err := os.Stat(srcFile); err != nil {
+					t.Fatalf("本地唯一源文件必须保留：%v", err)
+				}
+				if tc.wantClearedTID {
+					if got.RemoteTaskId != "" {
+						t.Fatalf("远端文件缺失或内容不符应清空 remote_task_id，实际=%q", got.RemoteTaskId)
+					}
+					// 清空后重新排队应走全新 PUT 真正上传并完成。
+					if err := db.Db.Model(&models.DbUploadTask{}).Where("id = ?", task.ID).Update("status", models.UploadStatusPending).Error; err != nil {
+						t.Fatal(err)
+					}
+					got.Status = models.UploadStatusPending
+					ExecuteUploadTask(t.Context(), &got)
+					var afterRetry models.DbUploadTask
+					if err := db.Db.First(&afterRetry, task.ID).Error; err != nil {
+						t.Fatal(err)
+					}
+					if putCalls.Load() != 1 || afterRetry.Status != models.UploadStatusCompleted || len(*hookCalls) != 1 {
+						t.Fatalf("清空旧任务 ID 后重试应重新 PUT 并成功收尾：put=%d status=%s hooks=%v err=%q", putCalls.Load(), afterRetry.Status.String(), *hookCalls, afterRetry.Error)
+					}
+				} else if got.RemoteTaskId != "tid-old" {
+					t.Fatalf("临时查详情错误应保留 remote_task_id，实际=%q", got.RemoteTaskId)
+				}
+			})
 		}
 	})
 

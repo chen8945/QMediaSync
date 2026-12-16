@@ -448,6 +448,18 @@ func TestStage3BDirectoryUploadsCRUDAndSyncPathDeleteActions(t *testing.T) {
 	if updateRec.Code != http.StatusOK || !strings.Contains(updateRec.Body.String(), "独立监控已更新") {
 		t.Fatalf("更新规则失败：code=%d body=%s", updateRec.Code, updateRec.Body.String())
 	}
+	disableRec := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/enabled", ruleID), map[string]any{
+		"enabled": false,
+	}, "session", nil)
+	if disableRec.Code != http.StatusOK || !strings.Contains(disableRec.Body.String(), `"enabled":false`) {
+		t.Fatalf("局部停用规则失败：code=%d body=%s", disableRec.Code, disableRec.Body.String())
+	}
+	enableRec := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/enabled", ruleID), map[string]any{
+		"enabled": true,
+	}, "session", nil)
+	if enableRec.Code != http.StatusOK || !strings.Contains(enableRec.Body.String(), `"enabled":true`) {
+		t.Fatalf("局部启用规则失败：code=%d body=%s", enableRec.Code, enableRec.Body.String())
+	}
 
 	// 4. 绑定到同步目录 + 触发单规则扫描 + 解绑。
 	bindRec := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/bind", ruleID), map[string]any{

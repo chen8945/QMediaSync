@@ -470,9 +470,8 @@ import {
   directoryUploadPublicMessages,
   listDirectoryUploads,
   scanDirectoryUpload,
+  setDirectoryUploadEnabled,
   unbindDirectoryUpload,
-  updateDirectoryUpload,
-  type SaveDirectoryUploadPayload,
 } from '@/api/directoryUploads'
 import { fetchSyncPaths, type SyncPath } from '@/api/syncPaths'
 import CopyTextButton from '@/components/common/CopyTextButton.vue'
@@ -656,39 +655,6 @@ const formatLastScanStats = (rule: DirectoryUploadRule): string => {
   return `候选 ${candidates} · 跳过 ${skipped} · 耗时 ${duration}`
 }
 
-const buildTogglePayload = (
-  rule: DirectoryUploadRule,
-  nextEnabled: boolean,
-): SaveDirectoryUploadPayload => ({
-  sync_path_id: isBoundRule(rule) ? rule.sync_path_id : null,
-  account_id: rule.account_id,
-  name: rule.name ?? '',
-  source_type: rule.source_type || '',
-  enabled: nextEnabled,
-  monitor_path: rule.monitor_path,
-  remote_root_path: rule.remote_root_path,
-  remote_root_id: rule.remote_root_id,
-  recursive: rule.recursive,
-  upload_metadata: rule.upload_metadata,
-  watch_mode: rule.watch_mode,
-  startup_scan_enabled: rule.startup_scan_enabled,
-  processed_cache_ttl_seconds: rule.processed_cache_ttl_seconds,
-  delete_source_after_success: rule.delete_source_after_success,
-  ignore_patterns: Array.isArray(rule.ignore_patterns) ? [...rule.ignore_patterns] : [],
-  overwrite_mode: rule.overwrite_mode,
-  strm_enabled: rule.strm_enabled !== false,
-  local_strm_path: rule.local_strm_path ?? '',
-  custom_strm_config: rule.custom_strm_config === true,
-  strm_base_url: rule.strm_base_url ?? '',
-  strm_url_path_mode: rule.strm_url_path_mode ?? -1,
-  video_exts_json: rule.video_exts_json ?? '',
-  meta_exts_json: rule.meta_exts_json ?? '',
-  exclude_names_json: rule.exclude_names_json ?? '',
-  exclude_name_regexes_json: rule.exclude_name_regexes_json ?? '',
-  min_video_size_bytes: rule.min_video_size_bytes ?? null,
-  refresh_media_servers: rule.refresh_media_servers !== false,
-})
-
 const loadAll = async () => {
   if (!requestGate.isActive()) return
   const requestId = requestGate.next()
@@ -741,7 +707,7 @@ const handleToggleEnabled = async (rule: DirectoryUploadRule, nextEnabled: boole
   if (!requestGate.isActive() || toggling.isAnyPending(id, deleting)) return
   await toggling.run(id, async () => {
     try {
-      const result = await updateDirectoryUpload(http, id, buildTogglePayload(rule, nextEnabled))
+      const result = await setDirectoryUploadEnabled(http, id, nextEnabled)
       if (!requestGate.isActive()) return
       const index = rules.value.findIndex((item) => item.id === id)
       if (index !== -1) {

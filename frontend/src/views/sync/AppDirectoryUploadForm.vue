@@ -637,7 +637,7 @@ const formDirty = useSettingsDirty(
       name: value.name.trim(),
       enabled: value.enabled,
       monitor_path: value.monitor_path.trim(),
-      remote_root_path: value.remote_root_path.trim(),
+      remote_root_path: value.remote_root_path,
       remote_root_id: value.remote_root_id.trim(),
       recursive: value.recursive,
       upload_metadata: value.upload_metadata,
@@ -768,8 +768,8 @@ const parseJsonStringArray = (raw?: string): string[] => {
 }
 
 const normalizeRemotePath = (value: string): string => {
-  let normalized = value.trim().replace(/\\/g, '/').replace(/\/+/g, '/')
-  if (!normalized) return ''
+  if (!value.trim()) return ''
+  let normalized = value.replace(/\\/g, '/').replace(/\/+/g, '/')
   if (!normalized.startsWith('/')) normalized = `/${normalized}`
   if (normalized.length > 1) normalized = normalized.replace(/\/+$/, '')
   return normalized
@@ -821,7 +821,19 @@ const formRules: FormRules = {
     },
   ],
   monitor_path: [{ required: true, message: '请选择或填写本地监控目录', trigger: 'blur' }],
-  remote_root_path: [{ required: true, message: '请选择远端上传目录', trigger: 'blur' }],
+  remote_root_path: [
+    {
+      required: true,
+      validator: (_rule, value: string, callback) => {
+        if (!value || !value.trim()) {
+          callback(new Error('请选择远端上传目录'))
+          return
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
   local_strm_path: [
     {
       validator: (_rule, value: string, callback) => {
@@ -1062,7 +1074,7 @@ const buildPayload = (): SaveDirectoryUploadPayload => {
       : form.source_type,
     enabled: form.enabled,
     monitor_path: form.monitor_path.trim(),
-    remote_root_path: form.remote_root_path.trim(),
+    remote_root_path: form.remote_root_path,
     remote_root_id: form.remote_root_id.trim(),
     recursive: form.recursive,
     upload_metadata: form.upload_metadata,

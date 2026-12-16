@@ -567,7 +567,7 @@ func buildRulesWithDB(tx *gorm.DB, syncPath *models.SyncPath, inputs []Directory
 		rule.SourceType = syncPath.SourceType
 		rule.Enabled = input.Enabled
 		rule.MonitorPath = strings.TrimSpace(input.MonitorPath)
-		rule.RemoteRootPath = strings.TrimSpace(input.RemoteRootPath)
+		rule.RemoteRootPath = input.RemoteRootPath
 		rule.RemoteRootId = strings.TrimSpace(input.RemoteRootID)
 		rule.Recursive = input.Recursive
 		rule.UploadMetadata = input.UploadMetadata

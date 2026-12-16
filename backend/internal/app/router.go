@@ -118,12 +118,12 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 	// 高危账号、安全配置、运维、更新与备份路由仅允许浏览器登录会话访问（拒绝 API Key）
 	sessionAPI := api.Group("", controllers.RequireSessionAuthMiddleware())
 	// 新版 STRM Webhook 与任务管理（同时允许浏览器会话与 API Key）
-	api.POST("/strm/webhook/files", controllers.StrmWebhookFile)
-	api.POST("/strm/webhook/files/batch", controllers.StrmWebhookFileBatch)
-	api.POST("/strm/webhook/directories", controllers.StrmWebhookDirectory)
-	api.GET("/strm/tasks", controllers.ListStrmTasks)
-	api.GET("/strm/tasks/:id", controllers.GetStrmTaskDetail)
-	api.POST("/strm/tasks/:id/cancel", controllers.CancelStrmTask)
+	api.POST("/strm/webhook/files", controllers.StrmWebhookFile)            // 通过 Webhook 提交单文件 STRM 任务
+	api.POST("/strm/webhook/files/batch", controllers.StrmWebhookFileBatch) // 通过 Webhook 批量提交文件 STRM 任务
+	api.POST("/strm/webhook/directories", controllers.StrmWebhookDirectory) // 通过 Webhook 提交目录 STRM 任务
+	api.GET("/strm/tasks", controllers.ListStrmTasks)                       // 查询 STRM 生成任务列表
+	api.GET("/strm/tasks/:id", controllers.GetStrmTaskDetail)               // 查询 STRM 生成任务详情
+	api.POST("/strm/tasks/:id/cancel", controllers.CancelStrmTask)          // 取消在途 STRM 生成任务
 	{
 		api.GET("/scrape/tmp-image", controllers.ScrapeTmpImage)           // 获取临时图片
 		api.GET("/scrape/records/export", controllers.ExportScrapeRecords) // 导出刮削记录
@@ -249,7 +249,6 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/jellyfin/sync/start", controllers.StartJellyfinSync)     // 手动启动 Jellyfin 同步
 		api.GET("/jellyfin/sync/status", controllers.GetJellyfinSyncStatus) // 获取 Jellyfin 同步状态
 		api.GET("/jellyfin/libraries", controllers.GetJellyfinLibraries)    // 获取 Jellyfin 媒体库列表
-		// 删除媒体库与同步目录关联
 
 		api.GET("/directory-operations", controllers.ListDirectoryOperations)   // 查询目录操作进度和结果
 		api.GET("/directory-operations/:id", controllers.GetDirectoryOperation) // 查询单次目录操作结果
@@ -273,14 +272,15 @@ func setRouter(r *gin.Engine, mediaSettings *controllers.MediaLibraryConfigContr
 		api.POST("/sync/manual", controllers.ManualSync)                        // 手动同步
 
 		// 独立目录监控规则管理接口
-		api.GET("/directory-uploads", controllers.ListDirectoryUploads)
-		api.GET("/directory-uploads/:id", controllers.GetDirectoryUpload)
-		api.POST("/directory-uploads", controllers.CreateDirectoryUpload)
-		api.PUT("/directory-uploads/:id", controllers.UpdateDirectoryUpload)
-		api.DELETE("/directory-uploads/:id", controllers.DeleteDirectoryUpload)
-		api.POST("/directory-uploads/:id/bind", controllers.BindDirectoryUpload)
-		api.POST("/directory-uploads/:id/unbind", controllers.UnbindDirectoryUpload)
-		api.POST("/directory-uploads/:id/scan", controllers.ScanDirectoryUploadRule)
+		api.GET("/directory-uploads", controllers.ListDirectoryUploads)                   // 获取目录监控规则列表
+		api.GET("/directory-uploads/:id", controllers.GetDirectoryUpload)                 // 获取单条目录监控规则详情
+		api.POST("/directory-uploads", controllers.CreateDirectoryUpload)                 // 创建目录监控规则
+		api.PUT("/directory-uploads/:id", controllers.UpdateDirectoryUpload)              // 更新目录监控规则
+		api.DELETE("/directory-uploads/:id", controllers.DeleteDirectoryUpload)           // 删除目录监控规则
+		api.POST("/directory-uploads/:id/bind", controllers.BindDirectoryUpload)          // 绑定目录监控规则到同步目录
+		api.POST("/directory-uploads/:id/unbind", controllers.UnbindDirectoryUpload)      // 解绑目录监控规则为独立规则
+		api.POST("/directory-uploads/:id/scan", controllers.ScanDirectoryUploadRule)      // 手动触发单条目录监控规则扫描
+		api.POST("/directory-uploads/:id/enabled", controllers.SetDirectoryUploadEnabled) // 启用或停用目录监控规则
 
 		// 按同步目录批量触发目录监控补偿扫描
 		api.POST("/directory-upload/sync-paths/:sync_path_id/scan", controllers.ScanDirectoryUploadSyncPathRules) // 手动触发目录监控补偿扫描

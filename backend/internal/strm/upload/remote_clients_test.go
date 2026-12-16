@@ -582,6 +582,104 @@ func TestReplaceConflictPreservesLeadingSpaceFilename(t *testing.T) {
 		}
 	})
 
+	t.Run("OpenList_远端根目录含尾随空格时覆盖仅作用于精确目录不误删相邻目录", func(t *testing.T) {
+		setupDirectoryUploadServiceTestDB(t)
+		var listedDirs []string
+		var removedCalls []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/fs/get":
+				var body struct {
+					Path string `json:"path"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":    200,
+					"message": "success",
+					"data":    map[string]any{"id": "dir-" + body.Path, "name": "Show", "is_dir": true},
+				})
+			case "/api/fs/list":
+				var body struct {
+					Path string `json:"path"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				listedDirs = append(listedDirs, body.Path)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 200,
+					"data": map[string]any{
+						"total": 1,
+						"content": []map[string]any{
+							{"name": "episode.mkv", "size": 100, "is_dir": false, "hash_info": map[string]string{}},
+						},
+					},
+				})
+			case "/api/fs/remove":
+				var body struct {
+					Dir   string   `json:"dir"`
+					Names []string `json:"names"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				removedCalls = append(removedCalls, fmt.Sprintf("%s|%s", body.Dir, strings.Join(body.Names, ",")))
+				_, _ = w.Write([]byte(`{"code":200,"message":"success"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		account := &models.Account{
+			BaseModel:  models.BaseModel{ID: uint(3_550_000 + remoteClientTestAccountSeq.Add(1))},
+			SourceType: models.SourceTypeOpenList,
+			Name:       "ol-trailing-root-space",
+			BaseUrl:    server.URL,
+			Token:      "ol-token",
+		}
+		if err := db.Db.Create(account).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		monitorDir := t.TempDir()
+		showDir := filepath.Join(monitorDir, "Show")
+		if err := os.MkdirAll(showDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		srcFile := filepath.Join(showDir, "episode.mkv")
+		writeFileWithMtime(t, srcFile, []byte("trailing-root-space-payload"), time.Unix(1700004200, 0))
+
+		rule := &models.DirectoryUploadRule{
+			AccountId:      account.ID,
+			SourceType:     models.SourceTypeOpenList,
+			Enabled:        true,
+			MonitorPath:    monitorDir,
+			RemoteRootPath: "/alist/media ",
+			Recursive:      true,
+			OverwriteMode:  models.DirectoryUploadOverwriteReplaceConflict,
+			StrmEnabled:    false,
+		}
+		if err := models.CreateDirectoryUploadRule(rule); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := NewService(ServiceOptions{Now: func() time.Time { return time.Unix(1700004300, 0) }})
+		if err := svc.HandleStableFile(t.Context(), rule, srcFile); err != nil {
+			t.Fatalf("HandleStableFile 失败: %v", err)
+		}
+		if len(listedDirs) != 1 || listedDirs[0] != "/alist/media /Show" {
+			t.Fatalf("OpenList 列表查询目录 = %v，期望 [/alist/media /Show]", listedDirs)
+		}
+		if len(removedCalls) != 1 || removedCalls[0] != "/alist/media /Show|episode.mkv" {
+			t.Fatalf("OpenList replace_conflict 删除目标 = %v，期望 [/alist/media /Show|episode.mkv]", removedCalls)
+		}
+		var task models.DbUploadTask
+		if err := db.Db.First(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if task.RemoteFullPath != "/alist/media /Show/episode.mkv" {
+			t.Fatalf("RemoteFullPath = %q, want %q", task.RemoteFullPath, "/alist/media /Show/episode.mkv")
+		}
+	})
+
 	t.Run("BaiduPan_仅删除精确冲突文件名不误删无前导空格文件", func(t *testing.T) {
 		setupDirectoryUploadServiceTestDB(t)
 		oldHTTPClient, oldBaiduLog := http.DefaultClient, helpers.BaiduPanLog

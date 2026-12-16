@@ -65,6 +65,24 @@ func TestSaveDirectoryUploadRequestValidateAndToModel(t *testing.T) {
 	if err := badRegex.Validate(); err == nil {
 		t.Fatal("非法正则应校验失败")
 	}
+
+	trailingSpaceRemote := SaveDirectoryUploadRequest{
+		AccountID:      10,
+		SourceType:     models.SourceTypeOpenList,
+		MonitorPath:    " /downloads/inbox ",
+		RemoteRootPath: "/alist/media ",
+	}
+	if err := trailingSpaceRemote.Validate(); err != nil {
+		t.Fatalf("含尾随空格的远端根目录应校验通过：%v", err)
+	}
+	if got := trailingSpaceRemote.ToModel(nil).RemoteRootPath; got != "/alist/media " {
+		t.Fatalf("RemoteRootPath 被错误裁剪：got=%q want=%q", got, "/alist/media ")
+	}
+	blankRemote := trailingSpaceRemote
+	blankRemote.RemoteRootPath = "   "
+	if err := blankRemote.Validate(); err == nil {
+		t.Fatal("纯空白 remote_root_path 应校验失败")
+	}
 }
 
 func TestSaveDirectoryUploadRequestMinVideoSizeBytesNormalization(t *testing.T) {

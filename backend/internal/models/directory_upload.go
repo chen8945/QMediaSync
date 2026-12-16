@@ -84,6 +84,9 @@ func acquireDirectoryUploadScopeAdvisoryLock(tx *gorm.DB) error {
 // ErrDirectoryUploadValidation 表示目录监控上传规则业务校验失败（对应 HTTP 400）。
 var ErrDirectoryUploadValidation = errors.New("目录上传规则校验失败")
 
+// ErrDirectoryUploadRuleNotFound 表示目标目录监控上传规则不存在（对应 HTTP 404 DIRECTORY_UPLOAD_RULE_NOT_FOUND）。
+var ErrDirectoryUploadRuleNotFound = errors.New("目录监控规则不存在")
+
 type directoryUploadValidationError struct {
 	message string
 }
@@ -319,6 +322,67 @@ func UpdateDirectoryUploadRuleWithDB(tx *gorm.DB, rule *DirectoryUploadRule) err
 	}
 	rule.LoadIgnorePatterns()
 	return nil
+}
+
+// SetDirectoryUploadRuleEnabled 仅更新目录监控上传规则的启用状态，避免列表开关覆盖并发修改的其他策略字段。
+func SetDirectoryUploadRuleEnabled(ruleID uint, enabled bool) (*DirectoryUploadRule, error) {
+	var updated *DirectoryUploadRule
+	unlock := LockDirectoryUploadCleanupMutation()
+	defer unlock()
+	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		updated, txErr = SetDirectoryUploadRuleEnabledWithDB(tx, ruleID, enabled)
+		return txErr
+	})
+	unlock()
+	if err == nil {
+		NotifyStrmOriginsChanged()
+	}
+	return updated, err
+}
+
+// SetDirectoryUploadRuleEnabledWithDB 在指定事务中仅更新目录监控上传规则的启用状态。
+func SetDirectoryUploadRuleEnabledWithDB(tx *gorm.DB, ruleID uint, enabled bool) (*DirectoryUploadRule, error) {
+	if tx == nil {
+		return nil, errors.New("数据库连接为空")
+	}
+	if ruleID == 0 {
+		return nil, newDirectoryUploadValidationError("目录监控上传规则 ID 不能为空")
+	}
+	if err := acquireDirectoryUploadScopeAdvisoryLock(tx); err != nil {
+		return nil, err
+	}
+	var rule DirectoryUploadRule
+	if err := tx.First(&rule, ruleID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("%w: %w", ErrDirectoryUploadRuleNotFound, err)
+		}
+		return nil, err
+	}
+	if rule.Enabled == enabled {
+		rule.LoadIgnorePatterns()
+		return &rule, nil
+	}
+	rule.Enabled = enabled
+	if enabled {
+		checkRule := rule
+		if err := validateDirectoryUploadRuleWithDB(tx, &checkRule); err != nil {
+			return nil, err
+		}
+		if err := ValidateDirectoryUploadRuleScopeWithDB(tx, &checkRule); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Model(&DirectoryUploadRule{}).Where("id = ?", rule.ID).Updates(map[string]any{
+		"enabled": enabled,
+	}).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.First(&rule, rule.ID).Error; err != nil {
+		return nil, err
+	}
+	rule.LoadIgnorePatterns()
+	return &rule, nil
 }
 
 // DeleteDirectoryUploadRule 删除目录监控上传规则并级联清理其处理账本和待清理意图。
@@ -1307,10 +1371,10 @@ func CleanRemotePath(p string) string {
 }
 
 func cleanRemotePath(p string) string {
-	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
-	if p == "" {
+	if strings.TrimSpace(p) == "" {
 		return ""
 	}
+	p = strings.ReplaceAll(p, "\\", "/")
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}

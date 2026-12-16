@@ -4,11 +4,11 @@
 >
 > 权威范围：本文档维护 `/api/sync/paths*`、`/api/sync/path/*`、`/api/directory-uploads*`、`/api/directory-operations*` 与 `/api/path/*`（文件/目录浏览排序与文件写操作）的 API 契约；同步排队与上传/watcher 运行态见 [STRM 同步调度与任务记录](../architecture/sync-orchestration.md) 和 [上传与 STRM 处理](../architecture/upload-and-strm-processing.md)。
 >
-> 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 9 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
+> 修改时机：修改同步目录聚合路由、删除处置参数、关联刮削字段、独立目录监控 10 个端点、文件浏览排序/批缓存/文件写操作安全边界、默认值、校验、幂等或错误码时同步更新本文档。
 >
 > 相关代码：`backend/internal/web/controllers/{sync_config,sync,scrape_path,dashboard,open115,directory_upload,directory_operations,path,scrape}.go`、`backend/internal/web/dashboard/`、`backend/internal/web/requests/{sync,directory_upload,browse_sort,file_ops}.go`、`backend/internal/cloud/{browser,openlist,baidupan,v115/openapi}/`、`backend/internal/strm/{config,upload}/`、`backend/internal/scheduler/directoryops/`、`backend/internal/models/{syncpath,scrapepath,scrapemedia,directory_upload,scrape_category,request_stat}.go`、`frontend/src/api/{syncPaths,directoryUploads,directoryOperations}.ts`。
 
-同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 8 个规范端点（及按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`）管理，聚合接口中的 `directory_upload` 保持向后兼容。
+同步目录基础配置通过 `/api/sync/paths` 与 `/api/sync/paths/:id` 维护；目录监控上传规则已升级为支持 `115`/`baidupan`/`openlist` 且可绑定或独立运行的资源，由 `/api/directory-uploads*` 9 个规范端点（及按同步目录批量触发扫描 `POST /api/directory-upload/sync-paths/:sync_path_id/scan`）管理，聚合接口中的 `directory_upload` 保持向后兼容。
 
 ## 入口与鉴权
 
@@ -26,9 +26,9 @@
 |更新关联刮削目录|`POST /api/sync/path/scrape-paths`|请求体规范字段 `{"sync_path_id": 1, "scrape_path_ids": [10, 20]}`（显式空数组清空；旧 `id`/`scrape_path_id` 已下线）|
 |刮削目录反向关联|`GET/POST /api/scrape/sync-paths`|从刮削目录侧读取／保存关联的同步目录|
 
-### 独立目录监控规则接口（9 个端点）
+### 独立目录监控规则接口（10 个端点）
 
-本节涵盖 8 个 `/api/directory-uploads*` 规范端点与 1 个按同步目录批量触发扫描端点（共 9 行）：
+本节涵盖 9 个 `/api/directory-uploads*` 规范端点与 1 个按同步目录批量触发扫描端点（共 10 行）：
 
 |动作|方法与路径|成功状态|说明|
 |---|---|---|---|
@@ -36,6 +36,7 @@
 |规则详情|`GET /api/directory-uploads/:id`|`200`|返回单条规则配置与 `runtime_status`|
 |创建规则|`POST /api/directory-uploads`|`201`|绑定（传正整数 `sync_path_id`）或独立（省略/`null`），设 `Location: /api/directory-uploads/:id` 并热重载 watcher|
 |更新规则|`PUT /api/directory-uploads/:id`|`200`|更新并热重载；监控边界变更时自动取消待清理源文件队列|
+|启停规则|`POST /api/directory-uploads/:id/enabled`|`200`|请求体 `{"enabled": true\|false}`，事务内仅定向更新 `enabled`（启用时复核监控范围重叠）并热重载，避免列表开关覆写并发修改的其他策略字段|
 |删除规则|`DELETE /api/directory-uploads/:id`|`200`|删除规则、关联处理账本并停止运行实例|
 |绑定同步目录|`POST /api/directory-uploads/:id/bind`|`200`|请求体 `{"sync_path_id": 1}`，校验账号/来源/路径边界后绑定并热重载|
 |解绑同步目录|`POST /api/directory-uploads/:id/unbind`|`200`|复制当前 `SyncPath` 的 STRM/账号/过滤快照至规则自身，置 `sync_path_id = NULL`，保留 `v2` 处理账本零重复上传|
@@ -90,7 +91,7 @@
 |---|---|---|---|
 |`sync_path_id` / `account_id` / `source_type`|`*uint` / `uint` / `string`|视模式|`sync_path_id` 为正整数绑定（禁止传 `0`），省略/`null` 独立（须传 `account_id`）；`source_type` 限 `115`/`baidupan`/`openlist`|
 |`name` / `enabled`|`string` / `*bool`|否|规则名；启用开关默认 `true`|
-|`monitor_path` / `remote_root_path` / `remote_root_id`|`string`|路径必填|本地目录、远端根目录与 ID（115 须传有效 ID；绑定模式下须位于 `SyncPath.remote_path` 之下）|
+|`monitor_path` / `remote_root_path` / `remote_root_id`|`string`|路径必填|本地目录、远端根目录（判空校验空白，存值与路径拼接保留原始首尾字面空格）与 ID（115 须传有效 ID；绑定模式下须位于 `SyncPath.remote_path` 之下）|
 |`recursive` / `upload_metadata` / `startup_scan_enabled`|`*bool`|否|默认 `true` / `false` / `true`|
 |`watch_mode` / `processed_cache_ttl_seconds` / `overwrite_mode`|`string` / `int` / `string`|否|`auto`（默认）/`fsnotify`/`polling`；非负秒（默认 `600`）；`skip_same`（默认）/`fail_conflict`/`replace_conflict`|
 |`delete_source_after_success` / `ignore_patterns`|`*bool` / `[]string`|否|默认 `false`；忽略数组|
@@ -159,4 +160,4 @@
 (cd frontend && pnpm run type-check && pnpm run test --maxWorkers=4)
 ```
 
-> 契约覆盖范围：覆盖同步目录聚合保存／删除与 `directory_upload_action` 处置、非 115 空 `directory_upload` 保留绑定规则、独立目录监控 9 个端点与绑定／解绑快照、创建幂等、后台目录操作异步受理及文件浏览排序／批缓存／写操作安全与飞牛本地路径授权边界。
+> 契约覆盖范围：覆盖同步目录聚合保存／删除与 `directory_upload_action` 处置、非 115 空 `directory_upload` 保留绑定规则、独立目录监控 10 个端点与绑定／解绑快照、创建幂等、后台目录操作异步受理及文件浏览排序／批缓存／写操作安全与飞牛本地路径授权边界。

@@ -208,7 +208,7 @@ func (r *SaveDirectoryUploadRequest) ToModel(existing *models.DirectoryUploadRul
 		rule.Enabled = *r.Enabled
 	}
 	rule.MonitorPath = strings.TrimSpace(r.MonitorPath)
-	rule.RemoteRootPath = strings.TrimSpace(r.RemoteRootPath)
+	rule.RemoteRootPath = r.RemoteRootPath
 	rule.RemoteRootId = strings.TrimSpace(r.RemoteRootID)
 	if r.Recursive != nil {
 		rule.Recursive = *r.Recursive
@@ -276,6 +276,19 @@ func (r *BindDirectoryUploadRequest) Validate() error {
 		return validation.New("sync_path_id", "sync_path_id 必须是正整数")
 	}
 	return validation.PositiveID("sync_path_id", r.SyncPathID)
+}
+
+// SetDirectoryUploadEnabledRequest 是 POST /api/directory-uploads/:id/enabled 的请求体。
+type SetDirectoryUploadEnabledRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// Validate 校验启停状态字段必须显式提供。
+func (r *SetDirectoryUploadEnabledRequest) Validate() error {
+	if r.Enabled == nil {
+		return validation.New("enabled", "enabled 不能为空")
+	}
+	return nil
 }
 
 func validateOptionalJSONStringArray(field, raw string) error {

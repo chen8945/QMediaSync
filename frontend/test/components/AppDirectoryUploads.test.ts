@@ -200,6 +200,10 @@ describe('独立目录监控列表页 (AppDirectoryUploads)', () => {
       } else if (config.method === 'post' && url.endsWith('/bind')) {
         data = { ...unboundRule, sync_path_id: 12 }
         message = '已绑定到同步目录'
+      } else if (config.method === 'post' && url.endsWith('/enabled')) {
+        const parsed = JSON.parse(config.data)
+        data = { ...boundRule, enabled: parsed.enabled }
+        message = parsed.enabled ? '已启用目录监控规则' : '已停用目录监控规则'
       } else if (config.method === 'put' && url.startsWith('/api/directory-uploads/')) {
         const parsed = JSON.parse(config.data)
         data = { ...boundRule, ...parsed }
@@ -287,19 +291,19 @@ describe('独立目录监控列表页 (AppDirectoryUploads)', () => {
     ).toBe(true)
     expect(ElMessage.success).toHaveBeenCalledWith(expect.stringContaining('已加入 3 个候选文件'))
 
-    // 停用规则 #101（校验保留原字段，不丢弃 name/monitor_path/ignore_patterns）
+    // 停用规则 #101（仅提交 enabled，避免整包缓存覆写并发修改的删源/覆盖策略）
     await wrapper.findAll('[role="switch"]')[0]!.trigger('click')
     await flushPromises()
-    const putCall = adapter.mock.calls.find(
-      ([config]) => config.method === 'put' && config.url === '/api/directory-uploads/101',
+    const toggleCall = adapter.mock.calls.find(
+      ([config]) => config.method === 'post' && config.url === '/api/directory-uploads/101/enabled',
     )
-    expect(putCall).toBeDefined()
-    expect(JSON.parse(putCall![0].data)).toMatchObject({
-      enabled: false,
-      name: '电影下载监控',
-      monitor_path: '/downloads/movies',
-      ignore_patterns: ['*.tmp'],
-    })
+    expect(toggleCall).toBeDefined()
+    expect(JSON.parse(toggleCall![0].data)).toEqual({ enabled: false })
+    expect(
+      adapter.mock.calls.some(
+        ([config]) => config.method === 'put' && config.url === '/api/directory-uploads/101',
+      ),
+    ).toBe(false)
 
     // 解绑规则 #101
     await wrapper.findAll('button[aria-label="解绑同步目录"]')[0]!.trigger('click')
@@ -1132,5 +1136,33 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
 
     const invalid = await mountForm('/directory-upload/edit/abc')
     expect(invalid.wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+  })
+
+  it('表单提交与脏态比对保留远端根目录尾随空格，避免裁成相邻目录', async () => {
+    const trailingSpaceRule: DirectoryUploadRule = {
+      ...unboundRule,
+      source_type: 'openlist',
+      account_id: 3,
+      remote_root_path: '/alist/media ',
+      remote_root_id: '',
+    }
+    const { wrapper, adapter } = await mountForm('/directory-upload/edit/102', {
+      ruleResponse: async () => ({
+        status: 200,
+        body: { status: 200, message: '', warnings: [], data: trailingSpaceRule },
+      }),
+    })
+    expect(wrapper.find('.qms-form-footer__dirty-hint').exists()).toBe(false)
+
+    await wrapper
+      .findAll('button')
+      .find((btn) => btn.text().trim() === '保存修改')!
+      .trigger('click')
+    await flushPromises()
+
+    const putCall = adapter.mock.calls.find(
+      ([config]) => config.method === 'put' && config.url === '/api/directory-uploads/102',
+    )!
+    expect(JSON.parse(putCall[0].data).remote_root_path).toBe('/alist/media ')
   })
 })

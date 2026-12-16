@@ -2416,10 +2416,10 @@ func compatIsLocalPathWithin(path, monitorPath string) bool {
 }
 
 func compatCleanRemotePath(p string) string {
-	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
-	if p == "" {
+	if strings.TrimSpace(p) == "" {
 		return ""
 	}
+	p = strings.ReplaceAll(p, "\\", "/")
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}

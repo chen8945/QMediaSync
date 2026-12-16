@@ -36,7 +36,7 @@ func (service *Service) canSaveImmediately(ctx context.Context, current, next *m
 	}
 	for _, rule := range input.Rules {
 		old := byID[rule.ID]
-		if old == nil || old.MonitorPath != strings.TrimSpace(rule.MonitorPath) || old.RemoteRootPath != strings.TrimSpace(rule.RemoteRootPath) || old.RemoteRootId != strings.TrimSpace(rule.RemoteRootID) || old.Recursive != rule.Recursive || old.DeleteSourceAfterSuccess != rule.DeleteSourceAfterSuccess {
+		if old == nil || old.MonitorPath != strings.TrimSpace(rule.MonitorPath) || old.RemoteRootPath != rule.RemoteRootPath || old.RemoteRootId != strings.TrimSpace(rule.RemoteRootID) || old.Recursive != rule.Recursive || old.DeleteSourceAfterSuccess != rule.DeleteSourceAfterSuccess {
 			return false, nil
 		}
 		delete(byID, rule.ID)

@@ -7,6 +7,7 @@ import {
   getDirectoryUpload,
   listDirectoryUploads,
   scanDirectoryUpload,
+  setDirectoryUploadEnabled,
   unbindDirectoryUpload,
   updateDirectoryUpload,
   type SaveDirectoryUploadPayload,
@@ -82,7 +83,7 @@ const samplePayload: SaveDirectoryUploadPayload = {
 }
 
 describe('目录监控与自动上传 API (/api/directory-uploads)', () => {
-  it('覆盖全部 8 个端点的路径、方法、参数与返回契约', async () => {
+  it('覆盖全部 9 个端点的路径、方法、参数与返回契约', async () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
       let data: unknown = sampleRule
       if (config.method === 'get' && config.url === '/api/directory-uploads') {
@@ -93,6 +94,8 @@ describe('目录监控与自动上传 API (/api/directory-uploads)', () => {
         data = { rule_id: 11, accepted: 4 }
       } else if (config.url?.endsWith('/unbind')) {
         data = { ...sampleRule, sync_path_id: null }
+      } else if (config.url?.endsWith('/enabled')) {
+        data = { ...sampleRule, enabled: false }
       }
       return {
         config,
@@ -120,6 +123,10 @@ describe('目录监控与自动上传 API (/api/directory-uploads)', () => {
       data: sampleRule,
       warnings: [],
     })
+    expect(await setDirectoryUploadEnabled(http, 11, false)).toMatchObject({
+      data: { ...sampleRule, enabled: false },
+      warnings: [],
+    })
     expect(await bindDirectoryUpload(http, 11, 9)).toMatchObject({
       data: sampleRule,
       warnings: [],
@@ -143,6 +150,7 @@ describe('目录监控与自动上传 API (/api/directory-uploads)', () => {
       ['get', '/api/directory-uploads/11'],
       ['post', '/api/directory-uploads'],
       ['put', '/api/directory-uploads/11'],
+      ['post', '/api/directory-uploads/11/enabled'],
       ['post', '/api/directory-uploads/11/bind'],
       ['post', '/api/directory-uploads/11/unbind'],
       ['post', '/api/directory-uploads/11/scan'],
@@ -151,9 +159,10 @@ describe('目录监控与自动上传 API (/api/directory-uploads)', () => {
     expect(calls[0]!.params).toEqual({ source_type: '115', enabled: true, unbound: false })
     expect(JSON.parse(calls[2]!.data)).toEqual(samplePayload)
     expect(JSON.parse(calls[3]!.data)).toEqual(samplePayload)
-    expect(JSON.parse(calls[4]!.data)).toEqual({ sync_path_id: 9 })
-    expect(calls[6]!.timeout).toBe(600000)
-    expect(calls[6]!.data).toBeUndefined()
+    expect(JSON.parse(calls[4]!.data)).toEqual({ enabled: false })
+    expect(JSON.parse(calls[5]!.data)).toEqual({ sync_path_id: 9 })
+    expect(calls[7]!.timeout).toBe(600000)
+    expect(calls[7]!.data).toBeUndefined()
   })
 
   it('列表 items 为 null 时规范为空数组，异常数据结构被拒绝', async () => {

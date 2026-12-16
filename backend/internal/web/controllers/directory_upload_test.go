@@ -759,3 +759,116 @@ func TestDirectoryUploadValidationAndExplicitFalseBooleans(t *testing.T) {
 		t.Fatalf("跨规则重叠监控目录应返回 400 INVALID_REQUEST：code=%d body=%s", overlapRec.Code, overlapRec.Body.String())
 	}
 }
+
+func TestSetDirectoryUploadEnabledPreservesOtherPolicyFieldsAndChecksOverlap(t *testing.T) {
+	_, syncPath := setupDirectoryUploadControllerTest(t)
+	router := gin.New()
+	router.POST("/api/directory-uploads/:id/enabled", SetDirectoryUploadEnabled)
+
+	send := func(ruleID uint, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/directory-uploads/%d/enabled", ruleID), strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	watchA := t.TempDir()
+	rule := &models.DirectoryUploadRule{
+		AccountId:                syncPath.AccountId,
+		SourceType:               models.SourceType115,
+		Name:                     "防误覆写规则",
+		Enabled:                  false,
+		MonitorPath:              watchA,
+		RemoteRootPath:           "/remote/policy-safe ",
+		RemoteRootId:             "cid-policy-safe",
+		Recursive:                true,
+		DeleteSourceAfterSuccess: false,
+		OverwriteMode:            models.DirectoryUploadOverwriteSkipSame,
+		StrmEnabled:              false,
+		WatchMode:                models.DirectoryUploadWatchModePolling,
+	}
+	if err := models.CreateDirectoryUploadRule(rule); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 仅启停规则时只修改 enabled，绝不覆写其他策略字段（如 delete_source_after_success、overwrite_mode、含空格 remote_root_path）。
+	enableRec := send(rule.ID, `{"enabled":true}`)
+	if enableRec.Code != http.StatusOK {
+		t.Fatalf("启用目录监控规则失败：code=%d body=%s", enableRec.Code, enableRec.Body.String())
+	}
+	var reloaded models.DirectoryUploadRule
+	if err := db.Db.First(&reloaded, rule.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.Enabled || reloaded.DeleteSourceAfterSuccess || reloaded.OverwriteMode != models.DirectoryUploadOverwriteSkipSame || reloaded.RemoteRootPath != "/remote/policy-safe " {
+		t.Fatalf("局部启停不得改写其他策略字段：%+v", reloaded)
+	}
+
+	// 2. 启用与已有启用规则监控目录重叠的停用规则必须被拒绝（400 INVALID_REQUEST）。
+	overlapRule := &models.DirectoryUploadRule{
+		AccountId:      syncPath.AccountId,
+		SourceType:     models.SourceType115,
+		Name:           "重叠子目录规则",
+		Enabled:        false,
+		MonitorPath:    filepath.Join(watchA, "child"),
+		RemoteRootPath: "/remote/policy-child",
+		RemoteRootId:   "cid-policy-child",
+		Recursive:      true,
+		StrmEnabled:    false,
+		WatchMode:      models.DirectoryUploadWatchModePolling,
+	}
+	if err := models.CreateDirectoryUploadRule(overlapRule); err != nil {
+		t.Fatal(err)
+	}
+	overlapRec := send(overlapRule.ID, `{"enabled":true}`)
+	var overlapResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(overlapRec.Body.Bytes(), &overlapResp); err != nil {
+		t.Fatal(err)
+	}
+	if overlapRec.Code != http.StatusBadRequest || overlapResp.ErrorCode != "INVALID_REQUEST" {
+		t.Fatalf("启用重叠监控目录规则应返回 400 INVALID_REQUEST：code=%d body=%s", overlapRec.Code, overlapRec.Body.String())
+	}
+
+	// 3. 缺少 enabled 字段返回 400；不存在的规则返回 404 DIRECTORY_UPLOAD_RULE_NOT_FOUND。
+	missingFieldRec := send(rule.ID, `{}`)
+	if missingFieldRec.Code != http.StatusBadRequest {
+		t.Fatalf("缺少 enabled 应返回 400：code=%d body=%s", missingFieldRec.Code, missingFieldRec.Body.String())
+	}
+	notFoundRec := send(999999, `{"enabled":false}`)
+	var notFoundResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(notFoundRec.Body.Bytes(), &notFoundResp); err != nil {
+		t.Fatal(err)
+	}
+	if notFoundRec.Code != http.StatusNotFound || notFoundResp.ErrorCode != "DIRECTORY_UPLOAD_RULE_NOT_FOUND" {
+		t.Fatalf("不存在规则应返回 404 DIRECTORY_UPLOAD_RULE_NOT_FOUND：code=%d body=%s", notFoundRec.Code, notFoundRec.Body.String())
+	}
+
+	// 4. 关联账号已失效的历史停用规则在启用时被拦截返回 404 RESOURCE_NOT_FOUND，且保持停用状态。
+	orphanRule := &models.DirectoryUploadRule{
+		AccountId:      999888,
+		SourceType:     models.SourceType115,
+		Name:           "关联账号失效规则",
+		Enabled:        false,
+		MonitorPath:    t.TempDir(),
+		RemoteRootPath: "/remote/orphan",
+		RemoteRootId:   "cid-orphan",
+		Recursive:      true,
+		StrmEnabled:    false,
+		WatchMode:      models.DirectoryUploadWatchModePolling,
+	}
+	if err := db.Db.Create(orphanRule).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Model(orphanRule).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	orphanRec := send(orphanRule.ID, `{"enabled":true}`)
+	var orphanResp httpapi.APIResponse[any]
+	if err := json.Unmarshal(orphanRec.Body.Bytes(), &orphanResp); err != nil {
+		t.Fatal(err)
+	}
+	if orphanRec.Code != http.StatusNotFound || orphanResp.ErrorCode != "RESOURCE_NOT_FOUND" {
+		t.Fatalf("启用关联账号失效规则应返回 404 RESOURCE_NOT_FOUND：code=%d body=%s", orphanRec.Code, orphanRec.Body.String())
+	}
+}

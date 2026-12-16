@@ -2,8 +2,14 @@ package transfer
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -267,6 +273,7 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 		return false
 	}
 	taskID := strings.TrimSpace(task.RemoteTaskId)
+	var detail *openlist.FileDetail
 	if taskID == "" {
 		captureLocalFileSnapshotBeforeOpenListUpload(task)
 		uploadRes, err := client.UploadContext(ctx, task.LocalFullPath, task.RemoteFullPath)
@@ -304,29 +311,42 @@ func UploadOpenListFile(ctx context.Context, task *models.DbUploadTask) bool {
 			handleOpenListWaitFailure(ctx, task, account, err)
 			return false
 		}
+		// 续等或继承历史任务 ID 时，OpenList 可能返回已完成旧任务的 state=2，即使目标远端文件已被删除、移动或替换。
+		// 标记成功（及后续删源）前必须复核远端目标文件实际存在且大小/可用哈希一致，避免误删唯一本地副本。
+		verifiedDetail, err := verifyResumedOpenListUploadRemoteFile(ctx, client, task)
+		if err != nil {
+			handleOpenListResumedVerifyFailure(ctx, task, account, err)
+			return false
+		}
+		detail = verifiedDetail
 	}
 	var remoteSize *int64
-	if task.Source == models.UploadSourceStrm {
-		detail, err := client.UploadFileDetailContext(ctx, task.RemoteFullPath)
+	if detail == nil && task.Source == models.UploadSourceStrm {
+		fetched, err := client.UploadFileDetailContext(ctx, task.RemoteFullPath)
 		if err != nil {
 			failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 查询文件详情 %s 失败：%s", task.RemoteFullPath, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
 			return false
 		}
-		sha1, md5 := openlist.KnownHashes(detail.HashInfoMap)
+		detail = fetched
+	}
+	if detail != nil {
+		sha1Hex, md5Hex := openlist.KnownHashes(detail.HashInfoMap)
 		task.RemoteFileId = detail.ID
-		task.RemoteSha1 = sha1
-		task.RemoteMd5 = md5
+		task.RemoteSha1 = sha1Hex
+		task.RemoteMd5 = md5Hex
 		if detail.Size > 0 {
 			size := detail.Size
 			remoteSize = &size
 		}
-		t, err := time.Parse(time.RFC3339, detail.Modified)
-		if err != nil {
-			helpers.AppLogger.Warnf("解析时间格式失败：%v, 时间字符串：%s", err, detail.Modified)
-		} else if shouldSyncLocalMtimeAfterOpenListUpload(task) {
-			if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
-				failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
-				return false
+		if task.Source == models.UploadSourceStrm {
+			t, err := time.Parse(time.RFC3339, detail.Modified)
+			if err != nil {
+				helpers.AppLogger.Warnf("解析时间格式失败：%v, 时间字符串：%s", err, detail.Modified)
+			} else if shouldSyncLocalMtimeAfterOpenListUpload(task) {
+				if err = os.Chtimes(task.LocalFullPath, t, t); err != nil {
+					failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
+					return false
+				}
 			}
 		}
 	}
@@ -421,6 +441,156 @@ func handleOpenListWaitFailure(ctx context.Context, task *models.DbUploadTask, a
 		task.RemoteTaskId = ""
 	}
 	failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 等待上传任务完成 %s 失败：%s", task.FileName, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
+}
+
+var (
+	errOpenListResumedRemoteFileMissing  = errors.New("远端目标文件不存在")
+	errOpenListResumedRemoteFileMismatch = errors.New("远端目标文件与待上传源文件不一致")
+)
+
+func verifyResumedOpenListUploadRemoteFile(ctx context.Context, client *openlist.Client, task *models.DbUploadTask) (*openlist.FileDetail, error) {
+	detail, err := client.UploadFileDetailContext(ctx, task.RemoteFullPath)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil || detail.Name == "" {
+		return nil, fmt.Errorf("%w：%s", errOpenListResumedRemoteFileMissing, task.RemoteFullPath)
+	}
+	if detail.IsDir {
+		return nil, fmt.Errorf("%w：远端目标为目录：%s", errOpenListResumedRemoteFileMismatch, task.RemoteFullPath)
+	}
+	expectedSize, hasExpectedSize := expectedOpenListUploadedFileSize(task)
+	if hasExpectedSize && detail.Size != expectedSize {
+		return nil, fmt.Errorf("%w：期望大小 %d 字节，远端实际 %d 字节", errOpenListResumedRemoteFileMismatch, expectedSize, detail.Size)
+	}
+	remoteSHA1, remoteMD5 := openlist.KnownHashes(detail.HashInfoMap)
+	if (remoteSHA1 != "" || remoteMD5 != "") && canVerifyLocalHashForResumedOpenListUpload(task, expectedSize, hasExpectedSize) {
+		localSHA1, localMD5, hashErr := computeLocalFileHashesContext(ctx, task.LocalFullPath, remoteSHA1 != "", remoteMD5 != "")
+		if hashErr != nil {
+			return nil, hashErr
+		}
+		if remoteSHA1 != "" && !strings.EqualFold(remoteSHA1, localSHA1) {
+			return nil, fmt.Errorf("%w：远端 SHA1 与本地源文件不一致", errOpenListResumedRemoteFileMismatch)
+		}
+		if remoteMD5 != "" && !strings.EqualFold(remoteMD5, localMD5) {
+			return nil, fmt.Errorf("%w：远端 MD5 与本地源文件不一致", errOpenListResumedRemoteFileMismatch)
+		}
+	}
+	return detail, nil
+}
+
+func expectedOpenListUploadedFileSize(task *models.DbUploadTask) (int64, bool) {
+	if task == nil {
+		return 0, false
+	}
+	if task.FileSize > 0 || task.LocalMtimeNs > 0 {
+		return task.FileSize, true
+	}
+	if task.LocalFullPath != "" {
+		if info, err := os.Stat(task.LocalFullPath); err == nil && !info.IsDir() {
+			return info.Size(), true
+		}
+	}
+	return 0, false
+}
+
+func canVerifyLocalHashForResumedOpenListUpload(task *models.DbUploadTask, expectedSize int64, hasExpectedSize bool) bool {
+	if task == nil || task.LocalFullPath == "" {
+		return false
+	}
+	info, err := os.Stat(task.LocalFullPath)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if hasExpectedSize && info.Size() != expectedSize {
+		return false
+	}
+	if task.LocalMtimeNs > 0 && info.ModTime().UnixNano() != task.LocalMtimeNs {
+		return false
+	}
+	return true
+}
+
+func computeLocalFileHashesContext(ctx context.Context, localPath string, needSHA1 bool, needMD5 bool) (string, string, error) {
+	file, err := os.Open(localPath)
+	if err != nil {
+		return "", "", fmt.Errorf("读取本地源文件校验哈希失败：%w", err)
+	}
+	defer file.Close()
+
+	var sha1Hasher, md5Hasher hash.Hash
+	writers := make([]io.Writer, 0, 2)
+	if needSHA1 {
+		sha1Hasher = sha1.New()
+		writers = append(writers, sha1Hasher)
+	}
+	if needMD5 {
+		md5Hasher = md5.New()
+		writers = append(writers, md5Hasher)
+	}
+	dst := io.MultiWriter(writers...)
+	buf := make([]byte, 256*1024)
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
+				return "", "", writeErr
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return "", "", fmt.Errorf("读取本地源文件校验哈希失败：%w", readErr)
+		}
+	}
+	var sha1Hex, md5Hex string
+	if sha1Hasher != nil {
+		sha1Hex = hex.EncodeToString(sha1Hasher.Sum(nil))
+	}
+	if md5Hasher != nil {
+		md5Hex = hex.EncodeToString(md5Hasher.Sum(nil))
+	}
+	return sha1Hex, md5Hex, nil
+}
+
+func isOpenListRemoteObjectMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errOpenListResumedRemoteFileMissing) {
+		return true
+	}
+	apiErr, ok := errors.AsType[*openlist.APIStatusError](err)
+	if !ok || apiErr == nil {
+		return false
+	}
+	if apiErr.IsNotFound() {
+		return true
+	}
+	if apiErr.BusinessCode == http.StatusInternalServerError || apiErr.HTTPStatus == http.StatusInternalServerError {
+		msg := strings.ToLower(strings.TrimSpace(apiErr.Message))
+		return msg == "not found" ||
+			strings.Contains(msg, "object not found") ||
+			strings.Contains(msg, "file not found") ||
+			strings.Contains(msg, "path not found") ||
+			strings.Contains(msg, "no such file")
+	}
+	return false
+}
+
+func handleOpenListResumedVerifyFailure(ctx context.Context, task *models.DbUploadTask, account *models.Account, err error) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	if isOpenListRemoteObjectMissingError(err) || errors.Is(err, errOpenListResumedRemoteFileMismatch) {
+		// 历史任务对应远端文件已缺失或被替换，必须清空 remote_task_id 以便后续重试重新 PUT，严禁误判成功或删源。
+		task.RemoteTaskId = ""
+	}
+	failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("OpenList 核实复用任务远端文件 %s 失败：%s", task.RemoteFullPath, helpers.SafeLogError(err, account.Token, account.Password, account.Username)))
 }
 
 func resolveUploadedBytes(task *models.DbUploadTask, remoteSize *int64) int64 {

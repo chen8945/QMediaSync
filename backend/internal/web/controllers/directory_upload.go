@@ -184,6 +184,47 @@ func UpdateDirectoryUpload(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, view, "目录监控规则已更新", warnings...)
 }
 
+// SetDirectoryUploadEnabled 仅更新指定目录监控规则的启用状态（POST /api/directory-uploads/:id/enabled）。
+func SetDirectoryUploadEnabled(c *gin.Context) {
+	ruleID, ok := parseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	var req requests.SetDirectoryUploadEnabledRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+	if err := req.Validate(); err != nil {
+		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+		return
+	}
+
+	updated, err := models.SetDirectoryUploadRuleEnabled(ruleID, *req.Enabled)
+	if err != nil {
+		if errors.Is(err, models.ErrDirectoryUploadRuleNotFound) {
+			writeDirectoryUploadLookupError(c, err, "更新目录监控规则状态失败")
+			return
+		}
+		writeDirectoryUploadSaveError(c, err, "更新目录监控规则状态失败")
+		return
+	}
+
+	var warnings []string
+	if err := directoryupload.ReloadRule(updated.ID); err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("目录监控规则 %d 启用状态已更新，但即时热重载失败：%v", updated.ID, err)
+		}
+		warnings = append(warnings, "目录监控状态已保存，但热加载失败，请稍后重试")
+	}
+	message := "已停用目录监控规则"
+	if updated.Enabled {
+		message = "已启用目录监控规则"
+	}
+	view := buildDirectoryUploadRuleView(updated, directoryUploadRuntimeStatusMap())
+	httpapi.Success(c, http.StatusOK, view, message, warnings...)
+}
+
 // DeleteDirectoryUpload 删除指定目录监控规则（DELETE /api/directory-uploads/:id）。
 func DeleteDirectoryUpload(c *gin.Context) {
 	ruleID, ok := parseUintParam(c, "id")
