@@ -210,6 +210,104 @@ jobs:
           go vet -tags=perf ./...
           go test -tags=perf -run='^$' ./...
 
+  backend-race:
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.mod
+
+      - name: Run backend race tests
+        working-directory: backend
+        env:
+          GOSUMDB: "off"
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          go mod download
+          all_pkgs="$(go list ./...)"
+          # 排除单连接启动 DDL 包（database/migration）与纯压测辅助包（perftest），其余后端包统一执行 -race。
+          mapfile -t race_pkgs < <(
+            printf '%s\n' "$all_pkgs" | grep -Ev '^qmediasync/internal/(database/migration|perftest)(/|$)'
+          )
+          if [ "${#race_pkgs[@]}" -eq 0 ]; then
+            echo "未发现需要执行 -race 的后端包" >&2
+            exit 1
+          fi
+          printf 'Race test packages (%d)\n' "${#race_pkgs[@]}"
+          go test -race -count=1 "${race_pkgs[@]}"
+
+  backend-postgres:
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      QMS_TEST_POSTGRES_DSN: "postgres://postgres:qms_test_password@127.0.0.1:5432/qms_test?sslmode=disable"
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: qms_test_password
+          POSTGRES_DB: qms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d qms_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+          --shm-size=256m
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.mod
+
+      - name: Tune ephemeral PostgreSQL for CI
+        run: |
+          if command -v psql >/dev/null 2>&1; then
+            psql "$QMS_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 \
+              -c "ALTER SYSTEM SET synchronous_commit = off;" \
+              -c "SELECT pg_reload_conf();"
+          fi
+
+      - name: Run PostgreSQL integration tests
+        working-directory: backend
+        env:
+          GOSUMDB: "off"
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go mod download
+          go vet -tags=integration ./...
+          mapfile -t pg_pkgs < <(
+            {
+              git grep -l -E '^//go:build([[:space:]]|.*[[:space:]&|(])integration([[:space:]&|)]|$)' -- internal/ || true
+              git grep -l 'QMS_TEST_POSTGRES_DSN' -- internal/ || true
+            } | sed 's|/[^/]*$||' | sort -u | sed 's|^|./|'
+          )
+          if [ "${#pg_pkgs[@]}" -eq 0 ]; then
+            echo "未发现 PostgreSQL 集成测试包" >&2
+            exit 1
+          fi
+          printf 'PostgreSQL integration packages (%d):\n' "${#pg_pkgs[@]}"
+          printf '  %s\n' "${pg_pkgs[@]}"
+          go test -tags=integration -count=1 -p 4 "${pg_pkgs[@]}"
+
   release-scripts:
     needs: changes
     if: ${{ needs.changes.outputs.release_scripts == 'true' }}

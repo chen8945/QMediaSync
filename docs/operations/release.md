@@ -27,7 +27,9 @@
 - **`ci.yaml`（PR 及推送 `dev`、`feature/**`）**：启用同 PR／分支 `concurrency` 取消（`main`/`dev` 不取消）。前置 `changes` job 按改动路径分流决定下游执行范围（`workflow_dispatch`、回退场景或修改 `.github/workflows/ci.yaml` 时全跑）：
   - `docs`（`*.md`/`*.markdown`/`docs/**`/`wiki/**`）：`git -c core.quotepath=false ls-files` + `lycheeverse/lychee-action@v2`（`--offline --include-fragments`）离线核验本地链接与锚点。
   - `frontend`（`frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**`）：顺序执行 `pnpm install --frozen-lockfile`、`pnpm lint`、`pnpm format:check`、`pnpm run test`、`pnpm run build`、`pnpm run check:build`。
-  - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...`、`go build -trimpath -tags=nomsgpack`，以及 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...`（仅编译检查，不执行压测）。
+  - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...`（含 `TestBackendArchitectureBoundaries` 后端分层 DAG 门禁）、`go build -trimpath -tags=nomsgpack`，以及 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...`（仅编译检查，不执行压测）。
+  - `backend-race`（`backend/**`）：与 `backend` 并行，在 `CGO_ENABLED=1` 下对除 `internal/database/migration` 与 `internal/perftest` 外的全部后端包执行 `go test -race -count=1`。
+  - `backend-postgres`（`backend/**`）：与 `backend` 并行，挂载临时 `postgres:18-alpine` 服务并启用 `synchronous_commit=off`，执行 `go vet -tags=integration ./...` 并自动发现所有 `//go:build integration` 与 `QMS_TEST_POSTGRES_DSN` 测试包运行 `go test -tags=integration -count=1 -p 4`。
   - `release-scripts`（`scripts/**`、`packaging/**`）：执行 `scripts/tests/test_*.py` 隔离单元测试与发布／fnOS 脚本 `bash -n` 语法检查。
   - `windows-restart`（`backend/**`）：在 `windows-latest` 原生运行 `internal/helpers` 首次配置重启、参数/工作目录与实例锁回归。
 - **`beta.yaml`（推送 `dev` 或手动运行）**：
@@ -126,7 +128,7 @@ unset RELEASE_SIGNING_PRIVATE_KEY_PASSPHRASE
 
 - 正式发布（`release.yaml`）与 Beta 构建（`beta.yaml`）均强制要求 `RELEASE_SIGNING_PRIVATE_KEY` 非空、编译期通过 `-X` 注入派生的 64 位 Hex 公钥并产出经自检的 `checksums.txt.sig`；签名私钥与口令绝不经命令行参数或日志输出。
 - `packaging/fnos/qmediasync-{amd64,arm64}/manifest` 在正式发布由发版脚本随 tag 同步提交，CI 仅校验不覆写；Beta 构建仅修改临时副本并通过 `git diff --exit-code` 保证源码树洁净；Dockerfile `TARGETOS`/`TARGETARCH` 不设平台默认值以防跨架构混包。
-- `ci.yaml` 对 `docs`、`frontend`、`backend`、`release-scripts` 与 `windows-restart` 按路径分流且保持本地门禁等价；`perf` 压测代码始终通过 `//go:build perf` 隔离并执行编译防腐烂检查。
+- `ci.yaml` 对 `docs`、`frontend`、`backend`、`backend-race`、`backend-postgres`、`release-scripts` 与 `windows-restart` 按路径分流且保持本地门禁等价；`perf` 压测代码始终通过 `//go:build perf` 隔离并执行编译防腐烂检查，`backend/internal/` 分层依赖红线由 `TestBackendArchitectureBoundaries` 自动守门。
 
 ## 验证方式
 

@@ -61,7 +61,7 @@ go test -tags=perf -run='^$' ./...
 ```
 
 - **跨 OS 静态检查**：修改 `internal/platform/`、`internal/helpers/` 或含操作系统差异构建标签的代码后，须补跑 `GOOS=linux CGO_ENABLED=0 go vet ./...` 与 `GOOS=windows CGO_ENABLED=0 go vet ./...`。
-- **跨包依赖与 `.gitignore` 核查**：调整跨包依赖或新增 `backend/internal/**/config/`、`logs/` 子包后，须核验 `backend/internal/` 维持**单向无环（0 包环 / 0 目录环）与核心分层红线**，并执行 `git check-ignore -v <新文件路径>` 防止根 `.gitignore` 静默吞没源码。
+- **跨包依赖与 `.gitignore` 核查**：调整跨包依赖或新增 `backend/internal/**/config/`、`logs/` 子包后，须运行 `go test -count=1 ./internal/app -run 'TestBackendArchitectureBoundaries'` 核验 `backend/internal/` 维持**单向无环（0 包环 / 0 目录环）与核心分层红线**，并执行 `git check-ignore -v <新文件路径>` 防止根 `.gitignore` 静默吞没源码。
 - **可选低内存提示**：在 ~2 GiB 内存等受限机器编译多个重包时，可临时加 `GOMAXPROCS=2 GOMEMLIMIT=512MiB`（必要时再限定 `-p 1`），常规开发机无需开启。
 - **跨平台编译**：验收 Windows 无控制台发行构建可运行 `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags=nomsgpack -ldflags='-H=windowsgui' -o /tmp/QMediaSync.exe .`，但不替代原生 Windows 行为验证。
 - **`//go:build perf` 按需压测与微基准**：仓内 `//go:build perf` 场景（27 个重型压测用例）与既有 `microbench` 微基准由 [`scripts/perf/run_perf.py`](../../scripts/perf/run_perf.py) 统一按需调度（支持 `--list`、`--check-compile`、`--suite quick|core|non-db|db|microbench|all`、`--engines sqlite,pg18` 与 `--dry-run`，详见 [性能测试调度说明](../../scripts/perf/README.md)），不纳入日常 `go test ./...` 或 CI 执行；`QMS_EMBY_PERFORMANCE=1`（`internal/medialibrary/emby`）与 `QMS_STRM_PERFORMANCE=1`（`internal/strm/sync`）等长耗时集成基准亦需显式启用。
@@ -118,7 +118,9 @@ pnpm run build && pnpm run check:build
 | --- | --- | --- | --- |
 | `docs` | `*.md`、`*.markdown`、`docs/**`、`wiki/**` | `lychee --offline --include-fragments` 检查仓库 Markdown 相对路径、图片与标题锚点 | `git diff --check` + 人工/脚本核对相对路径与锚点（本地无需强装 `lychee`） |
 | `frontend` | `frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**` | `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm format:check` → `pnpm run test` → `pnpm run build` → `pnpm run check:build` | 同左（日常局部开发可用定向 Vitest + `type-check` 替代 `build`） |
-| `backend` | `backend/**` | `CGO_ENABLED=0` 下 `go vet ./...` → `go test ./...` → `go build -trimpath -tags=nomsgpack -ldflags="-s -w"` → `go vet -tags=perf ./...` & `go test -tags=perf -run='^$' ./...`（仅编译防腐烂检查） | 定向 `go test` / `-race` + `go vet` + `perf` 编译检查（合入前跑全量） |
+| `backend` | `backend/**` | `CGO_ENABLED=0` 下 `go vet ./...` → `go test ./...`（含 `TestBackendArchitectureBoundaries` 分层 DAG 门禁）→ `go build -trimpath -tags=nomsgpack -ldflags="-s -w"` → `go vet -tags=perf ./...` & `go test -tags=perf -run='^$' ./...`（仅编译防腐烂检查） | 定向 `go test` / `TestBackendArchitectureBoundaries` + `go vet` + `perf` 编译检查（合入前跑全量） |
+| `backend-race` | `backend/**` | `CGO_ENABLED=1` 下对除 `internal/database/migration` 与 `internal/perftest` 外的全部后端包运行 `go test -race -count=1` | 触及并发/锁/队列时对受影响包运行 `go test -race -count=1` |
+| `backend-postgres` | `backend/**` | 挂载 `postgres:18-alpine` 服务，执行 `go vet -tags=integration ./...` 并自动发现全部 `//go:build integration` 及 `QMS_TEST_POSTGRES_DSN` 测试包运行 `go test -tags=integration -count=1 -p 4` | 在隔离 PG 实例设置 `QMS_TEST_POSTGRES_DSN` 运行 `-tags=integration` 定向包 |
 | `windows-restart` | `backend/**` | 原生 `windows-latest` 运行 `internal/helpers` 重启与实例锁测试 | 原生 Windows 下执行同条定向测试 |
 | `release-scripts` | `scripts/**`、`packaging/**` | `python3 -m unittest discover -s scripts/tests -p 'test_*.py'` + `bash -n` 语法检查 | 同左；详见 [发布流程](../operations/release.md) |
 

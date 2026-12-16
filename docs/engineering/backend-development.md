@@ -6,7 +6,7 @@
 >
 > 修改时机：调整 Go 工具链版本、编码约定、分层拓扑、跨层回调边界或 `.gitignore` 源码放行规则时必须更新本文档。
 >
-> 相关代码：`backend/go.mod`、`backend/main.go`、`backend/internal/`、`.gitignore`。
+> 相关代码：`backend/go.mod`、`backend/main.go`、`backend/internal/`、`backend/internal/app/architecture_test.go`、`.gitignore`。
 
 ## Go 编码约定
 
@@ -43,7 +43,7 @@
 
 ## 分层架构与依赖边界
 
-`backend/internal/` 遵循**严格单向无环（DAG）分层架构**（0 包级循环依赖、0 顶层目录级循环依赖，允许高层单向依赖低层，同层目录零横向跨目录依赖）。下表为**现行顶层目录与拓扑层级快照**；后续随业务演进允许按需增删目录或调整层级，只要仍保持单向无环与下述架构红线，并同步更新本表与 [仓库结构](repository-structure.md) 即可。
+`backend/internal/` 遵循**严格单向无环（DAG）分层架构**（0 包级循环依赖、0 顶层目录级循环依赖，允许高层单向依赖低层，同层目录零横向跨目录依赖），由 [`backend/internal/app/architecture_test.go`](../../backend/internal/app/architecture_test.go) 中的 `TestBackendArchitectureBoundaries` 在 `go test ./...` 与 CI 中自动校验。下表为**现行顶层目录与拓扑层级快照**；后续随业务演进允许按需增删目录或调整层级，只要仍保持单向无环与下述架构红线，并同步更新 `architecture_test.go`、本表与 [仓库结构](repository-structure.md) 即可。
 
 | 层级 | 顶层目录 | 核心职责 |
 | --- | --- | --- |
@@ -63,6 +63,8 @@
 | `L13` | `app` | 启动装配、跨层回调注入（`bootstrap.go`）、路由与生命周期控制 |
 
 ### 不可逾越的架构红线
+
+以下第 1–3、5–7 条的依赖与路径边界及 `internal/perftest` 隔离均已由 `TestBackendArchitectureBoundaries`（纯 Go `go/parser` 解析，覆盖全平台构建文件）自动守护（第 4 条设计语义与第 8 条 `.gitignore` 放行仍需人工与 `git check-ignore` 核查），修改时仍须严格遵守：
 
 1. **严格单向无环**：严禁低层包导入高层包或形成同层交叉依赖；跨层状态更新或事件通知必须通过 `app/bootstrap.go` 注册强类型回调注入。
 2. **`models/` 依赖纯化**：`internal/models` 仅允许导入 `L0–L3` 中至多 10 个基础/值类型包（`cloudkit/types`、`db`、`helpers`、`logging`、`mediautil`、`notification`、`providers/tmdb`、`realtime`、`syncscope`、`validation`），**严禁引入任何 `L5+` 依赖**，也不得横向拆分为 `models/sync`、`models/emby` 等子包。测试若需借助 `internal/database/migration` 等上层夹具，必须使用外部测试包 `package models_test`，严禁在 `package models` 内部反向 `import` 上层包导致测试环。
