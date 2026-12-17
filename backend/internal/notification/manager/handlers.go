@@ -33,7 +33,7 @@ func readBoundedNotificationResponse(body io.Reader) ([]byte, error) {
 		return data, err
 	}
 	if len(data) > maxNotificationResponseBodyBytes {
-		return data[:maxNotificationResponseBodyBytes], fmt.Errorf("响应体超过 %d 字节限制", maxNotificationResponseBodyBytes)
+		return data[:maxNotificationResponseBodyBytes], fmt.Errorf("响应体超过 %s 限制", helpers.FormatBytes(maxNotificationResponseBodyBytes))
 	}
 	return data, nil
 }

@@ -125,7 +125,7 @@ func backup(backupType, reason string) (err error) {
 		return fmt.Errorf("保存备份终态失败：%w", saveErr)
 	}
 	finalized = true
-	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %.2f MB", totalTable, helpers.FormatDurationMs(record.DurationMs), float64(stat.Size())/1024/1024)
+	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %s", totalTable, helpers.FormatDurationMs(record.DurationMs), helpers.FormatBytes(stat.Size()))
 	// 新备份已发布并入库为 completed，此时按精确保留策略清理预清理阶段保护的最新旧备份（如 max_count=1）。
 	models.GetBackupService().CleanupOldBackups()
 	return nil

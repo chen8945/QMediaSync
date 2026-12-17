@@ -184,7 +184,7 @@ func (g *GitHubUpdater) getReleasesContext(ctx context.Context) ([]GitHubRelease
 		return nil, fmt.Errorf("GitHub API 返回状态码：%d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxReleaseJSONBytes {
-		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（%d > %d 字节）", resp.ContentLength, maxReleaseJSONBytes)
+		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxReleaseJSONBytes))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSONBytes+1))
@@ -192,7 +192,7 @@ func (g *GitHubUpdater) getReleasesContext(ctx context.Context) ([]GitHubRelease
 		return nil, fmt.Errorf("读取 GitHub Release 响应失败：%w", err)
 	}
 	if int64(len(body)) > maxReleaseJSONBytes {
-		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（超过 %d 字节）", maxReleaseJSONBytes)
+		return nil, fmt.Errorf("GitHub Release 响应体大小超出限制（超过 %s）", helpers.FormatBytes(maxReleaseJSONBytes))
 	}
 
 	var releases []GitHubRelease
@@ -470,7 +470,7 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 		return fmt.Errorf("下载发布资产失败，HTTP 状态码：%d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxReleaseArchiveBytes {
-		return fmt.Errorf("更新包大小超出限制（%d > %d 字节）", resp.ContentLength, maxReleaseArchiveBytes)
+		return fmt.Errorf("更新包大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxReleaseArchiveBytes))
 	}
 
 	if err := os.MkdirAll(filepath.Dir(fileName), 0o700); err != nil {
@@ -504,7 +504,7 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 		n, rerr := limitedBody.Read(buffer)
 		if n > 0 {
 			if bytesRead+int64(n) > maxReleaseArchiveBytes {
-				return fmt.Errorf("更新包大小超出限制（超过 %d 字节）", maxReleaseArchiveBytes)
+				return fmt.Errorf("更新包大小超出限制（超过 %s）", helpers.FormatBytes(maxReleaseArchiveBytes))
 			}
 			if _, werr := file.Write(buffer[:n]); werr != nil {
 				return fmt.Errorf("写入更新包失败：%w", werr)
@@ -573,7 +573,7 @@ func fetchBoundedVerificationAssetWithClient(ctx context.Context, client *http.C
 		return nil, fmt.Errorf("HTTP 状态码：%d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("校验文件大小超出限制（%d > %d）", resp.ContentLength, maxBytes)
+		return nil, fmt.Errorf("校验文件大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxBytes))
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -581,7 +581,7 @@ func fetchBoundedVerificationAssetWithClient(ctx context.Context, client *http.C
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("校验文件大小超出限制（超过 %d 字节）", maxBytes)
+		return nil, fmt.Errorf("校验文件大小超出限制（超过 %s）", helpers.FormatBytes(maxBytes))
 	}
 	return data, nil
 }

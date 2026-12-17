@@ -131,7 +131,7 @@ type boundedStreamReader struct {
 }
 
 func (r *boundedStreamReader) exceedErr() error {
-	return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %d 字节）", r.safeURL, r.limit)
+	return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %s）", r.safeURL, FormatBytes(r.limit))
 }
 
 func (r *boundedStreamReader) Read(p []byte) (int, error) {
@@ -144,7 +144,7 @@ func (r *boundedStreamReader) Read(p []byte) (int, error) {
 		if r.readBytes > r.limit {
 			r.exceeded = true
 			if AppLogger != nil {
-				AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", r.safeURL, r.limit)
+				AppLogger.Errorf("[下载] %s 响应体超过大小上限（%s）", r.safeURL, FormatBytes(r.limit))
 			}
 			return 0, r.exceedErr()
 		}
@@ -270,9 +270,9 @@ func ReadFromUrlContext(ctx context.Context, targetURL string, userAgent string)
 	limit := maxReadFromURLBytes
 	if resp.ContentLength > limit {
 		if AppLogger != nil {
-			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d > %d 字节）", safeURL, resp.ContentLength, limit)
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%s）", safeURL, FormatBytesExceed(resp.ContentLength, limit))
 		}
-		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
+		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %s）", safeURL, FormatBytes(limit))
 	}
 
 	content, err := io.ReadAll(io.LimitReader(resp.Body, boundedReadLimit(limit)))
@@ -285,9 +285,9 @@ func ReadFromUrlContext(ctx context.Context, targetURL string, userAgent string)
 	}
 	if int64(len(content)) > limit {
 		if AppLogger != nil {
-			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d 字节）", safeURL, limit)
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%s）", safeURL, FormatBytes(limit))
 		}
-		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
+		return nil, fmt.Errorf("读取 %s 的 HTTP 响应失败：文件大小超出限制（上限 %s）", safeURL, FormatBytes(limit))
 	}
 	return content, nil
 }
@@ -400,9 +400,9 @@ func downloadFileResponseWithProxy(ctx context.Context, proxyURL, targetUrl, use
 	}
 	if resp.ContentLength > limit {
 		if AppLogger != nil {
-			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%d > %d 字节）", safeURL, resp.ContentLength, limit)
+			AppLogger.Errorf("[下载] %s 响应体超过大小上限（%s）", safeURL, FormatBytesExceed(resp.ContentLength, limit))
 		}
-		return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %d 字节）", safeURL, limit)
+		return fmt.Errorf("下载 %s 失败：文件大小超出限制（上限 %s）", safeURL, FormatBytes(limit))
 	}
 
 	reader := &boundedStreamReader{

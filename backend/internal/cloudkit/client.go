@@ -754,7 +754,7 @@ func (c *Client) executeAttempt(
 		return nil, readErr
 	}
 	if maxBytes < math.MaxInt64 && int64(len(bodyData)) > maxBytes {
-		return nil, fmt.Errorf("%w（限制 %d 字节）", ErrResponseTooLarge, maxBytes)
+		return nil, fmt.Errorf("%w（限制 %s）", ErrResponseTooLarge, helpers.FormatBytes(maxBytes))
 	}
 
 	return &Response{

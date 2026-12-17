@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/constant"
 	"qmediasync/internal/proxy/emby302/util/https"
 	"qmediasync/internal/proxy/emby302/util/logs"
@@ -245,7 +246,7 @@ func (upstream *Session) ApiKeyChecker() gin.HandlerFunc {
 			return
 		}
 		if len(bodyBytes) > authRespBodyMaxBytes {
-			logs.Error("鉴权中间件响应体超过大小限制: %d", len(bodyBytes))
+			logs.Error("鉴权中间件响应体超过大小上限 %s", helpers.FormatBytes(authRespBodyMaxBytes))
 			abortAuth(c, http.StatusBadGateway)
 			return
 		}

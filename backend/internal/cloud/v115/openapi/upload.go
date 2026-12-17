@@ -253,7 +253,7 @@ func (c *OpenClient) Upload(ctx context.Context, filePath string, parentFileId s
 	}
 	preSha1, err := helpers.FileSHA1Partial(filePath, 0, 128*1024-1)
 	if err != nil {
-		helpers.V115Log.Errorf("计算文件前 128 KiB SHA1 失败：%v", err)
+		helpers.V115Log.Errorf("计算文件前 128 KB SHA1 失败：%v", err)
 		return "", err
 	}
 	initRequest := UploadInitRequest{
@@ -266,7 +266,7 @@ func (c *OpenClient) Upload(ctx context.Context, filePath string, parentFileId s
 		SignKey:      signKey,
 		SignVal:      signVal,
 	}
-	helpers.V115Log.Infof("准备上传文件：%s，大小：%d，SHA1：%s，前 128 KiB SHA1：%s，Parent ID：%s", fileName, fileSize, fileSha1, preSha1, parentFileId)
+	helpers.V115Log.Infof("准备上传文件：%s，大小：%s，SHA1：%s，前 128 KB SHA1：%s，Parent ID：%s", fileName, helpers.FormatBytes(fileSize), fileSha1, preSha1, parentFileId)
 	initResult, err := c.UploadInit(ctx, initRequest)
 	if err != nil {
 		helpers.V115Log.Errorf("上传初始化失败：错误类型=%T", err)

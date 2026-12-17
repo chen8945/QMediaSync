@@ -380,7 +380,7 @@ func scanLegacyCustomAssetsFromDisk() []models.CustomAssetItem {
 				continue
 			}
 			if totalBytes+len(item.Content) > models.MaxCustomAssetTotalBytes {
-				logMigrationWarn("自定义资源总大小超过上限（%d MiB），已跳过文件 %s 并保留原文件", models.MaxCustomAssetTotalBytes/(1024*1024), fullPath)
+				logMigrationWarn("自定义资源总大小超过上限（%s），已跳过文件 %s 并保留原文件", helpers.FormatBytes(models.MaxCustomAssetTotalBytes), fullPath)
 				continue
 			}
 			totalBytes += len(item.Content)

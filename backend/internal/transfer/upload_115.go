@@ -568,7 +568,7 @@ func BuildUpload115LocalFileInfo(filePath string, preferredFileName string) (Upl
 	}
 	preid, err := helpers.FileSHA1Partial(filePath, 0, 128*1024-1)
 	if err != nil {
-		return Upload115LocalFileInfo{}, fmt.Errorf("计算文件前 128 KiB SHA1 失败：%w", err)
+		return Upload115LocalFileInfo{}, fmt.Errorf("计算文件前 128 KB SHA1 失败：%w", err)
 	}
 	localMtime := fileInfo.ModTime().UTC().UnixMilli()
 	localSignature := fmt.Sprintf("%d:%d:%s:%s", fileInfo.Size(), localMtime, fileSha1, preid)

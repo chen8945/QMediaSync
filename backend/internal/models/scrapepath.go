@@ -311,7 +311,9 @@ func (sp *ScrapePath) CheckFileIsAllowed(fileName string, fileSize int64) bool {
 		return false // 如果不需要处理，则跳过
 	}
 	if sp.IsVideoFile(fileName) && sp.MinVideoSizeBytes > 0 && fileSize < sp.MinVideoSizeBytes {
-		helpers.AppLogger.Debugf("视频文件 %s 大小 %d 字节小于最小要求 %d 字节，不需要处理", fileName, fileSize, sp.MinVideoSizeBytes)
+		if logger := helpers.AppLogger; logger != nil && logger.Level() <= helpers.LogLevelDebug {
+			logger.Debugf("视频文件 %s 大小低于最小要求（%s），不需要处理", fileName, helpers.FormatBytesBelow(fileSize, sp.MinVideoSizeBytes))
+		}
 		return false // 如果不需要处理，则跳过
 	}
 	return true

@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/validation"
 )
 
@@ -268,7 +269,7 @@ func ValidateCustomAssetItem(item CustomAssetItem) error {
 		return errors.New("自定义资源内容不能为空")
 	}
 	if len(item.Content) > MaxCustomAssetItemBytes {
-		return fmt.Errorf("单个自定义资源内容不能超过 %d KiB", MaxCustomAssetItemBytes/1024)
+		return fmt.Errorf("单个自定义资源内容不能超过 %s", helpers.FormatBytes(MaxCustomAssetItemBytes))
 	}
 	if kind == CustomAssetKindURL {
 		parsed, err := url.Parse(trimmedContent)
@@ -294,7 +295,7 @@ func ValidateCustomAssets(items []CustomAssetItem) error {
 		}
 		totalBytes += len(item.Content)
 		if totalBytes > MaxCustomAssetTotalBytes {
-			return fmt.Errorf("自定义资源总大小不能超过 %d MiB", MaxCustomAssetTotalBytes/(1024*1024))
+			return fmt.Errorf("自定义资源总大小不能超过 %s", helpers.FormatBytes(MaxCustomAssetTotalBytes))
 		}
 	}
 	return nil

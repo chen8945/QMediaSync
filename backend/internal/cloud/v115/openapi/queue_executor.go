@@ -836,7 +836,7 @@ func (qe *QueueExecutor) executeRequest(req *QueuedRequest) (*cloudkit.Response,
 		return ckResp, nil, nil, ioErr
 	}
 	if int64(len(resBytes)) > maxBytes {
-		return ckResp, nil, nil, fmt.Errorf("%w（限制 %d 字节）", cloudkit.ErrResponseTooLarge, maxBytes)
+		return ckResp, nil, nil, fmt.Errorf("%w（限制 %s）", cloudkit.ErrResponseTooLarge, helpers.FormatBytes(maxBytes))
 	}
 	ckResp.Body = resBytes
 

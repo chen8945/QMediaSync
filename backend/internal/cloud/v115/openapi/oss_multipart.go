@@ -100,7 +100,7 @@ func CalculateMultipartPartSize(fileSize int64) (int64, int, error) {
 		partSize = roundUp(minPartSize, multipartPartAlign)
 	}
 	if partSize > maxMultipartPartSize {
-		return 0, 0, fmt.Errorf("文件过大，所需分片大小 %d 超过 OSS 上限 %d", partSize, maxMultipartPartSize)
+		return 0, 0, fmt.Errorf("文件过大，所需分片大小超过 OSS 上限（%s）", helpers.FormatBytesExceed(partSize, maxMultipartPartSize))
 	}
 	totalParts := int(ceilDiv(fileSize, partSize))
 	if totalParts == 0 {

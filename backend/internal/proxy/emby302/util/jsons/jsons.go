@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/proxy/emby302/util/strs"
 )
 
@@ -159,7 +160,7 @@ func Read(reader io.Reader) (*Item, error) {
 		return nil, fmt.Errorf("读取 reader 数据失败: %v", err)
 	}
 	if len(data) > maxJSONReadBytes {
-		return nil, fmt.Errorf("JSON 数据超过最大限制 (%d 字节)", maxJSONReadBytes)
+		return nil, fmt.Errorf("JSON 数据超过最大限制（%s）", helpers.FormatBytes(maxJSONReadBytes))
 	}
 	return New(string(data))
 }

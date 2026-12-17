@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 	"qmediasync/internal/proxy/emby302/constant"
 	"qmediasync/internal/proxy/emby302/util/https"
@@ -315,7 +316,7 @@ func fetchRemoteCustomAsset(ctx context.Context, client *http.Client, rawURL str
 		return "", fmt.Errorf("读取远程内容失败: %s, 错误: %w", u.String(), err)
 	}
 	if int64(len(data)) > maxRemoteCustomAssetBytes {
-		return "", fmt.Errorf("远程资源超过大小限制(%d 字节): %s", maxRemoteCustomAssetBytes, u.String())
+		return "", fmt.Errorf("远程资源超过大小限制（%s）：%s", helpers.FormatBytes(maxRemoteCustomAssetBytes), u.String())
 	}
 	return string(data), nil
 }

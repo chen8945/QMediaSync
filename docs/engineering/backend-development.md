@@ -33,6 +33,7 @@
   - 热生效业务与安全参数由 `configruntime.Current()` / `CurrentAccessSecurity()` 零拷贝读取不可变原子只读快照（发布期已用 `slices.Clip` 冻结切片容量，调用方不得原地修改返回切片元素）；本机敏感密钥保存于 `config/encryption.key`，`.env` 与 TLS 证书遵循 `ConfigDir` 优先、`RootDir/config` 回退，优先级见 [配置、密钥与日志](../operations/configuration.md)。
 - **日志与脱敏**：
   - 日志底层位于 `internal/logging`，业务沿用 `helpers.QLogger`（`AppLogger`、`V115Log`、`OpenListLog`、`BaiduPanLog`、`TMDBLog`）；可用级别为 `Infof`、`Warnf`、`Errorf`、`Debugf`、`Fatalf`、`RequiredWarnf`。
+  - 业务侧容量与体积日志统一使用 `helpers.FormatBytes`（按 1024 进制展示 `B` 至 `PB`，最多保留两位小数并去除尾零）；真实大小双值比较使用 `helpers.FormatBytesExceed`（超限时舍入同值自动补超出差值）或 `helpers.FormatBytesBelow`（低于下限时舍入同值自动补差值），`LimitReader(r, limit+1)` 等截断超限提示只展示上限，避免出现相同数值的比较。`internal/logging`（L0）与 `internal/mediautil`（L1）不越界依赖 `helpers`，底层超限报错保持简洁文案，精确字节数仅在 `stderr` 或 `DEBUG` 日志中记录。
   - 普通日志与错误投影必须经 `helpers.RedactSensitiveLog`、`helpers.SafeLogText`、`helpers.WithLogSecrets`、`helpers.SafeLogError` 清理已知密钥及 `token`/`cookie`/`authorization`/`password` 等字段，严禁在日志或错误中回显原始凭据与鉴权查询参数。
 
 ## HTTP 响应与请求契约

@@ -329,7 +329,7 @@ func decodeResponse(response *http.Response, destination any) error {
 		return fmt.Errorf("读取 Telegram 响应失败：%w", err)
 	}
 	if len(body) > maxTelegramResponseBytes {
-		return fmt.Errorf("读取 Telegram 响应失败：响应体超过 %d 字节上限", maxTelegramResponseBytes)
+		return fmt.Errorf("读取 Telegram 响应失败：响应体超过 %s 上限", helpers.FormatBytes(maxTelegramResponseBytes))
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return fmt.Errorf("读取 Telegram 响应失败：%w", err)

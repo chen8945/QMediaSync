@@ -212,7 +212,7 @@ func fetchBoundedVerificationAsset(ctx context.Context, httpProxy, assetURL, use
 		return nil, fmt.Errorf("HTTP 状态码：%d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("校验文件大小超出限制（%d > %d）", resp.ContentLength, maxBytes)
+		return nil, fmt.Errorf("校验文件大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxBytes))
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -220,7 +220,7 @@ func fetchBoundedVerificationAsset(ctx context.Context, httpProxy, assetURL, use
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("校验文件大小超出限制（超过 %d 字节）", maxBytes)
+		return nil, fmt.Errorf("校验文件大小超出限制（超过 %s）", helpers.FormatBytes(maxBytes))
 	}
 	return data, nil
 }

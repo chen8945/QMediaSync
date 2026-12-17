@@ -40,7 +40,7 @@ func (w *fileWriter) write(p []byte, limit int64) (int, error) {
 		return 0, os.ErrClosed
 	}
 	if int64(len(p)) > limit {
-		return 0, fmt.Errorf("单条日志大小 %d 超过上限 %d", len(p), limit)
+		return 0, errors.New("单条日志大小超过上限")
 	}
 	if w.file == nil {
 		if err := w.open(); err != nil {

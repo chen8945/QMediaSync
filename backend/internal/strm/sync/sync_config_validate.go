@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
 
@@ -123,8 +124,8 @@ func (s *SyncStrm) ValidFile(file *SyncFileCache) bool {
 	}
 	minSize := eval.EffectiveMinVideoSizeBytes()
 	if file.IsVideo && file.FileSize < minSize {
-		if s.Logger != nil {
-			s.Logger.Debugf("视频文件 %s 大小 %d 小于最低要求 %d，不需要处理", file.FileName, file.FileSize, minSize)
+		if s.Logger != nil && s.Logger.Level() <= helpers.LogLevelDebug {
+			s.Logger.Debugf("视频文件 %s 大小低于最小要求（%s），不需要处理", file.FileName, helpers.FormatBytesBelow(file.FileSize, minSize))
 		}
 		return false
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -92,13 +93,17 @@ func MetadataFingerprint(path string) (string, error) {
 
 type boundedMetadataWriter struct {
 	dst     io.Writer
+	path    string
 	limit   int64
 	written int64
 }
 
 func (w *boundedMetadataWriter) Write(p []byte) (int, error) {
 	if w.limit >= 0 && int64(len(p)) > w.limit-w.written {
-		return 0, fmt.Errorf("元数据大小超出限制：期望至多 %d 字节", w.limit)
+		if logger := currentLogger(); logger != nil {
+			logger.Debugf("元数据写入超出限制：路径=%q，已写入=%d，本次写入=%d，上限=%d（字节）", w.path, w.written, len(p), w.limit)
+		}
+		return 0, errors.New("元数据大小超出限制")
 	}
 	n, err := w.dst.Write(p)
 	w.written += int64(n)
@@ -121,7 +126,7 @@ func WriteMetadataFile(path, baseline string, size int64, sha1Value, md5Value st
 	h1, hm, h256 := sha1.New(), md5.New(), sha256.New()
 	var dst io.Writer = io.MultiWriter(f, h1, hm, h256)
 	if size >= 0 {
-		dst = &boundedMetadataWriter{dst: dst, limit: size}
+		dst = &boundedMetadataWriter{dst: dst, path: path, limit: size}
 	}
 	if err := write(dst); err != nil {
 		return err

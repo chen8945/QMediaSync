@@ -57,7 +57,7 @@ func InitCache() {
 	}
 	Cache.InitWithSize(DefaultCacheSizeBytes)
 	if helpers.AppLogger != nil {
-		helpers.AppLogger.Infof("成功初始化内存缓存组件，容量：%d 字节", DefaultCacheSizeBytes)
+		helpers.AppLogger.Infof("成功初始化内存缓存组件，容量：%s", helpers.FormatBytes(DefaultCacheSizeBytes))
 	}
 }
 

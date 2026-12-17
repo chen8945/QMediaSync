@@ -91,8 +91,9 @@ func TestNotificationHandlersCapResponseBodyAndTruncateSnippet(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				err := tc.handler.Send(t.Context(), &notification.Notification{Title: "t", Content: "c"})
-				if err == nil || !strings.Contains(err.Error(), "字节限制") {
-					t.Fatalf("超过 8 MiB 响应应报错并停止读取，实际：%v", err)
+				wantLimit := helpers.FormatBytes(maxNotificationResponseBodyBytes)
+				if err == nil || !strings.Contains(err.Error(), wantLimit) || !strings.Contains(err.Error(), "限制") {
+					t.Fatalf("超过 %s 响应应报错并停止读取，实际：%v", wantLimit, err)
 				}
 			})
 		}

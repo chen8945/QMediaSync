@@ -97,7 +97,7 @@ func ExtractTarGz(src, dst string) error {
 			}
 			remaining := maxArchiveExtractBytes - totalBytes
 			if header.Size > remaining {
-				return fmt.Errorf("归档解压总大小超出限制（最大 %d 字节）", maxArchiveExtractBytes)
+				return fmt.Errorf("归档解压总大小超出限制（最大 %s）", FormatBytes(maxArchiveExtractBytes))
 			}
 			if err := ensureNoSymlinkInPath(dstAbs, target); err != nil {
 				return err
@@ -126,7 +126,7 @@ func ExtractTarGz(src, dst string) error {
 			}
 			if totalBytes > maxArchiveExtractBytes {
 				_ = os.Remove(target)
-				return fmt.Errorf("归档解压总大小超出限制（最大 %d 字节）", maxArchiveExtractBytes)
+				return fmt.Errorf("归档解压总大小超出限制（最大 %s）", FormatBytes(maxArchiveExtractBytes))
 			}
 		case tar.TypeSymlink, tar.TypeLink: // 拒绝符号链接和硬链接
 			return fmt.Errorf("不允许解压不安全的符号链接或硬链接：%s", header.Name)
@@ -251,7 +251,7 @@ func ExtractZip(src, dst string) error {
 
 		remaining := maxArchiveExtractBytes - totalBytes
 		if f.UncompressedSize64 > uint64(remaining) {
-			return fmt.Errorf("归档解压总大小超出限制（最大 %d 字节）", maxArchiveExtractBytes)
+			return fmt.Errorf("归档解压总大小超出限制（最大 %s）", FormatBytes(maxArchiveExtractBytes))
 		}
 
 		if err := ensureNoSymlinkInPath(dstAbs, filePath); err != nil {
@@ -290,7 +290,7 @@ func ExtractZip(src, dst string) error {
 		}
 		if totalBytes > maxArchiveExtractBytes {
 			_ = os.Remove(filePath)
-			return fmt.Errorf("归档解压总大小超出限制（最大 %d 字节）", maxArchiveExtractBytes)
+			return fmt.Errorf("归档解压总大小超出限制（最大 %s）", FormatBytes(maxArchiveExtractBytes))
 		}
 	}
 
