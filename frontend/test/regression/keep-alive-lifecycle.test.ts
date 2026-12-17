@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createDeferred as deferred } from '../support/deferred'
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { ElButton, ElDrawer, ElMessage } from 'element-plus'
@@ -55,16 +56,6 @@ class MockEventSource {
     this.closed = true
     this.readyState = MockEventSource.CLOSED
   }
-}
-
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done
-    reject = fail
-  })
-  return { promise, resolve, reject }
 }
 
 const makeActiveQueueRows = () => [

@@ -34,6 +34,7 @@
             <el-form-item label="名称" class="name-input">
               <el-input
                 :model-value="form.name"
+                aria-label="影视剧名称"
                 placeholder="请输入影视剧名称"
                 @update:model-value="updateFormField('name', $event)"
                 @keydown.enter="handleEnterSearch"
@@ -42,6 +43,7 @@
             <el-form-item label="年份" class="year-input">
               <el-input
                 :model-value="form.year"
+                aria-label="年份"
                 placeholder="年份"
                 type="text"
                 inputmode="numeric"
@@ -57,6 +59,7 @@
             <el-form-item label="TMDB ID" class="tmdb-input">
               <el-input
                 :model-value="form.tmdb_id"
+                aria-label="TMDB ID"
                 placeholder="请输入 TMDB ID"
                 type="text"
                 inputmode="numeric"

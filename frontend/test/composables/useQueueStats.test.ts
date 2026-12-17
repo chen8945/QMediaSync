@@ -1,23 +1,10 @@
+import { createDeferred } from '../support/deferred'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, watch } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useQueueStats } from '@/composables/useQueueStats'
 import { httpKey } from '@/http/client'
-
-type Deferred<T> = {
-  promise: Promise<T>
-  resolve: (value: T) => void
-}
-
-const createDeferred = <T>(): Deferred<T> => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise
-  })
-
-  return { promise, resolve }
-}
 
 const queueStatsResponse = {
   status: 200,
@@ -55,7 +42,7 @@ describe('useQueueStats', () => {
 
   it('首页在轮询请求完成前卸载时不续排下一次轮询', async () => {
     vi.useFakeTimers()
-    const requests: Deferred<typeof queueStatsResponse>[] = []
+    const requests: ReturnType<typeof createDeferred<typeof queueStatsResponse>>[] = []
     const get = vi.fn(() => {
       const request = createDeferred<typeof queueStatsResponse>()
       requests.push(request)

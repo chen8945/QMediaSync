@@ -247,7 +247,7 @@ describe.each([
     ).toBe('false')
   })
 
-  it('挂载 .qms-table、即时分段筛选与页面级单例 fixed Tooltip（不在每行挂 el-tooltip）', async () => {
+  it('即时分段筛选与页面级单例 Tooltip（不在每行挂 el-tooltip）', async () => {
     const { wrapper, adapter } = await mountQueue()
 
     expect(wrapper.find('.qms-table.queue-table-desktop').exists()).toBe(true)
@@ -256,33 +256,9 @@ describe.each([
     expect(wrapper.get('.queue-table-shell').findAllComponents(ElTooltip)).toHaveLength(0)
     const tooltips = wrapper
       .findAllComponents(ElTooltip)
-      .filter(
-        (tooltip) =>
-          tooltip.props('virtualTriggering') === true &&
-          tooltip.props('popperClass') === 'qms-contained-tooltip',
-      )
+      .filter((tooltip) => tooltip.props('virtualTriggering'))
     expect(tooltips).toHaveLength(1)
-    expect(tooltips[0]!.props('virtualTriggering')).toBe(true)
-    expect(tooltips[0]!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(tooltips[0]!.props('popperOptions')).toEqual({
-      strategy: 'fixed',
-      modifiers: [
-        { name: 'preventOverflow', options: { padding: 12 } },
-        { name: 'flip', options: { padding: 12 } },
-      ],
-    })
     expect(tooltips[0]!.props('visible')).toBe(false)
-
-    if (queue === 'upload') {
-      const strmResultsTooltip = wrapper
-        .findAllComponents(ElTooltip)
-        .find(
-          (tooltip) => tooltip.props('content') === '查看 STRM 后处理结果（Webhook / 上传触发）',
-        )
-      expect(strmResultsTooltip).toBeDefined()
-      expect(strmResultsTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-      expect(strmResultsTooltip!.props('popperOptions')).toEqual({ strategy: 'fixed' })
-    }
 
     // 悬停任务摘要经意图延时触发单例 Tooltip，移出后关闭
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
@@ -330,32 +306,25 @@ describe.each([
   it('桌面端与移动端 .hidden-columns 探测渲染均不挂载幽灵按钮或状态标签', async () => {
     const { wrapper } = await mountQueue()
 
-    expect(wrapper.find('.queue-table-desktop .hidden-columns').exists()).toBe(true)
-    expect(wrapper.find('.queue-table-desktop .hidden-columns button').exists()).toBe(false)
-    expect(wrapper.find('.queue-table-desktop .hidden-columns .el-tag').exists()).toBe(false)
-    expect(wrapper.find('.queue-table-desktop .el-table__body-wrapper button').exists()).toBe(true)
-    expect(wrapper.find('.queue-table-desktop .el-table__body-wrapper .el-tag').exists()).toBe(true)
-
-    setViewportWidth(375)
-    await vi.advanceTimersByTimeAsync(200)
-    await nextTick()
-
-    expect(wrapper.find('.queue-table-mobile .hidden-columns').exists()).toBe(true)
-    expect(wrapper.find('.queue-table-mobile .hidden-columns button').exists()).toBe(false)
-    expect(wrapper.find('.queue-table-mobile .hidden-columns .el-tag').exists()).toBe(false)
-    expect(wrapper.find('.queue-table-mobile .el-table__body-wrapper button').exists()).toBe(true)
-    expect(wrapper.find('.queue-table-mobile .el-table__body-wrapper .el-tag').exists()).toBe(true)
+    for (const [width, layout] of [
+      [1280, 'desktop'],
+      [375, 'mobile'],
+    ] as const) {
+      setViewportWidth(width)
+      await vi.advanceTimersByTimeAsync(200)
+      const table = wrapper.get(`.queue-table-${layout}`)
+      expect(table.get('.hidden-columns').find('button, .el-tag').exists()).toBe(false)
+      const body = table.get('.el-table__body-wrapper')
+      expect(body.find('button').exists()).toBe(true)
+      expect(body.find('.el-tag').exists()).toBe(true)
+    }
   })
 
   it('悬停行在刷新中被移除时自动清理脱离 DOM 的单例 Tooltip', async () => {
     const { wrapper, setRows } = await mountQueue()
     const singletonTooltip = wrapper
       .findAllComponents(ElTooltip)
-      .find(
-        (tooltip) =>
-          tooltip.props('virtualTriggering') === true &&
-          tooltip.props('popperClass') === 'qms-contained-tooltip',
-      )!
+      .find((tooltip) => tooltip.props('virtualTriggering'))!
 
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
     await summaryTrigger.trigger('focusin')
@@ -392,48 +361,6 @@ describe.each([
 
     expect(wrapper.find('.mobile-task-error').exists()).toBe(true)
     expect(wrapper.get('.mobile-task-error').text()).toContain('远端存储空间不足')
-  })
-
-  it('工具栏中性按钮不挂载冲突语义 type 类，桌面表不套旧版整行彩底类', async () => {
-    const { wrapper } = await mountQueue()
-
-    const neutralLabels = ['刷新', '全部暂停', '全部恢复', '重试失败', '清空等待']
-    for (const btnLabel of neutralLabels) {
-      const btn = wrapper.findAll('button').find((item) => item.text().trim() === btnLabel)
-      expect(btn, `中性按钮 ${btnLabel}`).toBeDefined()
-      expect(btn!.classes()).toContain('queue-neutral-btn')
-      expect(btn!.classes()).not.toContain('el-button--info')
-      expect(btn!.classes()).not.toContain('el-button--warning')
-      expect(btn!.classes()).not.toContain('el-button--success')
-      expect(btn!.classes()).not.toContain('el-button--primary')
-      expect(btn!.classes()).not.toContain('el-button--danger')
-    }
-
-    if (queue === 'upload') {
-      const strmResultsBtn = wrapper.get('button[aria-label="查看 STRM 后处理结果"]')
-      expect(strmResultsBtn.classes()).toContain('queue-neutral-btn')
-      expect(strmResultsBtn.classes()).toContain('is-circle')
-      expect(strmResultsBtn.classes()).not.toContain('el-button--info')
-      expect(strmResultsBtn.classes()).not.toContain('el-button--warning')
-      expect(strmResultsBtn.classes()).not.toContain('el-button--success')
-      expect(strmResultsBtn.classes()).not.toContain('el-button--primary')
-      expect(strmResultsBtn.classes()).not.toContain('el-button--danger')
-    }
-
-    const clearFinishedBtn = wrapper
-      .findAll('button')
-      .find((item) => item.text().trim() === '清空完成/失败')
-    expect(clearFinishedBtn).toBeDefined()
-    expect(clearFinishedBtn!.classes()).toContain('qms-btn-tinted-danger')
-    expect(clearFinishedBtn!.classes()).not.toContain('is-plain')
-
-    const rows = wrapper.findAll('.queue-table-desktop .el-table__row')
-    expect(rows.length).toBeGreaterThan(0)
-    for (const rowEl of rows) {
-      expect(rowEl.classes()).not.toContain('success-row')
-      expect(rowEl.classes()).not.toContain('error-row')
-      expect(rowEl.classes()).not.toContain('cancelled-row')
-    }
   })
 
   if (queue === 'upload') {

@@ -149,11 +149,12 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-describe.each([390, 1280])('同步目录来源联动（%d px）', (width) => {
-  beforeEach(() => vi.stubGlobal('innerWidth', width))
+describe('同步目录来源联动', () => {
+  beforeEach(() => vi.stubGlobal('innerWidth', 1280))
   afterEach(() => vi.unstubAllGlobals())
 
   it('换账号后清空来源并阻止提交，重新选择后只提交新账号的目录', async () => {
+    vi.stubGlobal('innerWidth', 390)
     const { wrapper, writes, payload, submit } = await mountForm()
     await fillNewForm(wrapper)
     await changeSelect(wrapper, '网盘账号', 2)

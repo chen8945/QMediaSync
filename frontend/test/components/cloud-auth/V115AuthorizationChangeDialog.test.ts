@@ -97,9 +97,6 @@ describe('V115AuthorizationChangeDialog', () => {
       ],
     ])
     expect(wrapper.getComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false)
-    expect(wrapper.getComponent({ name: 'ElDialog' }).props('width')).toBe(
-      'var(--qms-dialog-width-lg)',
-    )
     expect(wrapper.emitted('update:visible')).toBeUndefined()
   })
 

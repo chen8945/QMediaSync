@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from '../support/deferred'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -26,13 +27,6 @@ vi.mock('@/composables/useRealtimeEvents', () => ({
   },
 }))
 
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 const rows = [
   {
     id: '1',

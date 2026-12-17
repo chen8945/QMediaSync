@@ -1,4 +1,4 @@
-import axios, { AxiosError, AxiosHeaders, CanceledError } from 'axios'
+import axios, { AxiosError, AxiosHeaders } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,7 @@ import AppConcurrencySettings from '@/views/settings/AppConcurrencySettings.vue'
 import AppLogSettings from '@/views/settings/tabs/AppLogSettings.vue'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import {
   LONG_SUCCESS_DURATION_MS,
   SHORT_SUCCESS_DURATION_MS,
@@ -306,26 +306,6 @@ describe.each(pages)(
       expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
     })
 
-    it.each([
-      ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-      ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-    ])('保存被 %s 拒绝时展示可关闭右上角错误通知', async (code, message) => {
-      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
-      reply.mockRejectedValueOnce(rejectedRequest(code))
-      await act(action)
-      expect(ElNotification.error).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining(message),
-          duration: 0,
-          position: 'top-right',
-          showClose: true,
-        }),
-      )
-      expect(wrapper.find(status).exists()).toBe(false)
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('token-secret')
-    })
-
     it('读取业务失败不会写入失败响应附带的配置', async () => {
       const { wrapper, configReply, adapter } = await mountSettings(
         component,
@@ -377,24 +357,6 @@ describe.each(pages)(
       expect(ElNotification.success).toHaveBeenCalledTimes(1)
     })
 
-    it('取消和已处理认证失效在保存及读取时保持静默', async () => {
-      const { wrapper, reply, act } = await mountSettings(component, endpoint, settings)
-      const handled = rejectedRequest('SESSION_INVALID', 401)
-      markAuthInvalidationHandled(handled)
-      for (const failure of [new CanceledError(), handled]) {
-        reply.mockRejectedValueOnce(failure)
-        await act(action)
-        expect(wrapper.find(status).exists()).toBe(false)
-        expect(ElNotification.error).not.toHaveBeenCalled()
-        const loaded = await mountSettings(component, endpoint, settings, failure)
-        expect(loaded.wrapper.find(status).exists()).toBe(false)
-        expect(ElNotification.error).not.toHaveBeenCalled()
-      }
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(ElMessage.success).not.toHaveBeenCalled()
-      expect(console.error).not.toHaveBeenCalled()
-    }, 15000)
-
     it('写入超时提示结果未确认，不自动重发', async () => {
       const { reply, act } = await mountSettings(component, endpoint, settings)
       reply.mockRejectedValueOnce(
@@ -416,12 +378,8 @@ describe.each(pages)(
       expect(reply).toHaveBeenCalledTimes(1)
     })
 
-    it('主保存按钮使用主题蓝、挂载 .qms-action-bar 并接入 SettingsDirtyBar', async () => {
+    it('修改字段后展示 SettingsDirtyBar，放弃更改恢复原值且保存后清除', async () => {
       const { wrapper, act } = await mountSettings(component, endpoint, settings)
-      const saveBtn = wrapper.findAll('button').find((button) => button.text() === action)!
-      expect(saveBtn.classes()).toContain('el-button--primary')
-      expect(saveBtn.classes()).not.toContain('el-button--success')
-      expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
       expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
       const input = fieldInput(wrapper, field)

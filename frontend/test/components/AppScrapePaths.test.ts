@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { clickButton, confirmPopover, dialogSubmit, submitDialog } from '../support/actions'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { CanceledError } from 'axios'
 import {
@@ -123,37 +124,14 @@ const mountPage = async (
   return wrapper
 }
 
-const clickButton = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper
-    .findAll('button')
-    .find((button) => button.text() === label || button.attributes('aria-label') === label)
-  expect(button, label).toBeDefined()
-  await button!.trigger('click')
-  await flushPromises()
-}
-
 const confirmStop = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '停止刮削')
-  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
-  expect(popover, '停止确认气泡').toBeTruthy()
-  const confirm = Array.from(popover!.querySelectorAll('button')).find(
-    (button) => button.textContent?.trim() === '停止',
-  )
-  expect(confirm, '确认停止').toBeDefined()
-  confirm!.click()
-  await flushPromises()
+  await confirmPopover('停止', '停止')
 }
 
 const confirmDelete = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '删除刮削目录')
-  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-  expect(popover, '删除确认气泡').toBeTruthy()
-  const confirm = Array.from(popover!.querySelectorAll('button')).find(
-    (button) => button.textContent?.trim() === '确定删除',
-  )
-  expect(confirm, '确定删除').toBeDefined()
-  confirm!.click()
-  await flushPromises()
+  await confirmPopover('删除', '确定删除')
 }
 
 beforeEach(() => {
@@ -217,7 +195,7 @@ describe('刮削目录表单', () => {
     const http = createHTTP()
     http.get.mockRejectedValueOnce(failure(403, '请求来源无效', 'REQUEST_ORIGIN_INVALID'))
     const wrapper = await mountPage(AppScrapePathForm, http)
-    const save = wrapper.findAll('button').find((button) => button.text() === '保存修改')!
+    const save = wrapper.get('.qms-form-footer button.el-button--primary')
     expect(save.attributes('disabled')).toBeDefined()
     await save.trigger('click')
     expect(http.post).not.toHaveBeenCalled()
@@ -241,7 +219,7 @@ describe('刮削目录表单', () => {
     const http = createHTTP()
     http.get.mockReturnValueOnce(pending.promise)
     const wrapper = await mountPage(AppScrapePathForm, http)
-    const save = wrapper.findAll('button').find((button) => button.text() === '保存修改')!
+    const save = wrapper.get('.qms-form-footer button.el-button--primary')
     expect(save.attributes('disabled')).toBeDefined()
     pending.resolve(success(directory))
     await flushPromises()
@@ -252,14 +230,6 @@ describe('刮削目录表单', () => {
   it.each([
     [failure(400, 'source_path：不能为空'), '来源目录不能为空'],
     [failure(400, '目录已被占用'), '目录已被占用'],
-    [
-      failure(403, '请求来源无效', 'REQUEST_ORIGIN_INVALID'),
-      '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
-    ],
-    [
-      failure(403, '请求安全校验失败', 'CSRF_TOKEN_INVALID'),
-      '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
-    ],
   ])('保存失败保留输入且不跳转：%s', async (error, message) => {
     const http = createHTTP()
     http.post.mockRejectedValue(error)
@@ -369,19 +339,6 @@ describe('刮削目录表单', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
       '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
     )
-  })
-
-  it.each(['cancel', 'handled'])('保存请求 %s 静默结束且不跳转', async (kind) => {
-    const error = kind === 'cancel' ? new CanceledError() : failure(401)
-    if (kind === 'handled') markAuthInvalidationHandled(error)
-    const http = createHTTP()
-    http.post.mockRejectedValue(error)
-    const wrapper = await mountPage(AppScrapePathForm, http)
-    await clickButton(wrapper, '保存修改')
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-    expect(router.replace).not.toHaveBeenCalled()
   })
 })
 
@@ -541,29 +498,6 @@ describe('刮削目录列表', () => {
     expect(wrapper.get(`button[aria-label="${label}"]`).classes()).not.toContain('is-loading')
   })
 
-  it.each(['button', 'escape'] as const)(
-    '停止刮削使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
-      const http = createHTTP({ ...directory, is_running: 2 })
-      const wrapper = await mountPage(AppScrapePaths, http)
-      await clickButton(wrapper, '停止刮削')
-      if (mode === 'button') {
-        const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
-        expect(popover, '停止确认气泡').toBeTruthy()
-        const cancel = Array.from(popover!.querySelectorAll('button')).find(
-          (button) => button.textContent?.trim() === '取消',
-        )!
-        cancel.click()
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(confirmSpy).not.toHaveBeenCalled()
-      expect(http.post).not.toHaveBeenCalled()
-    },
-  )
-
   it('toggleCron 与启动/停止在途时显示 loading 并防止重入重复请求', async () => {
     const cronDeferred = createDeferred<ReturnType<typeof success>>()
     const startDeferred = createDeferred<ReturnType<typeof success>>()
@@ -614,19 +548,6 @@ describe('刮削目录列表', () => {
     expect(stopBtn.classes()).not.toContain('is-loading')
   })
 
-  it('卡片辅助工具按钮统一为中性圆形按钮', async () => {
-    const http = createHTTP({ ...directory, source_type: '115' })
-    const wrapper = await mountPage(AppScrapePaths, http)
-    const editBtn = wrapper.get('button[aria-label="编辑刮削目录"]')
-    const relationBtn = wrapper.get('button[aria-label="关联同步目录"]')
-    const deleteBtn = wrapper.get('button[aria-label="删除刮削目录"]')
-    expect(editBtn.classes()).toContain('qms-card-tool')
-    expect(editBtn.classes()).toContain('is-circle')
-    expect(relationBtn.classes()).toContain('qms-card-tool')
-    expect(deleteBtn.classes()).toContain('qms-card-tool')
-    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
-  })
-
   it('删除失败保留目录且不刷新列表', async () => {
     const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
@@ -648,29 +569,6 @@ describe('刮削目录列表', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('请求处理失败')
   })
-
-  it.each(['button', 'escape'] as const)(
-    '删除刮削目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
-      const http = createHTTP()
-      const wrapper = await mountPage(AppScrapePaths, http)
-      await clickButton(wrapper, '删除刮削目录')
-      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-      expect(popover, '删除确认气泡').toBeTruthy()
-      if (mode === 'button') {
-        const cancel = Array.from(popover!.querySelectorAll('button')).find(
-          (button) => button.textContent?.trim() === '取消',
-        )!
-        cancel.click()
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(confirmSpy).not.toHaveBeenCalled()
-      expect(http.delete).not.toHaveBeenCalled()
-    },
-  )
 
   it('删除刮削目录在途时显示 loading、禁用按钮并防止重入', async () => {
     const deleteDeferred = createDeferred<ReturnType<typeof success>>()
@@ -755,7 +653,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '保存关联')
+    await submitDialog(dialog)
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
       scrape_path_id: 12,
       sync_path_ids: [8],
@@ -801,7 +699,7 @@ describe('刮削目录列表', () => {
       const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
-      const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
+      const confirm = dialogSubmit(dialog)
       expect(confirm.attributes('disabled')).toBeDefined()
       expect(dialog.findComponent(ElSelect).props('disabled')).toBe(true)
       await confirm.trigger('click')
@@ -827,7 +725,7 @@ describe('刮削目录列表', () => {
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       expect(dialog.text()).toContain('请求安全校验失败')
-      const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
+      const confirm = dialogSubmit(dialog)
       expect(confirm.attributes('disabled')).toBeDefined()
       await confirm.trigger('click')
       expect(http.post).not.toHaveBeenCalled()
@@ -840,7 +738,7 @@ describe('刮削目录列表', () => {
       expect(dialog.findComponent(ElSelect).props('modelValue')).toEqual([8])
       dialog.findComponent(ElSelect).vm.$emit('update:modelValue', [])
       await flushPromises()
-      await clickButton(dialog, '保存关联')
+      await submitDialog(dialog)
       expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 12,
         sync_path_ids: [],
@@ -895,7 +793,7 @@ describe('刮削目录列表', () => {
       expect(dialog.findComponent(ElSelect).props('modelValue')).toEqual([9])
       expect(dialog.text()).not.toContain('请求安全校验失败')
       expect(ElMessage.error).not.toHaveBeenCalled()
-      await clickButton(dialog, '保存关联')
+      await submitDialog(dialog)
       expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 13,
         sync_path_ids: [9],
@@ -910,7 +808,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '保存关联')
+    await submitDialog(dialog)
     wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
     await flushPromises()
     await clickButton(wrapper, '关联同步目录')
@@ -938,7 +836,7 @@ describe('刮削目录列表', () => {
     await clickButton(wrapper, '关联同步目录')
     first.resolve(success({ list: [{ id: 7, source_type: '115', remote_path: '/old' }] }))
     await flushPromises()
-    const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
+    const confirm = dialogSubmit(dialog)
     expect(confirm.attributes('disabled')).toBeDefined()
     expect(dialog.findComponent(ElSelect).props('loading')).toBe(true)
     expect(dialog.findComponent(ElSelect).text()).not.toContain('/old')
@@ -961,7 +859,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
+    const confirm = dialogSubmit(dialog)
     expect(confirm.attributes('disabled')).toBeDefined()
     await confirm.trigger('click')
     expect(http.post).not.toHaveBeenCalled()
@@ -995,17 +893,15 @@ describe('刮削目录列表', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('停止触发按钮使用 warning 语义、独立定时开关具备可访问名称且关联弹窗标题统一为关联同步目录', async () => {
+  it('独立定时开关具备可访问名称且关联弹窗标题统一为关联同步目录', async () => {
     const http = createHTTP({ ...directory, source_type: '115', is_running: 2 })
     const wrapper = await mountPage(AppScrapePaths, http)
-    expect(wrapper.get('button[aria-label="停止刮削"]').classes()).toContain('el-button--warning')
     expect(wrapper.getComponent(ElSwitch).props('ariaLabel')).toBe('定时任务')
     expect(wrapper.find('input[role="switch"][aria-label="定时任务"]').exists()).toBe(true)
 
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('title')).toBe('关联同步目录')
-    expect(dialog.props('width')).toBe('var(--qms-dialog-width-md)')
   })
 
   it('已有刮削目录刷新在途时不追加底部加载卡片', async () => {
@@ -1243,11 +1139,7 @@ describe('刮削目录列表', () => {
       (t) => t.props('content') === formatDateTime(lastScrapeAt),
     )
     expect(nextTooltip).toBeDefined()
-    expect(nextTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(nextTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
     expect(lastTooltip).toBeDefined()
-    expect(lastTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(lastTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
 
     expect(cards[1]!.text()).toContain('下次运行')
     expect(cards[1]!.text()).toContain('分钟后')

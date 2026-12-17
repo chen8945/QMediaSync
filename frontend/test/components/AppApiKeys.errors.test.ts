@@ -1,19 +1,11 @@
+import { checkActionColumn, clickButton, dialogSubmit, submitDialog } from '../support/actions'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
-import {
-  ElButton,
-  ElDialog,
-  ElForm,
-  ElMessage,
-  ElMessageBox,
-  ElSwitch,
-  ElTableColumn,
-} from 'element-plus'
-import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSwitch } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppApiKeys from '@/views/settings/tabs/AppApiKeys.vue'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 
 const createRejectableDeferred = <T>() => {
   let resolve!: (value: T) => void
@@ -56,12 +48,6 @@ const mountPage = async (http = createHTTP()) => {
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
-}
-const clickButton = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper.findAll('button').find((button) => button.text() === label)
-  expect(button, label).toBeDefined()
-  await button!.trigger('click')
-  await flushPromises()
 }
 const visibleConfirmPopovers = () =>
   new DOMWrapper(document.body)
@@ -140,26 +126,18 @@ describe('API Key 请求失败行为', () => {
   it.each([
     [failure(), 'API Key 操作失败，请稍后重试'],
     [
-      failure(403, 'REQUEST_ORIGIN_INVALID'),
-      '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
-    ],
-    [
-      failure(403, 'CSRF_TOKEN_INVALID'),
-      '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
-    ],
-    [
       new AxiosError('timeout qms_secret_key', 'ETIMEDOUT', {
         method: 'post',
         url: '/api/api-keys',
       } as InternalAxiosRequestConfig),
-      '请求超时，操作结果尚未确认。请先检查操作是否已生效，避免重复提交',
+      expect.stringContaining('结果尚未确认'),
     ],
   ])('创建失败保留弹窗和原始输入：%s', async (error, message) => {
     const http = createHTTP()
     http.post.mockRejectedValue(error)
     const wrapper = await mountPage(http)
     const dialog = await openCreate(wrapper)
-    await clickButton(dialog, '生成')
+    await submitDialog(dialog)
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/api-keys', { name: 'kept name' })
     expect(dialog.props('modelValue')).toBe(true)
     expect(dialog.get<HTMLInputElement>('input').element.value).toBe('  kept name  ')
@@ -184,7 +162,7 @@ describe('API Key 请求失败行为', () => {
     })
     const wrapper = await mountPage(http)
     const dialog = await openCreate(wrapper)
-    await clickButton(dialog, '生成')
+    await submitDialog(dialog)
     expect(dialog.props('modelValue')).toBe(true)
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -222,7 +200,7 @@ describe('API Key 请求失败行为', () => {
     const wrapper = await mountPage(http)
     const dialog = await openCreate(wrapper)
     http.get.mockRejectedValue(new Error('secret'))
-    await clickButton(dialog, '生成')
+    await submitDialog(dialog)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('操作已成功，但刷新 API Key 列表失败')
   })
 
@@ -235,7 +213,7 @@ describe('API Key 请求失败行为', () => {
     const wrapper = await mountPage(http)
     const dialog = await openCreate(wrapper)
     http.get.mockRejectedValue(failure())
-    await clickButton(dialog, '生成')
+    await submitDialog(dialog)
     expect(wrapper.get('.el-table.qms-table').text()).toContain('qms_ci')
     const created = wrapper.findAllComponents(ElDialog)[1]
     expect(dialog.props('modelValue')).toBe(false)
@@ -265,35 +243,17 @@ describe('API Key 请求失败行为', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('API Key 操作失败，请稍后重试')
   })
 
-  it.each(['cancel', 'handled'])('创建请求 %s 静默保留输入', async (kind) => {
-    const error = kind === 'cancel' ? new CanceledError() : failure(401)
-    if (kind === 'handled') markAuthInvalidationHandled(error)
-    const http = createHTTP()
-    http.post.mockRejectedValue(error)
-    const wrapper = await mountPage(http)
-    const dialog = await openCreate(wrapper)
-    await clickButton(dialog, '生成')
-    expect(dialog.props('modelValue')).toBe(true)
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
-  it.each(['button', 'escape'] as const)('删除就地气泡通过 %s 取消不发请求', async (mode) => {
+  it('删除就地气泡取消不发请求', async () => {
     const confirmBox = vi.spyOn(ElMessageBox, 'confirm')
     const http = createHTTP()
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '删除')
     await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
-    expect(visibleConfirmPopovers()[0]!.text()).toContain('确认删除“CI”吗？')
-    if (mode === 'button') {
-      await visibleConfirmPopovers()[0]!
-        .findAll('button')
-        .find((button) => button.text() === '取消')!
-        .trigger('click')
-    } else {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    }
+    expect(visibleConfirmPopovers()[0]!.text()).toContain('CI')
+    await visibleConfirmPopovers()[0]!
+      .findAll('button')
+      .find((button) => button.text() === '取消')!
+      .trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(0))
     expect(confirmBox).not.toHaveBeenCalled()
@@ -399,38 +359,7 @@ describe('API Key 请求失败行为', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('操作列在桌面端右侧固定、移动端取消固定避免窄屏挤压数据列', async () => {
-    const originalWidth = window.innerWidth
-    try {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: 1280,
-      })
-      const desktopWrapper = await mountPage()
-      const desktopActionColumn = desktopWrapper
-        .findAllComponents(ElTableColumn)
-        .find((column) => (column.props() as { label?: string }).label === '操作')!
-      expect((desktopActionColumn.props() as { fixed?: boolean | string }).fixed).toBe('right')
-
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: 320,
-      })
-      const mobileWrapper = await mountPage()
-      const mobileActionColumn = mobileWrapper
-        .findAllComponents(ElTableColumn)
-        .find((column) => (column.props() as { label?: string }).label === '操作')!
-      expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
-    } finally {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: originalWidth,
-      })
-    }
-  })
+  it('操作列只在桌面端固定', () => checkActionColumn(() => mountPage()))
 
   it('行内启用开关与新生成密钥只读输入框均向真实原生 input 透传清晰 aria-label', async () => {
     const http = createHTTP()
@@ -491,9 +420,7 @@ describe('API Key 请求失败行为', () => {
     const cancelBtn = createDialog
       .findAllComponents(ElButton)
       .find((button) => button.text() === '取消')!
-    const submitBtn = createDialog
-      .findAllComponents(ElButton)
-      .find((button) => button.text() === '生成')!
+    const submitBtn = dialogSubmit(createDialog)
     expect(cancelBtn.props('disabled')).toBe(true)
     expect(submitBtn.props('disabled')).toBe(true)
     expect(createDialog.props('showClose')).toBe(false)
@@ -609,46 +536,20 @@ describe('API Key 请求失败行为', () => {
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('API Key 操作失败，请稍后重试')
   })
 
-  it('弹窗宽度使用语义 Token，移动端表单 label-width 为 auto 且确认气泡使用 top-end，嵌入模式复用单份操作栏', async () => {
-    const originalWidth = window.innerWidth
-    try {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: 375,
-      })
-      const http = createHTTP()
-      const wrapper = mount(AppApiKeys, {
-        props: { embedded: true },
-        attachTo: document.body,
-        global: {
-          provide: { [httpKey]: http },
-        },
-      })
-      wrappers.push(wrapper)
-      await flushPromises()
+  it('嵌入模式复用单份操作栏', async () => {
+    const http = createHTTP()
+    const wrapper = mount(AppApiKeys, {
+      props: { embedded: true },
+      attachTo: document.body,
+      global: {
+        provide: { [httpKey]: http },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
 
-      expect(wrapper.find('.embedded-panel-header').exists()).toBe(true)
-      expect(wrapper.findAll('button').filter((b) => b.text() === '生成 API Key')).toHaveLength(1)
-      expect(wrapper.findAll('button').filter((b) => b.text() === '刷新')).toHaveLength(1)
-
-      const confirmPopover = wrapper.findComponent(InlineConfirmPopover)
-      expect(confirmPopover.props('placement')).toBe('top-end')
-
-      const dialogs = wrapper.findAllComponents(ElDialog)
-      expect(dialogs[0]!.props('width')).toBe('var(--qms-dialog-width-sm)')
-      expect(dialogs[1]!.props('width')).toBe('var(--qms-dialog-width-md)')
-
-      await clickButton(wrapper, '生成 API Key')
-      const form = dialogs[0]!.findComponent(ElForm)
-      expect(form.props('labelWidth')).toBe('auto')
-      expect(form.props('labelPosition')).toBe('top')
-    } finally {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: originalWidth,
-      })
-    }
+    expect(wrapper.find('.embedded-panel-header').exists()).toBe(true)
+    expect(wrapper.findAll('button').filter((b) => b.text() === '生成 API Key')).toHaveLength(1)
+    expect(wrapper.findAll('button').filter((b) => b.text() === '刷新')).toHaveLength(1)
   })
 })

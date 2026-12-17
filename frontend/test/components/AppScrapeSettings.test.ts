@@ -231,7 +231,7 @@ describe('AppScrapeSettings 双 Tab 容器', () => {
 
   it('切换 Tab 时自动关闭已切出面板的作用域通知', async () => {
     const { wrapper } = await mountScrapeSettings('/settings/scrape#tmdb')
-    const saveButton = wrapper.findAll('button').find((btn) => btn.text() === '保存设置')!
+    const saveButton = wrapper.get('button[type="submit"]')
     await saveButton.trigger('click')
     await flushPromises()
     expect(ElNotification.success).toHaveBeenCalledTimes(1)

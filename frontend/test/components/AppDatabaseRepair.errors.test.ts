@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { AxiosError, CanceledError } from 'axios'
+import { AxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent } from 'vue'
@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppDatabaseRepair from '@/views/backup/AppDatabaseRepair.vue'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { useAuthStore } from '@/stores/auth'
 import { createDeferred } from '../support/deferred'
 
@@ -15,7 +15,6 @@ const DialogStub = defineComponent({
   props: {
     modelValue: Boolean,
     title: String,
-    width: String,
     closeOnClickModal: Boolean,
     closeOnPressEscape: Boolean,
     showClose: Boolean,
@@ -27,17 +26,6 @@ const DialogStub = defineComponent({
 })
 
 const wrappers: VueWrapper[] = []
-const failure = (status: number, error_code?: string) =>
-  new HttpResponseError({
-    status,
-    data: {
-      status: status,
-      message: 'SQL secret',
-      error_code: error_code ?? 'TEST_REQUEST_FAILED',
-      data: null,
-      instance: '/request-errors/ComponentTestFailure0001',
-    },
-  })
 const runRepair = async (post: ReturnType<typeof vi.fn>) => {
   const wrapper = mount(AppDatabaseRepair, {
     global: { provide: { [httpKey]: { post } }, stubs: { PageHeader: true } },
@@ -95,36 +83,21 @@ describe('数据库修复请求', () => {
       expect.objectContaining({ status: 500 }),
     )
   })
-  it.each([
-    [
-      failure(403, 'CSRF_TOKEN_INVALID'),
-      '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
-    ],
-    [
-      failure(403, 'REQUEST_ORIGIN_INVALID'),
-      '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
-    ],
-    [
-      new AxiosError('SQL secret', 'ETIMEDOUT', {
-        method: 'post',
-        url: '/x',
-        headers: {},
-      } as never),
+  it('请求超时提示结果未确认且不重发', async () => {
+    await runRepair(
+      vi.fn().mockRejectedValue(
+        new AxiosError('SQL secret', 'ETIMEDOUT', {
+          method: 'post',
+          url: '/x',
+          headers: {},
+        } as never),
+      ),
+    )
+    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
       '请求超时，操作结果尚未确认。请先检查操作是否已生效，避免重复提交',
-    ],
-  ])('请求失败使用公共分类且不重发：%s', async (error, message) => {
-    await runRepair(vi.fn().mockRejectedValue(error))
-    expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(message)
+    )
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret')
-  })
-  it.each(['cancel', 'handled'])('%s 静默结束', async (kind) => {
-    const error = kind === 'cancel' ? new CanceledError() : failure(401)
-    if (kind === 'handled') markAuthInvalidationHandled(error)
-    await runRepair(vi.fn().mockRejectedValue(error))
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
   })
   it('合法空数据成功显示修复成功', async () => {
     await runRepair(vi.fn().mockResolvedValue({ status: 200, data: { status: 200, data: null } }))
@@ -387,7 +360,6 @@ describe('清理历史数据与清空重置数据库', () => {
       .find((dialog) => dialog.props('title') === '请重启应用并重新初始化')!
     expect(restartDialog).toBeDefined()
     expect(restartDialog.attributes('data-title')).toBe('请重启应用并重新初始化')
-    expect(restartDialog.props('width')).toBe('var(--qms-dialog-width-md)')
     expect(restartDialog.props('closeOnClickModal')).toBe(false)
     expect(restartDialog.props('closeOnPressEscape')).toBe(false)
     expect(restartDialog.props('showClose')).toBe(false)

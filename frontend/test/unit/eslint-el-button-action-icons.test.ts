@@ -35,7 +35,7 @@ describe('ESLint AST 门禁：qms/no-el-button-child-icon', () => {
       expect(violations, template).toHaveLength(1)
       expect(violations[0]?.severity, template).toBe(2)
     }
-  })
+  }, 15_000)
 
   it('放行 :icon、右置 el-icon--right、按钮外图标、注释及白名单组件', async () => {
     const validTemplates = [

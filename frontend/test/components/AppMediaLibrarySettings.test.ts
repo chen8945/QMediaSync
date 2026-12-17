@@ -348,9 +348,7 @@ describe('媒体库标签与独立表单', () => {
       close: ReturnType<typeof vi.fn>
     }
     expect(warningHandle.close).not.toHaveBeenCalled()
-    const save = panel('emby')
-      .findAll('button')
-      .find((item) => item.text() === '保存设置')!
+    const save = panel('emby').get('button[type="submit"]')
     expect(save.attributes('disabled')).toBeUndefined()
     await act(panel('emby'), '保存设置')
     expect(saveReply).toHaveBeenCalledTimes(2)
@@ -389,7 +387,7 @@ describe('媒体库标签与独立表单', () => {
     expect((notifications.warning.mock.calls[0] as NotificationSpyCall)[0].message).toContain(
       '代理未应用，请重新保存',
     )
-    const save = emby.findAll('button').find((item) => item.text() === '保存设置')!
+    const save = emby.get('button[type="submit"]')
     expect(save.attributes('disabled')).toBeUndefined()
 
     status.resolve()

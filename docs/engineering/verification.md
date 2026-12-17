@@ -77,8 +77,12 @@ pnpm format:check
 pnpm exec vitest run test/components/...
 pnpm run type-check
 
-# 全量 Vitest（跨模块改动或删并测试时使用；多核 / Windows 环境建议限制并发防 5s 超时）
-pnpm run test --maxWorkers=4
+# 全量 Vitest（vite.config.ts 已按可用并行度限制并发，node / dom 组复用 worker，dom-isolated 组按文件隔离）
+pnpm run test
+
+# 共享 worker 的测试需还原全局对象和定时器。调整分组后核对文件归属，并用单 worker 乱序复测相关文件
+pnpm exec vitest list --filesOnly
+pnpm exec vitest run test/stores --maxWorkers=1 --sequence.shuffle.files --sequence.seed=3
 
 # 仅改动路由、vite.config.ts 分包、main.ts / App.vue / index.html 或构建链路时执行
 pnpm run build && pnpm run check:build

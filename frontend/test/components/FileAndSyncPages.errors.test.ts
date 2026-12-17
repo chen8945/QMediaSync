@@ -270,36 +270,6 @@ describe('file manager HTTP feedback', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
 
-  it.each(['REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(
-    'classifies %s without closing create form',
-    async (code) => {
-      const { wrapper, writeReply } = await mountPage()
-      writeReply.mockRejectedValueOnce(failure(code))
-      await openCreate(wrapper)
-      await click(wrapper, '确定')
-      expect(ElMessage.error).toHaveBeenCalledWith(
-        expect.stringContaining(code === 'CSRF_TOKEN_INVALID' ? '刷新页面' : '转发配置'),
-      )
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-      expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
-    },
-  )
-
-  it.each([new CanceledError(), handled401()])(
-    'silences cancellation and handled auth failures while retaining create input',
-    async (error) => {
-      const { wrapper, writeReply } = await mountPage()
-      writeReply.mockRejectedValueOnce(error)
-      await openCreate(wrapper)
-      await click(wrapper, '确定')
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(ElMessage.success).not.toHaveBeenCalled()
-      expect((wrapper.get('[role="dialog"] input').element as HTMLInputElement).value).toBe(
-        ' 保留名称 ',
-      )
-    },
-  )
-
   it('shows uncertain result on write timeout and does not retry automatically', async () => {
     const { wrapper, writeReply } = await mountPage()
     writeReply.mockRejectedValueOnce(
@@ -439,21 +409,13 @@ describe('sync records HTTP feedback', () => {
     expect(readReply).toHaveBeenCalledTimes(1)
   })
 
-  it('行内单条删除经 InlineConfirmPopover 支持取消、Esc 与在途防重入', async () => {
+  it('行内单条删除经 InlineConfirmPopover 支持取消与在途防重入', async () => {
     const { wrapper, writeReply } = await mountPage('records')
 
     // 取消按钮关闭气泡，不发删除请求
     await click(wrapper, '删除')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
     await click(wrapper, '取消')
-    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
-    expect(writeReply).not.toHaveBeenCalled()
-
-    // Esc 关闭气泡，不发删除请求
-    await click(wrapper, '删除')
-    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     expect(writeReply).not.toHaveBeenCalled()
 

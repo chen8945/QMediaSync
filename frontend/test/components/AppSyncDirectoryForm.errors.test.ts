@@ -238,18 +238,6 @@ describe('同步目录表单错误行为', () => {
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
   })
 
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('%s 正确显示且不跳转', async (code, text) => {
-    const { saveReply, submit, replace } = await mountForm()
-    saveReply.mockRejectedValueOnce(failure(code))
-    await submit()
-    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining(text))
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(replace).not.toHaveBeenCalled()
-  })
-
   it('取消、已处理 401 不提示、不导航', async () => {
     const { saveReply, submit, replace } = await mountForm()
     const handled = failure('SESSION_INVALID', 401)

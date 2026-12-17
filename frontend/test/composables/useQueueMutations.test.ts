@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from '../support/deferred'
 import { AxiosError, CanceledError } from 'axios'
 import { ElMessage, ElMessageBox, type MessageBoxData } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,15 +10,6 @@ import {
 import { HttpResponseError, markAuthInvalidationHandled, parseHttpError } from '@/http/errors'
 import type { SettingsSaveResult } from '@/api/types'
 
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 const loaded = (): QueueSnapshotResult => ({ status: 'loaded' })
 const failed = (error: unknown): QueueSnapshotResult => ({
   status: 'failed',

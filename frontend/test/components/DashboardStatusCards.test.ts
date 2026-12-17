@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -114,13 +112,6 @@ describe('首页状态卡片加载与空态守卫', () => {
     expect(wrapper.find('.empty-state-small').exists()).toBe(false)
     expect(wrapper.find('.system-info-list').exists()).toBe(true)
     expect(wrapper.get('.version-tag').text()).toBe('v1.2.3')
-
-    const versionVue = readFileSync(
-      resolve(__dirname, '../../src/components/dashboard/VersionManager.vue'),
-      'utf8',
-    )
-    expect(versionVue).toContain('container-name: system-info')
-    expect(versionVue).toContain('@container system-info (min-width: 720px)')
     expect(wrapper.get('.info-row--action').text()).toContain('前往版本更新')
   })
 

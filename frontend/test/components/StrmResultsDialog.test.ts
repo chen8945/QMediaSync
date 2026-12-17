@@ -114,7 +114,7 @@ describe('STRM 后处理结果', () => {
       expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
         params: expect.objectContaining({ sync_path_id: 8, page_size: 20 }),
       })
-      expect(wrapper.text()).toContain('完成 1，失败 0，跳过 1')
+      expect(wrapper.text()).toMatch(/完成 1.*失败 0.*跳过 1/)
       get.mockResolvedValueOnce({
         status: 200,
         data: {
@@ -159,7 +159,9 @@ describe('STRM 后处理结果', () => {
         .trigger('click')
       await flushPromises()
       expect(wrapper.text()).toContain('未知状态（future）')
-      expect(wrapper.text()).toContain('总计 未记录，完成 未记录，失败 未记录，跳过 未记录')
+      for (const label of ['总计', '完成', '失败', '跳过']) {
+        expect(wrapper.text()).toContain(`${label} 未记录`)
+      }
       get.mockResolvedValueOnce({
         status: 200,
         data: { status: 200, data: { items: [], total: 0 } },
@@ -285,11 +287,9 @@ describe('STRM 后处理结果', () => {
       await flushPromises()
 
       expect(wrapper.findComponent(ResponsivePagination).props('isMobile')).toBe(false)
-      expect(wrapper.find('.hidden-columns').exists()).toBe(true)
-      expect(wrapper.findAll('.hidden-columns button')).toHaveLength(0)
-      expect(wrapper.findAll('.hidden-columns .strm-results-dialog__children-btn')).toHaveLength(0)
-      expect(wrapper.findAll('.hidden-columns .el-tag')).toHaveLength(0)
-      expect(wrapper.get('.hidden-columns').text().trim()).toBe('')
+      const hidden = wrapper.get('.hidden-columns')
+      expect(hidden.find('button, .el-tag').exists()).toBe(false)
+      expect(hidden.text()).toBe('')
 
       const visibleRows = wrapper.findAll('.el-table__body-wrapper .el-table__row')
       expect(visibleRows).toHaveLength(2)
@@ -460,8 +460,8 @@ describe('STRM 后处理结果', () => {
       expect(wrapper.text()).toContain('百度网盘')
       expect(wrapper.text()).toContain('OpenList')
       expect(wrapper.text()).toContain('网盘文件不存在或已移动')
-      expect(wrapper.text()).toContain('变更 2，新增元数据 1')
-      expect(wrapper.text()).toContain('变更 1，新增元数据 2')
+      expect(wrapper.text()).toMatch(/变更 2.*新增元数据 1/)
+      expect(wrapper.text()).toMatch(/变更 1.*新增元数据 2/)
       expect(wrapper.text()).toContain('待刷新')
       expect(wrapper.text()).toContain('已提交刷新')
       expect(wrapper.text()).toContain('已跳过')
@@ -669,7 +669,7 @@ describe('STRM 后处理结果', () => {
     }
   })
 
-  it('使用语义弹窗宽度 Token、为表格绑定 row-key="id" 并在取消在途期间阻止关闭', async () => {
+  it('为表格绑定 row-key="id" 并在取消在途期间阻止关闭', async () => {
     let resolveCancel!: (value: unknown) => void
     const cancelPending = new Promise((resolve) => {
       resolveCancel = resolve
@@ -701,16 +701,9 @@ describe('STRM 后处理结果', () => {
         stubs: {
           ElDrawer: {
             name: 'ElDrawer',
-            props: [
-              'title',
-              'size',
-              'closeOnClickModal',
-              'closeOnPressEscape',
-              'showClose',
-              'beforeClose',
-            ],
+            props: ['title', 'closeOnClickModal', 'closeOnPressEscape', 'showClose', 'beforeClose'],
             template:
-              '<div data-testid="strm-dialog" :data-size="size" :data-show-close="String(showClose)"><slot /></div>',
+              '<div data-testid="strm-dialog" :data-show-close="String(showClose)"><slot /></div>',
           },
           ResponsivePagination: true,
         },
@@ -719,7 +712,6 @@ describe('STRM 后处理结果', () => {
     try {
       await flushPromises()
       const dialog = wrapper.getComponent({ name: 'ElDrawer' })
-      expect(dialog.props('size')).toBe('min(920px, 100vw)')
       expect(wrapper.getComponent({ name: 'ElTable' }).props('rowKey')).toBe('id')
 
       await wrapper.get('.el-table__body-wrapper .strm-results-dialog__cancel-btn').trigger('click')

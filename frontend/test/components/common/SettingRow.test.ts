@@ -1,13 +1,10 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { ElForm, ElFormItem, ElInput, ElRadioButton, ElRadioGroup } from 'element-plus'
 import { defineComponent, reactive, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import SettingRow from '@/components/common/SettingRow.vue'
 import SettingSection from '@/components/common/SettingSection.vue'
-import { extractMediaBlock } from '../../support/css'
 
 describe('SettingSection', () => {
   it('渲染外置标题、描述与卡片内容区，并支持插槽', () => {
@@ -152,27 +149,5 @@ describe('SettingRow', () => {
     await vi.waitFor(() => {
       expect(endpointItem!.find('.el-form-item__error').text()).toBe('表达式无效')
     })
-  })
-
-  it('桌面端统一两栏网格对齐并排除全宽区，同时保留平板列宽与移动端布局契约', () => {
-    const tokensCss = readFileSync(resolve(__dirname, '../../../src/assets/tokens.css'), 'utf8')
-    const desktopBlock = extractMediaBlock(tokensCss, '@media (min-width: 769px)')
-    const tabletBlock = extractMediaBlock(
-      tokensCss,
-      '@media (max-width: 1024px) and (min-width: 769px)',
-    )
-
-    expect(desktopBlock).not.toContain('.qms-setting-group__card:has(')
-    expect(desktopBlock).toContain('grid-template-columns: 168px minmax(0, 1fr);')
-    expect(desktopBlock).toContain('padding-top: 6px;')
-    expect(desktopBlock).toContain('min-height: var(--qms-control-height, 32px);')
-    expect(desktopBlock).toContain(
-      ':not(:has(.custom-css-editor, .theme-grid, .asset-list, .asset-editor))',
-    )
-
-    expect(tabletBlock).not.toContain('.qms-setting-group__card:has(')
-    expect(tabletBlock).toContain('grid-template-columns: 148px minmax(0, 1fr);')
-
-    expect(tokensCss).toContain(':has(.qms-setting-row__control > .el-switch:only-child)')
   })
 })

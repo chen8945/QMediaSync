@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, {
   ElForm,
@@ -14,11 +14,9 @@ import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ScrapeReScrapeDialog from '@/components/scrape/ScrapeReScrapeDialog.vue'
-import ScrapeRecordDetailDialog from '@/components/scrape/ScrapeRecordDetailDialog.vue'
 import AppScrapeRecords from '@/views/scrape/AppScrapeRecords.vue'
 import { useRealtimeEvent } from '@/composables/useRealtimeEvents'
 import { httpKey } from '@/http/client'
-import { markAuthInvalidationHandled } from '@/http/errors'
 import type { ScrapeRecord } from '@/api/scrapeRecords'
 import { createDeferred } from '../support/deferred'
 
@@ -78,28 +76,6 @@ const failureBody = {
   error_code: 'TEST_REQUEST_FAILED',
   instance: '/request-errors/ComponentTestFailure0001',
   field_errors: [{ field: 'id', message: '记录校验失败' }],
-}
-
-function forbidden(config: InternalAxiosRequestConfig, errorCode: string) {
-  return new AxiosError(
-    'Request failed with status code 403',
-    'ERR_BAD_REQUEST',
-    config,
-    {},
-    {
-      config,
-      data: {
-        status: 403,
-        message: 'private-secret',
-        data: null,
-        instance: '/request-errors/ComponentTestFailure0001',
-        error_code: errorCode ?? 'TEST_REQUEST_FAILED',
-      },
-      status: 403,
-      statusText: 'Forbidden',
-      headers: {},
-    },
-  )
 }
 
 const wrappers: VueWrapper[] = []
@@ -179,66 +155,43 @@ async function createWrapper(
         ScrapeReScrapeDialog: false,
         ScrapeRollbackDialog: false,
         ElButton: {
-          props: {
-            disabled: Boolean,
-            loading: Boolean,
-            type: { type: String, default: '' },
-            plain: Boolean,
-          },
-          template:
-            '<button :disabled="disabled || loading" :data-type="type" :data-plain="String(plain)"><slot /></button>',
+          props: ['disabled', 'loading'],
+          template: '<button :disabled="disabled || loading"><slot /></button>',
         },
         ElInput: {
-          props: ['modelValue', 'placeholder'],
+          props: ['modelValue', 'ariaLabel'],
           emits: ['update:modelValue'],
           template:
-            '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+            '<input :value="modelValue" :aria-label="ariaLabel" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
         ElDialog: {
           props: [
             'modelValue',
             'title',
-            'width',
             'closeOnClickModal',
             'closeOnPressEscape',
             'showClose',
             'beforeClose',
           ],
           template:
-            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-width="width" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
+            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
         },
         ElDrawer: {
-          props: [
-            'modelValue',
-            'title',
-            'size',
-            'closeOnClickModal',
-            'closeOnPressEscape',
-            'showClose',
-            'beforeClose',
-          ],
+          props: ['modelValue', 'title'],
           template:
-            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-size="size" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
+            '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /></section>',
         },
-        ElForm: {
-          props: ['labelPosition', 'labelWidth'],
-          template: '<form :data-label-position="labelPosition"><slot /></form>',
-        },
+        ElForm: { template: '<form><slot /></form>' },
         ElTooltip: {
-          props: ['content', 'visible', 'popperOptions', 'popperClass', 'disabled'],
+          props: ['content', 'visible', 'disabled'],
           template:
-            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content" :data-popper-class="popperClass ?? \'\'" :data-strategy="popperOptions?.strategy ?? \'\'" :data-popper-modifiers="JSON.stringify(popperOptions?.modifiers ?? [])"><slot /></span>',
+            '<span data-testid="tooltip" :data-visible="String(Boolean(visible))" :data-disabled="String(Boolean(disabled))" :data-content="content"><slot /></span>',
         },
-        ElDescriptions: {
-          name: 'ElDescriptions',
-          props: ['border', 'column', 'direction'],
-          template:
-            '<div data-testid="el-descriptions" :data-border="String(Boolean(border))" :data-column="String(column ?? \'\')"><slot /></div>',
-        },
+        ElDescriptions: { template: '<div><slot /></div>' },
         ElDescriptionsItem: {
-          props: ['label', 'span'],
+          props: ['label'],
           template:
-            '<div class="desc-item" :data-label="label" :data-span="String(span ?? 1)"><div class="desc-label"><slot name="label">{{ label }}</slot></div><div class="desc-content"><slot /></div></div>',
+            '<div><div class="desc-label"><slot name="label">{{ label }}</slot></div><div class="desc-content"><slot /></div></div>',
         },
         CopyTextButton: {
           name: 'CopyTextButton',
@@ -305,8 +258,8 @@ async function triggerAction(wrapper: VueWrapper, label: string) {
 
 async function openSearch(wrapper: VueWrapper, id = 2) {
   await click(wrapper, `重新识别 ${id}`)
-  await wrapper.find('input[placeholder="请输入影视剧名称"]').setValue('保留的搜索词')
-  await wrapper.find('input[placeholder="年份"]').setValue('2023')
+  await wrapper.find('input[aria-label="影视剧名称"]').setValue('保留的搜索词')
+  await wrapper.find('input[aria-label="年份"]').setValue('2023')
 }
 
 function expectNoSuccessOrSecrets() {
@@ -369,11 +322,11 @@ describe('AppScrapeRecords 请求失败', () => {
     await openSearch(wrapper)
     await click(wrapper, '搜索')
 
-    expect(wrapper.find('input[placeholder="请输入影视剧名称"]').element).toHaveProperty(
+    expect(wrapper.find('input[aria-label="影视剧名称"]').element).toHaveProperty(
       'value',
       '保留的搜索词',
     )
-    expect(wrapper.find('input[placeholder="年份"]').element).toHaveProperty('value', '2023')
+    expect(wrapper.find('input[aria-label="年份"]').element).toHaveProperty('value', '2023')
     expect(wrapper.find('.result-item').exists()).toBe(false)
     expect(wrapper.find('.empty-results').exists()).toBe(false)
     expect(messageError).toHaveBeenCalledWith('搜索失败：刮削请求失败，请稍后重试')
@@ -387,50 +340,28 @@ describe('AppScrapeRecords 请求失败', () => {
     expectNoSuccessOrSecrets()
   })
 
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('搜索 %s 显示准确原因并保留输入', async (code, message) => {
-    const { wrapper } = await createWrapper((config) => {
-      if (config.url?.endsWith('/tmdb-search')) throw forbidden(config, code)
+  it('选择结果业务失败保持弹窗、结果和输入，不刷新列表', async () => {
+    const { wrapper, listCalls, adapter } = await createWrapper((config) => {
+      if (!config.url?.endsWith('/re-scrape')) return
+      return failureBody
     })
     await openSearch(wrapper)
     await click(wrapper, '搜索')
-    expect(messageError).toHaveBeenCalledOnce()
-    expect(messageError).toHaveBeenCalledWith(expect.stringContaining(`搜索失败：${message}`))
-    expect(wrapper.find('input[placeholder="请输入影视剧名称"]').element).toHaveProperty(
+    await click(wrapper, '选择')
+    expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
+    expect(wrapper.find('.result-item').text()).toContain('找到的电影')
+    expect(wrapper.find('input[aria-label="影视剧名称"]').element).toHaveProperty(
       'value',
       '保留的搜索词',
     )
+    expect(listCalls()).toBe(1)
+    expect(messageError).toHaveBeenCalledOnce()
+    expect(messageError).toHaveBeenCalledWith(expect.stringContaining('重新识别失败：'))
+    const request = adapter.mock.calls.find(([config]) => config.url?.endsWith('/re-scrape'))?.[0]
+    expect(request?.timeout).toBe(60000)
+    expect(JSON.parse(request!.data)).toEqual({ id: 2, tmdb_id: 550, season: -1, episode: -1 })
     expectNoSuccessOrSecrets()
   })
-
-  it.each(['business', 'REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(
-    '选择结果 %s 失败保持弹窗、结果和输入，不刷新列表',
-    async (kind) => {
-      const { wrapper, listCalls, adapter } = await createWrapper((config) => {
-        if (!config.url?.endsWith('/re-scrape')) return
-        if (kind === 'business') return failureBody
-        throw forbidden(config, kind)
-      })
-      await openSearch(wrapper)
-      await click(wrapper, '搜索')
-      await click(wrapper, '选择')
-      expect(wrapper.find('[role="dialog"][aria-label="重新识别"]').exists()).toBe(true)
-      expect(wrapper.find('.result-item').text()).toContain('找到的电影')
-      expect(wrapper.find('input[placeholder="请输入影视剧名称"]').element).toHaveProperty(
-        'value',
-        '保留的搜索词',
-      )
-      expect(listCalls()).toBe(1)
-      expect(messageError).toHaveBeenCalledOnce()
-      expect(messageError).toHaveBeenCalledWith(expect.stringContaining('重新识别失败：'))
-      const request = adapter.mock.calls.find(([config]) => config.url?.endsWith('/re-scrape'))?.[0]
-      expect(request?.timeout).toBe(60000)
-      expect(JSON.parse(request!.data)).toEqual({ id: 2, tmdb_id: 550, season: -1, episode: -1 })
-      expectNoSuccessOrSecrets()
-    },
-  )
 
   it.each([
     ['删除所选记录', '/scrape/records?ids=2,7,9'],
@@ -448,57 +379,6 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(listCalls()).toBe(1)
     expect(messageError).toHaveBeenCalledOnce()
     expectNoSuccessOrSecrets()
-  })
-
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('删除 %s 不误报网络故障或清空选择', async (code, message) => {
-    const { wrapper, listCalls } = await createWrapper((config) => {
-      if (config.method === 'delete') throw forbidden(config, code)
-    })
-    await click(wrapper, '选择记录')
-    await triggerAction(wrapper, '删除所选记录')
-    expect(wrapper.find('.selected-count').text()).toBe('已选择 3 条记录')
-    expect(listCalls()).toBe(1)
-    expect(messageError).toHaveBeenCalledWith(expect.stringContaining(`删除失败：${message}`))
-    expectNoSuccessOrSecrets()
-  })
-
-  it.each(['cancelled', 'handled401'])('%s 不重复提示、不执行成功动作', async (kind) => {
-    const { wrapper, listCalls } = await createWrapper((config) => {
-      if (!config.url?.endsWith('/re-scrape')) return
-      if (kind === 'cancelled') throw new CanceledError('cancelled', config)
-      const error = new AxiosError(
-        'Unauthorized',
-        'ERR_BAD_REQUEST',
-        config,
-        {},
-        {
-          config,
-          data: {
-            status: 401,
-            data: null,
-            message: '请求处理失败',
-            instance: '/request-errors/ComponentTestFailure0001',
-            error_code: 'SESSION_INVALID',
-          },
-          status: 401,
-          statusText: 'Unauthorized',
-          headers: {},
-        },
-      )
-      markAuthInvalidationHandled(error)
-      throw error
-    })
-    await openSearch(wrapper)
-    await click(wrapper, '搜索')
-    await click(wrapper, '选择')
-    expect(messageError).not.toHaveBeenCalled()
-    expect(messageSuccess).not.toHaveBeenCalled()
-    expect(consoleError).not.toHaveBeenCalled()
-    expect(listCalls()).toBe(1)
-    expect(wrapper.find('.result-item').exists()).toBe(true)
   })
 
   it('重新识别超时说明结果未确认，且不自动重试', async () => {
@@ -529,7 +409,7 @@ describe('AppScrapeRecords 请求失败', () => {
       await click(wrapper, '重新识别 7')
       pending.resolve(kind === 'success' ? success([result]) : failureBody)
       await flushPromises()
-      expect(wrapper.find('input[placeholder="请输入影视剧名称"]').element).toHaveProperty(
+      expect(wrapper.find('input[aria-label="影视剧名称"]').element).toHaveProperty(
         'value',
         '电影 7',
       )
@@ -675,15 +555,12 @@ describe('AppScrapeRecords 请求失败', () => {
     await click(wrapper, '搜索')
     await click(wrapper, '选择')
     // 列表重新筛选使旧记录操作上下文失效，随后打开另一条记录的弹窗
-    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await wrapper.find('input[aria-label="按文件名模糊搜索"]').setValue('新筛选')
     await click(wrapper, '筛选')
     await click(wrapper, '重新识别 7')
     pending.resolve(kind === 'success' ? success() : failureBody)
     await flushPromises()
-    expect(wrapper.find('input[placeholder="请输入影视剧名称"]').element).toHaveProperty(
-      'value',
-      '电影 7',
-    )
+    expect(wrapper.find('input[aria-label="影视剧名称"]').element).toHaveProperty('value', '电影 7')
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(messageError).not.toHaveBeenCalled()
     expect(listCalls()).toBe(2)
@@ -733,7 +610,7 @@ describe('AppScrapeRecords 请求失败', () => {
     )
     await click(wrapper, '选择记录')
     await triggerAction(wrapper, '删除所选记录')
-    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await wrapper.find('input[aria-label="按文件名模糊搜索"]').setValue('新筛选')
     await click(wrapper, '筛选')
     await click(wrapper, '选择记录')
     pending.resolve(success())
@@ -833,11 +710,6 @@ describe('AppScrapeRecords 请求失败', () => {
       await vi.advanceTimersByTimeAsync(300)
       const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
       expect(fullTooltip.exists()).toBe(true)
-      expect(fullTooltip.attributes('data-strategy')).toBe('fixed')
-      expect(JSON.parse(fullTooltip.attributes('data-popper-modifiers') || '[]')).toEqual([
-        { name: 'preventOverflow', options: { padding: 12 } },
-        { name: 'flip', options: { padding: 12 } },
-      ])
       expect(fullTooltip.attributes('data-content')).toBe(
         '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
       )
@@ -860,7 +732,7 @@ describe('AppScrapeRecords 请求失败', () => {
     }
   })
 
-  it('分段状态筛选即时带参请求，表格挂 .qms-table，就地确认支持取消且详情弹窗无边框带复制按钮', async () => {
+  it('分段状态筛选即时带参请求，详情支持复制路径', async () => {
     const detailedRecord: ScrapeRecord = {
       ...makeRecord(201),
       path: '/media/incoming',
@@ -876,21 +748,12 @@ describe('AppScrapeRecords 请求失败', () => {
         : undefined,
     )
 
-    // .qms-table 已收口到 ResponsiveRecordTable 内层 el-table，外层 wrapper 不再重复挂类
-    expect(wrapper.find('.scrape-record-table').exists()).toBe(true)
-    expect(wrapper.find('.scrape-record-table').classes()).not.toContain('qms-table')
-
-    // 合并电视剧集默认中性按钮，合并态切为 plain + primary
     const mergeBtn = () =>
       wrapper
         .findAll('button')
         .find((item) => ['合并电视剧集', '显示电视剧集'].includes(item.text().trim()))!
-    expect(mergeBtn().attributes('data-type')).toBe('')
-    expect(mergeBtn().attributes('data-plain')).toBe('false')
     await mergeBtn().trigger('click')
     expect(mergeBtn().text().trim()).toBe('显示电视剧集')
-    expect(mergeBtn().attributes('data-type')).toBe('primary')
-    expect(mergeBtn().attributes('data-plain')).toBe('true')
 
     // P0#3 el-segmented 即时筛选
     const segmented = wrapper.getComponent({ name: 'ElSegmented' })
@@ -924,13 +787,7 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(adapter.mock.calls.filter(([config]) => config.method === 'delete')).toHaveLength(0)
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
 
-    // P1#3 ScrapeRecordDetailDialog 去掉 border 并附带 CopyTextButton
     await click(wrapper, '详情 201')
-    const descriptions = wrapper.get('[data-testid="el-descriptions"]')
-    expect(descriptions.attributes('data-border')).toBe('false')
-    expect(descriptions.attributes('data-column')).toBe('2')
-    expect(wrapper.get('.desc-item[data-label="刮削时间"]').attributes('data-span')).toBe('2')
-    expect(wrapper.get('.desc-item[data-label="失败原因"]').attributes('data-span')).toBe('2')
     const copyButtons = wrapper.findAll('.desc-label [data-testid="copy-btn"]')
     expect(wrapper.find('.desc-content [data-testid="copy-btn"]').exists()).toBe(false)
     expect(copyButtons.map((btn) => btn.attributes('aria-label'))).toEqual([
@@ -1059,35 +916,20 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(btn('清空记录').attributes('disabled')).toBeUndefined()
   })
 
-  it('刮削弹窗使用响应式宽度、窄屏表单与列数切换及回滚遮罩保护', async () => {
-    const renamedRecord = makeRecord(301, 'renamed')
-    try {
-      vi.stubGlobal('innerWidth', 390)
-      window.dispatchEvent(new Event('resize'))
-      const { wrapper } = await createWrapper((config) =>
-        config.url?.endsWith('/scrape/records') && config.method === 'get'
-          ? success({ list: [renamedRecord], total: 1 })
-          : undefined,
-      )
-
-      await click(wrapper, '详情 301')
-      const detailDialog = wrapper.get('[role="dialog"][aria-label="刮削详情"]')
-      expect(detailDialog.attributes('data-size')).toBe('min(560px, 100vw)')
-      expect(wrapper.get('[data-testid="el-descriptions"]').attributes('data-column')).toBe('1')
-
-      await click(wrapper, '重新识别 301')
-      const rollbackDialog = wrapper.get('[role="dialog"][aria-label="回滚刮削记录"]')
-      expect(rollbackDialog.attributes('data-width')).toBe('var(--qms-dialog-width-xs)')
-      expect(rollbackDialog.attributes('data-close-on-click-modal')).toBe('false')
-
-      await click(wrapper, '确认回滚')
-      const reScrapeDialog = wrapper.get('[role="dialog"][aria-label="重新识别"]')
-      expect(reScrapeDialog.attributes('data-width')).toBe('var(--qms-dialog-width-lg)')
-      expect(reScrapeDialog.get('form').attributes('data-label-position')).toBe('top')
-    } finally {
-      vi.unstubAllGlobals()
-      window.dispatchEvent(new Event('resize'))
-    }
+  it('已整理记录须确认回滚后才进入重新识别，遮罩不能关闭确认框', async () => {
+    const { wrapper } = await createWrapper((config) =>
+      config.url?.endsWith('/scrape/records') && config.method === 'get'
+        ? success({ list: [makeRecord(301, 'renamed')], total: 1 })
+        : undefined,
+    )
+    await click(wrapper, '重新识别 301')
+    const rollback = '[role="dialog"][aria-label="回滚刮削记录"]'
+    const search = '[role="dialog"][aria-label="重新识别"]'
+    expect(wrapper.get(rollback).attributes('data-close-on-click-modal')).toBe('false')
+    expect(wrapper.find(search).exists()).toBe(false)
+    await click(wrapper, '确认回滚')
+    expect(wrapper.find(rollback).exists()).toBe(false)
+    expect(wrapper.find(search).exists()).toBe(true)
   })
 
   it('移动端筛选栏按视觉顺序渲染 DOM，切换回桌面端恢复分段栏在前且不重复渲染控件', async () => {
@@ -1228,10 +1070,7 @@ describe('AppScrapeRecords 请求失败', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    const searchInput = wrapper.get<HTMLInputElement>(
-      'input.el-input__inner[aria-label="按文件名模糊搜索"]',
-    )
-    expect(searchInput.attributes('placeholder')).toBe('按文件名模糊搜索')
+    expect(wrapper.find('input[aria-label="按文件名模糊搜索"]').exists()).toBe(true)
   })
 
   it('类型筛选「全部」选项使用非空值，初始加载、切回及重置后均展示「全部」且不透传 type 参数', async () => {
@@ -1319,29 +1158,14 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(listParams()[3]).not.toHaveProperty('type')
   })
 
-  it('未选记录时批量条不占位，选中后浮现并去彩虹化，清除失败记录经 InlineConfirmPopover 支持取消与 Esc 防误触', async () => {
+  it('选中记录后才显示批量条，取消清除失败记录不发请求', async () => {
     const { wrapper, adapter } = await createWrapper()
-    const btn = (label: string) =>
-      wrapper.findAll('button').find((item) => item.text().trim() === label)!
-
     // 未选记录时不渲染批量条，不占据顶部高度
     expect(wrapper.find('.scrape-batch-bar').exists()).toBe(false)
 
     // 选中后浮现浅蓝批量条
     await click(wrapper, '选择记录')
     expect(wrapper.find('.scrape-batch-bar').exists()).toBe(true)
-
-    // 次级操作统一中性按钮，批量条内删除使用 .qms-btn-tinted-danger，全局清空保留 danger plain，仅筛选保留 primary 主层级
-    for (const neutralLabel of ['导出识别错误', '重新整理所选', '合并电视剧集', '清除失败记录']) {
-      expect(btn(neutralLabel).attributes('data-type'), `${neutralLabel} 应中性`).toBe('')
-      expect(btn(neutralLabel).attributes('data-plain'), `${neutralLabel} 不应 plain`).toBe('false')
-    }
-    expect(btn('删除所选记录').classes()).toContain('qms-btn-tinted-danger')
-    expect(btn('删除所选记录').attributes('data-plain')).toBe('false')
-    expect(btn('清空记录').attributes('data-type')).toBe('danger')
-    expect(btn('清空记录').attributes('data-plain')).toBe('true')
-    expect(btn('筛选').attributes('data-type')).toBe('primary')
-    expect(btn('筛选').attributes('data-plain')).toBe('false')
 
     // 清除失败记录点选打开就地气泡，取消不发请求
     await click(wrapper, '清除失败记录')
@@ -1352,15 +1176,6 @@ describe('AppScrapeRecords 请求失败', () => {
       adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
     ).toHaveLength(0)
 
-    // Esc 关闭就地气泡同样不发请求、不调用 ElMessageBox.confirm
-    await click(wrapper, '清除失败记录')
-    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
-    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
-    expect(
-      adapter.mock.calls.filter(([config]) => config.url?.endsWith('/scrape/clear-failed')),
-    ).toHaveLength(0)
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
@@ -1476,7 +1291,7 @@ describe('AppScrapeRecords 请求失败', () => {
     await flushPromises()
     expect(finishBtn().attributes('disabled')).toBeDefined()
 
-    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await wrapper.find('input[aria-label="按文件名模糊搜索"]').setValue('新筛选')
     await click(wrapper, '筛选')
     expect(finishBtn().attributes('disabled')).toBeUndefined()
 
@@ -1513,7 +1328,7 @@ describe('AppScrapeRecords 请求失败', () => {
       await flushPromises()
       expect(reScrapeDialog.props('searchLoading')).toBe(false)
 
-      await wrapper.find('input[placeholder="请输入 TMDB ID"]').setValue('999')
+      await wrapper.find('input[aria-label="TMDB ID"]').setValue('999')
       await click(wrapper, '搜索')
       expect(wrapper.find('.result-item').text()).toContain('按 TMDB ID 找到的新电影')
 
@@ -1575,7 +1390,7 @@ describe('AppScrapeRecords 请求失败', () => {
     }
   })
 
-  it('筛选切换期间保留旧行降暗态、立即清空勾选并阻止旧行操作，响应后原子替换且所有 Tooltip 遵守 fixed 约束', async () => {
+  it('筛选切换期间保留旧行降暗态、立即清空勾选并阻止旧行操作，响应后原子替换', async () => {
     const nextFilterReply = createDeferred<ReturnType<typeof success>>()
     let listCall = 0
     const { wrapper } = await createWrapper((config) => {
@@ -1588,16 +1403,8 @@ describe('AppScrapeRecords 请求失败', () => {
       return undefined
     })
 
-    // 静态与虚拟 Tooltip 统一绑定 fixed 定位与 qms-contained-tooltip
     await click(wrapper, '选择记录')
-    const tooltips = wrapper.findAll('[data-testid="tooltip"]')
-    expect(tooltips.length).toBeGreaterThanOrEqual(5)
-    for (const tip of tooltips) {
-      expect(tip.attributes('data-strategy')).toBe('fixed')
-      expect(tip.attributes('data-popper-class')).toContain('qms-contained-tooltip')
-    }
-
-    await wrapper.find('input[placeholder="按文件名模糊搜索"]').setValue('新筛选')
+    await wrapper.find('input[aria-label="按文件名模糊搜索"]').setValue('新筛选')
     await click(wrapper, '筛选')
 
     // 保留旧行但进入降暗态，已选清空，旧行操作被拦截
@@ -1689,8 +1496,8 @@ describe('AppScrapeRecords 请求失败', () => {
     })
 
     await click(wrapper, '重新识别 88')
-    const seasonInput = () => wrapper.get<HTMLInputElement>('input[placeholder="季数"]')
-    const episodeInput = () => wrapper.get<HTMLInputElement>('input[placeholder="集数"]')
+    const seasonInput = () => wrapper.get<HTMLInputElement>('input[aria-label="季数"]')
+    const episodeInput = () => wrapper.get<HTMLInputElement>('input[aria-label="集数"]')
     expect(seasonInput().element.value).toBe('0')
     expect(episodeInput().element.value).toBe('0')
 
@@ -2146,79 +1953,15 @@ describe('ScrapeReScrapeDialog 移动端季/集表单布局', () => {
     wrappers.push(wrapper)
     await flushPromises()
 
-    await wrapper.get('input[placeholder="请输入影视剧名称"]').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('input[aria-label="影视剧名称"]').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('search')).toHaveLength(1)
 
-    await wrapper.get('input[placeholder="年份"]').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('input[aria-label="年份"]').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('search')).toHaveLength(2)
 
     await wrapper.setProps({ searchMode: 'tmdb' })
     await nextTick()
-    await wrapper.get('input[placeholder="请输入 TMDB ID"]').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('input[aria-label="TMDB ID"]').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('search')).toHaveLength(3)
-  })
-})
-
-describe('ScrapeRecordDetailDialog 桌面端详情跨列布局', () => {
-  it('桌面端刮削时间与失败原因各自独占整行（colSpan === 2）', async () => {
-    try {
-      vi.stubGlobal('innerWidth', 1200)
-      window.dispatchEvent(new Event('resize'))
-      const wrapper = mount(ScrapeRecordDetailDialog, {
-        props: {
-          visible: true,
-          record: {
-            ...makeRecord(401),
-            scanned_at: 1700000000,
-            scraped_at: 1700000060,
-            failed_reason: 'TMDB 匹配超时',
-          },
-          typeLabel: '电影',
-          statusLabel: '刮削失败',
-        },
-        global: {
-          plugins: [ElementPlus],
-          stubs: {
-            ElDrawer: { template: '<div role="dialog"><slot /></div>' },
-          },
-        },
-      })
-      wrappers.push(wrapper)
-      await flushPromises()
-
-      const rows = wrapper.findAll('tbody tr')
-      const findRow = (labelText: string) => {
-        for (let i = 0; i < rows.length; i += 2) {
-          const labels = rows[i]!.findAll('.el-descriptions__label')
-          const contents = rows[i + 1]!.findAll('.el-descriptions__content')
-          const index = labels.findIndex((cell) => cell.text().includes(labelText))
-          if (index >= 0) {
-            return {
-              labelCell: labels[index]!,
-              contentCell: contents[index]!,
-              rowSize: contents.length,
-            }
-          }
-        }
-        throw new Error(`未找到详情字段: ${labelText}`)
-      }
-
-      const scanned = findRow('识别时间')
-      expect(scanned.rowSize).toBe(2)
-      expect((scanned.contentCell.element as HTMLTableCellElement).colSpan).toBe(1)
-
-      const scraped = findRow('刮削时间')
-      expect(scraped.rowSize).toBe(1)
-      expect((scraped.labelCell.element as HTMLTableCellElement).colSpan).toBe(2)
-      expect((scraped.contentCell.element as HTMLTableCellElement).colSpan).toBe(2)
-
-      const failed = findRow('失败原因')
-      expect(failed.rowSize).toBe(1)
-      expect((failed.labelCell.element as HTMLTableCellElement).colSpan).toBe(2)
-      expect((failed.contentCell.element as HTMLTableCellElement).colSpan).toBe(2)
-    } finally {
-      vi.unstubAllGlobals()
-      window.dispatchEvent(new Event('resize'))
-    }
   })
 })

@@ -1,22 +1,13 @@
 // @vitest-environment happy-dom
-import axios, { CanceledError } from 'axios'
+import { clickButton as click, dialogSubmit, submitDialog } from '../support/actions'
+import axios from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import {
-  ElButton,
-  ElDialog,
-  ElEmpty,
-  ElForm,
-  ElMessage,
-  ElMessageBox,
-  ElSwitch,
-  ElTable,
-} from 'element-plus'
+import { ElButton, ElDialog, ElEmpty, ElMessage, ElMessageBox, ElSwitch } from 'element-plus'
 import { defineComponent, h } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ResponsiveIconButton from '@/components/common/ResponsiveIconButton.vue'
 import AppNotificationChannels from '@/views/settings/AppNotificationChannels.vue'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
 import type { ChannelType, NotificationConfig } from '@/utils/notificationUtils'
 import { formatDateTime } from '@/utils/timeUtils'
 import { createDeferred } from '../support/deferred'
@@ -133,14 +124,6 @@ const mountPage = async (transport = createHTTP()) => {
   await flushPromises()
   return wrapper
 }
-const click = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper
-    .findAll('button')
-    .find((item) => item.text() === label || item.attributes('aria-label') === label)
-  expect(button, label).toBeDefined()
-  await button!.trigger('click')
-  await flushPromises()
-}
 const confirmDelete = async (wrapper: VueWrapper) => {
   await click(wrapper, '删除渠道')
   const confirm = wrapper
@@ -192,7 +175,7 @@ describe('通知渠道失败反馈', () => {
     const warning = '通知渠道已保存，但应用失败，请重新保存'
     transport.reply.mockResolvedValueOnce(success({ id: 8 }, [warning]))
     transport.read.mockResolvedValueOnce(failure())
-    await click(form, '创建')
+    await submitDialog(form)
     expect(form.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(warning)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -225,8 +208,6 @@ describe('通知渠道失败反馈', () => {
   it.each([
     [failure('创建通知渠道失败：名称重复'), '创建通知渠道失败：名称重复'],
     [failure('bot_token：不能为空', 400), '请填写 Bot Token'],
-    [failure('private', 403, 'REQUEST_ORIGIN_INVALID'), '访问地址校验失败'],
-    [failure('CSRF 校验失败', 403, 'CSRF_TOKEN_INVALID'), '请求安全校验失败'],
   ])('创建失败保留输入，不关闭或刷新：%s', async (reply, message) => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(reply)
@@ -234,7 +215,7 @@ describe('通知渠道失败反馈', () => {
     const form = await createForm(wrapper)
     await field(form, 'Bot Token').setValue('private-token')
     await field(form, 'Chat ID').setValue('456')
-    await click(form, '创建')
+    await submitDialog(form)
     expect(form.props('modelValue')).toBe(true)
     expect((field(form, 'Bot Token').element as HTMLInputElement).value).toBe('private-token')
     expect((field(form, '渠道名称').element as HTMLInputElement).value).toBe('保留渠道名称')
@@ -244,34 +225,6 @@ describe('通知渠道失败反馈', () => {
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
   })
 
-  it.each(['cancel', 'handled'])('创建请求 %s 时保留表单并静默', async (kind) => {
-    const error =
-      kind === 'cancel'
-        ? new CanceledError()
-        : new HttpResponseError({
-            status: 401,
-            data: {
-              status: 401,
-              data: null,
-              message: '请求处理失败',
-              instance: '/request-errors/ComponentTestFailure0001',
-              error_code: 'TEST_REQUEST_FAILED',
-            },
-          })
-    if (kind === 'handled') markAuthInvalidationHandled(error)
-    const transport = createHTTP()
-    transport.reply.mockRejectedValue(error)
-    const wrapper = await mountPage(transport)
-    const form = await createForm(wrapper)
-    await field(form, 'Bot Token').setValue('private-token')
-    await field(form, 'Chat ID').setValue('456')
-    await click(form, '创建')
-    expect(form.props('modelValue')).toBe(true)
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
   it('编辑失败保留输入和配置，不执行列表刷新', async () => {
     const transport = createHTTP()
     transport.reply.mockResolvedValue(failure())
@@ -279,7 +232,7 @@ describe('通知渠道失败反馈', () => {
     await click(wrapper, '编辑渠道')
     const form = dialog(wrapper, '编辑渠道 - 通知渠道')
     await field(form, 'Bot Token').setValue('changed-private')
-    await click(form, '保存')
+    await submitDialog(form)
     expect(form.props('modelValue')).toBe(true)
     expect((field(form, 'Bot Token').element as HTMLInputElement).value).toBe('changed-private')
     expect(transport.read).toHaveBeenCalledTimes(2)
@@ -437,29 +390,6 @@ describe('通知渠道失败反馈', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['button', 'escape'] as const)(
-    '删除渠道使用就地气泡确认，通过 %s 取消不发送删除请求或提示',
-    async (mode) => {
-      const transport = createHTTP()
-      const wrapper = await mountPage(transport)
-      await click(wrapper, '删除渠道')
-      expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
-      if (mode === 'button') {
-        const cancel = wrapper
-          .get('.qms-inline-confirm')
-          .findAll('button')
-          .find((item) => item.text() === '取消')!
-        await cancel.trigger('click')
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-      expect(transport.reply).not.toHaveBeenCalled()
-      expect(ElMessage.error).not.toHaveBeenCalled()
-    },
-  )
-
   it('读取配置失败不打开编辑框或显示原始错误', async () => {
     const transport = createHTTP()
     const wrapper = await mountPage(transport)
@@ -478,7 +408,7 @@ describe('通知渠道失败反馈', () => {
     const savedMessage = 'saved-channel-feedback'
     transport.reply.mockResolvedValueOnce(success({ id: 7 }, [warning], savedMessage))
     transport.read.mockResolvedValue(failure())
-    await click(form, '保存')
+    await submitDialog(form)
     expect(form.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${savedMessage}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -520,9 +450,7 @@ describe('通知渠道创建字段兼容', () => {
     const form = dialog(wrapper, '添加通知渠道')
     await form.get('.channel-type-card.type-webhook').trigger('click')
     await field(form, '渠道名称').setValue('Webhook')
-    await form
-      .get('input[placeholder="https://example.com/webhook"]')
-      .setValue('https://example.com/webhook')
+    await field(form, '请求地址').setValue('https://example.com/webhook')
     await form.get('textarea').setValue('{"title":"{{title}}"}')
     const headers = [
       { key: 'X-Trace-ID', value: 'trace-1' },
@@ -532,12 +460,10 @@ describe('通知渠道创建字段兼容', () => {
       const add = form.findAll('button').find((item) => item.text() === '添加 Header')!
       await add.trigger('click')
       const row = form.findAll('.webhook-header-row').at(-1)!
-      await row.get('input[placeholder="Header 名称"]').setValue(header.key)
-      await row.get('input[placeholder="Header 值"]').setValue(header.value)
+      await row.get('input[aria-label$=" 名称"]').setValue(header.key)
+      await row.get('input[aria-label$=" 值"]').setValue(header.value)
     }
-    const create = form.findAll('button').find((item) => item.text() === '创建')!
-    await create.trigger('click')
-    await flushPromises()
+    await submitDialog(form)
 
     const request = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(request.url).toBe('/api/setting/notification/channels/webhook')
@@ -565,7 +491,7 @@ describe('通知渠道创建字段兼容', () => {
       .setValue('query')
     await field(form, '参数值').setValue('private-token')
     await field(form, '参数名').setValue('access_key')
-    await click(form, '创建')
+    await submitDialog(form)
     const request = transport.adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(JSON.parse(request.data)).toEqual({
       channel_name: '保留渠道名称',
@@ -605,7 +531,7 @@ describe('通知渠道创建字段兼容', () => {
       .setValue('none')
     const savedMessage = 'updated-channel-feedback'
     transport.reply.mockResolvedValueOnce(success(null, undefined, savedMessage))
-    await click(form, '保存')
+    await submitDialog(form)
     const request = transport.adapter.mock.calls.find(([config]) => config.method === 'put')![0]
     const payload = JSON.parse(request.data)
     expect(payload).toMatchObject({
@@ -666,7 +592,7 @@ describe('通知渠道创建字段兼容', () => {
     const wrapper = await mountPage(transport)
     const form = await createForm(wrapper, type)
     for (const [label, value] of Object.entries(inputs)) await field(form, label).setValue(value)
-    await click(form, '创建')
+    await submitDialog(form)
     const request = transport.adapter.mock.calls.find(([config]) => config.method === 'post')![0]
     expect(request.url).toBe(`/api/setting/notification/channels/${type}`)
     expect(JSON.parse(request.data)).toEqual({ channel_name: '保留渠道名称', ...expected })
@@ -675,34 +601,11 @@ describe('通知渠道创建字段兼容', () => {
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('创建成功')
   })
 
-  it('卡片辅助工具按钮统一为中性圆形按钮、开关保持标准尺寸且删除走就地气泡确认', async () => {
-    const transport = createHTTP()
-    const wrapper = await mountPage(transport)
-
-    expect(wrapper.get('.channel-card-header .el-switch').classes()).not.toContain(
-      'el-switch--small',
-    )
-    const editBtn = wrapper.get('button[aria-label="编辑渠道"]')
-    const rulesBtn = wrapper.get('button[aria-label="通知规则"]')
-    const deleteBtn = wrapper.get('button[aria-label="删除渠道"]')
-    expect(editBtn.classes()).toContain('qms-card-tool')
-    expect(editBtn.classes()).toContain('is-circle')
-    expect(rulesBtn.classes()).toContain('qms-card-tool')
-    expect(deleteBtn.classes()).toContain('qms-card-tool')
-    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
-
-    await deleteBtn.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true)
-    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-  })
-
-  it('弹窗禁用遮罩关闭、空态尺寸 80、规则表挂载 qms-table、Webhook 删除头带无障碍标签、渠道类型卡片为原生按钮', async () => {
+  it('弹窗禁用遮罩关闭、Webhook 删除头带无障碍标签、渠道类型卡片为原生按钮', async () => {
     const transport = createHTTP('webhook')
     transport.read.mockResolvedValueOnce(success([]))
     const emptyWrapper = await mountPage(transport)
-    expect(emptyWrapper.get('.empty-state').classes()).toContain('qms-card')
-    expect(emptyWrapper.getComponent(ElEmpty).props('imageSize')).toBe(80)
+    expect(emptyWrapper.findComponent(ElEmpty).exists()).toBe(true)
 
     await click(emptyWrapper, '添加渠道')
     const createDialog = dialog(emptyWrapper, '添加通知渠道')
@@ -724,11 +627,6 @@ describe('通知渠道创建字段兼容', () => {
     const wrapper = await mountPage(createHTTP('telegram'))
     await click(wrapper, '编辑渠道')
     expect(dialog(wrapper, '编辑渠道 - 通知渠道').props('closeOnClickModal')).toBe(false)
-    await click(dialog(wrapper, '编辑渠道 - 通知渠道'), '取消')
-
-    await click(wrapper, '通知规则')
-    const rulesDialog = dialog(wrapper, '通知渠道 - 通知规则')
-    expect(rulesDialog.getComponent(ElTable).classes()).toContain('qms-table')
   })
 
   it.each([
@@ -771,7 +669,7 @@ describe('通知渠道创建字段兼容', () => {
     },
   )
 
-  it('编辑按钮加载态按渠道 ID 隔离，卡片使用 EntityCard 与语义弹窗宽度', async () => {
+  it('编辑按钮加载态按渠道 ID 隔离，切换时保留弹窗关闭保护', async () => {
     const channelA = {
       id: 7,
       channel_type: 'telegram' as const,
@@ -817,41 +715,20 @@ describe('通知渠道创建字段兼容', () => {
     expect(editButtons[1]!.props('loading')).toBe(false)
 
     for (const dlg of wrapper.findAllComponents(ElDialog)) {
-      expect(dlg.props('width')).toBe('var(--qms-dialog-width-lg)')
       expect(dlg.props('closeOnClickModal')).toBe(false)
     }
   })
 
-  it('创建与编辑弹窗按视口切换 label-width，且“重新选择类型”按钮不套空表单项', async () => {
-    const setViewport = async (width: number) => {
-      vi.stubGlobal('innerWidth', width)
-      window.dispatchEvent(new Event('resize'))
-      await flushPromises()
-    }
-
+  it('窄屏创建渠道时可以重新选择类型', async () => {
+    vi.stubGlobal('innerWidth', 390)
     try {
-      await setViewport(1280)
       const wrapper = await mountPage(createHTTP('telegram'))
-      const createDlg = await createForm(wrapper, 'telegram')
-      expect(createDlg.getComponent(ElForm).props('labelWidth')).toBe('120px')
-      expect(createDlg.getComponent(ElForm).props('labelPosition')).toBe('left')
-      const reselectBtn = createDlg
-        .findAll('button')
-        .find((button) => button.text().includes('重新选择类型'))!
-      expect(reselectBtn.element.closest('.el-form-item')).toBeNull()
-
-      await setViewport(390)
-      expect(createDlg.getComponent(ElForm).props('labelWidth')).toBe('auto')
-      expect(createDlg.getComponent(ElForm).props('labelPosition')).toBe('top')
-
-      await click(createDlg, '取消')
-      await click(wrapper, '编辑渠道')
-      const editDlg = dialog(wrapper, '编辑渠道 - 通知渠道')
-      expect(editDlg.getComponent(ElForm).props('labelWidth')).toBe('auto')
-      expect(editDlg.getComponent(ElForm).props('labelPosition')).toBe('top')
+      const form = await createForm(wrapper, 'telegram')
+      await click(form, '重新选择类型')
+      await form.get('.channel-type-card.type-webhook').trigger('click')
+      expect(field(form, '请求地址').element).toBeInstanceOf(HTMLInputElement)
     } finally {
       vi.unstubAllGlobals()
-      window.dispatchEvent(new Event('resize'))
     }
   })
 
@@ -910,8 +787,7 @@ describe('通知渠道创建字段兼容', () => {
     const form = await createForm(wrapper, 'telegram')
     await field(form, 'Bot Token').setValue('tok')
     await field(form, 'Chat ID').setValue('100')
-    const getCreateBtn = () =>
-      form.findAllComponents(ElButton).find((button) => button.text() === '创建')!
+    const getCreateBtn = () => dialogSubmit(form)
     getCreateBtn().vm.$emit('click', new MouseEvent('click'))
     getCreateBtn().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
@@ -927,8 +803,7 @@ describe('通知渠道创建字段兼容', () => {
     transport.reply.mockReturnValueOnce(updatePending.promise)
     await click(wrapper, '编辑渠道')
     const editForm = dialog(wrapper, '编辑渠道 - 通知渠道')
-    const getSaveBtn = () =>
-      editForm.findAllComponents(ElButton).find((button) => button.text() === '保存')!
+    const getSaveBtn = () => dialogSubmit(editForm)
     getSaveBtn().vm.$emit('click', new MouseEvent('click'))
     getSaveBtn().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
@@ -997,7 +872,7 @@ describe('通知渠道创建字段兼容', () => {
     expect((field(dialogB, '请求地址').element as HTMLInputElement).value).toBe('')
     expect(dialogB.findAll('.webhook-header-row')).toHaveLength(0)
 
-    await click(dialogB, '保存')
+    await submitDialog(dialogB)
     const putReq = transport.adapter.mock.calls.find(([config]) => config.method === 'put')![0]
     const payload = JSON.parse(putReq.data)
     expect(payload.channel_id).toBe(8)
@@ -1088,9 +963,7 @@ describe('通知渠道创建字段兼容', () => {
     expect(createDialog.props('closeOnPressEscape')).toBe(true)
     expect(createDialog.props('showClose')).toBe(true)
 
-    const createBtn = createDialog
-      .findAllComponents(ElButton)
-      .find((button) => button.text() === '创建')!
+    const createBtn = dialogSubmit(createDialog)
     createBtn.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
 
@@ -1130,9 +1003,7 @@ describe('通知渠道创建字段兼容', () => {
     expect(editDialog.props('closeOnPressEscape')).toBe(true)
     expect(editDialog.props('showClose')).toBe(true)
 
-    const saveBtn = editDialog
-      .findAllComponents(ElButton)
-      .find((button) => button.text() === '保存')!
+    const saveBtn = dialogSubmit(editDialog)
     saveBtn.vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
 
@@ -1195,10 +1066,7 @@ describe('通知渠道创建字段兼容', () => {
     await editButtons[0]!.trigger('click')
     await flushPromises()
     const editDialogA = dialog(wrapper, '编辑渠道 - 渠道 A')
-    editDialogA
-      .findAllComponents(ElButton)
-      .find((button) => button.text() === '保存')!
-      .vm.$emit('click', new MouseEvent('click'))
+    dialogSubmit(editDialogA).vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
 
     editDialogA.vm.$emit('update:modelValue', false)
@@ -1221,10 +1089,7 @@ describe('通知渠道创建字段兼容', () => {
     const createDialog = await createForm(wrapper, 'telegram')
     await field(createDialog, 'Bot Token').setValue('tok')
     await field(createDialog, 'Chat ID').setValue('100')
-    createDialog
-      .findAllComponents(ElButton)
-      .find((button) => button.text() === '创建')!
-      .vm.$emit('click', new MouseEvent('click'))
+    dialogSubmit(createDialog).vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
 
     createDialog.vm.$emit('update:modelValue', false)

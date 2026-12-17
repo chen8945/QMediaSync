@@ -144,14 +144,10 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
     expect(Object.keys(sanitized).sort()).toEqual(['onFailure', 'onSuccess', 'showTabTaskTitle'])
 
     // localStorage 抛出 SecurityError 时优雅降级
-    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const localStorageSpy = vi.spyOn(globalThis, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
     try {
-      Object.defineProperty(globalThis, 'localStorage', {
-        configurable: true,
-        get() {
-          throw new DOMException('blocked', 'SecurityError')
-        },
-      })
       expect(reloadTaskToastPrefs()).toEqual(DEFAULT_TASK_TOAST_PREFS)
       expect(saveTaskToastPrefs({ onSuccess: true })).toEqual({
         onFailure: false,
@@ -159,9 +155,7 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
         showTabTaskTitle: false,
       })
     } finally {
-      if (originalLocalStorage) {
-        Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-      }
+      localStorageSpy.mockRestore()
     }
   })
 

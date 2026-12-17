@@ -273,19 +273,16 @@ describe('cookie-only auth store', () => {
   })
 
   it('受限存储抛出 SecurityError 时，bootstrapAuth / login / clearAuth 不抛未捕获异常且尽力清理可用存储', async () => {
-    const originalLocal = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-    const originalSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+    let localSpy: ReturnType<typeof vi.spyOn> | undefined
+    let sessionSpy: ReturnType<typeof vi.spyOn> | undefined
 
     try {
       sessionStorage.setItem('auth_token', 'legacy-session-token')
       sessionStorage.setItem('auth_user', 'legacy-session-user')
 
       // 仅 localStorage 访问抛出 SecurityError 时，仍应清理 sessionStorage 旧键
-      Object.defineProperty(globalThis, 'localStorage', {
-        configurable: true,
-        get() {
-          throw new DOMException('localStorage blocked', 'SecurityError')
-        },
+      localSpy = vi.spyOn(globalThis, 'localStorage', 'get').mockImplementation(() => {
+        throw new DOMException('localStorage blocked', 'SecurityError')
       })
 
       const store = useAuthStore()
@@ -300,11 +297,8 @@ describe('cookie-only auth store', () => {
       expect(sessionStorage.getItem('auth_user')).toBeNull()
 
       // localStorage 与 sessionStorage 同时抛 SecurityError 时，login 与 clearAuth 均静默降级不抛出
-      Object.defineProperty(globalThis, 'sessionStorage', {
-        configurable: true,
-        get() {
-          throw new DOMException('sessionStorage blocked', 'SecurityError')
-        },
+      sessionSpy = vi.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(() => {
+        throw new DOMException('sessionStorage blocked', 'SecurityError')
       })
 
       expect(() =>
@@ -315,8 +309,8 @@ describe('cookie-only auth store', () => {
       expect(() => store.clearAuth()).not.toThrow()
       expect(store.isAuthenticated).toBe(false)
     } finally {
-      if (originalLocal) Object.defineProperty(globalThis, 'localStorage', originalLocal)
-      if (originalSession) Object.defineProperty(globalThis, 'sessionStorage', originalSession)
+      localSpy?.mockRestore()
+      sessionSpy?.mockRestore()
     }
   })
 })

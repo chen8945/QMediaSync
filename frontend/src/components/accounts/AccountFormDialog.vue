@@ -30,11 +30,16 @@
         </el-select>
       </el-form-item>
       <el-form-item label="账号备注" v-if="newAccountForm.type !== 'openlist'">
-        <el-input v-model="newAccountForm.name" placeholder="请输入账号备注" />
+        <el-input
+          v-model="newAccountForm.name"
+          aria-label="账号备注"
+          placeholder="请输入账号备注"
+        />
       </el-form-item>
       <el-form-item label="访问地址" v-if="newAccountForm.type === 'openlist'">
         <el-input
           v-model="newAccountForm.base_url"
+          aria-label="OpenList 访问地址"
           placeholder="请输入 OpenList 地址：http://ip:5244"
         />
       </el-form-item>
@@ -48,12 +53,17 @@
         v-if="newAccountForm.type === 'openlist' && newAccountForm.auth_type === 'password'"
       >
         <el-form-item label="用户名">
-          <el-input v-model="newAccountForm.username" placeholder="请输入用户名" />
+          <el-input
+            v-model="newAccountForm.username"
+            aria-label="OpenList 用户名"
+            placeholder="请输入用户名"
+          />
         </el-form-item>
         <el-form-item label="密码">
           <el-input
             type="password"
             v-model="newAccountForm.password"
+            aria-label="OpenList 密码"
             placeholder="请输入密码"
             show-password
           />
@@ -66,6 +76,7 @@
         <el-input
           type="password"
           v-model="newAccountForm.token"
+          aria-label="OpenList 令牌"
           placeholder="请输入令牌"
           show-password
         />
@@ -89,24 +100,30 @@
       @submit.prevent="handleSubmit"
     >
       <el-form-item label="账号备注">
-        <el-input v-model="editAccountForm.name" placeholder="请输入账号备注" />
+        <el-input
+          v-model="editAccountForm.name"
+          aria-label="账号备注"
+          placeholder="请输入账号备注"
+        />
       </el-form-item>
       <template v-if="canEditCustomAppName">
         <el-form-item label="应用名">
           <el-input
             v-model="editAccountForm.app_id_name"
+            aria-label="应用名"
             placeholder="请输入应用名，可留空"
             clearable
           />
         </el-form-item>
         <el-form-item label="APP ID">
-          <el-input v-model="editAccountForm.app_id" disabled />
+          <el-input v-model="editAccountForm.app_id" aria-label="APP ID" disabled />
         </el-form-item>
       </template>
       <template v-if="editAccountForm.source_type === 'openlist'">
         <el-form-item label="访问地址" prop="base_url">
           <el-input
             v-model="editAccountForm.base_url"
+            aria-label="OpenList 访问地址"
             placeholder="请输入 OpenList 地址：http://ip:5244"
           />
         </el-form-item>
@@ -118,12 +135,17 @@
         </el-form-item>
         <template v-if="editAccountForm.auth_type === 'password'">
           <el-form-item label="用户名">
-            <el-input v-model="editAccountForm.username" placeholder="请输入用户名" />
+            <el-input
+              v-model="editAccountForm.username"
+              aria-label="OpenList 用户名"
+              placeholder="请输入用户名"
+            />
           </el-form-item>
           <el-form-item label="密码">
             <el-input
               type="password"
               v-model="editAccountForm.password"
+              aria-label="OpenList 密码"
               placeholder="请输入密码（留空则不修改）"
               show-password
             />
@@ -133,6 +155,7 @@
           <el-input
             type="password"
             v-model="editAccountForm.token"
+            aria-label="OpenList 令牌"
             placeholder="请输入令牌"
             show-password
           />

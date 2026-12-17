@@ -148,7 +148,6 @@ describe('FnosProxySettings 飞牛影视反代设置', () => {
     const { wrapper, write, save } = await mountSettings(settings(), true)
     expect(button(wrapper, '保存设置').attributes('disabled')).toBeDefined()
     expect(console.error).toHaveBeenCalledWith('读取设置失败', expect.any(Object))
-    expect(button(wrapper, '重试加载').classes()).toContain('el-button--large')
     expect(button(wrapper, '重试加载').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('input[aria-label="飞牛影视地址"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.settings-feedback').text()).toContain('读取设置失败')
@@ -217,10 +216,6 @@ describe('FnosProxySettings 飞牛影视反代设置', () => {
     ).toBeTruthy()
     expect(wrapper.text()).not.toContain('连接地址示例')
     expect(wrapper.text()).not.toContain('已保存配置')
-    expect(button(wrapper, '保存设置').classes()).toEqual(
-      expect.arrayContaining(['el-button--primary', 'el-button--large']),
-    )
-    expect(wrapper.find('.responsive-action-bar.qms-action-bar').exists()).toBe(true)
     expect(actions.text()).toBe('保存设置')
     expect(wrapper.text()).not.toContain('修改设置可能中断当前飞牛播放连接')
     expect(wrapper.text()).toContain('在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体')

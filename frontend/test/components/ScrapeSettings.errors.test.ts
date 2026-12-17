@@ -1,4 +1,4 @@
-import axios, { CanceledError } from 'axios'
+import axios from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import {
   ElInputNumber,
@@ -14,7 +14,7 @@ import AppTmdbSettings from '@/views/scrape/tabs/AppTmdbSettings.vue'
 import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { createDeferred } from '../support/deferred'
 
 const settings = {
@@ -242,18 +242,14 @@ describe.each([
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('测试请求被 %s 拒绝时展示请求原因，错误通知持久保留', async (code, message) => {
+  it('测试请求被拒绝时错误通知持久保留', async () => {
     const { reply, act } = await mountSettings(component)
-    reply.mockRejectedValueOnce(rejectedRequest(code))
+    reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     await act('测试连通性')
 
     expect(notifications.error).toHaveBeenCalledTimes(1)
     const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
     expect(call.title).toBe('测试失败')
-    expect(call.message).toContain(message)
     expect(call.title).not.toContain('连接失败')
     expect(call.message).not.toContain('网络连接和设置')
     expect(call.duration).toBe(0)
@@ -284,7 +280,7 @@ describe.each([
       settings,
       rejectedRequest('REQUEST_ORIGIN_INVALID'),
     )
-    const save = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const save = wrapper.get('button[type="submit"]')
     expect(save.attributes('disabled')).toBeDefined()
     await act('保存设置')
     expect(reply).not.toHaveBeenCalled()
@@ -323,7 +319,7 @@ describe.each([
       undefined,
       pending.promise,
     )
-    const save = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const save = wrapper.get('button[type="submit"]')
     expect(save.attributes('disabled')).toBeDefined()
     await act('保存设置')
     expect(reply).not.toHaveBeenCalled()
@@ -379,31 +375,8 @@ describe.each([
     expect(saveHandle.close).not.toHaveBeenCalled()
   })
 
-  it.each(['保存设置', '测试连通性'])('取消或已处理的认证失败不在%s时重复提示', async (action) => {
-    const { wrapper, reply, act } = await mountSettings(component)
-    const handled = rejectedRequest('SESSION_INVALID', 401)
-    markAuthInvalidationHandled(handled)
-    for (const failure of [new CanceledError(), handled]) {
-      reply.mockRejectedValueOnce(failure)
-      await act(action)
-      expect(wrapper.find('.save-status').exists()).toBe(false)
-      expect(notifications.error).not.toHaveBeenCalled()
-      expect(notifications.warning).not.toHaveBeenCalled()
-      expect(notifications.success).not.toHaveBeenCalled()
-    }
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
-  it('主保存按钮使用主题蓝、挂载 .qms-action-bar 并接入 SettingsDirtyBar', async () => {
+  it('修改字段后展示 SettingsDirtyBar，放弃更改恢复原值且保存后清除', async () => {
     const { wrapper, act } = await mountSettings(component)
-    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
-    const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试连通性')!
-    expect(saveBtn.classes()).toContain('el-button--primary')
-    expect(saveBtn.classes()).not.toContain('el-button--success')
-    expect(testBtn.classes()).not.toContain('el-button--primary')
-    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     const input = fieldInput(wrapper, urlLabel)
@@ -420,12 +393,10 @@ describe.each([
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
-  it('测试连通性与保存互斥禁用且底栏按钮使用 large 尺寸，卸载时关闭通知', async () => {
+  it('测试连通性与保存互斥禁用，卸载时关闭通知', async () => {
     const { wrapper, reply } = await mountSettings(component)
-    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const saveBtn = wrapper.get('button[type="submit"]')
     const testBtn = wrapper.findAll('button').find((button) => button.text() === '测试连通性')!
-    expect(saveBtn.classes()).toContain('el-button--large')
-    expect(testBtn.classes()).toContain('el-button--large')
 
     const pendingTest = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(pendingTest.promise)

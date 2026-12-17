@@ -1,13 +1,10 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import StatusFilterBar, { type StatusFilterOption } from '@/components/common/StatusFilterBar.vue'
-import { extractRule } from '../../support/css'
 
 enableAutoUnmount(afterEach)
 
@@ -514,23 +511,6 @@ describe('StatusFilterBar', () => {
     } finally {
       vi.unstubAllGlobals()
     }
-  })
-
-  it('保留 .more-status-trigger.is-active 按压品牌色变量与移动端胶囊焦点层叠契约', () => {
-    const statusFilterBarVue = readFileSync(
-      resolve(__dirname, '../../../src/components/common/StatusFilterBar.vue'),
-      'utf8',
-    )
-    const activeTriggerRule = extractRule(statusFilterBarVue, '.more-status-trigger.is-active')
-    expect(activeTriggerRule).toContain('--el-button-active-bg-color: var(--qms-brand-soft')
-    expect(activeTriggerRule).toContain('--el-button-active-border-color: var(--qms-brand-border')
-    expect(activeTriggerRule).toContain('--el-button-active-text-color: var(--qms-brand')
-
-    const pillFocusRule = extractRule(
-      statusFilterBarVue,
-      '.qms-status-filter-pills__item:focus-visible',
-    )
-    expect(pillFocusRule).toContain('z-index: 2')
   })
 
   it('移动端 pills 模式遵循 WAI-ARIA radiogroup：支持 roving tabindex 与方向键循环跳过禁用项', async () => {

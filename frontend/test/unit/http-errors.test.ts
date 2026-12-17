@@ -33,18 +33,19 @@ describe('公共 HTTP 错误解析', () => {
   })
 
   it.each([
-    [403, 'REQUEST_ORIGIN_INVALID', 'origin'],
-    [403, 'CSRF_TOKEN_INVALID', 'csrf'],
+    [403, 'REQUEST_ORIGIN_INVALID', 'origin', '访问地址校验失败'],
+    [403, 'CSRF_TOKEN_INVALID', 'csrf', '请求安全校验失败'],
     [401, 'AUTHENTICATION_REQUIRED', 'unauthorized'],
     [401, 'AUTHENTICATION_INVALID', 'unauthorized'],
     [401, 'SESSION_INVALID', 'unauthorized'],
     [401, 'RESTORE_RECEIPT_INVALID', 'application'],
     [403, 'FORBIDDEN', 'forbidden'],
-  ])('依据 HTTP %s 与顶层机器码 %s 分类', (status, error_code, kind) => {
+  ])('依据 HTTP %s 与顶层机器码 %s 分类', (status, error_code, kind, message?: string) => {
     const failure = parseHttpError(
       responseError(Number(status), failureBody(Number(status), String(error_code))),
     )
     expect(failure.kind).toBe(kind)
+    if (message) expect(failure.message).toContain(message)
     expect(failure.diagnostics.errorCode).toBe(error_code)
   })
 

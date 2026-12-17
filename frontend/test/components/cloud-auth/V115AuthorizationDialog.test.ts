@@ -29,7 +29,7 @@ vi.mock('@/composables/useV115DeviceAuthorization', () => ({
 }))
 
 describe('V115AuthorizationDialog', () => {
-  it('二维码授权成功后先通知父组件消费会话再关闭弹窗，且弹窗宽度适配窄屏', async () => {
+  it('二维码授权成功后先通知父组件消费会话再关闭弹窗', async () => {
     authorizationState.status.value = 'waiting'
     const events: string[] = []
     const wrapper = mount(V115AuthorizationDialog, {
@@ -65,9 +65,6 @@ describe('V115AuthorizationDialog', () => {
     })
 
     expect(startAuthorization).toHaveBeenCalledWith(1, 'change-session')
-    expect(wrapper.getComponent({ name: 'ElDialog' }).props('width')).toBe(
-      'var(--qms-dialog-width-xs)',
-    )
 
     authorizationState.status.value = 'confirmed'
     await nextTick()

@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os'
 import { fileURLToPath, URL } from 'node:url'
 
 import type { Plugin } from 'vite'
@@ -154,6 +155,68 @@ const isStaticallyImportedByAppShell = (
   return false
 }
 
+const domUtilsTestFiles = [
+  'test/unit/appearance.test.ts',
+  'test/utils/axios-csrf.test.ts',
+  'test/utils/clipboard.test.ts',
+  'test/utils/documentTitle.test.ts',
+  'test/utils/fileDownload.test.ts',
+  'test/utils/fileIconUtils.test.ts',
+  'test/utils/homeLayoutPrefs.test.ts',
+  'test/utils/quickJumpSettings.test.ts',
+  'test/utils/settingFocus.test.ts',
+  'test/utils/settingsFeedback.test.ts',
+  'test/utils/taskToastPrefs.test.ts',
+  'test/utils/v115AuthorizationSession.test.ts',
+]
+
+const nodeTestIncludes = [
+  'test/unit/**/*.test.ts',
+  'test/utils/**/*.test.ts',
+  'test/composables/active-request-gate.test.ts',
+  'test/composables/stable-list.test.ts',
+  'test/composables/useDelayedFlag.test.ts',
+  'test/composables/useDialogSubmitGuard.test.ts',
+  'test/composables/useLogBuffer.test.ts',
+  'test/composables/usePendingKeys.test.ts',
+  'test/composables/useQueueMutations.test.ts',
+  'test/composables/useStatusFilter.test.ts',
+  'test/composables/useSyncDirectorySave.test.ts',
+  'test/composables/useV115AppIdSearch.test.ts',
+]
+
+// 含文件级 vi.mock 或强依赖模块首次初始化单例状态的测试保留隔离执行，其余共享 worker 复用模块图。
+const isolatedDomTestFiles = [
+  'test/components/AnnouncementCard.test.ts',
+  'test/components/AppHome.test.ts',
+  'test/components/AppLogViewer.test.ts',
+  'test/components/AppLoginInitialSetup.test.ts',
+  'test/components/AppMediaLibrarySettings.test.ts',
+  'test/components/AppScrapePaths.test.ts',
+  'test/components/AppScrapeRecords.errors.test.ts',
+  'test/components/AppStrmSettings.test.ts',
+  'test/components/AppSyncDirectories.errors.test.ts',
+  'test/components/AppSyncTaskDetail.scan-result.test.ts',
+  'test/components/DirectoryOperations.test.ts',
+  'test/components/FileAndSyncPages.errors.test.ts',
+  'test/components/KeepAliveQueryConsumption.test.ts',
+  'test/components/MobileHeaderPageActions.test.ts',
+  'test/components/QueueRequests.test.ts',
+  'test/components/QueueTableBehavior.test.ts',
+  'test/components/QueueTotals.test.ts',
+  'test/components/StrmResultsDialog.test.ts',
+  'test/components/SyncTaskFailures.test.ts',
+  'test/components/UserSettings.test.ts',
+  'test/components/cloud-auth/V115AuthorizationDialog.test.ts',
+  'test/components/common/CopyTextButton.test.ts',
+  'test/composables/useDeviceType.test.ts',
+  'test/composables/useLogScroll.test.ts',
+  'test/composables/useMediaLibrarySyncStatus.test.ts',
+  'test/composables/useRealtimeEvents.test.ts',
+  'test/composables/useSyncTaskStream.test.ts',
+  'test/composables/useUpdateProgressPolling.test.ts',
+]
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   plugins: [
@@ -190,8 +253,43 @@ export default defineConfig(({ mode }) => ({
         }
       : undefined,
   test: {
-    environment: 'happy-dom',
-    include: ['test/**/*.test.ts'],
+    pool: 'threads',
+    maxWorkers: Math.min(6, Math.max(1, Math.floor(availableParallelism() / 2))),
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          isolate: false,
+          include: nodeTestIncludes,
+          exclude: domUtilsTestFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'dom-isolated',
+          environment: 'happy-dom',
+          isolate: true,
+          include: isolatedDomTestFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'dom',
+          environment: 'happy-dom',
+          isolate: false,
+          setupFiles: ['test/support/domSetup.ts'],
+          include: ['test/*.test.ts', 'test/!(unit|utils)/**/*.test.ts', ...domUtilsTestFiles],
+          exclude: [
+            ...nodeTestIncludes.filter((path) => !path.includes('*')),
+            ...isolatedDomTestFiles,
+          ],
+        },
+      },
+    ],
   },
   build: {
     chunkSizeWarningLimit: 700,

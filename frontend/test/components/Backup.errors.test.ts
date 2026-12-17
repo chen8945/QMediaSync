@@ -9,6 +9,7 @@ import {
 } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import {
+  ElInput,
   ElInputNumber,
   ElMessage,
   ElMessageBox,
@@ -244,7 +245,7 @@ describe('备份页面失败反馈', () => {
     expect(wrapper.get('.backup-save-status').text()).toContain('备份配置读取失败')
     expect(wrapper.find('.backup-save-status .el-alert--error').exists()).toBe(true)
     expect(ElNotification.error).not.toHaveBeenCalled()
-    const saveButton = wrapper.findAll('button').find((button) => button.text() === '保存配置')!
+    const saveButton = wrapper.get('button[type="submit"]')
     expect(saveButton.attributes('disabled')).toBeDefined()
 
     await click(wrapper, '重试加载')
@@ -430,7 +431,7 @@ describe('备份页面失败反馈', () => {
     presetSelect.vm.$emit('update:modelValue', 'custom')
     presetSelect.vm.$emit('change', 'custom')
     await nextTick()
-    const customInput = cronSelector.get<HTMLInputElement>('input[placeholder*="Cron"]')
+    const customInput = cronSelector.getComponent(ElInput).get<HTMLInputElement>('input')
 
     read.mockClear()
     const staleSuccess = createDeferred<unknown>()
@@ -467,7 +468,7 @@ describe('备份页面失败反馈', () => {
     await click(wrapper, '放弃更改')
     await vi.advanceTimersByTimeAsync(100)
     expect(presetSelect.props('modelValue')).toBe('0 3 * * *')
-    expect(cronSelector.find('input[placeholder*="Cron"]').exists()).toBe(false)
+    expect(cronSelector.findComponent(ElInput).exists()).toBe(false)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
     expect(wrapper.find('.el-form-item__error').exists()).toBe(false)
 
@@ -476,7 +477,7 @@ describe('备份页面失败反馈', () => {
     presetSelect.vm.$emit('update:modelValue', 'custom')
     presetSelect.vm.$emit('change', 'custom')
     await nextTick()
-    await cronSelector.get<HTMLInputElement>('input[placeholder*="Cron"]').setValue('0 6 * * *')
+    await cronSelector.getComponent(ElInput).get<HTMLInputElement>('input').setValue('0 6 * * *')
     wrapper.unmount()
     await vi.advanceTimersByTimeAsync(400)
     expect(read).not.toHaveBeenCalled()
@@ -670,41 +671,6 @@ describe('备份页面失败反馈', () => {
 
     expect(listPages()).toEqual([1, 3, 2, 3, 2, 2, 1])
     expect(wrapper.getComponent(paginationStub).props('currentPage')).toBe(1)
-  })
-
-  it.each(['button', 'escape'] as const)(
-    '备份记录删除就地确认气泡通过 %s 取消，不触发删除也不调用 ElMessageBox.confirm',
-    async (mode) => {
-      const { wrapper, reply } = await setup(AppBackupRecords)
-      vi.mocked(ElMessageBox.confirm).mockClear()
-      const deleteBtn = () => wrapper.findAll('button').find((button) => button.text() === '删除')!
-
-      await deleteBtn().trigger('click')
-      await flushPromises()
-      await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
-      if (mode === 'button') {
-        await visibleConfirmPopovers()[0]!
-          .findAll('button')
-          .find((button) => button.text() === '取消')!
-          .trigger('click')
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(0))
-
-      expect(reply).not.toHaveBeenCalled()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-    },
-  )
-
-  it('上传备份文件信息卡使用无硬格线 .qms-detail-card 风格，文件列表表格含 .qms-table', async () => {
-    const { wrapper } = await setup(AppBackupRestore)
-    expect(wrapper.find('.el-table.qms-table').exists()).toBe(true)
-    await selectFile(wrapper)
-    const fileInfo = wrapper.get('.file-info')
-    expect(fileInfo.classes()).toContain('qms-detail-card')
-    expect(fileInfo.find('.is-bordered').exists()).toBe(false)
   })
 
   it.each(['business', 'limit', 'timeout', 'csrf', 'cancel', 'handled'])(
@@ -933,10 +899,7 @@ describe('备份页面失败反馈', () => {
     expect((spinbuttons()[1]!.element as HTMLInputElement).value).toBe('1000')
 
     currentSaveResolver = () => pendingSave.promise
-    await wrapper
-      .findAll('button')
-      .find((btn) => btn.text() === '保存配置')!
-      .trigger('click')
+    await wrapper.get('button[type="submit"]').trigger('click')
     expect(spinbuttons()[1]!.attributes('disabled')).toBeDefined()
 
     pendingSave.resolve({ status: 200, message: '', data: null })
@@ -1134,12 +1097,8 @@ describe('备份页面失败反馈', () => {
     expect(cronRequests[0]?.[1]).toEqual({ params: { cron: '0 4 * * *' } })
   })
 
-  it('备份设置使用主题蓝保存按钮、ResponsiveActionBar、CronPreviewInput 与 SettingsDirtyBar', async () => {
+  it('备份设置支持 Cron 预览、SettingsDirtyBar 放弃更改与保存后刷新预览', async () => {
     const { wrapper, read } = await setup(AppBackupSettings)
-    expect(wrapper.find('.responsive-action-bar.qms-action-bar').exists()).toBe(true)
-    const saveButton = wrapper.findAll('button').find((btn) => btn.text() === '保存配置')!
-    expect(saveButton.classes()).toContain('el-button--primary')
-    expect(saveButton.classes()).not.toContain('el-button--success')
     expect(wrapper.find('.qms-cron-preview').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 

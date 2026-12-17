@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from '../support/deferred'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { AxiosError, CanceledError } from 'axios'
@@ -18,16 +19,6 @@ vi.mock('@/http/client', () => ({
 
 const terminalStatuses = ['completed', 'failed', 'cancelled'] as const
 enableAutoUnmount(afterEach)
-
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  let reject!: (reason: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 
 beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))

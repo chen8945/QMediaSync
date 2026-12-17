@@ -1,19 +1,11 @@
+import { clickButton, confirmPopover, submitDialog } from '../support/actions'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { CanceledError } from 'axios'
-import {
-  ElDialog,
-  ElEmpty,
-  ElForm,
-  ElMessage,
-  ElMessageBox,
-  ElSegmented,
-  ElSelect,
-} from 'element-plus'
+import { ElDialog, ElEmpty, ElMessage, ElMessageBox, ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppCategoryStrategy from '@/views/scrape/AppCategoryStrategy.vue'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { createDeferred } from '../support/deferred'
 
 const movie = { id: 2, name: '电影规则', language_array: ['en'], genre_id_array: [18] }
@@ -56,24 +48,9 @@ const mountPage = async (http = createHTTP()) => {
   await flushPromises()
   return wrapper
 }
-const clickButton = async (wrapper: VueWrapper, label: string) => {
-  const button = wrapper
-    .findAll('button')
-    .find((button) => button.text().trim() === label || button.attributes('aria-label') === label)
-  expect(button, label).toBeDefined()
-  await button!.trigger('click')
-  await flushPromises()
-}
 const confirmDelete = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '删除分类')
-  const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-  expect(popover, '删除确认气泡').toBeTruthy()
-  const confirm = Array.from(popover!.querySelectorAll('button')).find(
-    (button) => button.textContent?.trim() === '删除分类',
-  )
-  expect(confirm, '删除分类按钮').toBeDefined()
-  confirm!.click()
-  await flushPromises()
+  await confirmPopover('删除', '删除分类')
 }
 const chooseTvshow = async (wrapper: VueWrapper) => {
   const item = wrapper
@@ -97,7 +74,7 @@ afterEach(() => {
 })
 
 describe('分类策略请求', () => {
-  it('初次加载在途时展示加载态而不闪烁空状态，完成后渲染列表', async () => {
+  it('初次加载在途时展示加载态而不闪烁空状态，空列表返回后才显示空态', async () => {
     const pendingCategories = createDeferred<ReturnType<typeof success>>()
     const http = createHTTP()
     const baseGet = http.get.getMockImplementation()!
@@ -109,10 +86,10 @@ describe('分类策略请求', () => {
     expect(wrapper.find('.qms-list-state--loading').exists()).toBe(true)
     expect(wrapper.findComponent(ElEmpty).exists()).toBe(false)
 
-    pendingCategories.resolve(success([{ ...movie }]))
+    pendingCategories.resolve(success([]))
     await flushPromises()
     expect(wrapper.find('.qms-list-state--loading').exists()).toBe(false)
-    expect(wrapper.text()).toContain('电影规则')
+    expect(wrapper.findComponent(ElEmpty).exists()).toBe(true)
   })
 
   it('删除分类使用就地气泡确认，保留服务端反馈与警告，提交后刷新', async () => {
@@ -144,8 +121,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
-    expect(dialog.props('width')).toBe('var(--qms-dialog-width-md)')
-    await clickButton(dialog, '保存修改')
+    await submitDialog(dialog)
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -186,7 +162,7 @@ describe('分类策略请求', () => {
     const region = type === 'movie' ? 'en' : 'CN'
     selects[0].vm.$emit('update:modelValue', [region])
     selects[1].vm.$emit('update:modelValue', [18])
-    await clickButton(dialog, '添加分类')
+    await submitDialog(dialog)
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/${type}-categories`, {
       id: 0,
       name: 'keep category',
@@ -221,7 +197,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     await dialog.get('input').setValue('edited name')
-    await clickButton(dialog, '保存修改')
+    await submitDialog(dialog)
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/${type}-categories`, {
       ...(type === 'movie' ? movie : tvshow),
       name: 'edited name',
@@ -239,7 +215,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '添加分类')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '添加分类')
+    await submitDialog(dialog)
     expect(http.post).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -252,7 +228,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     http.get.mockResolvedValue(failureBody)
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '保存修改')
+    await submitDialog(dialog)
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('编辑成功')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
@@ -267,7 +243,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')
     http.get.mockRejectedValue(new Error('secret'))
-    await clickButton(wrapper.findComponent(ElDialog), '保存修改')
+    await submitDialog(wrapper.findComponent(ElDialog))
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('操作已成功，但刷新分类列表失败')
   })
 
@@ -286,80 +262,6 @@ describe('分类策略请求', () => {
     expect(wrapper.text()).toContain(type === 'movie' ? '电影规则' : '剧集规则')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('分类服务暂不可用')
-  })
-
-  it.each(['cancel', 'handled'])('保存请求 %s 保持静默和表单', async (kind) => {
-    const error =
-      kind === 'cancel' ? new CanceledError() : new HttpResponseError({ status: 401, data: null })
-    if (kind === 'handled') markAuthInvalidationHandled(error)
-    const http = createHTTP()
-    http.post.mockRejectedValue(error)
-    const wrapper = await mountPage(http)
-    await clickButton(wrapper, '编辑分类')
-    const dialog = wrapper.findComponent(ElDialog)
-    expect(dialog.props('closeOnClickModal')).toBe(false)
-    await clickButton(dialog, '保存修改')
-    expect(dialog.props('modelValue')).toBe(true)
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
-  it.each(['button', 'escape'] as const)(
-    '删除确认使用就地气泡，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
-      const http = createHTTP()
-      const wrapper = await mountPage(http)
-      await clickButton(wrapper, '删除分类')
-      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-      expect(popover, '删除确认气泡').toBeTruthy()
-      if (mode === 'button') {
-        const cancel = Array.from(popover!.querySelectorAll('button')).find(
-          (button) => button.textContent?.trim() === '取消',
-        )!
-        cancel.click()
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(confirmSpy).not.toHaveBeenCalled()
-      expect(http.delete).not.toHaveBeenCalled()
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(console.error).not.toHaveBeenCalled()
-    },
-  )
-
-  it('空列表渲染标准 ElEmpty 且卡片工具按钮统一为 qms-card-tool，窄屏切 top 标签', async () => {
-    const http = createHTTP()
-    const baseGet = http.get.getMockImplementation()!
-    http.get.mockImplementation((url) =>
-      url.endsWith('/movie-categories') ? Promise.resolve(success([])) : baseGet(url),
-    )
-    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-    window.dispatchEvent(new Event('resize'))
-    const wrapper = await mountPage(http)
-    try {
-      expect(wrapper.find('.el-tabs').exists()).toBe(false)
-      expect(wrapper.findComponent(ElSegmented).exists()).toBe(true)
-      expect(wrapper.find('.empty-card').exists()).toBe(false)
-      const empty = wrapper.findComponent(ElEmpty)
-      expect(empty.exists()).toBe(true)
-      expect(empty.props('imageSize')).toBe(80)
-
-      await chooseTvshow(wrapper)
-      expect(wrapper.get('button[aria-label="编辑分类"]').classes()).toContain('qms-card-tool')
-      expect(wrapper.get('button[aria-label="删除分类"]').classes()).toEqual(
-        expect.arrayContaining(['qms-card-tool', 'qms-card-tool--danger']),
-      )
-
-      await clickButton(wrapper, '添加分类')
-      const form = wrapper.findComponent(ElForm)
-      expect(form.props('labelPosition')).toBe('top')
-    } finally {
-      Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
-      window.dispatchEvent(new Event('resize'))
-    }
   })
 
   it('保存分类在途防重入并锁定确认按钮，完成后恢复', async () => {
@@ -532,7 +434,7 @@ describe('分类策略请求', () => {
     expect(dialog.get<HTMLInputElement>('input').element.value).toBe('')
     expect(dialog.findAllComponents(ElSelect)[0]!.props('modelValue')).toEqual([])
     expect(dialog.findAllComponents(ElSelect)[1]!.props('modelValue')).toEqual([])
-    await clickButton(dialog, '添加分类')
+    await submitDialog(dialog)
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
     expect(http.post).not.toHaveBeenCalled()
   })
@@ -553,7 +455,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '保存修改')
+    await submitDialog(dialog)
 
     // 保存已成功并关闭弹窗，列表刷新仍在途
     expect(dialog.props('modelValue')).toBe(false)

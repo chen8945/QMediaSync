@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { describe, it } from 'vitest'
+import { afterEach, describe, it, vi } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth'
 import { clearPageStateStorage, usePageStateStore } from '@/stores/pageState'
@@ -9,11 +9,10 @@ import { clearPageStateStorage, usePageStateStore } from '@/stores/pageState'
 const storageKey = 'qmediasync-page-state'
 const memory = new Map<string, string>()
 
-function installSessionStorage(storage: Storage | object) {
-  Object.defineProperty(globalThis, 'sessionStorage', {
-    configurable: true,
-    value: storage,
-  })
+afterEach(() => vi.unstubAllGlobals())
+
+function installSessionStorage(storage: object) {
+  vi.stubGlobal('sessionStorage', storage)
 }
 
 function installThrowingSessionStorageGetter() {
@@ -26,12 +25,7 @@ function installThrowingSessionStorageGetter() {
 }
 
 function installMemorySessionStorage() {
-  memory.clear()
-  installSessionStorage({
-    getItem: (key: string) => memory.get(key) ?? null,
-    setItem: (key: string, value: string) => memory.set(key, value),
-    removeItem: (key: string) => memory.delete(key),
-  })
+  installMemoryStorage('sessionStorage', memory)
 }
 
 function createStore() {
@@ -167,13 +161,10 @@ function installMemoryStorage(
   backing: Map<string, string>,
 ) {
   backing.clear()
-  Object.defineProperty(globalThis, name, {
-    configurable: true,
-    value: {
-      getItem: (key: string) => backing.get(key) ?? null,
-      setItem: (key: string, value: string) => backing.set(key, value),
-      removeItem: (key: string) => backing.delete(key),
-    },
+  vi.stubGlobal(name, {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => backing.set(key, value),
+    removeItem: (key: string) => backing.delete(key),
   })
 }
 

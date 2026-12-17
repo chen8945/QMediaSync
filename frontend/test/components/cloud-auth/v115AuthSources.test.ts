@@ -26,32 +26,15 @@ describe('v115AuthSources', () => {
     })
   })
 
-  it('网页授权创建 payload 使用 provider 来源', () => {
-    expect(
-      buildV115CreatePayload({
-        authMode: 'oauth',
-        selectedQrApp: { appId: '100197849', appName: 'QMediaSync' },
-        selectedWebProvider: 'clouddrive',
-        customAppId: '',
-        customAppName: '',
-      }),
-    ).toEqual({
-      auth_source_type: 'third_party_service',
-      auth_provider: 'clouddrive',
-      app_id: '100195313',
-      app_id_name: 'CloudDrive',
-    })
-  })
-
-  it('网页授权选项按 provider 选择，并移除旧的 MQ 授权入口', () => {
+  it('网页授权选项排除旧入口，创建请求使用所选 provider', () => {
     expect(webAuthProviders.map((provider) => provider.provider)).toEqual([
       'qmediasync',
       'moviepilot',
       'clouddrive',
     ])
-    expect(webAuthProviders.map((provider) => provider.label)).not.toEqual(
-      expect.arrayContaining(['Q115-STRM', 'MQ的媒体库']),
-    )
+    const labels = webAuthProviders.map((provider) => provider.label)
+    expect(labels).not.toContain('Q115-STRM')
+    expect(labels).not.toContain('MQ的媒体库')
 
     expect(
       buildV115CreatePayload({

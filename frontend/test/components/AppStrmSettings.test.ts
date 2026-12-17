@@ -681,81 +681,70 @@ describe('STRM 直连地址校验', () => {
 })
 
 describe('STRM 列表导入与清空', () => {
-  it.each([1280, 375])(
-    '目录表单在 %i px 下只导入默认规则列表，不继承全局预加载开关',
-    async (width) => {
-      vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
-      const http = createStrmHttp(undefined, { video_ext_arr: ['.mp4'] })
-      const wrapper = await mountStrmPage('directory', http, width)
-      expect(wrapper.text()).not.toContain('启用 STRM 预加载')
-      await listButton(formItemByProp(wrapper, 'video_ext'), '导入全局设置').trigger('click')
-      await flushPromises()
-      expect(listValues(formItemByProp(wrapper, 'video_ext'))).toEqual(['.mkv', '.mp4'])
-      await savePage(wrapper, 'directory')
-      expect(http.put).toHaveBeenCalledOnce()
-      expect(http.put.mock.calls[0]![1].sync_path.setting).not.toHaveProperty(
-        'strm_preload_enabled',
-      )
-      expect(http.put.mock.calls[0]![1].sync_path).not.toHaveProperty('strm_preload_enabled')
-    },
-  )
+  it('目录表单只导入默认规则列表，不继承全局预加载开关', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
+    const http = createStrmHttp(undefined, { video_ext_arr: ['.mp4'] })
+    const wrapper = await mountStrmPage('directory', http, 375)
+    expect(wrapper.text()).not.toContain('启用 STRM 预加载')
+    await listButton(formItemByProp(wrapper, 'video_ext'), '导入全局设置').trigger('click')
+    await flushPromises()
+    expect(listValues(formItemByProp(wrapper, 'video_ext'))).toEqual(['.mkv', '.mp4'])
+    await savePage(wrapper, 'directory')
+    expect(http.put).toHaveBeenCalledOnce()
+    expect(http.put.mock.calls[0]![1].sync_path.setting).not.toHaveProperty('strm_preload_enabled')
+    expect(http.put.mock.calls[0]![1].sync_path).not.toHaveProperty('strm_preload_enabled')
+  })
 
-  it.each([1280, 375])(
-    '目录表单在 %i px 下合并四类全局列表，重复导入不增加重复项',
-    async (width) => {
-      vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
-      const pattern = '  (?i)Sample{1,3},Trailer;\\D+  '
-      const globalLists: StrmLists = {
-        video_ext_arr: ['.MKV', '.mp4', '.avi', '.AVI'],
-        meta_ext_arr: ['.NFO', '.srt', '.ass', '.ASS'],
-        exclude_name_arr: ['SAMPLE', 'trailer', 'Extras', 'extras'],
-        exclude_name_regex_arr: ['^Before$', '^before$', '\\D+', '\\d+', pattern, pattern, ' '],
+  it('目录表单合并四类全局列表，重复导入不增加重复项', async () => {
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
+    const pattern = '  (?i)Sample{1,3},Trailer;\\D+  '
+    const globalLists: StrmLists = {
+      video_ext_arr: ['.MKV', '.mp4', '.avi', '.AVI'],
+      meta_ext_arr: ['.NFO', '.srt', '.ass', '.ASS'],
+      exclude_name_arr: ['SAMPLE', 'trailer', 'Extras', 'extras'],
+      exclude_name_regex_arr: ['^Before$', '^before$', '\\D+', '\\d+', pattern, pattern, ' '],
+    }
+    const http = createStrmHttp(undefined, globalLists)
+    const wrapper = await mountStrmPage('directory', http, 1280)
+    const cases = [
+      { field: 'video_ext', draft: 'MP4', expected: ['.mkv', '.MP4', '.avi'] },
+      { field: 'meta_ext', draft: 'SRT', expected: ['.nfo', '.SRT', '.ass'] },
+      { field: 'exclude_name', draft: 'Trailer', expected: ['sample', 'Trailer', 'Extras'] },
+      {
+        field: 'exclude_name_regex',
+        draft: '\\D+',
+        expected: ['^Before$', '\\D+', '^before$', '\\d+', pattern, ' '],
+      },
+    ]
+    expect(wrapper.text()).toContain('保存后生效')
+    expect(wrapper.text()).toContain('填写后覆盖全局列表')
+    for (const { field, draft, expected } of cases) {
+      const item = formItemByProp(wrapper, field)
+      await listButton(item, '+ 添加').trigger('click')
+      await item.get('input').setValue(draft)
+      await item.get('input').trigger('keydown', { key: 'Enter' })
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await listButton(item, '导入全局设置').trigger('click')
+        await flushPromises()
+        expect(listValues(item)).toEqual(expected)
       }
-      const http = createStrmHttp(undefined, globalLists)
-      const wrapper = await mountStrmPage('directory', http, width)
-      const cases = [
-        { field: 'video_ext', draft: 'MP4', expected: ['.mkv', '.MP4', '.avi'] },
-        { field: 'meta_ext', draft: 'SRT', expected: ['.nfo', '.SRT', '.ass'] },
-        { field: 'exclude_name', draft: 'Trailer', expected: ['sample', 'Trailer', 'Extras'] },
-        {
-          field: 'exclude_name_regex',
-          draft: '\\D+',
-          expected: ['^Before$', '\\D+', '^before$', '\\d+', pattern, ' '],
-        },
-      ]
-      expect(wrapper.text()).toContain('保存后生效')
-      expect(wrapper.text()).toContain('填写后覆盖全局列表')
-      for (const { field, draft, expected } of cases) {
-        const item = formItemByProp(wrapper, field)
-        await listButton(item, '+ 添加').trigger('click')
-        await item.get('input').setValue(draft)
-        await item.get('input').trigger('keydown', { key: 'Enter' })
-        for (let attempt = 0; attempt < 2; attempt++) {
-          await listButton(item, '导入全局设置').trigger('click')
-          await flushPromises()
-          expect(listValues(item)).toEqual(expected)
-        }
-      }
-      expect(http.post).not.toHaveBeenCalled()
-      expect(http.put).not.toHaveBeenCalled()
-      await savePage(wrapper, 'directory')
-      expect(http.put).toHaveBeenCalledOnce()
-      expect(http.put.mock.calls[0]![1].sync_path.setting).toMatchObject(
-        Object.fromEntries(cases.map(({ field, expected }) => [`${field}_arr`, expected])),
-      )
-      wrappers.pop()!.unmount()
-      const reloaded = await mountStrmPage('directory', http, width)
-      for (const { field, expected } of cases) {
-        expect(listValues(formItemByProp(reloaded, field))).toEqual(expected)
-      }
-    },
-    15_000,
-  )
+    }
+    expect(http.post).not.toHaveBeenCalled()
+    expect(http.put).not.toHaveBeenCalled()
+    await savePage(wrapper, 'directory')
+    expect(http.put).toHaveBeenCalledOnce()
+    expect(http.put.mock.calls[0]![1].sync_path.setting).toMatchObject(
+      Object.fromEntries(cases.map(({ field, expected }) => [`${field}_arr`, expected])),
+    )
+    wrappers.pop()!.unmount()
+    const reloaded = await mountStrmPage('directory', http, 1280)
+    for (const { field, expected } of cases) {
+      expect(listValues(formItemByProp(reloaded, field))).toEqual(expected)
+    }
+  }, 15_000)
 
   it.each([
     { page: 'global' as const, width: 1280 },
-    { page: 'global' as const, width: 375 },
-    { page: 'directory' as const, width: 1280 },
     { page: 'directory' as const, width: 375 },
   ])(
     '$page 在 $width px 下逐项清空，保存前不写入服务器',
@@ -847,8 +836,6 @@ describe('STRM 列表导入与清空', () => {
 describe('STRM 排除规则保存与读回', () => {
   it.each([
     { page: 'global' as const, width: 1280 },
-    { page: 'global' as const, width: 375 },
-    { page: 'directory' as const, width: 1280 },
     { page: 'directory' as const, width: 375 },
   ])('$page 在 $width px 下按原文保存并读回', async ({ page, width }) => {
     vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)

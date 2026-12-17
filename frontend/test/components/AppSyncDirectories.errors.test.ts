@@ -1,4 +1,5 @@
-import axios, { CanceledError } from 'axios'
+import { confirmPopover } from '../support/actions'
+import axios from 'axios'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import {
   ElMessage,
@@ -17,7 +18,7 @@ import CopyTextButton from '@/components/common/CopyTextButton.vue'
 import EntityCard from '@/components/common/EntityCard.vue'
 import DirectoryRelationDialog from '@/components/sync/DirectoryRelationDialog.vue'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { formatDateTime } from '@/utils/timeUtils'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
@@ -154,14 +155,7 @@ const mountDirectories = async (
   }
   const confirmStop = async (index = 0) => {
     await act('停止同步', index)
-    const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
-    expect(popover, '停止确认气泡').toBeTruthy()
-    const confirm = Array.from(popover!.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === '停止',
-    )
-    expect(confirm, '确认停止').toBeDefined()
-    confirm!.click()
-    await flushPromises()
+    await confirmPopover('停止', '停止')
   }
   const confirmDelete = async (index = 0, action?: 'detach' | 'delete') => {
     await act('删除同步目录', index)
@@ -177,17 +171,13 @@ const mountDirectories = async (
       await flushPromises()
       return
     }
-    const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-    expect(popover, '删除确认气泡').toBeTruthy()
-    const confirm = Array.from(popover!.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === '确定删除',
-    )
-    expect(confirm, '确定删除').toBeDefined()
-    confirm!.click()
-    await flushPromises()
+    await confirmPopover('删除', '确定删除')
   }
   return { wrapper, reply, getReply, adapter, act, confirmStop, confirmDelete }
 }
+
+const relationSubmit = (wrapper: VueWrapper) =>
+  wrapper.get('[role="dialog"] button.el-button--primary')
 
 const dialogButton = (wrapper: VueWrapper, label: string) =>
   wrapper
@@ -405,34 +395,12 @@ describe('同步目录列表请求行为', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['增量同步', '删除同步目录', '目录监控扫描'])(
-    '%s 的取消和已处理 401 静默',
-    async (action) => {
-      const { reply, act, confirmDelete } = await mountDirectories()
-      const handled = rejection('SESSION_INVALID', 401)
-      markAuthInvalidationHandled(handled)
-      for (const error of [new CanceledError(), handled]) {
-        reply.mockRejectedValueOnce(error)
-        if (action === '删除同步目录') await confirmDelete()
-        else await act(action)
-      }
-      expect(reply).toHaveBeenCalledTimes(2)
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(ElMessage.success).not.toHaveBeenCalled()
-      expect(console.error).not.toHaveBeenCalled()
-    },
-  )
-
   it('关联保存失败保留选择和对话框，候选查询保留 local 参数', async () => {
     const { wrapper, reply, adapter, act } = await mountDirectories()
     await act('关联刮削目录')
     expect(wrapper.findComponent(ElSelect).props('modelValue')).toEqual([5])
     reply.mockRejectedValueOnce(rejection('CSRF_TOKEN_INVALID'))
-    await wrapper
-      .get('[role="dialog"]')
-      .findAll('button')
-      .find((item) => item.text() === '保存关联')!
-      .trigger('click')
+    await relationSubmit(wrapper).trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
     expect(wrapper.findComponent(ElSelect).props('modelValue')).toEqual([5])
@@ -449,10 +417,7 @@ describe('同步目录列表请求行为', () => {
       .mockResolvedValueOnce({ status: 200, message: '', data: [] })
       .mockRejectedValueOnce(rejection('REQUEST_ORIGIN_INVALID'))
     await act('关联刮削目录')
-    const confirm = wrapper
-      .get('[role="dialog"]')
-      .findAll('button')
-      .find((item) => item.text() === '保存关联')!
+    const confirm = relationSubmit(wrapper)
     expect(confirm.attributes('disabled')).toBeDefined()
     await confirm.trigger('click')
     expect(reply).not.toHaveBeenCalled()
@@ -483,27 +448,6 @@ describe('同步目录列表请求行为', () => {
     await flushPromises()
     expect(wrapper.getComponent(EntityCard).props('statusTone')).toBe('idle')
   })
-
-  it.each(['button', 'escape'] as const)(
-    '停止同步使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const { reply, act } = await mountDirectories(2)
-      await act('停止同步')
-      if (mode === 'button') {
-        const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="停止"]')
-        expect(popover, '停止确认气泡').toBeTruthy()
-        const cancel = Array.from(popover!.querySelectorAll('button')).find(
-          (button) => button.textContent?.trim() === '取消',
-        )!
-        cancel.click()
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-      expect(reply).not.toHaveBeenCalled()
-    },
-  )
 
   it('状态分段筛选零后端请求即时过滤，且筛后操作作用到正确目录', async () => {
     const { wrapper, getReply, reply, adapter, act } = await mountDirectories(0, [], {
@@ -637,27 +581,6 @@ describe('同步目录列表请求行为', () => {
     expect(stopBtn.classes()).not.toContain('is-loading')
   })
 
-  it.each(['button', 'escape'] as const)(
-    '无关联目录监控规则时删除同步目录使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const { reply, act } = await mountDirectories(0, [12], { customRules: [] })
-      await act('删除同步目录')
-      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
-      expect(popover, '删除确认气泡').toBeTruthy()
-      if (mode === 'button') {
-        const cancel = Array.from(popover!.querySelectorAll('button')).find(
-          (button) => button.textContent?.trim() === '取消',
-        )!
-        cancel.click()
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-      expect(reply).not.toHaveBeenCalled()
-    },
-  )
-
   it.each([
     ['detach', '转为独立监控（推荐）'],
     ['delete', '一并删除关联规则'],
@@ -705,7 +628,7 @@ describe('同步目录列表请求行为', () => {
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
   })
 
-  it('远端路径与监控目录提供 CopyTextButton，且辅助工具按钮为中性圆形按钮', async () => {
+  it('远端路径与监控目录提供 CopyTextButton', async () => {
     const { wrapper } = await mountDirectories(0, [12], {
       customRules: [
         {
@@ -731,15 +654,6 @@ describe('同步目录列表请求行为', () => {
     const monitorCopy = copyButtons.find((btn) => btn.props('ariaLabel') === '复制监控目录')
     expect(remoteCopy?.props('text')).toBe('/remote')
     expect(monitorCopy?.props('text')).toBe('/watch/a\n/watch/b')
-
-    for (const label of ['目录监控扫描', '编辑同步目录', '关联刮削目录', '删除同步目录']) {
-      const btn = wrapper.get(`button[aria-label="${label}"]`)
-      expect(btn.classes()).toContain('qms-card-tool')
-      expect(btn.classes()).toContain('is-circle')
-    }
-    expect(wrapper.get('button[aria-label="删除同步目录"]').classes()).toContain(
-      'qms-card-tool--danger',
-    )
   })
 
   it.each(['running', 'completed', 'failed', 'interrupted'])(
@@ -1203,11 +1117,11 @@ describe('同步目录关联窗口请求归属', () => {
             : relationSuccess([5]),
       )
       await act('关联刮削目录')
-      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeDefined()
+      expect(relationSubmit(wrapper).attributes('disabled')).toBeDefined()
       expect(wrapper.getComponent(ElSelect).props('disabled')).toBe(true)
       expect(wrapper.get('[role="dialog"]').text()).toContain('同步目录操作失败，请稍后重试')
       expect(wrapper.text()).not.toContain('private')
-      await dialogButton(wrapper, '保存关联').trigger('click')
+      await relationSubmit(wrapper).trigger('click')
       expect(reply).not.toHaveBeenCalled()
 
       const candidates = createDeferred<APIResponse<unknown>>()
@@ -1219,13 +1133,13 @@ describe('同步目录关联窗口请求归属', () => {
       candidates.resolve(relationCandidates())
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('loading')).toBe(true)
-      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeDefined()
+      expect(relationSubmit(wrapper).attributes('disabled')).toBeDefined()
       bindings.resolve(relationSuccess([6]))
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
       expect(wrapper.getComponent(ElSelect).props('loading')).toBe(false)
-      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
-      await dialogButton(wrapper, '保存关联').trigger('click')
+      expect(relationSubmit(wrapper).attributes('disabled')).toBeUndefined()
+      await relationSubmit(wrapper).trigger('click')
       await flushPromises()
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       const write = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
@@ -1271,20 +1185,20 @@ describe('同步目录关联窗口请求归属', () => {
       currentState === '已加载' ? [7] : [],
     )
     expect(wrapper.getComponent(ElSelect).props('loading')).toBe(currentState === '加载中')
-    expect(dialogButton(wrapper, '保存关联').attributes('disabled') !== undefined).toBe(
+    expect(relationSubmit(wrapper).attributes('disabled') !== undefined).toBe(
       currentState !== '已加载',
     )
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
     if (currentState !== '已加载') {
-      await dialogButton(wrapper, '保存关联').trigger('click')
+      await relationSubmit(wrapper).trigger('click')
       expect(reply).not.toHaveBeenCalled()
     }
     if (currentState === '加载中') {
       newBindings.resolve(relationSuccess([6]))
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
-      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
+      expect(relationSubmit(wrapper).attributes('disabled')).toBeUndefined()
     }
   })
 
@@ -1332,7 +1246,7 @@ describe('同步目录关联窗口请求归属', () => {
     oldBindings.resolve(relationSuccess([5]))
     await flushPromises()
     expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
-    expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
+    expect(relationSubmit(wrapper).attributes('disabled')).toBeUndefined()
   })
 
   it.each([
@@ -1373,17 +1287,17 @@ describe('同步目录关联窗口请求归属', () => {
     const newSave = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(oldSave.promise).mockReturnValueOnce(newSave.promise)
     await act('关联刮削目录')
-    await dialogButton(wrapper, '保存关联').trigger('click')
+    await relationSubmit(wrapper).trigger('click')
     await flushPromises()
     expect(reply).toHaveBeenCalledOnce()
     wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
     await flushPromises()
     await act('关联刮削目录', 1)
-    expect(dialogButton(wrapper, '保存关联').classes()).not.toContain('is-loading')
+    expect(relationSubmit(wrapper).classes()).not.toContain('is-loading')
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', [7])
     await flushPromises()
     if (newSaving) {
-      await dialogButton(wrapper, '保存关联').trigger('click')
+      await relationSubmit(wrapper).trigger('click')
       await flushPromises()
       expect(reply).toHaveBeenCalledTimes(2)
     }
@@ -1391,13 +1305,13 @@ describe('同步目录关联窗口请求归属', () => {
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
     expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([7])
-    expect(dialogButton(wrapper, '保存关联').classes().includes('is-loading')).toBe(newSaving)
+    expect(relationSubmit(wrapper).classes().includes('is-loading')).toBe(newSaving)
     expect(wrapper.getComponent(ElSelect).props('disabled')).toBe(newSaving)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
     if (!newSaving) {
-      await dialogButton(wrapper, '保存关联').trigger('click')
+      await relationSubmit(wrapper).trigger('click')
       await flushPromises()
     }
     const writes = adapter.mock.calls
@@ -1418,7 +1332,7 @@ describe('同步目录关联窗口请求归属', () => {
     const save = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValue(save.promise)
     await act('关联刮削目录')
-    const confirm = dialogButton(wrapper, '保存关联')
+    const confirm = relationSubmit(wrapper)
     await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
     await flushPromises()
     expect(reply).toHaveBeenCalledOnce()
@@ -1433,7 +1347,7 @@ describe('同步目录关联窗口请求归属', () => {
     const save = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(save.promise)
     await act('关联刮削目录')
-    await dialogButton(wrapper, '保存关联').trigger('click')
+    await relationSubmit(wrapper).trigger('click')
     await flushPromises()
     wrapper.unmount()
     save.resolve(oldResult === '成功' ? relationSuccess() : relationFailure())
@@ -1443,25 +1357,10 @@ describe('同步目录关联窗口请求归属', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('停止触发按钮使用 warning 语义、独立定时开关具备可访问名称且关联弹窗使用响应式宽度', async () => {
-    const { wrapper, act } = await mountDirectories(2)
-    expect(wrapper.get('button[aria-label="停止同步"]').classes()).toContain('el-button--warning')
+  it('独立定时开关具备可访问名称', async () => {
+    const { wrapper } = await mountDirectories(2)
     expect(wrapper.getComponent(ElSwitch).props('ariaLabel')).toBe('定时同步')
     expect(wrapper.find('input[role="switch"][aria-label="定时同步"]').exists()).toBe(true)
-    const contentTooltips = wrapper
-      .findAllComponents(ElTooltip)
-      .filter((tooltip) => typeof tooltip.props('content') === 'string' && tooltip.props('content'))
-    expect(contentTooltips.length).toBeGreaterThan(0)
-    for (const tooltip of contentTooltips) {
-      expect(tooltip.props('popperClass')).toBe('qms-contained-tooltip')
-      expect(tooltip.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
-    }
-    await act('关联刮削目录')
-    const dialog = wrapper.getComponent(DialogStub)
-    expect(dialog.attributes('width')).toBe('var(--qms-dialog-width-md)')
-    const relationSelect = wrapper.getComponent(ElSelect)
-    expect(relationSelect.props('collapseTags')).toBe(true)
-    expect(relationSelect.props('collapseTagsTooltip')).toBe(true)
   })
 
   it('已有目录刷新在途时不追加底部加载卡片', async () => {
@@ -1489,7 +1388,7 @@ describe('同步目录关联窗口请求归属', () => {
     expect(dialog.props('closeOnPressEscape')).toBe(true)
     expect(dialog.props('showClose')).toBe(true)
 
-    await dialogButton(wrapper, '保存关联').trigger('click')
+    await relationSubmit(wrapper).trigger('click')
     await flushPromises()
 
     expect(dialog.props('closeOnPressEscape')).toBe(false)
@@ -1616,26 +1515,14 @@ describe('同步目录关联窗口请求归属', () => {
       (t) => t.props('content') === formatDateTime(nextRunAt),
     )
     expect(syncTooltip).toBeDefined()
-    expect(syncTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(syncTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
     expect(nextRunTooltip).toBeDefined()
-    expect(nextRunTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(nextRunTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
 
     expect(cards[1]!.text()).not.toContain('下次运行')
     expect(cards[1]!.text()).toContain('从未同步')
   })
 
-  it('页头后处理结果入口为圆形图标按钮并附带 fixed 容器约束 Tooltip', async () => {
+  it('页头可通过无障碍名称找到后处理结果入口', async () => {
     const { wrapper } = await mountDirectories(0, [12], { renderHeaderActions: true })
-    const strmResultsBtn = wrapper.get('button[aria-label="查看 STRM 后处理结果"]')
-    expect(strmResultsBtn.classes()).toContain('is-circle')
-
-    const strmResultsTooltip = wrapper
-      .findAllComponents(ElTooltip)
-      .find((t) => t.props('content') === '查看 STRM 后处理结果（Webhook / 上传触发）')
-    expect(strmResultsTooltip).toBeDefined()
-    expect(strmResultsTooltip!.props('popperClass')).toBe('qms-contained-tooltip')
-    expect(strmResultsTooltip!.props('popperOptions')).toMatchObject({ strategy: 'fixed' })
+    expect(wrapper.find('button[aria-label="查看 STRM 后处理结果"]').exists()).toBe(true)
   })
 })

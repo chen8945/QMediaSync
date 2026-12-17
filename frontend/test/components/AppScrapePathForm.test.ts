@@ -317,8 +317,8 @@ describe('刮削目录表单请求失败行为', () => {
   })
 })
 
-describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) => {
-  beforeEach(() => vi.stubGlobal('innerWidth', width))
+describe('刮削目录选项联动', () => {
+  beforeEach(() => vi.stubGlobal('innerWidth', 1280))
 
   it('新增不默认选择整理方式，未选择时阻止保存并提示', async () => {
     const { wrapper, http, submit } = await mountForm()
@@ -330,7 +330,8 @@ describe.each([390, 1280])('刮削目录选项联动（宽度 %i）', (width) =>
     expect(http.post).not.toHaveBeenCalled()
   })
 
-  it('仅刮削不要求整理方式，提交 same，切回整理仍未选中', async () => {
+  it('窄屏仅刮削不要求整理方式，提交 same，切回整理仍未选中', async () => {
+    vi.stubGlobal('innerWidth', 390)
     const { wrapper, http, submit } = await mountForm()
     await choose(wrapper, 'local')
     await choose(wrapper, 'only_scrape')

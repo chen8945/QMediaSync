@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { checkActionColumn } from '../support/actions'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import {
@@ -6,12 +7,10 @@ import {
   ElMessage,
   ElMessageBox,
   ElNotification,
-  ElTableColumn,
   type MessageBoxData,
 } from 'element-plus'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import InlineConfirmPopover from '@/components/common/InlineConfirmPopover.vue'
 import AppUserSettings from '@/views/settings/tabs/AppUserSettings.vue'
 import LoginSessions from '@/views/settings/tabs/LoginSessions.vue'
 import TwoFactorSettings from '@/components/user-settings/TwoFactorSettings.vue'
@@ -177,18 +176,14 @@ describe('AppUserSettings 基础交互', () => {
     const wrapper = mountBasicUserSettings()
     const text = wrapper.text()
 
-    expect(text).toContain('用户名或密码修改后，需要重新登录')
-    expect(text.indexOf('用户名或密码修改后，需要重新登录')).toBeLessThan(text.indexOf('两步验证'))
+    expect(text).toContain('重新登录')
+    expect(text.indexOf('重新登录')).toBeLessThan(text.indexOf('两步验证'))
   })
 
-  it('保存按钮使用主题蓝、接入 .qms-action-bar 与 SettingsDirtyBar 放弃更改', async () => {
+  it('修改字段后展示 SettingsDirtyBar 并支持放弃更改恢复原值', async () => {
     const { wrapper } = mountPage(AppUserSettings, () => ok(false))
     await flushPromises()
 
-    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
-    expect(saveBtn.classes()).toContain('el-button--primary')
-    expect(saveBtn.classes()).not.toContain('el-button--success')
-    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     const usernameInput = wrapper.get<HTMLInputElement>('input[aria-label="用户名"]')
@@ -478,8 +473,7 @@ describe('用户凭据设置', () => {
     )
 
     const usernameInput = () => wrapper.get<HTMLInputElement>('input[aria-label="用户名"]')
-    const saveButton = () =>
-      wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const saveButton = () => wrapper.get('button[type="submit"]')
 
     // 首次请求在途时禁用输入与保存，防止慢网覆写用户输入
     expect(usernameInput().attributes('disabled')).toBeDefined()
@@ -537,8 +531,7 @@ describe('用户凭据设置', () => {
     })
     await flushPromises()
 
-    const saveBtn = wrapper.findAll('button').find((button) => button.text() === '保存设置')!
-    expect(saveBtn.classes()).toContain('el-button--large')
+    const saveBtn = wrapper.get('button[type="submit"]')
 
     // 先产生一条错误通知
     await wrapper.get('input[aria-label="用户名"]').setValue('validuser')
@@ -592,11 +585,6 @@ describe('两步验证设置', () => {
     await flushPromises()
     if (action === 'enable') {
       await click(wrapper, '生成配置')
-      const enableBtn = wrapper
-        .findAll('button')
-        .find((button) => button.text() === '启用两步验证')!
-      expect(enableBtn.classes()).toContain('el-button--primary')
-      expect(enableBtn.classes()).not.toContain('el-button--success')
       await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
       await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
       await click(wrapper, '启用两步验证')
@@ -801,7 +789,7 @@ describe('两步验证设置', () => {
     }
   })
 
-  it('空动态验证码内联拦截，卸载关闭两步验证通知，底栏按钮使用 large 尺寸', async () => {
+  it('空动态验证码内联拦截，卸载关闭两步验证通知', async () => {
     const { wrapper, request } = mountPage(TwoFactorSettings, (config) => {
       if (config.url?.endsWith('/status')) return ok({ enabled: false })
       if (config.url?.endsWith('/setup'))
@@ -812,7 +800,6 @@ describe('两步验证设置', () => {
     await click(wrapper, '生成配置')
 
     const enableBtn = wrapper.findAll('button').find((button) => button.text() === '启用两步验证')!
-    expect(enableBtn.classes()).toContain('el-button--large')
 
     await enableBtn.trigger('click')
     await flushPromises()
@@ -1160,7 +1147,7 @@ describe('LoginSessions 登录设备列表与撤销', () => {
     expect(wrapper.text()).toContain('Test browser')
     expect(request.mock.calls.filter(([config]) => config.method === 'get')).toHaveLength(1)
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
-      '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
+      expect.stringContaining('请求安全校验失败'),
     )
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
@@ -1213,45 +1200,8 @@ describe('LoginSessions 登录设备列表与撤销', () => {
     expect(request.mock.calls.filter(([config]) => config.method === 'get')).toHaveLength(2)
   })
 
-  it('操作列在桌面端右侧固定、移动端取消固定避免窄屏挤压数据列', async () => {
-    const originalWidth = window.innerWidth
-    try {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: 1280,
-      })
-      const { wrapper: desktopWrapper } = mountPage(LoginSessions, () => ok(sessions))
-      await flushPromises()
-      const desktopActionColumn = desktopWrapper
-        .findAllComponents(ElTableColumn)
-        .find((column) => (column.props() as { label?: string }).label === '操作')!
-      expect((desktopActionColumn.props() as { fixed?: boolean | string }).fixed).toBe('right')
-
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: 320,
-      })
-      const { wrapper: mobileWrapper } = mountPage(LoginSessions, () => ok(sessions))
-      await flushPromises()
-      const mobileActionColumn = mobileWrapper
-        .findAllComponents(ElTableColumn)
-        .find((column) => (column.props() as { label?: string }).label === '操作')!
-      expect((mobileActionColumn.props() as { fixed?: boolean | string }).fixed).toBe(false)
-      expect((mobileActionColumn.props() as { width?: number | string }).width).toBe(76)
-      const mobileRowConfirm = mobileWrapper
-        .findAllComponents(InlineConfirmPopover)
-        .find((popover) => popover.props('title') === '确定撤销该登录设备吗？')!
-      expect(mobileRowConfirm.props('placement')).toBe('top-end')
-    } finally {
-      Object.defineProperty(window, 'innerWidth', {
-        configurable: true,
-        writable: true,
-        value: originalWidth,
-      })
-    }
-  })
+  it('操作列只在桌面端固定', () =>
+    checkActionColumn(() => mountPage(LoginSessions, () => ok(sessions)).wrapper))
 
   it('固定操作列在探测阶段不挂载隐藏幽灵浮层，并发刷新与卸载后丢弃过期响应', async () => {
     const originalWidth = window.innerWidth

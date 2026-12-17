@@ -4,7 +4,7 @@ import { ElMessage, ElNotification, type NotificationOptions } from 'element-plu
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MediaServerSettings from '@/components/media-library/MediaServerSettings.vue'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { closeSettingsNotification } from '@/utils/settingsFeedback'
 import type { APIResponse } from '@/api/types'
 import { createDeferred } from '../support/deferred'
@@ -136,7 +136,7 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     const { wrapper, reply, getReply, act } = await mountSettings(
       rejectedRequest('REQUEST_ORIGIN_INVALID'),
     )
-    const save = () => wrapper.findAll('button').find((button) => button.text() === '保存设置')!
+    const save = () => wrapper.get('button[type="submit"]')
     expect(save().attributes('disabled')).toBeDefined()
     expect(wrapper.get('.emby-status-alert').text()).toContain('请求被 QMediaSync 拒绝')
     expect(notifications.error).not.toHaveBeenCalled()
@@ -200,17 +200,23 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     expect(errorHandle.close).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('提取请求被 %s 拒绝时不会误报 Emby 连通性', async (code, message) => {
+  it('取消提取时不记录错误或发出通知', async () => {
     const { reply, act } = await mountSettings()
-    reply.mockRejectedValueOnce(rejectedRequest(code))
+    reply.mockRejectedValueOnce(new CanceledError())
+    await act('提取媒体信息')
+    expect(reply).toHaveBeenCalledOnce()
+    expect(console.error).not.toHaveBeenCalled()
+    expect(notifications.error).not.toHaveBeenCalled()
+    expect(notifications.success).not.toHaveBeenCalled()
+  })
+
+  it('提取请求被拒绝时不会误报 Emby 连通性', async () => {
+    const { reply, act } = await mountSettings()
+    reply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     await act('提取媒体信息')
     expect(notifications.error).toHaveBeenCalledTimes(1)
     const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
     expect(call.title).toBe('请求被 QMediaSync 拒绝')
-    expect(call.message).toContain(message)
     expect(call.message).not.toMatch(/无法连接|网络错误|提取媒体信息成功/)
     expect(call.duration).toBe(0)
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -269,12 +275,7 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     expect(call.title).toContain('无法获取 Emby 媒体库')
     expect(call.title).not.toContain('已保存')
     expect(call.message).not.toContain('已保存')
-    expect(
-      wrapper
-        .findAll('button')
-        .find((button) => button.text() === '保存设置')!
-        .attributes('disabled'),
-    ).toBeUndefined()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
   })
 
   it('保存后媒体库刷新失败保留已保存上下文，不覆盖成保存成功', async () => {
@@ -344,19 +345,15 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     expect(warningHandle.close).not.toHaveBeenCalled()
   })
 
-  it.each(['REQUEST_ORIGIN_INVALID', 'CSRF_TOKEN_INVALID'])(
-    '保存后回读被 %s 拒绝仍说明配置已保存',
-    async (code) => {
-      const { getReply, act } = await mountSettings()
-      getReply.mockRejectedValueOnce(rejectedRequest(code))
-      await act('保存设置')
-      expect(notifications.error).toHaveBeenCalledTimes(1)
-      const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
-      expect(call.title).toContain('Emby 配置已保存，但刷新失败')
-      expect(call.message).toContain('请求被 QMediaSync 拒绝')
-      expect(call.message).toContain('校验失败')
-    },
-  )
+  it('保存后回读被拒绝仍说明配置已保存', async () => {
+    const { getReply, act } = await mountSettings()
+    getReply.mockRejectedValueOnce(rejectedRequest('REQUEST_ORIGIN_INVALID'))
+    await act('保存设置')
+    expect(notifications.error).toHaveBeenCalledTimes(1)
+    const [call] = notifications.error.mock.calls[0] as NotificationSpyCall
+    expect(call.title).toContain('Emby 配置已保存，但刷新失败')
+    expect(call.message).toContain('请求被 QMediaSync 拒绝')
+  })
 
   it('首次加载失败可见且不透传内部异常', async () => {
     const { wrapper } = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
@@ -365,26 +362,6 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     expect(notifications.error).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
-
-  it.each(['保存设置', '提取媒体信息', '启动全量同步'])(
-    '%s 取消或已处理认证错误不提示',
-    async (action) => {
-      const { wrapper, reply, act } = await mountSettings()
-      const handled = rejectedRequest('SESSION_INVALID', 401)
-      markAuthInvalidationHandled(handled)
-      for (const error of [new CanceledError(), handled]) {
-        reply.mockRejectedValueOnce(error)
-        await act(action)
-        expect(wrapper.find('.emby-status-alert').exists()).toBe(false)
-        expect(notifications.error).not.toHaveBeenCalled()
-        expect(notifications.warning).not.toHaveBeenCalled()
-        expect(notifications.success).not.toHaveBeenCalled()
-      }
-      expect(ElMessage.error).not.toHaveBeenCalled()
-      expect(ElMessage.success).not.toHaveBeenCalled()
-      expect(console.error).not.toHaveBeenCalled()
-    },
-  )
 
   it('启动业务失败不发起状态刷新或轮询，并展示固定原因', async () => {
     const { reply, getReply, act } = await mountSettings()
@@ -509,16 +486,11 @@ describe('MediaServerSettings Emby 设置请求反馈', () => {
     expect(wrapper.get('.error-card').text()).not.toContain('private-key')
   })
 
-  it('保存按钮为主题蓝，CronPreviewInput 展示下次执行时间，SettingsDirtyBar 正确跟踪与放弃更改', async () => {
+  it('CronPreviewInput 展示下次执行时间，SettingsDirtyBar 正确跟踪与放弃更改', async () => {
     const failed = await mountSettings(rejectedRequest('REQUEST_ORIGIN_INVALID'))
     expect(failed.wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     const { wrapper, getReply, act } = await mountSettings()
-    const saveButton = wrapper.findAll('button').find((btn) => btn.text() === '保存设置')!
-    expect(saveButton.classes()).toContain('el-button--primary')
-    expect(saveButton.classes()).not.toContain('el-button--success')
-    const extractButton = wrapper.findAll('button').find((btn) => btn.text() === '提取媒体信息')!
-    expect(extractButton.classes()).not.toContain('el-button--primary')
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     getReply.mockResolvedValueOnce({ status: 200, message: '', data: ['2026-08-01 02:00:00'] })

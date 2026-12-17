@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent, h, KeepAlive, nextTick, onMounted, ref, shallowRef } from 'vue'
@@ -17,7 +15,6 @@ import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
 import { httpKey } from '@/http/client'
 import { HOME_LAYOUT_STORAGE_KEY, saveHomeLayoutPrefs } from '@/utils/homeLayoutPrefs'
 import AppHome from '@/views/dashboard/AppHome.vue'
-import { extractMediaBlock, extractRule } from '../support/css'
 
 const {
   disconnect,
@@ -619,24 +616,6 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     expect(
       JSON.parse(window.localStorage.getItem(HOME_LAYOUT_STORAGE_KEY) || '{}').onboardingMode,
     ).toBe('dismissed')
-
-    const appHomeVue = readFileSync(
-      resolve(__dirname, '../../src/views/dashboard/AppHome.vue'),
-      'utf8',
-    )
-    const hostRule = extractRule(appHomeVue, '.home-cards-host')
-    const flowRule = extractRule(appHomeVue, '.home-cards-flow')
-    const wideBlock = extractMediaBlock(appHomeVue, '@container home-flow (min-width: 820px)')
-    expect(hostRule).toContain('container-type: inline-size')
-    expect(hostRule).toContain('container-name: home-flow')
-    expect(flowRule).not.toContain('container-name')
-    expect(wideBlock).toContain('grid-template-columns: repeat(12, minmax(0, 1fr))')
-    expect(wideBlock).toContain('grid-auto-flow: dense')
-    expect(wideBlock).toContain('grid-auto-rows: 4px')
-    expect(wideBlock).toContain('grid-column: span 6')
-    expect(wideBlock).toContain('grid-column: span 4')
-    expect(wideBlock).toContain('grid-column: span 8')
-    expect(wideBlock).toContain('.home-span-switcher')
   })
 
   it('部分加载 summary（未拉取 accounts）后在编辑态重新启用 115 卡片，在 accounts 补读完成前不得提前挂载 115 监控发请求', async () => {

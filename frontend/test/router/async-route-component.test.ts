@@ -6,19 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createAsyncRouteComponent } from '@/router/asyncRoute'
 
-type Deferred<T> = {
-  promise: Promise<T>
-  resolve: (value: T) => void
-}
-
-const createDeferred = <T>(): Deferred<T> => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise
-  })
-
-  return { promise, resolve }
-}
+import { createDeferred } from '../support/deferred'
 
 const createHarness = (component: Component, title: string) => {
   const router = createRouter({
@@ -41,6 +29,7 @@ const createHarness = (component: Component, title: string) => {
 describe('createAsyncRouteComponent', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('在页面模块未完成时立即导航并显示极简加载态', async () => {
@@ -96,10 +85,7 @@ describe('createAsyncRouteComponent', () => {
     expect(retryButton.attributes('aria-label')).toBe('重新加载页面')
     expect(retryButton.text()).toBe('重新加载')
     const reload = vi.fn()
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: { ...window.location, reload },
-    })
+    vi.stubGlobal('location', { ...window.location, reload })
     await retryButton.trigger('click')
     expect(reload).toHaveBeenCalledOnce()
     wrapper.unmount()

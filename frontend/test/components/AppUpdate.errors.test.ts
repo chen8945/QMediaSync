@@ -607,7 +607,7 @@ describe('更新页面请求反馈', () => {
     await autoUpdateSwitch.trigger('click')
     await flushPromises()
 
-    const cronInput = wrapper.get('input[placeholder*="Cron"]')
+    const cronInput = wrapper.get('.qms-cron-preview input')
     await cronInput.setValue(' 30 6 * * * ')
     const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存更新设置')!
     await saveBtn.trigger('click')

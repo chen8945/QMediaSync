@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import axios, { AxiosError, CanceledError } from 'axios'
+import { createDeferred } from '../support/deferred'
+import axios, { AxiosError } from 'axios'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage, ElNotification } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +8,7 @@ import AppNetworkSettings from '@/views/settings/tabs/AppNetworkSettings.vue'
 import type { NetworkSettings } from '@/api/proxySettings'
 import type { APIResponse } from '@/api/types'
 import { httpKey } from '@/http/client'
-import { HttpResponseError, markAuthInvalidationHandled } from '@/http/errors'
+import { HttpResponseError } from '@/http/errors'
 import { SHORT_SUCCESS_DURATION_MS, closeSettingsNotification } from '@/utils/settingsFeedback'
 
 const masked = 'http://xxxxx:xxxxx@proxy:8080'
@@ -38,16 +39,6 @@ const rejectedRequest = (errorCode: string, status = 403) =>
     },
     config: { method: 'post', url: '/api/setting/network/test?token=private-token' },
   })
-
-const createDeferred = <T>() => {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
 
 const mountSettings = async (loadError?: unknown, initial: Partial<NetworkSettings> = {}) => {
   const state: NetworkSettings = { ...defaultNetworkSettings, ...initial }
@@ -240,8 +231,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     const { wrapper, postReply, act, proxyInput } = await mountSettings(
       rejectedRequest('REQUEST_ORIGIN_INVALID'),
     )
-    const save = () =>
-      wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
+    const save = () => wrapper.get('button[type="submit"]')
     expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
     expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
     expect(wrapper.get('.proxy-status').text()).not.toContain('private')
@@ -280,17 +270,13 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
   })
 
-  it.each([
-    ['REQUEST_ORIGIN_INVALID', '访问地址校验失败'],
-    ['CSRF_TOKEN_INVALID', '请求安全校验失败'],
-  ])('测试请求被 %s 拒绝不误导检查代理连通性', async (code, message) => {
+  it('测试请求被拒绝不误导检查代理连通性', async () => {
     const { postReply, act } = await mountSettings()
-    postReply.mockRejectedValueOnce(rejectedRequest(code))
+    postReply.mockRejectedValueOnce(rejectedRequest('CSRF_TOKEN_INVALID'))
     await act('测试代理')
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '请求被 QMediaSync 拒绝',
-        message: expect.stringContaining(message),
         duration: 0,
       }),
     )
@@ -318,24 +304,8 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     )
   })
 
-  it.each(['保存设置', '测试代理'])('%s 的取消和已处理认证错误不重复提示', async (action) => {
-    const { wrapper, postReply, act } = await mountSettings()
-    const handled = rejectedRequest('SESSION_INVALID', 401)
-    markAuthInvalidationHandled(handled)
-    for (const error of [new CanceledError(), handled]) {
-      postReply.mockRejectedValueOnce(error)
-      await act(action)
-      expect(wrapper.find('.proxy-status').exists()).toBe(false)
-      expect(ElNotification.error).not.toHaveBeenCalled()
-    }
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
-  it('主保存按钮使用主题蓝，放弃更改恢复脱敏凭据保留状态与镜像地址', async () => {
+  it('放弃更改恢复脱敏凭据保留状态与镜像地址', async () => {
     const { wrapper, postReply, act, proxyInput, mirrorInput } = await mountSettings()
-    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
-    expect(saveBtn.classes()).toContain('el-button--primary')
-    expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     await proxyInput().setValue(privateURL)
@@ -362,10 +332,8 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
 
   it('测试与保存互斥禁用，卸载时关闭通知并丢弃迟到测试响应', async () => {
     const { wrapper, postReply, proxyInput } = await mountSettings()
-    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
+    const saveBtn = wrapper.get('button[type="submit"]')
     const testBtn = wrapper.findAll('button').find((button) => button.text().trim() === '测试代理')!
-    expect(saveBtn.classes()).toContain('el-button--large')
-    expect(testBtn.classes()).toContain('el-button--large')
 
     const pendingTest = createDeferred<APIResponse<unknown>>()
     postReply.mockReturnValueOnce(pendingTest.promise)

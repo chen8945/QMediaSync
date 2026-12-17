@@ -91,10 +91,10 @@ const mountNetworkSettings = async (
     return button!
   }
 
-  const saveProxyUrl = async (raw: string): Promise<string | null> => {
+  const saveUrl = async (input: typeof proxyInput, raw: string): Promise<string | null> => {
     messageError.mockClear()
     http.post.mockClear()
-    await proxyInput().setValue(raw)
+    await input().setValue(raw)
     await findButton('保存设置').trigger('click')
     await flushPromises()
 
@@ -108,23 +108,8 @@ const mountNetworkSettings = async (
     return wrapper.get('.el-form-item__error').text().trim()
   }
 
-  const saveMirrorUrl = async (raw: string): Promise<string | null> => {
-    messageError.mockClear()
-    http.post.mockClear()
-    await mirrorInput().setValue(raw)
-    await findButton('保存设置').trigger('click')
-    await flushPromises()
-
-    expect(messageError).not.toHaveBeenCalled()
-    if (!wrapper.find('.el-form-item.is-error').exists()) {
-      return null
-    }
-    await vi.waitFor(() => {
-      expect(wrapper.find('.el-form-item__error').exists()).toBe(true)
-    })
-    return wrapper.get('.el-form-item__error').text().trim()
-  }
-
+  const saveProxyUrl = (raw: string) => saveUrl(proxyInput, raw)
+  const saveMirrorUrl = (raw: string) => saveUrl(mirrorInput, raw)
   return { wrapper, http, proxyInput, mirrorInput, findButton, saveProxyUrl, saveMirrorUrl }
 }
 

@@ -291,13 +291,12 @@ describe('首页小时趋势', () => {
     expect(wrapper.findAll('.bar.is-dimmed')).toHaveLength(0)
   })
 
-  it('首次加载播一次入场动画，后续刷新不再重播，刷新按钮复用 qms-card-tool', async () => {
+  it('首次加载播一次入场动画，后续刷新不再重播', async () => {
     vi.useFakeTimers()
     try {
       const { wrapper, get } = await render()
       const svg = wrapper.get('svg.chart-svg')
       expect(svg.classes()).toContain('is-entry-animating')
-      expect(wrapper.get('button[aria-label="刷新请求趋势"]').classes()).toContain('qms-card-tool')
 
       await vi.advanceTimersByTimeAsync(400)
       expect(svg.classes()).not.toContain('is-entry-animating')

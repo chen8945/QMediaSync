@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createDeferred } from '../support/deferred'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
@@ -14,14 +15,6 @@ const emptyDirectory = {
   id: 'empty',
   name: '空目录',
   path: '/empty',
-}
-
-const createDeferred = <T>() => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
 }
 
 const mountSelector = (

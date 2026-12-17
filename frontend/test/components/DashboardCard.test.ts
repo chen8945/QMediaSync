@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { Calendar } from '@element-plus/icons-vue'
@@ -57,17 +55,5 @@ describe('DashboardCard 首页标准卡片薄壳与自定义 CSS 可覆盖性', 
     expect(subSection.classes()).toContain('qms-dashboard-card--with-subtitle')
     expect(withSubtitle.get('.qms-dashboard-card__subtitle').text()).toBe('请求频率与限流状态')
     expect(withSubtitle.find('.custom-icon-slot').exists()).toBe(true)
-  })
-
-  it('样式使用 :where(...) 压低权重并暴露间距 CSS 变量，保证用户自定义 CSS 无需 !important 即可覆盖', () => {
-    const source = readFileSync(
-      resolve(__dirname, '../../src/components/dashboard/DashboardCard.vue'),
-      'utf8',
-    )
-    expect(source).toContain(':where(.qms-dashboard-card)')
-    expect(source).toContain('var(--qms-dashboard-card-padding, 16px 18px)')
-    expect(source).toContain(
-      'var(--qms-dashboard-card-padding-mobile, var(--qms-dashboard-card-padding, 14px 16px))',
-    )
   })
 })

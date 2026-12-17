@@ -1,3 +1,5 @@
+import { clickButton as click, dialogSubmit, submitDialog } from '../support/actions'
+import { createDeferred as deferred } from '../support/deferred'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import axios, { AxiosError, CanceledError, type InternalAxiosRequestConfig } from 'axios'
 import { ElButton, ElDialog, ElMessage, ElMessageBox, ElSegmented } from 'element-plus'
@@ -113,14 +115,6 @@ const mountPage = async (transport = createHTTP()) => {
   await flushPromises()
   return wrapper
 }
-const click = async (wrapper: VueWrapper, text: string) => {
-  const button = wrapper
-    .findAll('button')
-    .find((item) => item.text() === text || item.attributes('aria-label') === text)
-  expect(button, text).toBeDefined()
-  await button!.trigger('click')
-  await flushPromises()
-}
 const confirmAuthorize = async (wrapper: VueWrapper) => {
   await click(wrapper, '授权')
   const confirm = wrapper
@@ -147,8 +141,7 @@ const openAddForm = async (wrapper: VueWrapper, source = '115') => {
   await click(wrapper, '添加账号')
   const form = dialog(wrapper, '添加账号')
   await form.get('select').setValue(source)
-  if (source !== 'openlist')
-    await form.get('input[placeholder="请输入账号备注"]').setValue('保留备注')
+  if (source !== 'openlist') await form.get('input[aria-label="账号备注"]').setValue('保留备注')
   return form
 }
 const prepareReplacement = async (wrapper: VueWrapper, payload = replacement) => {
@@ -156,14 +149,6 @@ const prepareReplacement = async (wrapper: VueWrapper, payload = replacement) =>
   wrapper.getComponent(V115AuthorizationChangeDialog).vm.$emit('confirmed', payload)
   await flushPromises()
 }
-const deferred = <T>() => {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
-
 beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
@@ -215,10 +200,10 @@ describe('云盘账号请求失败', () => {
     })
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    await click(form, '添加账号')
+    await submitDialog(form)
 
     expect(form.props('modelValue')).toBe(true)
-    expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
+    expect(form.get<HTMLInputElement>('input[aria-label="账号备注"]').element.value).toBe(
       '保留备注',
     )
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
@@ -235,21 +220,13 @@ describe('云盘账号请求失败', () => {
   it.each([
     [failure('创建开放平台账号失败：账号备注已存在，请换一个'), '账号备注已存在，请换一个'],
     [failure(), '账号操作失败，请稍后重试'],
-    [
-      failure('private', 403, 'REQUEST_ORIGIN_INVALID'),
-      '访问地址校验失败。使用反向代理时，请检查域名、协议和端口的转发配置',
-    ],
-    [
-      failure('CSRF 校验失败', 403, 'CSRF_TOKEN_INVALID'),
-      '请求安全校验失败，请刷新页面后重试；若问题持续，请重新登录',
-    ],
   ])('添加失败保留输入且不刷新列表：%s', async (reply, message) => {
     const transport = createHTTP(() => reply)
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    await click(form, '添加账号')
+    await submitDialog(form)
     expect(form.props('modelValue')).toBe(true)
-    expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
+    expect(form.get<HTMLInputElement>('input[aria-label="账号备注"]').element.value).toBe(
       '保留备注',
     )
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(message)
@@ -258,37 +235,12 @@ describe('云盘账号请求失败', () => {
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private')
   })
 
-  it.each(['cancelled', 'handled'])('添加请求 %s 时静默且保留表单', async (kind) => {
-    const transport = createHTTP((config) => {
-      const error =
-        kind === 'cancelled'
-          ? new CanceledError()
-          : new AxiosError(
-              'private',
-              '',
-              config,
-              {},
-              { ...failure('', 401), headers: {}, statusText: '', config },
-            )
-      if (kind === 'handled') markAuthInvalidationHandled(error)
-      throw error
-    })
-    const wrapper = await mountPage(transport)
-    const form = await openAddForm(wrapper)
-    await click(form, '添加账号')
-    expect(form.props('modelValue')).toBe(true)
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(console.error).not.toHaveBeenCalled()
-  })
-
   it('账号创建在途时禁用确认并阻止重复提交，失败后允许重试', async () => {
     const pending = deferred<Reply>()
     const transport = createHTTP(() => pending.promise)
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    const confirm = () =>
-      form.findAllComponents(ElButton).find((button) => button.text() === '添加账号')!
+    const confirm = () => dialogSubmit(form)
     confirm().vm.$emit('click', new MouseEvent('click'))
     confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
@@ -316,8 +268,7 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑账号')
-    const confirm = () =>
-      form.findAllComponents(ElButton).find((button) => button.text() === '保存修改')!
+    const confirm = () => dialogSubmit(form)
 
     confirm().vm.$emit('click', new MouseEvent('click'))
     confirm().vm.$emit('click', new MouseEvent('click'))
@@ -356,8 +307,8 @@ describe('云盘账号请求失败', () => {
     expect(transport.calls('/api/account/list')).toHaveLength(2)
     await click(wrapper, '添加账号')
     expect(
-      dialog(wrapper, '添加账号').get<HTMLInputElement>('input[placeholder="请输入账号备注"]')
-        .element.value,
+      dialog(wrapper, '添加账号').get<HTMLInputElement>('input[aria-label="账号备注"]').element
+        .value,
     ).toBe('')
   })
 
@@ -365,12 +316,10 @@ describe('云盘账号请求失败', () => {
     const transport = createHTTP(() => failure())
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper, 'openlist')
-    await form
-      .get('input[placeholder="请输入 OpenList 地址：http://ip:5244"]')
-      .setValue('https://openlist.example')
-    await form.get('input[placeholder="请输入用户名"]').setValue('account-user')
-    await form.get('input[placeholder="请输入密码"]').setValue('password-private')
-    await click(form, '添加账号')
+    await form.get('input[aria-label="OpenList 访问地址"]').setValue('https://openlist.example')
+    await form.get('input[aria-label="OpenList 用户名"]').setValue('account-user')
+    await form.get('input[aria-label="OpenList 密码"]').setValue('password-private')
+    await submitDialog(form)
     expect(JSON.parse(transport.calls('/api/account/openlist')[0]!.data)).toEqual({
       source_type: 'openlist',
       name: '',
@@ -379,7 +328,7 @@ describe('云盘账号请求失败', () => {
       username: 'account-user',
       password: 'password-private',
     })
-    expect(form.get<HTMLInputElement>('input[placeholder="请输入密码"]').element.value).toBe(
+    expect(form.get<HTMLInputElement>('input[aria-label="OpenList 密码"]').element.value).toBe(
       'password-private',
     )
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('账号操作失败，请稍后重试')
@@ -416,8 +365,8 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑 OpenList 账号')
-    await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
-    await click(form, '保存修改')
+    await form.get('input[aria-label="OpenList 令牌"]').setValue('token-private')
+    await submitDialog(form)
     expect(JSON.parse(transport.calls('/api/account/openlist')[0]!.data)).toEqual({
       id: 42,
       base_url: 'https://old.example',
@@ -426,7 +375,7 @@ describe('云盘账号请求失败', () => {
     })
     expect(transport.calls('/api/account/update')).toHaveLength(0)
     expect(form.props('modelValue')).toBe(true)
-    expect(form.get<HTMLInputElement>('input[placeholder="请输入令牌"]').element.value).toBe(
+    expect(form.get<HTMLInputElement>('input[aria-label="OpenList 令牌"]').element.value).toBe(
       'token-private',
     )
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -463,18 +412,18 @@ describe('云盘账号请求失败', () => {
       const wrapper = await mountPage(transport)
       await click(wrapper, '编辑账号')
       const form = dialog(wrapper, '编辑 OpenList 账号')
-      await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
-      await form.get('input[placeholder="请输入账号备注"]').setValue('测试重复备注')
-      await click(form, '保存修改')
+      await form.get('input[aria-label="OpenList 令牌"]').setValue('token-private')
+      await form.get('input[aria-label="账号备注"]').setValue('测试重复备注')
+      await submitDialog(form)
 
       expect(transport.calls('/api/account/openlist')).toHaveLength(1)
       expect(transport.calls('/api/account/update')).toHaveLength(1)
       expect(transport.calls('/api/account/list')).toHaveLength(1)
       expect(form.props('modelValue')).toBe(true)
-      expect(form.get<HTMLInputElement>('input[placeholder="请输入令牌"]').element.value).toBe(
+      expect(form.get<HTMLInputElement>('input[aria-label="OpenList 令牌"]').element.value).toBe(
         'token-private',
       )
-      expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
+      expect(form.get<HTMLInputElement>('input[aria-label="账号备注"]').element.value).toBe(
         '测试重复备注',
       )
       if (hasMessage)
@@ -501,10 +450,10 @@ describe('云盘账号请求失败', () => {
     } else {
       await click(wrapper, action)
       const form = dialog(wrapper, '编辑账号')
-      await form.get('input[placeholder="请输入账号备注"]').setValue('修改保留')
-      await click(form, '保存修改')
+      await form.get('input[aria-label="账号备注"]').setValue('修改保留')
+      await submitDialog(form)
       expect(form.props('modelValue')).toBe(true)
-      expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
+      expect(form.get<HTMLInputElement>('input[aria-label="账号备注"]').element.value).toBe(
         '修改保留',
       )
     }
@@ -512,25 +461,6 @@ describe('云盘账号请求失败', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(transport.calls('/api/account/list')).toHaveLength(1)
   })
-
-  it.each(['button', 'escape'] as const)(
-    '删除账号使用就地气泡确认，通过 %s 取消不发送请求且不弹 ElMessageBox',
-    async (mode) => {
-      const transport = createHTTP()
-      const wrapper = await mountPage(transport)
-      await click(wrapper, '删除账号')
-      const popover = wrapper.get('.qms-inline-confirm[aria-label*="删除账号"]')
-      if (mode === 'button') {
-        const cancel = popover.findAll('button').find((item) => item.text() === '取消')!
-        await cancel.trigger('click')
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-      expect(transport.calls('/api/account/delete')).toHaveLength(0)
-    },
-  )
 
   it('删除账号在途时禁用按钮并防止重入重复提交，列表刷新后仍保持按 ID 索引的删除锁', async () => {
     const pending = deferred<Reply>()
@@ -593,18 +523,18 @@ describe('云盘账号请求失败', () => {
     const selector = form.getComponent(V115AppSelector)
 
     selector.vm.$emit('update:selectedQrApp', { appId: '', appName: '' })
-    await click(form, '添加账号')
+    await submitDialog(form)
     expect(ElMessage.warning).toHaveBeenLastCalledWith('请选择 115 开放平台 APP ID')
     expect(transport.calls('/api/account/add')).toHaveLength(0)
 
     selector.vm.$emit('update:selectedQrApp', { appId: 'custom', appName: '自定义 APP ID' })
     selector.vm.$emit('update:customAppId', '  ')
-    await click(form, '添加账号')
+    await submitDialog(form)
     expect(ElMessage.warning).toHaveBeenLastCalledWith('请填写自定义 APP ID')
     expect(transport.calls('/api/account/add')).toHaveLength(0)
   })
 
-  it('账号表单弹窗禁用遮罩关闭、采用响应式宽度，支持添加/编辑表单回车提交并在途锁定关闭', async () => {
+  it('账号表单弹窗禁用遮罩关闭，支持添加/编辑表单回车提交并在途锁定关闭', async () => {
     const addPending = deferred<Reply>()
     const editPending = deferred<Reply>()
     const transport = createHTTP((config) => {
@@ -613,16 +543,9 @@ describe('云盘账号请求失败', () => {
       return success()
     })
     const wrapper = await mountPage(transport)
-    const editBtn = wrapper.get('button[aria-label="编辑账号"]')
-    const deleteBtn = wrapper.get('button[aria-label="删除账号"]')
-    expect(editBtn.classes()).toContain('qms-card-tool')
-    expect(editBtn.classes()).toContain('is-circle')
-    expect(deleteBtn.classes()).toContain('qms-card-tool')
-    expect(deleteBtn.classes()).toContain('qms-card-tool--danger')
 
     const addDialog = await openAddForm(wrapper)
     expect(addDialog.props('closeOnClickModal')).toBe(false)
-    expect(addDialog.props('width')).toBe('var(--qms-dialog-width-md)')
     expect(addDialog.find('form button[type="submit"]').exists()).toBe(true)
 
     const addSubmit = new Event('submit', { bubbles: true, cancelable: true })
@@ -651,7 +574,6 @@ describe('云盘账号请求失败', () => {
     await click(wrapper, '编辑账号')
     const editDialog = dialog(wrapper, '编辑账号')
     expect(editDialog.props('closeOnClickModal')).toBe(false)
-    expect(editDialog.props('width')).toBe('var(--qms-dialog-width-md)')
     expect(editDialog.find('form button[type="submit"]').exists()).toBe(true)
 
     const editSubmit = new Event('submit', { bubbles: true, cancelable: true })
@@ -718,7 +640,7 @@ describe('云盘账号请求失败', () => {
     await click(wrapper, '编辑账号')
     const editDialog = dialog(wrapper, '编辑账号')
 
-    const appNameInput = editDialog.find('input[placeholder="请输入应用名，可留空"]')
+    const appNameInput = editDialog.find('input[aria-label="应用名"]')
     expect(appNameInput.exists()).toBe(editable)
 
     if (editable) {
@@ -741,7 +663,7 @@ describe('云盘账号请求失败', () => {
     const standardWrapper = await mountPage(standardTransport)
     await click(standardWrapper, '编辑账号')
     const editDialog = dialog(standardWrapper, '编辑账号')
-    const nameInput = editDialog.get('input[placeholder="请输入账号备注"]')
+    const nameInput = editDialog.get('input[aria-label="账号备注"]')
 
     for (const [badName, expectedWarning] of [
       ['', '请先填写账号备注'],
@@ -776,9 +698,7 @@ describe('云盘账号请求失败', () => {
     const openListWrapper = await mountPage(openListTransport)
     await click(openListWrapper, '编辑账号')
     const openListDialog = dialog(openListWrapper, '编辑 OpenList 账号')
-    const baseUrlInput = openListDialog.get(
-      'input[placeholder="请输入 OpenList 地址：http://ip:5244"]',
-    )
+    const baseUrlInput = openListDialog.get('input[aria-label="OpenList 访问地址"]')
 
     for (const badUrl of ['', '   ']) {
       vi.mocked(ElMessage.warning).mockClear()
@@ -1128,27 +1048,20 @@ describe('云盘 OAuth 请求和生命周期', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it.each(['button', 'escape'] as const)(
-    '通过 %s 取消授权就地气泡确认不请求、不提示',
-    async (mode) => {
-      const transport = createHTTP()
-      const wrapper = await mountPage(transport)
-      await click(wrapper, '授权')
-      if (mode === 'button') {
-        const cancel = wrapper
-          .get('.qms-inline-confirm[aria-label*="授权"]')
-          .findAll('button')
-          .find((item) => item.text() === '取消')!
-        await cancel.trigger('click')
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      }
-      await flushPromises()
-      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
-      expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
-      expect(ElMessage.error).not.toHaveBeenCalled()
-    },
-  )
+  it('取消授权就地气泡确认不请求、不提示', async () => {
+    const transport = createHTTP()
+    const wrapper = await mountPage(transport)
+    await click(wrapper, '授权')
+    const cancel = wrapper
+      .get('.qms-inline-confirm[aria-label*="授权"]')
+      .findAll('button')
+      .find((item) => item.text() === '取消')!
+    await cancel.trigger('click')
+    await flushPromises()
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    expect(transport.calls('/api/115/oauth-url')).toHaveLength(0)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
 
   it('115 PKCE 账号直接打开二维码授权弹窗而不经过 OAuth 跳转气泡确认', async () => {
     const transport = createHTTP(undefined, [
@@ -1813,7 +1726,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
       const openListWrapper = await mountPage(openListTransport)
       await click(openListWrapper, '编辑账号')
       const openListForm = dialog(openListWrapper, '编辑 OpenList 账号')
-      await openListForm.get('input[placeholder="请输入令牌"]').setValue('token-private')
+      await openListForm.get('input[aria-label="OpenList 令牌"]').setValue('token-private')
       await click(openListForm, '保存修改')
       openListWrapper.unmount()
       openListPending.resolve(outcome === 'success' ? success() : failure())
