@@ -157,7 +157,7 @@ defineSlots<{
   background: var(--qms-warning-soft, var(--el-color-warning-light-9));
   padding: 8px 10px;
   border-radius: var(--qms-radius-control, 10px);
-  border-left: 3px solid var(--qms-warning, var(--el-color-warning));
+  border: 1px solid var(--qms-warning-border, var(--el-color-warning-light-7));
 }
 
 .qms-footer-tips__body :deep(.qms-footer-tips__item--highlight .qms-footer-tips__bullet) {

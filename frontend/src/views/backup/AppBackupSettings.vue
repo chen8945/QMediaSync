@@ -3,27 +3,34 @@
     <PageHeader />
 
     <el-alert
-      title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
+      title="当前备份与恢复功能仍在持续完善，建议同时使用外部方式备份重要数据"
       type="warning"
       :closable="false"
       class="backup-notice-alert"
     />
 
     <el-form
+      ref="formRef"
       :model="configForm"
+      :rules="formRules"
       :disabled="configLoading || configSaving"
       hide-required-asterisk
       scroll-to-error
       class="backup-form"
-      @submit.prevent
+      @submit.prevent="saveConfig"
     >
       <SettingSection title="自动备份策略" description="控制定时备份计划及历史备份的保留上限">
         <SettingRow
           label="启用自动备份"
           prop="backup_enabled"
-          description="开启后将按下方定时策略自动创建数据库备份。"
+          description="开启后将按下方定时策略自动创建数据库备份（保存后生效）"
         >
-          <el-switch v-model="configForm.backup_enabled" :active-value="1" :inactive-value="0" />
+          <el-switch
+            v-model="configForm.backup_enabled"
+            aria-label="启用自动备份"
+            :active-value="1"
+            :inactive-value="0"
+          />
         </SettingRow>
 
         <SettingRow
@@ -53,11 +60,12 @@
           label="保留天数"
           prop="backup_retention"
           required
-          description="超过保留天数的历史备份会自动清理，范围 1 到 365 天。"
+          description="超过保留天数的历史备份会自动清理，范围 1 到 365 天"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="configForm.backup_retention"
+              aria-label="保留天数"
               :min="BACKUP_LIMITS.retention.min"
               :max="BACKUP_LIMITS.retention.max"
               :precision="0"
@@ -72,11 +80,12 @@
           label="最大备份数"
           prop="backup_max_count"
           required
-          description="达到上限时会删除较早的自动备份，0 表示不限制，范围 0 到 1000 个。"
+          description="达到上限时会删除较早的自动备份，0 表示不限制，范围 0 到 1000 个"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="configForm.backup_max_count"
+              aria-label="最大备份数"
               :min="BACKUP_LIMITS.maxCount.min"
               :max="BACKUP_LIMITS.maxCount.max"
               :precision="0"
@@ -91,11 +100,12 @@
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="Check"
               :loading="configSaving"
               :disabled="!configLoaded || configLoading"
-              @click="saveConfig"
+              @click.prevent="saveConfig"
             >
               保存配置
             </el-button>
@@ -131,6 +141,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, shallowRef, useTemplateRef } from 'vue'
+import type { FormInstance, FormRules } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
@@ -177,7 +188,39 @@ const configForm = reactive<BackupConfigForm>({
 const configLoading = ref(false)
 const configLoaded = ref(false)
 const configSaving = ref(false)
+const formRef = useTemplateRef<FormInstance>('formRef')
 const cronSelectorRef = useTemplateRef<InstanceType<typeof CronSelector>>('cronSelectorRef')
+
+const formRules: FormRules<BackupConfigForm> = {
+  backup_retention: [
+    {
+      validator: (_rule, value: OptionalNumber, callback) => {
+        const err = validateIntegerRange(
+          value,
+          BACKUP_LIMITS.retention.min,
+          BACKUP_LIMITS.retention.max,
+          '保留天数',
+        )
+        callback(err ? new Error(err) : undefined)
+      },
+      trigger: 'change',
+    },
+  ],
+  backup_max_count: [
+    {
+      validator: (_rule, value: OptionalNumber, callback) => {
+        const err = validateIntegerRange(
+          value,
+          BACKUP_LIMITS.maxCount.min,
+          BACKUP_LIMITS.maxCount.max,
+          '最大备份数',
+        )
+        callback(err ? new Error(err) : undefined)
+      },
+      trigger: 'change',
+    },
+  ],
+}
 const backupCustomCron = shallowRef('')
 const loadError = ref<SettingsFeedback | null>(null)
 const backupErrorMessages = { ...backupAPI.backupPublicMessages, ...systemSettingsPublicMessages }

@@ -284,9 +284,10 @@ describe.each([
       expect(strmResultsTooltip!.props('popperOptions')).toEqual({ strategy: 'fixed' })
     }
 
-    // 悬停任务摘要触发单例 Tooltip，移出后关闭
+    // 悬停任务摘要经意图延时触发单例 Tooltip，移出后关闭
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
     await summaryTrigger.trigger('mouseenter')
+    vi.advanceTimersByTime(260)
     await nextTick()
     expect(tooltips[0]!.props('visible')).toBe(true)
     expect(tooltips[0]!.props('content')).toContain('alpha.mkv')
@@ -295,7 +296,7 @@ describe.each([
     await nextTick()
     expect(tooltips[0]!.props('visible')).toBe(false)
 
-    // 悬停位置摘要复用同一个单例 Tooltip
+    // 宽限期内悬停位置摘要以 0ms 热切换复用同一个单例 Tooltip
     const locationTrigger = wrapper.find('.desktop-location-summary')
     await locationTrigger.trigger('mouseenter')
     await nextTick()
@@ -357,7 +358,7 @@ describe.each([
       )!
 
     const summaryTrigger = wrapper.find('.desktop-task-summary-text')
-    await summaryTrigger.trigger('mouseenter')
+    await summaryTrigger.trigger('focusin')
     await nextTick()
     expect(singletonTooltip.props('visible')).toBe(true)
     expect(singletonTooltip.props('content')).toContain('alpha.mkv')

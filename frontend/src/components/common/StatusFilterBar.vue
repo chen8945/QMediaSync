@@ -666,10 +666,7 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
 }
 
 .qms-status-filter-pills__thumb.is-animated {
-  transition:
-    transform var(--qms-duration-base, 180ms) var(--qms-ease-out, ease),
-    width var(--qms-duration-base, 180ms) var(--qms-ease-out, ease),
-    height var(--qms-duration-base, 180ms) var(--qms-ease-out, ease);
+  transition: transform var(--qms-duration-base, 180ms) var(--qms-ease-out, ease);
 }
 
 .qms-status-filter-pills__item {
@@ -693,6 +690,8 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   white-space: nowrap;
   box-sizing: border-box;
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition: color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
@@ -719,9 +718,11 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   transform: scale(0.97);
 }
 
-.qms-status-filter-pills__item:hover:not(:disabled):not(.is-active) {
-  background-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
-  color: var(--qms-text-primary, var(--el-text-color-primary));
+@media (hover: hover) {
+  .qms-status-filter-pills__item:hover:not(:disabled):not(.is-active) {
+    background-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+    color: var(--qms-text-primary, var(--el-text-color-primary));
+  }
 }
 
 .qms-status-filter-pills__item.is-active {
@@ -743,6 +744,7 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
   .qms-status-filter-bar--desktop {
     flex-wrap: nowrap;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
 
@@ -758,12 +760,8 @@ const handlePillKeydown = (event: KeyboardEvent, currentIndex: number) => {
 
 @media (pointer: coarse) {
   .qms-status-filter-pills__item {
-    min-height: 36px;
+    min-height: 40px;
     padding: 6px 10px;
-  }
-
-  .qms-status-filter-pills .qms-status-filter-pills__item:focus-visible {
-    outline: none;
   }
 
   .qms-status-filter-bar__select :deep(.el-select__wrapper) {

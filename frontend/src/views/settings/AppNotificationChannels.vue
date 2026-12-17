@@ -4,18 +4,18 @@
       <template v-if="!mobileHeaderTarget" #actions>
         <div class="header-actions">
           <ResponsiveIconButton
-            type="primary"
-            :icon="Plus"
-            label="添加渠道"
-            :is-mobile="checkIsMobile"
-            @click="showCreateDialog"
-          />
-          <ResponsiveIconButton
             :icon="Refresh"
             label="刷新"
             :is-mobile="checkIsMobile"
             :loading="loading"
             @click="refreshChannels"
+          />
+          <ResponsiveIconButton
+            type="primary"
+            :icon="Plus"
+            label="添加渠道"
+            :is-mobile="checkIsMobile"
+            @click="showCreateDialog"
           />
         </div>
       </template>
@@ -82,12 +82,12 @@
           <template #header>
             <div class="channel-card-header">
               <div class="channel-type-badge" :class="`type-${channel.channel_type}`">
-                <el-icon :size="20">
+                <el-icon :size="20" aria-hidden="true">
                   <component :is="getChannelIcon(channel.channel_type)" />
                 </el-icon>
               </div>
               <div class="channel-info">
-                <h3 class="channel-name">{{ channel.channel_name }}</h3>
+                <h2 class="channel-name">{{ channel.channel_name }}</h2>
                 <span class="channel-type-label">
                   {{ getChannelTypeName(channel.channel_type) }}
                 </span>
@@ -105,7 +105,7 @@
 
           <div class="channel-meta">
             <span class="meta-item qms-tabular">
-              <el-icon><Clock /></el-icon>
+              <el-icon aria-hidden="true"><Clock /></el-icon>
               {{ formatDateTime(channel.created_at) }}
             </span>
           </div>
@@ -156,8 +156,8 @@
                 </el-tooltip>
                 <InlineConfirmPopover
                   :title="`确定删除渠道“${channel.channel_name}”吗？`"
-                  description="此操作将同时删除所有相关配置和规则。"
-                  confirm-text="确定删除"
+                  description="此操作将同时删除所有相关配置和规则"
+                  confirm-text="删除"
                   confirm-type="danger"
                   placement="top-end"
                   :loading="deletingPending.isPending(channel.id)"
@@ -201,7 +201,7 @@
       :close-on-press-escape="!creating"
       :show-close="!creating"
       :before-close="handleCreateDialogBeforeClose"
-      top="5vh"
+      top="5dvh"
     >
       <!-- 渠道类型选择 -->
       <div v-if="!selectedChannelType" class="channel-type-selector-wrapper">
@@ -215,7 +215,7 @@
             :class="`type-${type.value}`"
             @click="selectedChannelType = type.value"
           >
-            <span class="channel-type-icon">
+            <span class="channel-type-icon" aria-hidden="true">
               <el-icon :size="28"><component :is="type.icon" /></el-icon>
             </span>
             <span class="channel-type-info">
@@ -239,15 +239,18 @@
           </el-button>
         </div>
         <el-form
+          ref="createFormRef"
           :model="channelForm"
+          :rules="createChannelRules"
           :label-position="checkIsMobile ? 'top' : 'left'"
           :label-width="checkIsMobile ? 'auto' : '120px'"
-          @submit.prevent
+          @submit.prevent="createChannel"
         >
           <NotificationChannelFormFields
             v-model="channelFormModel"
             :channel-type="selectedChannelType"
           />
+          <button type="submit" class="qms-sr-only" tabindex="-1" aria-hidden="true" />
         </el-form>
       </div>
 
@@ -271,9 +274,16 @@
       :title="`${currentChannel?.channel_name} - 通知规则`"
       width="var(--qms-dialog-width-lg)"
       :close-on-click-modal="false"
-      top="5vh"
+      :before-close="handleRulesDialogBeforeClose"
+      top="5dvh"
     >
-      <el-table class="qms-table" :data="currentRules" v-loading="rulesLoading" style="width: 100%">
+      <el-table
+        class="qms-table"
+        :data="currentRules"
+        row-key="event_type"
+        v-loading="rulesLoading"
+        style="width: 100%"
+      >
         <el-table-column prop="event_type" label="事件类型" min-width="140">
           <template #default="{ row, $index }">
             <div v-if="$index >= 0" class="rule-event-cell">
@@ -305,7 +315,7 @@
       </el-table>
 
       <template #footer>
-        <el-button @click="rulesDialogVisible = false">关闭</el-button>
+        <el-button @click="closeRulesDialog">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -318,18 +328,22 @@
       :close-on-press-escape="!updating"
       :show-close="!updating"
       :before-close="handleEditDialogBeforeClose"
-      top="5vh"
+      top="5dvh"
     >
       <el-form
+        ref="editFormRef"
         :model="channelForm"
+        :rules="editChannelRules"
         :label-position="checkIsMobile ? 'top' : 'left'"
         :label-width="checkIsMobile ? 'auto' : '120px'"
-        @submit.prevent
+        @submit.prevent="updateChannel"
       >
         <NotificationChannelFormFields
           v-model="channelFormModel"
           :channel-type="editingChannel?.channel_type ?? ''"
+          mode="edit"
         />
+        <button type="submit" class="qms-sr-only" tabindex="-1" aria-hidden="true" />
       </el-form>
 
       <template #footer>
@@ -343,8 +357,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch, type Component } from 'vue'
-import { ElMessage } from 'element-plus'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  reactive,
+  ref,
+  useTemplateRef,
+  watch,
+  type Component,
+} from 'vue'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   Plus,
   Refresh,
@@ -768,49 +791,91 @@ const showEditDialog = async (channel: NotificationChannel) => {
   })
 }
 
+const createFormRef = useTemplateRef<FormInstance>('createFormRef')
+const editFormRef = useTemplateRef<FormInstance>('editFormRef')
+const rulesUpdating = computed(() => currentRules.value.some((row) => Boolean(row._updating)))
+const {
+  handleBeforeClose: handleRulesDialogBeforeClose,
+  createCancelHandler: createRulesDialogCancelHandler,
+} = useDialogSubmitGuard(rulesUpdating)
+const closeRulesDialog = createRulesDialogCancelHandler(() => {
+  rulesDialogVisible.value = false
+})
+
+const buildChannelFormRules = (type: string): FormRules => {
+  const rules: FormRules = {
+    channel_name: [{ required: true, message: '请输入渠道名称', trigger: 'blur' }],
+  }
+  if (type === 'telegram') {
+    rules.bot_token = [{ required: true, message: '请填写 Bot Token', trigger: 'blur' }]
+    rules.chat_id = [{ required: true, message: '请填写 Chat ID', trigger: 'blur' }]
+  } else if (type === 'meow') {
+    rules.nickname = [{ required: true, message: '请填写昵称', trigger: 'blur' }]
+  } else if (type === 'bark') {
+    rules.device_key = [{ required: true, message: '请填写设备密钥', trigger: 'blur' }]
+  } else if (type === 'serverchan') {
+    rules.sc_key = [{ required: true, message: '请填写 SCKEY', trigger: 'blur' }]
+  } else if (type === 'webhook') {
+    rules.endpoint = [{ required: true, message: '请填写请求地址', trigger: 'blur' }]
+    rules.method = [{ required: true, message: '请选择请求方法', trigger: 'change' }]
+    rules.template = [{ required: true, message: '请填写消息模板', trigger: 'blur' }]
+  }
+  return rules
+}
+
+const createChannelRules = computed(() => buildChannelFormRules(selectedChannelType.value))
+const editChannelRules: FormRules = {
+  channel_name: [{ required: true, message: '请输入渠道名称', trigger: 'blur' }],
+}
+
 const createChannel = async () => {
   if (creating.value) return
   if (!selectedChannelType.value) return
-  if (!channelForm.channel_name) {
-    ElMessage.warning('请输入渠道名称')
-    return
-  }
-
-  if (selectedChannelType.value === 'telegram') {
-    if (!channelForm.bot_token || !channelForm.chat_id) {
-      ElMessage.warning('请填写 Bot Token 和 Chat ID')
-      return
-    }
-  } else if (selectedChannelType.value === 'meow') {
-    if (!channelForm.nickname) {
-      ElMessage.warning('请填写昵称')
-      return
-    }
-  } else if (selectedChannelType.value === 'bark') {
-    if (!channelForm.device_key) {
-      ElMessage.warning('请填写设备密钥')
-      return
-    }
-  } else if (selectedChannelType.value === 'serverchan') {
-    if (!channelForm.sc_key) {
-      ElMessage.warning('请填写 SCKEY')
-      return
-    }
-  } else if (selectedChannelType.value === 'webhook') {
-    if (!channelForm.endpoint || !channelForm.method || !channelForm.template) {
-      ElMessage.warning('请填写请求地址、请求方法和消息模板')
-      return
-    }
-    if (channelForm.method === 'POST' && !channelForm.format) {
-      ElMessage.warning('请选择 POST 数据格式')
-      return
-    }
-  }
-
-  const requestId = createSubmitGate.next()
-  const channelType = selectedChannelType.value
   creating.value = true
+  let requestId: number | null = null
   try {
+    if (createFormRef.value) {
+      const valid = await createFormRef.value.validate().catch(() => false)
+      if (!valid) return
+    }
+    if (!channelForm.channel_name) {
+      ElMessage.warning('请输入渠道名称')
+      return
+    }
+
+    if (selectedChannelType.value === 'telegram') {
+      if (!channelForm.bot_token || !channelForm.chat_id) {
+        ElMessage.warning('请填写 Bot Token 和 Chat ID')
+        return
+      }
+    } else if (selectedChannelType.value === 'meow') {
+      if (!channelForm.nickname) {
+        ElMessage.warning('请填写昵称')
+        return
+      }
+    } else if (selectedChannelType.value === 'bark') {
+      if (!channelForm.device_key) {
+        ElMessage.warning('请填写设备密钥')
+        return
+      }
+    } else if (selectedChannelType.value === 'serverchan') {
+      if (!channelForm.sc_key) {
+        ElMessage.warning('请填写 SCKEY')
+        return
+      }
+    } else if (selectedChannelType.value === 'webhook') {
+      if (!channelForm.endpoint || !channelForm.method || !channelForm.template) {
+        ElMessage.warning('请填写请求地址、请求方法和消息模板')
+        return
+      }
+      if (channelForm.method === 'POST' && !channelForm.format) {
+        ElMessage.warning('请选择 POST 数据格式')
+        return
+      }
+    }
+
+    requestId = createSubmitGate.next()
+    const channelType = selectedChannelType.value
     const requestData = buildChannelPayload(channelType, channelForm, 'create')
     const result = await createNotificationChannel(http, channelType, requestData)
     if (!createSubmitGate.isCurrent(requestId)) return
@@ -818,10 +883,10 @@ const createChannel = async () => {
     createDialogVisible.value = false
     void loadChannels()
   } catch (error: unknown) {
-    if (!createSubmitGate.isCurrent(requestId)) return
+    if (requestId === null || !createSubmitGate.isCurrent(requestId)) return
     reportError(error, '创建渠道失败')
   } finally {
-    if (createSubmitGate.isCurrent(requestId)) {
+    if (requestId === null || createSubmitGate.isCurrent(requestId)) {
       creating.value = false
     }
   }
@@ -849,17 +914,25 @@ const toggleChannelStatus = async (channel: NotificationChannel) => {
 
 const updateChannel = async () => {
   if (updating.value) return
-  if (!editingChannel.value || !channelForm.channel_name) {
-    ElMessage.warning('请输入渠道名称')
-    return
-  }
-
-  const requestId = editSubmitGate.next()
-  const targetChannelId = editingChannel.value.id
-  const isCurrentEditSubmit = () =>
-    editSubmitGate.isCurrent(requestId) && editingChannel.value?.id === targetChannelId
   updating.value = true
+  let requestId: number | null = null
+  let targetChannelId: number | null = null
+  const isCurrentEditSubmit = () =>
+    requestId !== null &&
+    editSubmitGate.isCurrent(requestId) &&
+    editingChannel.value?.id === targetChannelId
   try {
+    if (editFormRef.value) {
+      const valid = await editFormRef.value.validate().catch(() => false)
+      if (!valid) return
+    }
+    if (!editingChannel.value || !channelForm.channel_name) {
+      ElMessage.warning('请输入渠道名称')
+      return
+    }
+
+    requestId = editSubmitGate.next()
+    targetChannelId = editingChannel.value.id
     const channelType = editingChannel.value.channel_type
     const requestData: NotificationChannelPayload & { channel_id: number } = {
       channel_id: targetChannelId,
@@ -875,7 +948,7 @@ const updateChannel = async () => {
     if (!isCurrentEditSubmit()) return
     reportError(error, '更新渠道失败')
   } finally {
-    if (isCurrentEditSubmit()) {
+    if (requestId === null || isCurrentEditSubmit()) {
       updating.value = false
     }
   }
@@ -1120,6 +1193,8 @@ onMounted(() => {
   border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-border-subtle);
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   text-align: left;
   font: inherit;
   color: inherit;
@@ -1129,13 +1204,16 @@ onMounted(() => {
   background: var(--qms-bg-surface);
 }
 
-.channel-type-card:hover,
-.channel-type-card:focus-visible {
-  border-color: var(--qms-brand-border);
-  background: var(--qms-bg-subtle);
+@media (hover: hover) {
+  .channel-type-card:hover {
+    border-color: var(--qms-brand-border);
+    background: var(--qms-bg-subtle);
+  }
 }
 
 .channel-type-card:focus-visible {
+  border-color: var(--qms-brand-border);
+  background: var(--qms-bg-subtle);
   outline: 2px solid var(--qms-brand);
   outline-offset: 2px;
 }

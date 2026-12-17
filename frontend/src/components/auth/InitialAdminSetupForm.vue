@@ -85,6 +85,8 @@ const handleSubmit = async () => {
         name="setup-token"
         aria-label="初始化码"
         autocomplete="one-time-code"
+        spellcheck="false"
+        autocapitalize="off"
         placeholder="初始化码"
         :prefix-icon="Key"
         :disabled="loading"
@@ -98,6 +100,8 @@ const handleSubmit = async () => {
         name="username"
         aria-label="管理员用户名"
         autocomplete="username"
+        spellcheck="false"
+        autocapitalize="off"
         placeholder="管理员用户名"
         :prefix-icon="User"
         :disabled="loading"
@@ -183,7 +187,7 @@ const handleSubmit = async () => {
   }
 
   .setup-button {
-    height: 38px;
+    min-height: 44px;
     font-size: 14px;
   }
 }
@@ -194,7 +198,7 @@ const handleSubmit = async () => {
   }
 
   .setup-button {
-    height: 36px;
+    min-height: 44px;
   }
 }
 </style>

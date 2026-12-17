@@ -755,7 +755,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '确定')
+    await clickButton(dialog, '保存关联')
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
       scrape_path_id: 12,
       sync_path_ids: [8],
@@ -801,7 +801,7 @@ describe('刮削目录列表', () => {
       const wrapper = await mountPage(AppScrapePaths, http)
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
-      const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
+      const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
       expect(confirm.attributes('disabled')).toBeDefined()
       expect(dialog.findComponent(ElSelect).props('disabled')).toBe(true)
       await confirm.trigger('click')
@@ -827,7 +827,7 @@ describe('刮削目录列表', () => {
       await clickButton(wrapper, '关联同步目录')
       const dialog = wrapper.findComponent(ElDialog)
       expect(dialog.text()).toContain('请求安全校验失败')
-      const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
+      const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
       expect(confirm.attributes('disabled')).toBeDefined()
       await confirm.trigger('click')
       expect(http.post).not.toHaveBeenCalled()
@@ -840,7 +840,7 @@ describe('刮削目录列表', () => {
       expect(dialog.findComponent(ElSelect).props('modelValue')).toEqual([8])
       dialog.findComponent(ElSelect).vm.$emit('update:modelValue', [])
       await flushPromises()
-      await clickButton(dialog, '确定')
+      await clickButton(dialog, '保存关联')
       expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 12,
         sync_path_ids: [],
@@ -895,7 +895,7 @@ describe('刮削目录列表', () => {
       expect(dialog.findComponent(ElSelect).props('modelValue')).toEqual([9])
       expect(dialog.text()).not.toContain('请求安全校验失败')
       expect(ElMessage.error).not.toHaveBeenCalled()
-      await clickButton(dialog, '确定')
+      await clickButton(dialog, '保存关联')
       expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/scrape/sync-paths', {
         scrape_path_id: 13,
         sync_path_ids: [9],
@@ -910,7 +910,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '确定')
+    await clickButton(dialog, '保存关联')
     wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
     await flushPromises()
     await clickButton(wrapper, '关联同步目录')
@@ -938,7 +938,7 @@ describe('刮削目录列表', () => {
     await clickButton(wrapper, '关联同步目录')
     first.resolve(success({ list: [{ id: 7, source_type: '115', remote_path: '/old' }] }))
     await flushPromises()
-    const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
+    const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
     expect(confirm.attributes('disabled')).toBeDefined()
     expect(dialog.findComponent(ElSelect).props('loading')).toBe(true)
     expect(dialog.findComponent(ElSelect).text()).not.toContain('/old')
@@ -961,7 +961,7 @@ describe('刮削目录列表', () => {
     const wrapper = await mountPage(AppScrapePaths, http)
     await clickButton(wrapper, '关联同步目录')
     const dialog = wrapper.findComponent(ElDialog)
-    const confirm = dialog.findAll('button').find((button) => button.text() === '确定')!
+    const confirm = dialog.findAll('button').find((button) => button.text() === '保存关联')!
     expect(confirm.attributes('disabled')).toBeDefined()
     await confirm.trigger('click')
     expect(http.post).not.toHaveBeenCalled()

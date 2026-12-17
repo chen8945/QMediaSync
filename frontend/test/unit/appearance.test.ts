@@ -9,6 +9,7 @@ import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import {
   APPEARANCE_STORAGE_KEY,
+  CUSTOM_CSS_STORAGE_KEY,
   MAX_CUSTOM_CSS_BYTES,
   USER_CUSTOM_CSS_STYLE_ID,
   ensureCustomCssOrder,
@@ -199,19 +200,25 @@ describe('外观与主题引擎 (appearance)', () => {
     expect(document.head.lastElementChild).toBe(styleEl)
   })
 
-  it('强制拦截超过 32 KiB 的样式与 @import，且对外部 url 和高开销规则输出温和警告', () => {
+  it('强制拦截超过 128 KB 的样式与 @import，且对外部 url、大体积 data: 资源和高开销规则输出温和警告', () => {
     initAppearance()
     const { applyCustomCss } = useAppearance()
 
+    expect(MAX_CUSTOM_CSS_BYTES).toBe(131072)
     expect(validateCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES)).ok).toBe(true)
 
     const tooLargeAscii = applyCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES + 1))
     expect(tooLargeAscii.ok).toBe(false)
-    expect(tooLargeAscii.error).toContain('32 KiB')
+    expect(tooLargeAscii.error).toContain('128 KB')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
 
+    // 超大体积自动进位展示为 MB 而非上千 KB
+    const tooLargeMb = validateCustomCss('a'.repeat(2 * 1024 * 1024))
+    expect(tooLargeMb.ok).toBe(false)
+    expect(tooLargeMb.error).toContain('2 MB')
+
     // 多字节 UTF-8 按字节数校验
-    const tooLargeUtf8 = validateCustomCss('中'.repeat(11000))
+    const tooLargeUtf8 = validateCustomCss('中'.repeat(44000))
     expect(tooLargeUtf8.ok).toBe(false)
 
     const blockedImport = applyCustomCss('@IMPORT url("https://evil.example/a.css");')
@@ -229,6 +236,13 @@ describe('外观与主题引擎 (appearance)', () => {
     expect(warned.ok).toBe(true)
     expect(warned.warnings).toHaveLength(3)
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).not.toBeNull()
+
+    // 大体积内联 data: 资源给出温和提示但不拦截
+    const dataWarned = validateCustomCss(
+      `.bg { background: url("data:image/png;base64,${'A'.repeat(2500)}"); }`,
+    )
+    expect(dataWarned.ok).toBe(true)
+    expect(dataWarned.warnings.some((w) => w.includes('data:'))).toBe(true)
   })
 
   it('登录页与首次初始化未就绪路由强制物理移除自定义 CSS，离开登录页后恢复', () => {
@@ -289,10 +303,10 @@ describe('外观与主题引擎 (appearance)', () => {
       JSON.stringify({
         version: 1,
         theme: 'light',
-        customCss: '* { display: none !important; }',
         customCssEnabled: true,
       }),
     )
+    localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, '* { display: none !important; }')
     setLocationUrl('/#/login')
 
     initAppearance()
@@ -305,10 +319,10 @@ describe('外观与主题引擎 (appearance)', () => {
       JSON.stringify({
         version: 1,
         theme: 'dark',
-        customCss: '.qms-card { --qms-brand: #5856d6; }',
         customCssEnabled: true,
       }),
     )
+    localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, '.qms-card { --qms-brand: #5856d6; }')
     setLocationUrl('/?safe_theme=1')
 
     initAppearance()
@@ -333,10 +347,10 @@ describe('外观与主题引擎 (appearance)', () => {
       JSON.stringify({
         version: 1,
         theme: 'midnight-titanium',
-        customCss: '* { visibility: hidden !important; }',
         customCssEnabled: true,
       }),
     )
+    localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, '* { visibility: hidden !important; }')
     setLocationUrl('/#/settings/appearance?tab=1&safe_theme=1')
 
     initAppearance()
@@ -354,8 +368,9 @@ describe('外观与主题引擎 (appearance)', () => {
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
 
     const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
-    expect(saved.customCss).toBe('')
+    expect(saved.customCss).toBeUndefined()
     expect(saved.customCssEnabled).toBe(false)
+    expect(localStorage.getItem(CUSTOM_CSS_STORAGE_KEY)).toBeNull()
   })
 
   it('兼容带二级 #fragment 的 Hash URL（?safe_theme=1#jellyfin）并完整保留片段', () => {
@@ -364,10 +379,10 @@ describe('外观与主题引擎 (appearance)', () => {
       JSON.stringify({
         version: 1,
         theme: 'dark',
-        customCss: 'html[data-theme] { --qms-brand: #5856d6; }',
         customCssEnabled: true,
       }),
     )
+    localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, 'html[data-theme] { --qms-brand: #5856d6; }')
     setLocationUrl('/#/settings/media-library?safe_theme=1#jellyfin')
 
     initAppearance()
@@ -669,7 +684,7 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
 
     try {
       expect(wrapper.text()).not.toContain('仅保存在当前浏览器')
-      expect(wrapper.text()).toContain('自定义 CSS 会实时生效，可随时关闭开关对比效果。')
+      expect(wrapper.text()).toContain('启用或暂停已应用的自定义样式，方便随时对比效果')
       expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
       expect(wrapper.find('[data-theme-option="light"] .theme-card-check').exists()).toBe(true)
       expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(false)
@@ -695,7 +710,7 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
       expect(textarea.attributes('autocomplete')).toBe('off')
       const draftSnippet = '.qms-shell { --qms-brand: #5856d6; }'
       await textarea.setValue(draftSnippet)
-      expect(wrapper.get('.editor-bytes').text()).toContain(`${draftSnippet.length} B / 32 KiB`)
+      expect(wrapper.get('.editor-bytes').text()).toContain(`${draftSnippet.length} B / 128 KB`)
       expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
       expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
       expect(copyBtn().attributes('disabled')).toBeUndefined()

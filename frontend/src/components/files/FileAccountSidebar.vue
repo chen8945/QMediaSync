@@ -2,7 +2,7 @@
   <div class="account-sidebar">
     <div class="sidebar-header">
       <div class="sidebar-title-row">
-        <h3>网盘账号</h3>
+        <h2>网盘账号</h2>
         <el-popover
           trigger="click"
           placement="bottom-start"

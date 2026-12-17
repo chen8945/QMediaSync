@@ -376,7 +376,12 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
     const bucketSource = MockEventSource.instances[0]!
 
     // 连续进入 3 个不同桶，超上限后淘汰最早的桶（sync）
-    bucketSource.emit('strm_sync_task_complete', { task_id: 1, sync_id: 1, success: false, status: 3 })
+    bucketSource.emit('strm_sync_task_complete', {
+      task_id: 1,
+      sync_id: 1,
+      success: false,
+      status: 3,
+    })
     bucketSource.emit('scraper_task_complete', { task_id: 2, success: false })
     bucketSource.emit('directory_operation_changed', { id: 3, status: 'failed' })
     expect(api.getPendingBucketCount()).toBe(2)
@@ -386,7 +391,12 @@ describe('taskToastPrefs 与 useTaskResultToasts', () => {
 
     // 登出 clearAuth() 必须立即清空在途桶与计时器，不再触发通知
     notified.length = 0
-    bucketSource.emit('strm_sync_task_complete', { task_id: 9, sync_id: 9, success: false, status: 3 })
+    bucketSource.emit('strm_sync_task_complete', {
+      task_id: 9,
+      sync_id: 9,
+      success: false,
+      status: 3,
+    })
     expect(api.getPendingBucketCount()).toBe(1)
     authStore.clearAuth()
     await flushPromises()

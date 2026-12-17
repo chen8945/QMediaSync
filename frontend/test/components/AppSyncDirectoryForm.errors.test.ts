@@ -138,7 +138,7 @@ const mountForm = async (
   const submit = async () => {
     await wrapper
       .findAll('button')
-      .find((item) => item.text() === (edit ? '保存修改' : '确定添加'))!
+      .find((item) => item.text() === (edit ? '保存修改' : '添加同步目录'))!
       .trigger('click')
     await flushPromises()
   }
@@ -379,7 +379,7 @@ describe('同步目录表单错误行为', () => {
     const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="解绑"]')
     expect(popover).toBeTruthy()
     Array.from(popover!.querySelectorAll('button'))
-      .find((btn) => btn.textContent?.trim() === '确定解绑')!
+      .find((btn) => btn.textContent?.trim() === '解绑')!
       .click()
     await flushPromises()
     expect(
@@ -440,7 +440,7 @@ describe('同步目录表单错误行为', () => {
     })
     await dialog
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定绑定')!
+      .find((btn) => btn.text().trim() === '绑定')!
       .trigger('click')
     await flushPromises()
 
@@ -902,7 +902,7 @@ describe('同步目录表单错误行为', () => {
     })
 
     const sizeField = field(wrapper, '最小视频文件大小')
-    expect(sizeField.text()).toContain('MiB')
+    expect(sizeField.text()).toContain('MB')
     expect(sizeField.text()).toContain('1 B')
     await submit()
     const firstPut = adapter.mock.calls.filter(([config]) => config.method === 'put').at(-1)![0]

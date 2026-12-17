@@ -13,13 +13,20 @@
           >
             <span>手动备份</span>
           </el-button>
-          <span v-if="backupStore.isRunning" class="backup-progress-label"> 备份正在进行中… </span>
+          <span
+            v-if="backupStore.isRunning"
+            class="backup-progress-label"
+            role="status"
+            aria-live="polite"
+          >
+            备份正在进行中…
+          </span>
         </div>
       </template>
     </PageHeader>
 
     <el-alert
-      title="重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。"
+      title="当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据"
       type="warning"
       :closable="false"
       class="backup-notice-alert"
@@ -40,7 +47,8 @@
       :rows="filteredBackupRecords"
       :columns="backupRecordColumns"
       :row-key="getBackupRecordRowKey"
-      :loading="recordsLoading"
+      :loading="recordsLoading && backupRecords.length === 0"
+      :refreshing="recordsLoading && backupRecords.length > 0"
       :is-mobile="isMobile"
       :empty-text="statusFilter === 'all' ? '暂无备份记录' : '当前页无符合条件的备份记录'"
       show-all-details
@@ -53,6 +61,16 @@
           :image-size="80"
         >
           <el-button v-if="isEmptyFilteredResult" @click="statusFilter = 'all'">查看全部</el-button>
+          <el-button
+            v-else
+            type="primary"
+            :icon="Upload"
+            :loading="backupStarting"
+            :disabled="backupStore.isRunning || backupStore.restartRequired"
+            @click="startManualBackup"
+          >
+            手动备份
+          </el-button>
         </el-empty>
       </template>
       <template #actions="{ row }">
@@ -80,8 +98,8 @@
           </el-button>
           <InlineConfirmPopover
             title="确定要删除此备份记录吗？"
-            description="当前备份目录内关联的文件也将删除。"
-            confirm-text="确定删除"
+            description="当前备份目录内关联的文件也将删除"
+            confirm-text="删除"
             confirm-type="danger"
             :placement="isMobile ? 'top-end' : 'left'"
             :disabled="deletingIds.has(row.id)"
@@ -118,8 +136,11 @@
       <template #cell-created_at="{ row }">
         <span
           class="qms-tabular"
+          tabindex="0"
           @mouseenter="showTimeTooltip($event, row.created_at)"
           @mouseleave="hideTimeTooltip($event)"
+          @focusin="showTimeTooltip($event, row.created_at)"
+          @focusout="hideTimeTooltip($event)"
           >{{ formatRelativeTime(row.created_at, relativeNowMs) }}</span
         >
       </template>
@@ -266,7 +287,7 @@ const {
   pruneOn: backupRecords,
 })
 
-const showTimeTooltip = (event: MouseEvent, timestamp: number | null | undefined) => {
+const showTimeTooltip = (event: Event, timestamp: number | null | undefined) => {
   if (!timestamp) {
     clearTimeTooltip()
     return

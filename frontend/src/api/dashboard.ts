@@ -128,12 +128,7 @@ export interface DashboardRecentActivitiesSummary {
 }
 
 export type DashboardUpcomingTaskKind =
-  | 'sync'
-  | 'scrape'
-  | 'media_library'
-  | 'backup'
-  | 'update'
-  | 'maintenance'
+  'sync' | 'scrape' | 'media_library' | 'backup' | 'update' | 'maintenance'
 
 export interface DashboardUpcomingTaskItem {
   id: string

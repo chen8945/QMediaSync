@@ -215,7 +215,7 @@ describe('云盘账号请求失败', () => {
     })
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    await click(form, '确定')
+    await click(form, '添加账号')
 
     expect(form.props('modelValue')).toBe(true)
     expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
@@ -247,7 +247,7 @@ describe('云盘账号请求失败', () => {
     const transport = createHTTP(() => reply)
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    await click(form, '确定')
+    await click(form, '添加账号')
     expect(form.props('modelValue')).toBe(true)
     expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
       '保留备注',
@@ -275,7 +275,7 @@ describe('云盘账号请求失败', () => {
     })
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
-    await click(form, '确定')
+    await click(form, '添加账号')
     expect(form.props('modelValue')).toBe(true)
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -288,7 +288,7 @@ describe('云盘账号请求失败', () => {
     const wrapper = await mountPage(transport)
     const form = await openAddForm(wrapper)
     const confirm = () =>
-      form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
+      form.findAllComponents(ElButton).find((button) => button.text() === '添加账号')!
     confirm().vm.$emit('click', new MouseEvent('click'))
     confirm().vm.$emit('click', new MouseEvent('click'))
     await flushPromises()
@@ -317,7 +317,7 @@ describe('云盘账号请求失败', () => {
     await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑账号')
     const confirm = () =>
-      form.findAllComponents(ElButton).find((button) => button.text() === '确定')!
+      form.findAllComponents(ElButton).find((button) => button.text() === '保存修改')!
 
     confirm().vm.$emit('click', new MouseEvent('click'))
     confirm().vm.$emit('click', new MouseEvent('click'))
@@ -343,7 +343,7 @@ describe('云盘账号请求失败', () => {
       data: { status: 200, data: null, message },
     }))
     const wrapper = await mountPage(transport)
-    await click(await openAddForm(wrapper), '确定')
+    await click(await openAddForm(wrapper), '添加账号')
     expect(JSON.parse(transport.calls('/api/account/add')[0]!.data)).toEqual({
       source_type: '115',
       name: '保留备注',
@@ -370,7 +370,7 @@ describe('云盘账号请求失败', () => {
       .setValue('https://openlist.example')
     await form.get('input[placeholder="请输入用户名"]').setValue('account-user')
     await form.get('input[placeholder="请输入密码"]').setValue('password-private')
-    await click(form, '确定')
+    await click(form, '添加账号')
     expect(JSON.parse(transport.calls('/api/account/openlist')[0]!.data)).toEqual({
       source_type: 'openlist',
       name: '',
@@ -395,7 +395,7 @@ describe('云盘账号请求失败', () => {
     }))
     const wrapper = await mountPage(transport)
     await click(wrapper, '编辑账号')
-    await click(dialog(wrapper, '编辑账号'), '确定')
+    await click(dialog(wrapper, '编辑账号'), '保存修改')
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(transport.calls('/api/account/list')).toHaveLength(2)
@@ -417,7 +417,7 @@ describe('云盘账号请求失败', () => {
     await click(wrapper, '编辑账号')
     const form = dialog(wrapper, '编辑 OpenList 账号')
     await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
-    await click(form, '确定')
+    await click(form, '保存修改')
     expect(JSON.parse(transport.calls('/api/account/openlist')[0]!.data)).toEqual({
       id: 42,
       base_url: 'https://old.example',
@@ -465,7 +465,7 @@ describe('云盘账号请求失败', () => {
       const form = dialog(wrapper, '编辑 OpenList 账号')
       await form.get('input[placeholder="请输入令牌"]').setValue('token-private')
       await form.get('input[placeholder="请输入账号备注"]').setValue('测试重复备注')
-      await click(form, '确定')
+      await click(form, '保存修改')
 
       expect(transport.calls('/api/account/openlist')).toHaveLength(1)
       expect(transport.calls('/api/account/update')).toHaveLength(1)
@@ -502,7 +502,7 @@ describe('云盘账号请求失败', () => {
       await click(wrapper, action)
       const form = dialog(wrapper, '编辑账号')
       await form.get('input[placeholder="请输入账号备注"]').setValue('修改保留')
-      await click(form, '确定')
+      await click(form, '保存修改')
       expect(form.props('modelValue')).toBe(true)
       expect(form.get<HTMLInputElement>('input[placeholder="请输入账号备注"]').element.value).toBe(
         '修改保留',
@@ -593,13 +593,13 @@ describe('云盘账号请求失败', () => {
     const selector = form.getComponent(V115AppSelector)
 
     selector.vm.$emit('update:selectedQrApp', { appId: '', appName: '' })
-    await click(form, '确定')
+    await click(form, '添加账号')
     expect(ElMessage.warning).toHaveBeenLastCalledWith('请选择 115 开放平台 APP ID')
     expect(transport.calls('/api/account/add')).toHaveLength(0)
 
     selector.vm.$emit('update:selectedQrApp', { appId: 'custom', appName: '自定义 APP ID' })
     selector.vm.$emit('update:customAppId', '  ')
-    await click(form, '确定')
+    await click(form, '添加账号')
     expect(ElMessage.warning).toHaveBeenLastCalledWith('请填写自定义 APP ID')
     expect(transport.calls('/api/account/add')).toHaveLength(0)
   })
@@ -724,7 +724,7 @@ describe('云盘账号请求失败', () => {
     if (editable) {
       await appNameInput.setValue('更新后的自建应用')
     }
-    await click(editDialog, '确定')
+    await click(editDialog, '保存修改')
 
     const payload = JSON.parse(transport.calls('/api/account/update')[0]!.data)
     if (editable) {
@@ -750,7 +750,7 @@ describe('云盘账号请求失败', () => {
     ] as const) {
       vi.mocked(ElMessage.warning).mockClear()
       await nameInput.setValue(badName)
-      await click(editDialog, '确定')
+      await click(editDialog, '保存修改')
 
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(expectedWarning)
       expect(ElMessage.error).not.toHaveBeenCalled()
@@ -783,7 +783,7 @@ describe('云盘账号请求失败', () => {
     for (const badUrl of ['', '   ']) {
       vi.mocked(ElMessage.warning).mockClear()
       await baseUrlInput.setValue(badUrl)
-      await click(openListDialog, '确定')
+      await click(openListDialog, '保存修改')
 
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith('请先填写 OpenList 访问地址')
       expect(ElMessage.error).not.toHaveBeenCalled()
@@ -1788,7 +1788,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
         config.url === '/api/account/add' ? addPending.promise : success(),
       )
       const addWrapper = await mountPage(addTransport)
-      await click(await openAddForm(addWrapper), '确定')
+      await click(await openAddForm(addWrapper), '添加账号')
       addWrapper.unmount()
       addPending.resolve(outcome === 'success' ? success() : failure())
       await flushPromises()
@@ -1814,7 +1814,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
       await click(openListWrapper, '编辑账号')
       const openListForm = dialog(openListWrapper, '编辑 OpenList 账号')
       await openListForm.get('input[placeholder="请输入令牌"]').setValue('token-private')
-      await click(openListForm, '确定')
+      await click(openListForm, '保存修改')
       openListWrapper.unmount()
       openListPending.resolve(outcome === 'success' ? success() : failure())
       await flushPromises()
@@ -1831,7 +1831,7 @@ describe('云盘 OAuth 请求和生命周期', () => {
       )
       const updateWrapper = await mountPage(updateTransport)
       await click(updateWrapper, '编辑账号')
-      await click(dialog(updateWrapper, '编辑账号'), '确定')
+      await click(dialog(updateWrapper, '编辑账号'), '保存修改')
       updateWrapper.unmount()
       updatePending.resolve(outcome === 'success' ? success() : failure())
       await flushPromises()

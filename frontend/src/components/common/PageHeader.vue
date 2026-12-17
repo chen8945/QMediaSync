@@ -87,7 +87,12 @@ const headerClasses = computed(() => [
             <el-icon><component :is="titleIcon" /></el-icon>
           </span>
           <div class="qms-page-header__copy">
-            <h1 class="qms-page-header__title">{{ resolvedTitle }}</h1>
+            <component
+              :is="isMobile && showIdentityOnMobile ? 'h2' : 'h1'"
+              class="qms-page-header__title"
+            >
+              {{ resolvedTitle }}
+            </component>
             <p v-if="resolvedDescription" class="qms-page-header__description">
               {{ resolvedDescription }}
             </p>

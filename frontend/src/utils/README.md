@@ -119,9 +119,9 @@ const icon = getFileIconByName('movie.mp4')
 文件大小格式化与无损字节表单换算：
 
 - `BYTES_PER_KIB` / `BYTES_PER_MIB` / `MAX_SAFE_MIB`
-- `formatFileSize(bytes)`：按 1024 进制格式化为 `B`、`KiB`、`MiB`、`GiB`、`TiB`、`PiB`，无效或负值返回 `'N/A'`。
+- `formatFileSize(bytes)`：按 1024 进制格式化为 `B`、`KB`、`MB`、`GB`、`TB`、`PB`（四舍五入满 1024 自动进位），无效或负值返回 `'N/A'`。
 - `bytesToMiBDisplay(bytes)` / `mibInputToBytes(mib)` / `isExactMiBDisplay(rawBytes)`
-- `createLosslessMiBBaseline(rawBytes, options)` / `resolveLosslessBytes(baseline, currentMiB)` / `formatExactBytesHint(baseline)`：所有 MiB 输入表单共用，加载保留精确字节基线，未编辑字段原样回传精确字节。
+- `createLosslessMiBBaseline(rawBytes, options)` / `resolveLosslessBytes(baseline, currentMiB)` / `formatExactBytesHint(baseline)`：所有 MB（1024 进制）输入表单共用，加载保留精确字节基线，未编辑字段原样回传精确字节。
 
 ## logLevel.ts
 

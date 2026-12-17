@@ -207,7 +207,7 @@ onMounted(load)
           <SettingRow
             label="启用反代"
             prop="enabled"
-            description="在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体。"
+            description="在飞牛影视网页和支持 Emby 连接方式的播放器中播放 STRM 媒体"
           >
             <el-switch v-model="form.enabled" aria-label="启用反代" />
           </SettingRow>
@@ -216,10 +216,14 @@ onMounted(load)
             layout="stacked"
             label="飞牛影视地址"
             prop="fnos_url"
-            description="填写完整服务地址，包含 http:// 或 https:// 和所需端口。"
+            description="填写完整服务地址，包含 http:// 或 https:// 和所需端口"
           >
             <el-input
               v-model="form.fnos_url"
+              inputmode="url"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
               aria-label="飞牛影视地址"
               placeholder="如 http://192.168.1.10:8005"
               class="setting-url-input qms-mono"
@@ -228,7 +232,7 @@ onMounted(load)
             <template #extra>
               <p>
                 想减少播放等待？可前往
-                <router-link to="/settings/strm">STRM 设置</router-link>开启预加载。
+                <router-link to="/settings/strm">STRM 设置</router-link>开启预加载
               </p>
             </template>
           </SettingRow>

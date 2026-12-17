@@ -6,10 +6,8 @@
     data-testid="component-error-boundary"
     role="alert"
   >
-    <h2 class="qms-error-boundary__title">页面渲染出现异常</h2>
-    <p class="qms-error-boundary__desc">
-      当前视图渲染时发生意外错误，请尝试重试或返回首页继续使用。
-    </p>
+    <h1 class="qms-error-boundary__title">页面渲染出现异常</h1>
+    <p class="qms-error-boundary__desc">当前视图渲染时发生意外错误，请尝试重试或返回首页继续使用</p>
     <div class="qms-error-boundary__actions">
       <el-button type="primary" @click="handleRetry">重试</el-button>
       <el-button @click="handleHome">返回首页</el-button>
@@ -84,6 +82,7 @@ defineExpose({
   font-size: 18px;
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
+  text-wrap: balance;
 }
 
 .qms-error-boundary__desc {

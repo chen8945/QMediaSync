@@ -103,9 +103,10 @@ withDefaults(
 }
 
 .responsive-action-bar--mobile .responsive-action-bar__actions :deep(.el-button--large) {
-  --el-button-size: var(--qms-control-height-cta, 34px);
-  height: var(--qms-control-height-cta, 34px);
-  padding: 6px 14px;
+  --el-button-size: var(--qms-control-height-cta, 40px);
+  height: var(--qms-control-height-cta, 40px);
+  min-height: 40px;
+  padding: 8px 14px;
   font-size: var(--qms-font-size-control, 13.5px);
 }
 

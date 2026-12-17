@@ -129,7 +129,7 @@ describe('MediaServerSettings Emby 手工 STRM 路径映射入口隐藏', () => 
     expect(wrapper.get('.danger-item .el-switch__input').attributes('disabled') !== undefined).toBe(
       syncEnabled === 0,
     )
-    await wrapper.get('input[placeholder="请输入 Emby API Key"]').setValue('updated-key')
+    await wrapper.get('input[aria-label="Emby API Key"]').setValue('updated-key')
     await click(wrapper, '保存设置')
     expect(save).toHaveBeenCalledTimes(1)
     expect(list).not.toHaveBeenCalled()

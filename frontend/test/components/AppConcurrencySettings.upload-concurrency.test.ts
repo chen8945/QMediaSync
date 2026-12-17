@@ -305,7 +305,7 @@ describe('AppConcurrencySettings 并发与限流', () => {
       const forceControl = findFormItem('强制等待文件大小').getComponent({ name: 'ElInputNumber' })
       expect(minControl.props('modelValue')).toBe(expectedMinDisplay)
       expect(forceControl.props('modelValue')).toBe(expectedForceDisplay)
-      expect(wrapper.text()).toContain('MiB')
+      expect(wrapper.text()).toContain('MB')
 
       findFormItem('同时上传任务数量')
         .getComponent({ name: 'ElInputNumber' })

@@ -51,7 +51,7 @@ describe('STRM 后处理结果', () => {
       global: {
         directives: { loading: () => {} },
         stubs: {
-          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ElButton: { template: '<button><slot /></button>' },
           ElTag: {
             props: ['type'],
@@ -207,7 +207,7 @@ describe('STRM 后处理结果', () => {
         global: {
           plugins: [ElementPlus],
           stubs: {
-            ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+            ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
             ResponsivePagination: true,
           },
         },
@@ -277,7 +277,7 @@ describe('STRM 后处理结果', () => {
         global: {
           plugins: [ElementPlus],
           stubs: {
-            ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+            ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
             ResponsivePagination: true,
           },
         },
@@ -336,7 +336,7 @@ describe('STRM 后处理结果', () => {
       global: {
         directives: { loading: () => {} },
         stubs: {
-          ElDialog: {
+          ElDrawer: {
             props: ['modelValue', 'title'],
             template:
               '<div :data-visible="String(Boolean(modelValue))" :data-title="title"><slot /></div>',
@@ -446,7 +446,7 @@ describe('STRM 后处理结果', () => {
       global: {
         plugins: [ElementPlus],
         stubs: {
-          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ResponsivePagination: true,
         },
       },
@@ -494,7 +494,7 @@ describe('STRM 后处理结果', () => {
       const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')
       expect(popover).toBeTruthy()
       Array.from(popover!.querySelectorAll('button'))
-        .find((button) => button.textContent?.trim() === '确定取消')!
+        .find((button) => button.textContent?.trim() === '取消任务')!
         .click()
       await flushPromises()
 
@@ -556,7 +556,7 @@ describe('STRM 后处理结果', () => {
       global: {
         plugins: [ElementPlus],
         stubs: {
-          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ResponsivePagination: true,
         },
       },
@@ -610,7 +610,7 @@ describe('STRM 后处理结果', () => {
       const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')
       expect(popover).toBeTruthy()
       Array.from(popover!.querySelectorAll('button'))
-        .find((button) => button.textContent?.trim() === '确定取消')!
+        .find((button) => button.textContent?.trim() === '取消任务')!
         .click()
       await flushPromises()
 
@@ -651,7 +651,7 @@ describe('STRM 后处理结果', () => {
       global: {
         plugins: [ElementPlus],
         stubs: {
-          ElDialog: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
+          ElDrawer: { props: ['title'], template: '<div :data-title="title"><slot /></div>' },
           ResponsivePagination: true,
         },
       },
@@ -699,18 +699,18 @@ describe('STRM 后处理结果', () => {
       global: {
         plugins: [ElementPlus],
         stubs: {
-          ElDialog: {
-            name: 'ElDialog',
+          ElDrawer: {
+            name: 'ElDrawer',
             props: [
               'title',
-              'width',
+              'size',
               'closeOnClickModal',
               'closeOnPressEscape',
               'showClose',
               'beforeClose',
             ],
             template:
-              '<div data-testid="strm-dialog" :data-width="width" :data-show-close="String(showClose)"><slot /></div>',
+              '<div data-testid="strm-dialog" :data-size="size" :data-show-close="String(showClose)"><slot /></div>',
           },
           ResponsivePagination: true,
         },
@@ -718,15 +718,15 @@ describe('STRM 后处理结果', () => {
     })
     try {
       await flushPromises()
-      const dialog = wrapper.getComponent({ name: 'ElDialog' })
-      expect(dialog.props('width')).toBe('var(--qms-dialog-width-xl)')
+      const dialog = wrapper.getComponent({ name: 'ElDrawer' })
+      expect(dialog.props('size')).toBe('min(920px, 100vw)')
       expect(wrapper.getComponent({ name: 'ElTable' }).props('rowKey')).toBe('id')
 
       await wrapper.get('.el-table__body-wrapper .strm-results-dialog__cancel-btn').trigger('click')
       await flushPromises()
       const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')!
       Array.from(popover.querySelectorAll('button'))
-        .find((button) => button.textContent?.trim() === '确定取消')!
+        .find((button) => button.textContent?.trim() === '取消任务')!
         .click()
       await flushPromises()
 

@@ -24,7 +24,7 @@
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
         scroll-to-error
-        @submit.prevent
+        @submit.prevent="handleSubmit"
       >
         <div class="qms-form-section-title qms-form-section-title--first">基础路径</div>
         <el-form-item
@@ -85,8 +85,15 @@
           :error="getSyncPathFieldError('base_cid')"
         >
           <div class="qms-form-dir-input">
-            <el-input v-model="form.base_cid" placeholder="点击选择按钮选择网盘目录" readonly />
-            <el-button type="primary" @click="openDirSelector(false)">选择目录</el-button>
+            <el-input
+              v-model="form.base_cid"
+              placeholder="点击选择网盘目录"
+              spellcheck="false"
+              autocomplete="off"
+              class="qms-mono"
+              readonly
+            />
+            <el-button @click="openDirSelector(false)">选择目录</el-button>
           </div>
           <div v-if="selectedDirPath" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -105,8 +112,15 @@
           :error="getSyncPathFieldError('local_path')"
         >
           <div class="qms-form-dir-input">
-            <el-input v-model="form.local_path" placeholder="点击选择按钮选择本地目录" readonly />
-            <el-button type="primary" @click="openDirSelector(true)">选择目录</el-button>
+            <el-input
+              v-model="form.local_path"
+              placeholder="点击选择本地目录"
+              spellcheck="false"
+              autocomplete="off"
+              class="qms-mono"
+              readonly
+            />
+            <el-button @click="openDirSelector(true)">选择目录</el-button>
           </div>
           <div class="form-tip">选择本地目录作为 STRM 文件的存放位置</div>
         </el-form-item>
@@ -122,6 +136,8 @@
           <el-input
             v-model="form.strm_path"
             placeholder="自动计算：本地目录 + 选中目录路径"
+            spellcheck="false"
+            class="qms-mono"
             :disabled="true"
             readonly
           />
@@ -159,6 +175,11 @@
           <el-form-item label="STRM 直连地址" prop="strm_base_url">
             <el-input
               v-model="form.strm_base_url"
+              inputmode="url"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              class="qms-mono"
               placeholder="留空则使用 STRM 设置中的地址"
               @input="updateStrmExample"
             />
@@ -187,11 +208,11 @@
                 class="setting-number-input qms-tabular"
                 @update:model-value="handleMinVideoSizeChange"
               />
-              <span class="field-unit">MiB</span>
+              <span class="field-unit">MB</span>
             </div>
             <div class="form-help">
               <p>
-                小于此大小的视频文件将不会生成 STRM 文件，单位为 MiB。设置为 -1 表示使用 STRM
+                小于此大小的视频文件将不会生成 STRM 文件，单位为 MB。设置为 -1 表示使用 STRM
                 设置，设置为 0 表示不限制文件大小
               </p>
               <p v-if="minVideoSizeExactHint">{{ minVideoSizeExactHint }}</p>
@@ -218,7 +239,7 @@
               </template>
             </MetadataExtInput>
             <div class="form-tip">
-              指定需要生成 STRM 文件的视频文件扩展名。列表为空时继承全局设置；填写后覆盖全局列表。
+              指定需要生成 STRM 文件的视频文件扩展名，列表为空时继承全局设置，填写后覆盖全局列表
             </div>
           </el-form-item>
           <el-form-item label="元数据扩展名" prop="meta_ext">
@@ -242,7 +263,7 @@
               </template>
             </MetadataExtInput>
             <div class="form-tip">
-              指定需要同步的元数据文件扩展名。列表为空时继承全局设置；填写后覆盖全局列表。
+              指定需要同步的元数据文件扩展名，列表为空时继承全局设置，填写后覆盖全局列表
             </div>
           </el-form-item>
           <el-form-item label="排除名称" prop="exclude_name">
@@ -411,7 +432,7 @@
           :disabled="formDisabled || importStrmSettingsLoading"
           @click="handleSubmit"
         >
-          {{ isEditMode ? '保存修改' : '确定添加' }}
+          {{ isEditMode ? '保存修改' : '添加同步目录' }}
         </el-button>
       </div>
     </section>
@@ -425,7 +446,7 @@
         <div class="bound-uploads-card__heading">
           <h2 class="bound-uploads-card__title">已绑定目录监控</h2>
           <p class="bound-uploads-card__desc">
-            管理绑定到当前同步目录的本地监控上传规则；规则配置与同步目录分开保存，互不影响。
+            管理绑定到当前同步目录的本地监控上传规则；规则配置与同步目录分开保存，互不影响
           </p>
         </div>
         <div class="bound-uploads-card__actions">
@@ -457,7 +478,7 @@
       <div v-else-if="boundRulesLoading" class="bound-uploads-empty">正在加载已绑定目录监控…</div>
 
       <div v-else-if="boundRules.length === 0" class="bound-uploads-empty">
-        暂无绑定到当前同步目录的目录监控规则，可点击上方“新建并绑定”或“绑定已有独立规则”。
+        暂无绑定到当前同步目录的目录监控规则，可点击上方“新建并绑定”或“绑定已有独立规则”
       </div>
 
       <div v-else class="qms-grouped-list bound-rules-list">
@@ -472,7 +493,7 @@
             </div>
             <div class="bound-rule-paths qms-mono">
               <span>{{ rule.monitor_path }}</span>
-              <span class="bound-rule-arrow">→</span>
+              <span class="bound-rule-arrow" aria-hidden="true">→</span>
               <span>{{ rule.remote_root_path }}</span>
             </div>
           </div>
@@ -487,9 +508,9 @@
               编辑
             </el-button>
             <InlineConfirmPopover
-              title="确定解绑该目录监控规则吗？"
-              description="解绑后该规则将转为独立监控，并保留当前同步目录的 STRM 输出设置。"
-              confirm-text="确定解绑"
+              title="解绑该目录监控规则？"
+              description="解绑后该规则将转为独立监控，并保留当前同步目录的 STRM 输出设置"
+              confirm-text="解绑"
               confirm-type="warning"
               :loading="isUnbindingRule(rule.id)"
               :disabled="isUnbindingRule(rule.id)"
@@ -541,6 +562,7 @@
         <el-select
           v-else
           v-model="selectedUnboundRuleId"
+          aria-label="选择独立监控规则"
           placeholder="请选择独立监控规则"
           class="bind-dialog-select"
           :disabled="bindExistingSaving"
@@ -564,7 +586,7 @@
             :disabled="!selectedUnboundRuleId || bindExistingSaving"
             @click="confirmBindExistingRule"
           >
-            确定绑定
+            绑定
           </el-button>
         </div>
       </template>
@@ -1356,7 +1378,7 @@ onMounted(async () => {
   color: var(--qms-text-primary);
   background: var(--qms-bg-surface);
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-xs, 4px);
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
   word-break: break-word;
@@ -1475,6 +1497,7 @@ onMounted(async () => {
 }
 
 .bound-rule-name {
+  min-width: 0;
   font-size: var(--qms-font-size-sub, 13.5px);
   font-weight: 500;
   color: var(--qms-text-primary);

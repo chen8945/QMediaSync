@@ -5,6 +5,7 @@ import type {
   EmbyProxyOptions,
 } from '@/api/mediaLibrary'
 import { EMBY_ADVANCED_LIMITS, PROXY_PORT_RANGE } from '@/constants/validation'
+import { formatFileSize } from '@/utils/fileSizeUtils'
 
 export const MAX_CUSTOM_ASSET_COUNT = EMBY_ADVANCED_LIMITS.maxCustomAssetCount
 export const MAX_CUSTOM_ASSET_NAME_LENGTH = EMBY_ADVANCED_LIMITS.maxCustomAssetNameLength
@@ -139,7 +140,7 @@ export const validateCustomAssetItem = (item: CustomAssetItem): string | null =>
     return item.kind === 'url' ? '请输入外部资源链接' : '请输入自定义代码内容'
   }
   if (getUtf8ByteLength(item.content) > MAX_CUSTOM_ASSET_ITEM_BYTES) {
-    return `单个自定义资源内容不能超过 ${MAX_CUSTOM_ASSET_ITEM_BYTES / 1024} KiB`
+    return `单个自定义资源内容不能超过 ${formatFileSize(MAX_CUSTOM_ASSET_ITEM_BYTES, { decimals: 0 })}`
   }
   if (item.kind === 'url') {
     if (/\s/.test(trimmedContent)) {
@@ -180,7 +181,7 @@ export const validateCustomAssets = (items: readonly CustomAssetItem[]): string 
     }
     totalBytes += getUtf8ByteLength(item.content)
     if (totalBytes > MAX_CUSTOM_ASSET_TOTAL_BYTES) {
-      return `自定义资源总大小不能超过 ${MAX_CUSTOM_ASSET_TOTAL_BYTES / (1024 * 1024)} MiB`
+      return `自定义资源总大小不能超过 ${formatFileSize(MAX_CUSTOM_ASSET_TOTAL_BYTES, { decimals: 0 })}`
     }
   }
   return null

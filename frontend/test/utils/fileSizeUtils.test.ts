@@ -13,26 +13,27 @@ import {
 } from '@/utils/fileSizeUtils'
 
 describe('fileSizeUtils', () => {
-  it('按 1024 进制统一展示 B / KiB / MiB / GiB / TiB 单位并防御非法值', () => {
+  it('按 1024 进制统一展示 B / KB / MB / GB / TB 单位并防御非法值', () => {
     expect(formatFileSize(0)).toBe('0 B')
     expect(formatFileSize(1)).toBe('1 B')
     expect(formatFileSize(512)).toBe('512 B')
-    expect(formatFileSize(BYTES_PER_KIB)).toBe('1 KiB')
-    expect(formatFileSize(1536)).toBe('1.5 KiB')
-    expect(formatFileSize(BYTES_PER_MIB)).toBe('1 MiB')
-    expect(formatFileSize(100 * BYTES_PER_MIB)).toBe('100 MiB')
-    expect(formatFileSize(1024 * BYTES_PER_MIB)).toBe('1 GiB')
-    expect(formatFileSize(1024 * 1024 * BYTES_PER_MIB)).toBe('1 TiB')
+    expect(formatFileSize(BYTES_PER_KIB)).toBe('1 KB')
+    expect(formatFileSize(1536)).toBe('1.5 KB')
+    expect(formatFileSize(BYTES_PER_MIB - 1)).toBe('1 MB')
+    expect(formatFileSize(BYTES_PER_MIB)).toBe('1 MB')
+    expect(formatFileSize(100 * BYTES_PER_MIB)).toBe('100 MB')
+    expect(formatFileSize(1024 * BYTES_PER_MIB)).toBe('1 GB')
+    expect(formatFileSize(1024 * 1024 * BYTES_PER_MIB)).toBe('1 TB')
     expect(formatFileSize(-1)).toBe('N/A')
     expect(formatFileSize(Number.NaN)).toBe('N/A')
     expect(formatFileSize(Number.POSITIVE_INFINITY)).toBe('N/A')
   })
 
   it('支持通过 options.decimals 自定义小数位并保持默认 2 位兼容', () => {
-    const value = 1024 + 512 + 256 // 1.75 KiB
-    expect(formatFileSize(value)).toBe('1.75 KiB')
-    expect(formatFileSize(value, { decimals: 1 })).toBe('1.8 KiB')
-    expect(formatFileSize(value, { decimals: 0 })).toBe('2 KiB')
+    const value = 1024 + 512 + 256 // 1.75 KB
+    expect(formatFileSize(value)).toBe('1.75 KB')
+    expect(formatFileSize(value, { decimals: 1 })).toBe('1.8 KB')
+    expect(formatFileSize(value, { decimals: 0 })).toBe('2 KB')
     expect(formatFileSize(0, { decimals: 1 })).toBe('0 B')
   })
 

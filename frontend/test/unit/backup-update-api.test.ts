@@ -95,7 +95,7 @@ describe('备份和更新 API', () => {
           instance: '/request-errors/abcdefghijklmnopqrstuvwx',
           status: 413,
           error_code: 'BACKUP_ARCHIVE_LIMIT',
-          message: '备份文件大小不能超过 1 GiB',
+          message: '备份文件大小不能超过 1 GB',
         },
       }),
     })
@@ -113,7 +113,7 @@ describe('备份和更新 API', () => {
     const error = await backup.uploadAndRestoreBackup(http, file).catch((error: unknown) => error)
     expect(parseHttpError(error)).toMatchObject({
       kind: 'application',
-      message: '备份文件大小不能超过 1 GiB',
+      message: '备份文件大小不能超过 1 GB',
       diagnostics: { status: 413, errorCode: 'BACKUP_ARCHIVE_LIMIT' },
     })
     expect(clearAuth).not.toHaveBeenCalled()

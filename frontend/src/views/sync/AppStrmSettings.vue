@@ -10,7 +10,7 @@
       :label-position="checkIsMobile ? 'top' : 'left'"
       scroll-to-error
       class="strm-form"
-      @submit.prevent
+      @submit.prevent="saveDefaultsConfig"
     >
       <SettingSection
         title="STRM 生成默认规则"
@@ -24,6 +24,12 @@
         >
           <el-input
             v-model="defaultsData.strm_base_url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             placeholder="http://192.168.1.100:12333"
             :disabled="defaultsBusy"
             class="setting-url-input qms-mono"
@@ -65,7 +71,7 @@
               class="setting-number-input qms-tabular"
               @update:model-value="minVideoSizeBaseline.edited = true"
             />
-            <span class="field-unit">MiB</span>
+            <span class="field-unit">MB</span>
           </div>
           <template v-if="minVideoSizeExactHint" #extra>
             <p>{{ minVideoSizeExactHint }}</p>
@@ -233,11 +239,12 @@
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="Check"
               :loading="defaultsSaving"
               :disabled="!defaultsLoaded || defaultsBusy"
-              @click="saveDefaultsConfig"
+              @click.prevent="saveDefaultsConfig"
             >
               保存默认规则
             </el-button>
@@ -268,7 +275,7 @@
       :label-position="checkIsMobile ? 'top' : 'left'"
       scroll-to-error
       class="strm-form playback-form"
-      @submit.prevent
+      @submit.prevent="savePlaybackConfig"
     >
       <SettingSection
         title="STRM 播放与加速（全局生效）"
@@ -372,11 +379,12 @@
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="Check"
               :loading="playbackSaving"
               :disabled="!playbackLoaded || playbackBusy"
-              @click="savePlaybackConfig"
+              @click.prevent="savePlaybackConfig"
             >
               保存播放设置
             </el-button>

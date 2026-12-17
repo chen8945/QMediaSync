@@ -445,8 +445,8 @@ describe('AppFileManager 批量操作', () => {
     expect(wrapper.find('[aria-label="操作 renamed.mkv"]').exists()).toBe(true)
     await fileAction(wrapper, 'DELETE')
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-      '确认删除“renamed.mkv”吗？',
-      '确认删除',
+      '删除“renamed.mkv”？',
+      '删除文件',
       expect.any(Object),
     )
   })
@@ -506,8 +506,8 @@ describe('AppFileManager 批量操作', () => {
     await flushDropdownTimer()
     expect(triggers[1]!.attributes('aria-expanded')).toBe('false')
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-      '确认删除“backup.mkv”吗？',
-      '确认删除',
+      '删除“backup.mkv”？',
+      '删除文件',
       expect.any(Object),
     )
   })
@@ -1428,7 +1428,7 @@ describe('AppFileManager 批量操作', () => {
       .find((item) => item.props('title') === '新建文件夹')!
     const dialog = dialogComp.get('.el-dialog')
     const form = dialog.get('form')
-    await dialog.get('input[placeholder="请输入文件夹名称"]').setValue('新建目录')
+    await dialog.get('input').setValue('新建目录')
     const submitEvent = new Event('submit', { bubbles: true, cancelable: true })
     form.element.dispatchEvent(submitEvent)
     await flushPromises()
@@ -1619,8 +1619,8 @@ describe('AppFileManager 批量操作', () => {
     await deleteItem.trigger('click')
     await flushDropdownTimer()
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-      '确认删除“backup.mkv”吗？',
-      '确认删除',
+      '删除“backup.mkv”？',
+      '删除文件',
       expect.any(Object),
     )
   })

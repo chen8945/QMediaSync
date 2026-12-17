@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { formatFileSize } from '@/utils/fileSizeUtils'
 import {
   BUILTIN_THEMES,
   DEFAULT_DARK_THEME_ID,
@@ -11,8 +12,9 @@ import {
 } from './registry'
 
 export const APPEARANCE_STORAGE_KEY = 'qms:appearance:v1'
+export const CUSTOM_CSS_STORAGE_KEY = 'qms:appearance:custom-css:v1'
 export const USER_CUSTOM_CSS_STYLE_ID = 'qms-user-custom-css'
-export const MAX_CUSTOM_CSS_BYTES = 32768
+export const MAX_CUSTOM_CSS_BYTES = 131072
 
 export interface AppearanceConfig {
   version: 1
@@ -40,6 +42,7 @@ export interface ApplyCustomCssOptions {
 const ISOLATED_ROUTE_NAMES = new Set(['login', 'setup', 'init'])
 const IMPORT_RULE_RE = /@import\b/i
 const EXTERNAL_URL_RE = /url\(\s*['"]?\s*(?:https?:)?\/\//i
+const LARGE_DATA_URI_RE = /url\(\s*['"]?\s*data:[^)'"]{2048}/i
 const BACKDROP_FILTER_RE = /\bbackdrop-filter\s*:/i
 const WILDCARD_TRANSITION_RE = /\*\s*\{[^}]*\btransition(?:-property|-duration)?\s*:/i
 
@@ -50,9 +53,11 @@ const createDefaultConfig = (): AppearanceConfig => ({
   customCssEnabled: false,
 })
 
-const getUtf8ByteLength = (value: string): number => {
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(value).byteLength
+const sharedTextEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null
+
+export const getCustomCssByteLength = (value: string): number => {
+  if (sharedTextEncoder) {
+    return sharedTextEncoder.encode(value).byteLength
   }
   return value.length
 }
@@ -91,8 +96,13 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
     if (!storage) return null
     try {
       const raw = storage.getItem(APPEARANCE_STORAGE_KEY)
-      if (!raw) return null
-      return sanitizeConfig(JSON.parse(raw))
+      const rawCss = storage.getItem(CUSTOM_CSS_STORAGE_KEY)
+      if (!raw && rawCss === null) return null
+      const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+      return sanitizeConfig({
+        ...parsed,
+        customCss: rawCss ?? '',
+      })
     } catch {
       return null
     }
@@ -101,7 +111,19 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
     const storage = safeGetLocalStorage()
     if (!storage) return
     try {
-      storage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(config))
+      storage.setItem(
+        APPEARANCE_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          theme: config.theme,
+          customCssEnabled: config.customCssEnabled,
+        }),
+      )
+      if (config.customCss.length > 0) {
+        storage.setItem(CUSTOM_CSS_STORAGE_KEY, config.customCss)
+      } else {
+        storage.removeItem(CUSTOM_CSS_STORAGE_KEY)
+      }
     } catch {
       // 隐私模式或存储配额已满时降级为仅内存态，不阻断交互。
     }
@@ -198,12 +220,12 @@ const stripSafeThemeFromUrl = (): void => {
 }
 
 export function validateCustomCss(css: string): CustomCssValidationResult {
-  const bytes = getUtf8ByteLength(css)
+  const bytes = getCustomCssByteLength(css)
   if (bytes > MAX_CUSTOM_CSS_BYTES) {
     return {
       ok: false,
       bytes,
-      error: `自定义样式体积超出 32 KiB 上限（当前 ${(bytes / 1024).toFixed(1)} KiB），请精简后再应用。`,
+      error: `自定义样式体积超出 ${formatFileSize(MAX_CUSTOM_CSS_BYTES, { decimals: 0 })} 上限（当前 ${formatFileSize(bytes, { decimals: 1 })}），请精简后再应用`,
       warnings: [],
     }
   }
@@ -212,20 +234,23 @@ export function validateCustomCss(css: string): CustomCssValidationResult {
     return {
       ok: false,
       bytes,
-      error: '为避免阻塞加载或触发外部请求，自定义样式不允许使用 @import。',
+      error: '为避免阻塞加载或触发外部请求，自定义样式不允许使用 @import',
       warnings: [],
     }
   }
 
   const warnings: string[] = []
   if (EXTERNAL_URL_RE.test(css)) {
-    warnings.push('检测到外部链接 url()，内网环境下可能加载缓慢或产生外联请求。')
+    warnings.push('检测到外部链接 url()，内网环境下可能加载缓慢或产生外联请求')
+  }
+  if (LARGE_DATA_URI_RE.test(css)) {
+    warnings.push('检测到大体积内联 data: 资源，可能增加页面样式解析与本地存储开销')
   }
   if (BACKDROP_FILTER_RE.test(css)) {
-    warnings.push('检测到 backdrop-filter，在低配设备或核显上可能导致滚动掉帧。')
+    warnings.push('检测到 backdrop-filter，在低配设备或核显上可能导致滚动掉帧')
   }
   if (WILDCARD_TRANSITION_RE.test(css)) {
-    warnings.push('检测到通配符 transition 规则，可能增加页面重绘开销。')
+    warnings.push('检测到通配符 transition 规则，可能增加页面重绘开销')
   }
 
   return {
@@ -252,7 +277,18 @@ let storageAdapter: AppearanceStorageAdapter = localStorageAppearanceAdapter
 let mediaQueryList: MediaQueryList | null = null
 let mediaQueryListener: ((event: MediaQueryListEvent) => void) | null = null
 let hashChangeListener: (() => void) | null = null
+let themeSwitchRafId: number | null = null
 let initEpoch = 0
+
+const cancelPendingThemeSwitchFrame = (): void => {
+  if (themeSwitchRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(themeSwitchRafId)
+  }
+  themeSwitchRafId = null
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('qms-theme-switching')
+  }
+}
 
 const getCurrentConfig = (): AppearanceConfig => ({
   version: 1,
@@ -279,6 +315,10 @@ const applyThemeToDom = (): void => {
   root.setAttribute('data-theme', current.id)
   root.classList.toggle('dark', current.colorScheme === 'dark')
   root.style.colorScheme = current.colorScheme
+  const metaThemeColor = document.querySelector('meta[name="theme-color"]')
+  if (metaThemeColor) {
+    metaThemeColor.setAttribute('content', current.preview.canvas)
+  }
 }
 
 const removeCustomCssStyleEl = (): void => {
@@ -436,14 +476,35 @@ const prefersReducedMotion = (): boolean => {
   }
 }
 
-const applyThemeWithTransition = (): void => {
+const applyThemeInstantWithoutFlicker = (): void => {
+  if (typeof document === 'undefined') return
+  cancelPendingThemeSwitchFrame()
+  const root = document.documentElement
+  root.classList.add('qms-theme-switching')
+  applyThemeToDom()
+  if (typeof requestAnimationFrame === 'function') {
+    themeSwitchRafId = requestAnimationFrame(() => {
+      themeSwitchRafId = null
+      root.classList.remove('qms-theme-switching')
+    })
+  } else {
+    root.classList.remove('qms-theme-switching')
+  }
+}
+
+export interface ThemeTransitionOrigin {
+  x: number
+  y: number
+}
+
+const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
   if (typeof document === 'undefined' || prefersReducedMotion()) {
     applyThemeToDom()
     return
   }
   const startViewTransition = document.startViewTransition
   if (typeof startViewTransition !== 'function') {
-    applyThemeToDom()
+    applyThemeInstantWithoutFlicker()
     return
   }
   try {
@@ -452,7 +513,36 @@ const applyThemeWithTransition = (): void => {
     })
     if (transition) {
       if (isPromiseLike(transition.ready)) {
-        void Promise.resolve(transition.ready).catch(() => undefined)
+        void Promise.resolve(transition.ready)
+          .then(() => {
+            if (
+              !origin ||
+              typeof window === 'undefined' ||
+              typeof document.documentElement.animate !== 'function'
+            ) {
+              return
+            }
+            const x = origin.x
+            const y = origin.y
+            const endRadius = Math.hypot(
+              Math.max(x, window.innerWidth - x),
+              Math.max(y, window.innerHeight - y),
+            )
+            document.documentElement.animate(
+              {
+                clipPath: [
+                  `circle(0px at ${x}px ${y}px)`,
+                  `circle(${endRadius}px at ${x}px ${y}px)`,
+                ],
+              },
+              {
+                duration: 320,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                pseudoElement: '::view-transition-new(root)',
+              },
+            )
+          })
+          .catch(() => undefined)
       }
       if (isPromiseLike(transition.updateCallbackDone)) {
         void Promise.resolve(transition.updateCallbackDone).catch(() => undefined)
@@ -462,19 +552,19 @@ const applyThemeWithTransition = (): void => {
       }
     }
   } catch {
-    applyThemeToDom()
+    applyThemeInstantWithoutFlicker()
   }
 }
 
-export function setTheme(preference: ThemePreference): void {
+export function setTheme(preference: ThemePreference, origin?: ThemeTransitionOrigin): void {
   initEpoch += 1
   themePreference.value = isValidThemePreference(preference) ? preference : DEFAULT_THEME_PREFERENCE
   persistConfig()
-  applyThemeWithTransition()
+  applyThemeWithTransition(origin)
 }
 
-export function toggleDark(): void {
-  setTheme(isDark.value ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID)
+export function toggleDark(origin?: ThemeTransitionOrigin): void {
+  setTheme(isDark.value ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID, origin)
 }
 
 export function applyCustomCss(
@@ -550,6 +640,7 @@ export function importCustomCss(css: string): CustomCssValidationResult {
 
 export function resetAppearanceForTests(): void {
   detachListeners()
+  cancelPendingThemeSwitchFrame()
   initEpoch += 1
   storageAdapter = localStorageAppearanceAdapter
   themePreference.value = DEFAULT_THEME_PREFERENCE

@@ -25,7 +25,7 @@
         label-width="160px"
         :label-position="checkIsMobile ? 'top' : 'left'"
         scroll-to-error
-        @submit.prevent
+        @submit.prevent="handleSubmit"
       >
         <div class="qms-form-section-title qms-form-section-title--first">基础信息与绑定模式</div>
 
@@ -88,7 +88,7 @@
               </div>
               <div class="bound-summary__row">
                 <span class="bound-summary__label">关联账号</span>
-                <span class="bound-summary__value">
+                <span class="bound-summary__value qms-tabular">
                   {{ selectedSyncPath.account_name || `账号 #${selectedSyncPath.account_id}` }}
                 </span>
               </div>
@@ -151,10 +151,14 @@
           <div class="qms-form-dir-input">
             <el-input
               v-model="form.monitor_path"
-              placeholder="点击选择按钮或输入本地待上传目录路径"
+              placeholder="点击选择目录或输入本地待上传目录路径"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              class="qms-mono"
               @input="clearFieldError('monitor_path')"
             />
-            <el-button type="primary" @click="openDirSelector('monitor')">选择目录</el-button>
+            <el-button @click="openDirSelector('monitor')">选择目录</el-button>
           </div>
           <div class="form-tip">不要选择 STRM 输出目录或其子目录，避免生成的 STRM 被重复上传</div>
         </el-form-item>
@@ -167,11 +171,13 @@
           <div class="qms-form-dir-input">
             <el-input
               v-model="form.remote_root_path"
-              placeholder="点击选择按钮选择网盘上传目标目录"
+              placeholder="点击选择网盘上传目标目录"
+              spellcheck="false"
+              autocomplete="off"
+              class="qms-mono"
               readonly
             />
             <el-button
-              type="primary"
               :disabled="formDisabled || !canPickRemoteDir"
               @click="openDirSelector('remote')"
             >
@@ -203,18 +209,18 @@
               <el-input
                 v-model="form.local_strm_path"
                 :disabled="formDisabled || bindingMode === 'bound'"
+                spellcheck="false"
+                autocomplete="off"
+                autocapitalize="off"
+                class="qms-mono"
                 :placeholder="
                   bindingMode === 'bound'
                     ? '选择同步目录后自动填充'
-                    : '点击选择按钮或输入本地 STRM 存放目录'
+                    : '点击选择目录或输入本地 STRM 存放目录'
                 "
                 @input="clearFieldError('local_strm_path')"
               />
-              <el-button
-                v-if="bindingMode === 'unbound'"
-                type="primary"
-                @click="openDirSelector('strmLocal')"
-              >
+              <el-button v-if="bindingMode === 'unbound'" @click="openDirSelector('strmLocal')">
                 选择目录
               </el-button>
             </div>
@@ -244,6 +250,10 @@
           >
             <el-input
               v-model="form.strm_base_url"
+              inputmode="url"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
               placeholder="留空则继承全局 STRM 设置中的地址"
               class="qms-mono"
               @input="clearFieldError('strm_base_url')"
@@ -372,7 +382,7 @@
               class="setting-number-input qms-tabular"
               @update:model-value="handleMinVideoSizeChange"
             />
-            <span class="field-unit">MiB</span>
+            <span class="field-unit">MB</span>
           </div>
           <div class="form-tip">
             小于该体积的视频将跳过生成 STRM；填 -1 继承全局或同步目录设置，填 0 不限制
@@ -391,9 +401,9 @@
             <el-radio-button value="replace_conflict">覆盖</el-radio-button>
           </el-radio-group>
           <div class="form-help">
-            <p>跳过：同名文件一致时直接完成处理，不一致时跳过上传。</p>
-            <p>停止：遇到内容不一致的同名文件时停止处理并提示失败。</p>
-            <p>覆盖：删除网盘旧文件后重新上传新文件。</p>
+            <p>跳过：同名文件一致时直接完成处理，不一致时跳过上传</p>
+            <p>停止：遇到内容不一致的同名文件时停止处理并提示失败</p>
+            <p>覆盖：删除网盘旧文件后重新上传新文件</p>
           </div>
         </el-form-item>
 
@@ -440,8 +450,8 @@
             :inactive-value="false"
           />
           <div class="form-help">
-            <p>默认关闭。开启后，仅在上传成功（且开启 STRM 时 STRM 生成成功）后删除本地源文件。</p>
-            <p>删除源文件后会自动向上清理空子目录，不会删除监控根目录本身。</p>
+            <p>默认关闭。开启后，仅在上传成功（且开启 STRM 时 STRM 生成成功）后删除本地源文件</p>
+            <p>删除源文件后会自动向上清理空子目录，不会删除监控根目录本身</p>
           </div>
         </el-form-item>
       </el-form>
@@ -459,7 +469,7 @@
           :disabled="formDisabled || saving"
           @click="handleSubmit"
         >
-          {{ isEditMode || hasInvalidRouteId ? '保存修改' : '确定创建' }}
+          {{ isEditMode || hasInvalidRouteId ? '保存修改' : '创建监控规则' }}
         </el-button>
       </div>
     </section>
@@ -1171,23 +1181,25 @@ onMounted(async () => {
 }
 
 .bound-summary__value {
+  min-width: 0;
   color: var(--qms-text-primary);
   text-align: right;
   word-break: break-word;
 }
 
 .bound-summary__code {
+  min-width: 0;
   color: var(--qms-text-primary);
   background: var(--qms-bg-surface);
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: var(--qms-radius-xs, 4px);
   border: 1px solid var(--qms-border-subtle);
   word-break: break-all;
 }
 
 .inline-code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--qms-radius-xs, 4px);
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
   font-size: var(--qms-font-size-micro, 12px);

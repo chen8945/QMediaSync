@@ -277,11 +277,20 @@ const handleRangeSelect = (nextRange: RequestStatsRange) => {
   clearSelection()
   setRange(nextRange)
 }
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
 watch(
   () => points.value.length > 0,
   (hasData) => {
     if (!hasData || hasPlayedEntry.value) return
     hasPlayedEntry.value = true
+    if (prefersReducedMotion()) {
+      isEntryAnimating.value = false
+      return
+    }
     entryLineLength.value = computeTrendLineLength()
     isEntryAnimating.value = true
     entryTimer = setTimeout(() => {
@@ -323,8 +332,20 @@ onBeforeUnmount(() => {
     :title="chartHeading"
     aria-label="请求趋势"
     icon-tone="teal"
-    :loading="hourlyStatsLoading"
+    :loading="hourlyStatsLoading && !points.length"
   >
+    <template #skeleton>
+      <div class="chart-skeleton" aria-hidden="true">
+        <el-skeleton animated>
+          <template #template>
+            <el-skeleton-item
+              variant="rect"
+              style="width: 100%; height: 180px; border-radius: 8px"
+            />
+          </template>
+        </el-skeleton>
+      </div>
+    </template>
     <template #icon>
       <span class="chart-bars-glyph">
         <span class="title-icon-bar title-icon-bar--sm"></span>
@@ -334,33 +355,35 @@ onBeforeUnmount(() => {
     </template>
 
     <template #subtitle>
-      <p
+      <el-tooltip
         v-if="activeStats"
-        class="qms-dashboard-card__subtitle chart-period qms-tabular"
-        aria-label="请求汇总"
-        :title="`${activeStats.start_date} — ${activeStats.end_date}`"
+        :content="`${activeStats.start_date} — ${activeStats.end_date}`"
+        placement="top"
+        popper-class="qms-contained-tooltip"
+        :popper-options="{ strategy: 'fixed' }"
       >
-        共 {{ numberFormatter.format(activeStats.total_requests) }} 次请求 · 限流
-        <strong
-          class="chart-period-throttled"
-          :class="{ 'is-danger': activeStats.total_throttled > 0 }"
-          >{{ numberFormatter.format(activeStats.total_throttled) }}</strong
-        >
-        次
-      </p>
+        <p class="qms-dashboard-card__subtitle chart-period qms-tabular" aria-label="请求汇总">
+          共 {{ numberFormatter.format(activeStats.total_requests) }} 次请求 · 限流
+          <strong
+            class="chart-period-throttled"
+            :class="{ 'is-danger': activeStats.total_throttled > 0 }"
+            >{{ numberFormatter.format(activeStats.total_throttled) }}</strong
+          >
+          次
+        </p>
+      </el-tooltip>
     </template>
 
     <template #header-extra>
       <div class="chart-header-controls">
-        <div class="chart-range-switch" role="tablist" aria-label="统计时间范围">
+        <div class="chart-range-switch" role="group" aria-label="统计时间范围">
           <button
             v-for="option in rangeOptions"
             :key="option.value"
             type="button"
-            role="tab"
             class="chart-range-tab"
             :class="{ 'is-active': range === option.value }"
-            :aria-selected="range === option.value"
+            :aria-pressed="range === option.value"
             @click="handleRangeSelect(option.value)"
           >
             {{ option.label }}
@@ -374,23 +397,29 @@ onBeforeUnmount(() => {
             type="button"
             :class="[item.key, { muted: !visible[item.key] }]"
             :aria-pressed="visible[item.key]"
-            :title="item.label"
+            :aria-label="item.label"
             @click="visible[item.key] = !visible[item.key]"
           >
             <span class="series-marker" aria-hidden="true" />{{ item.shortLabel }}
           </button>
         </div>
 
-        <el-button
-          circle
-          size="small"
-          class="qms-card-tool chart-refresh-tool"
-          :icon="Refresh"
-          :loading="hourlyStatsRefreshing"
-          title="刷新请求趋势"
-          aria-label="刷新请求趋势"
-          @click="loadHourlyStats()"
-        />
+        <el-tooltip
+          content="刷新请求趋势"
+          placement="top"
+          popper-class="qms-contained-tooltip"
+          :popper-options="{ strategy: 'fixed' }"
+        >
+          <el-button
+            circle
+            size="small"
+            class="qms-card-tool chart-refresh-tool"
+            :icon="Refresh"
+            :loading="hourlyStatsRefreshing"
+            aria-label="刷新请求趋势"
+            @click="loadHourlyStats()"
+          />
+        </el-tooltip>
       </div>
     </template>
 
@@ -564,7 +593,10 @@ onBeforeUnmount(() => {
           点击图例显示数据
         </text>
       </svg>
-      <el-empty v-else-if="!hourlyStatsLoading" description="暂无统计数据" :image-size="60" />
+      <div v-else-if="!hourlyStatsLoading" class="chart-compact-empty">
+        <span>暂无请求趋势数据</span>
+        <el-button link type="primary" size="small" @click="loadHourlyStats()">重新加载</el-button>
+      </div>
     </div>
 
     <div v-if="points.length" class="chart-detail" aria-live="polite" aria-atomic="true">
@@ -962,6 +994,38 @@ svg {
   .chart-legend button {
     padding: 0 6px;
     gap: 4px;
+  }
+}
+.chart-skeleton {
+  padding: 4px 0;
+}
+
+.chart-compact-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 120px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary);
+}
+
+.axis-labels {
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-range-tab,
+.chart-legend button {
+  user-select: none;
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-plot svg path.is-entering {
+    animation: none;
+    stroke-dasharray: none;
   }
 }
 </style>

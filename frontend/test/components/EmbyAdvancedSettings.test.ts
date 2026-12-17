@@ -171,7 +171,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     await wrapper
       .get('input[aria-label="自定义资源内容"]')
       .setValue('https://cdn.example.com/emby-enhance.js')
-    await click('确认添加')
+    await click('添加条目')
     expect(wrapper.text()).toContain('外链增强脚本')
 
     // 切换原资源启用开关并保存
@@ -224,7 +224,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
       .get('input')
       .setValue(true)
     await wrapper.get('input[aria-label="自定义资源内容"]').setValue('javascript:alert(1)')
-    await click('确认添加')
+    await click('添加条目')
     expect(wrapper.text()).toContain('必须是有效的 http:// 或 https:// URL')
     await click('取消')
 
@@ -282,7 +282,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     await wrapper
       .get('.qms-inline-confirm')
       .findAll('button')
-      .find((item) => item.text().trim() === '确定删除')!
+      .find((item) => item.text().trim() === '删除')!
       .trigger('click')
     await flushPromises()
     expect(wrapper.text()).not.toContain('首页样式')

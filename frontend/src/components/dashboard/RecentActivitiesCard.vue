@@ -157,6 +157,12 @@ const getStatusLabel = (status: string): string => {
       <span class="activities-count qms-tabular">共 {{ items.length }} 条</span>
     </template>
 
+    <template #skeleton>
+      <div class="activities-skeleton" aria-hidden="true">
+        <el-skeleton animated :rows="4" />
+      </div>
+    </template>
+
     <div v-if="activities && !activities.available" class="activities-unavailable">
       最近活动暂不可用
     </div>
@@ -174,19 +180,30 @@ const getStatusLabel = (status: string): string => {
             <span class="activity-kind" :class="`kind-${item.kind}`">{{
               getKindLabel(item.kind)
             }}</span>
-            <span class="activity-title" :title="item.title">{{ item.title }}</span>
+            <el-tooltip
+              :content="item.title"
+              placement="top"
+              popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
+            >
+              <span class="activity-title">{{ item.title }}</span>
+            </el-tooltip>
           </div>
           <div class="activity-meta">
             <el-tag :type="getStatusTagType(item.status)" size="small" effect="light">
               {{ getStatusLabel(item.status) }}
             </el-tag>
-            <time
+            <el-tooltip
               v-if="item.finished_at > 0"
-              class="activity-time qms-tabular"
-              :title="formatDateTime(item.finished_at)"
+              :content="formatDateTime(item.finished_at)"
+              placement="top"
+              popper-class="qms-contained-tooltip"
+              :popper-options="{ strategy: 'fixed' }"
             >
-              {{ formatRelativeTime(item.finished_at, relativeNowMs) }}
-            </time>
+              <time class="activity-time qms-tabular">
+                {{ formatRelativeTime(item.finished_at, relativeNowMs) }}
+              </time>
+            </el-tooltip>
           </div>
         </button>
       </div>
@@ -206,8 +223,11 @@ const getStatusLabel = (status: string): string => {
       </div>
     </template>
 
-    <div v-else-if="!loading" class="activities-empty">
-      <el-empty description="暂无最近活动" :image-size="40" />
+    <div v-else-if="!loading" class="activities-empty compact-empty-row">
+      <span class="compact-empty-text">暂无最近活动</span>
+      <el-button link type="primary" size="small" @click="emit('navigate', '/sync-directories')">
+        前往同步目录
+      </el-button>
     </div>
   </DashboardCard>
 </template>
@@ -240,8 +260,26 @@ const getStatusLabel = (status: string): string => {
   transition: background-color var(--qms-duration-fast) var(--qms-ease-out);
 }
 
-.activity-row:hover {
-  background: var(--qms-bg-track, var(--el-fill-color));
+.activities-skeleton {
+  padding: 6px 2px;
+}
+
+.compact-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary);
+}
+
+@media (hover: hover) {
+  .activity-row:hover {
+    background: var(--qms-bg-track, var(--el-fill-color));
+  }
 }
 
 .activity-row:focus-visible {
@@ -281,13 +319,13 @@ const getStatusLabel = (status: string): string => {
 }
 
 .activity-kind.kind-upload {
-  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
-  color: var(--qms-warning, var(--el-color-warning));
+  background: var(--qms-accent-soft, var(--el-color-info-light-9));
+  color: var(--qms-accent, var(--el-color-info));
 }
 
 .activity-kind.kind-backup {
-  background: var(--qms-success-soft, var(--el-color-success-light-9));
-  color: var(--qms-success, var(--el-color-success));
+  background: var(--qms-info-soft, var(--el-color-info-light-9));
+  color: var(--qms-info, var(--el-color-info));
 }
 
 .activity-title {

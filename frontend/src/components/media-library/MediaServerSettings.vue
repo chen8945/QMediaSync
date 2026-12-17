@@ -529,7 +529,7 @@ onMounted(loadSettings)
           <SettingRow
             :label="`启用 ${productName}`"
             prop="enabled"
-            description="关闭后暂停此服务器的同步与联动，已保存的设置会保留。"
+            description="关闭后暂停此服务器的同步与联动，已保存的设置会保留"
           >
             <el-switch v-model="form.enabled" :aria-label="`启用 ${productName}`" />
           </SettingRow>
@@ -538,10 +538,14 @@ onMounted(loadSettings)
             layout="stacked"
             :label="`${productName} 服务器地址`"
             prop="server_url"
-            description="填写完整服务地址，支持反向代理子路径。更改后请保存设置。"
+            description="填写完整服务地址，支持反向代理子路径，更改后请保存设置"
           >
             <el-input
               v-model="form.server_url"
+              inputmode="url"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
               placeholder="如 http://192.168.1.10:8096"
               :aria-label="`${productName} 服务器地址`"
               class="setting-url-input qms-mono"
@@ -554,13 +558,15 @@ onMounted(loadSettings)
             layout="stacked"
             :label="`${productName} API Key`"
             prop="api_key"
-            description="使用对应服务器生成的 API Key。同步、刷新和提取使用已保存的配置。"
+            description="使用对应服务器生成的 API Key，同步、刷新和提取使用已保存的配置"
           >
             <el-input
               v-model="form.api_key"
               type="password"
               show-password
-              :placeholder="`请输入 ${productName} API Key`"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
               :aria-label="`${productName} API Key`"
               class="setting-text-input qms-mono"
               :prefix-icon="Key"
@@ -582,7 +588,7 @@ onMounted(loadSettings)
           <SettingRow
             label="入库后提取媒体信息"
             prop="enable_extract_media_info"
-            :description="`QMediaSync 收到 ${productName} 入库通知后，会自动提取该资源的视频、音频、内封字幕等媒体信息，帮助 ${productName} 更快起播。`"
+            :description="`QMediaSync 收到 ${productName} 入库通知后，会自动提取该资源的视频、音频、内封字幕等媒体信息，帮助 ${productName} 更快起播`"
           >
             <el-switch
               v-model="form.enable_extract_media_info"
@@ -595,7 +601,7 @@ onMounted(loadSettings)
           <SettingRow
             label="启用同步"
             prop="sync_enabled"
-            :description="`启用后会把 ${productName} 条目同步到 QMediaSync 本地，并与网盘文件建立关联，用于刷新媒体库和联动删除网盘文件。`"
+            :description="`启用后会把 ${productName} 条目同步到 QMediaSync 本地，并与网盘文件建立关联，用于刷新媒体库和联动删除网盘文件`"
           >
             <el-switch
               v-model="form.sync_enabled"
@@ -609,9 +615,13 @@ onMounted(loadSettings)
           <SettingRow
             v-if="form.sync_enabled === 1"
             label="同步模式"
-            description="选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库。"
+            description="选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库"
           >
-            <el-radio-group v-model="form.sync_all_libraries" @change="handleSyncModeChange">
+            <el-radio-group
+              v-model="form.sync_all_libraries"
+              aria-label="同步模式"
+              @change="handleSyncModeChange"
+            >
               <el-radio-button :value="1">全部媒体库</el-radio-button>
               <el-radio-button :value="0">指定媒体库</el-radio-button>
             </el-radio-group>
@@ -626,6 +636,7 @@ onMounted(loadSettings)
             <el-checkbox-group
               v-if="availableLibraries.length > 0"
               v-model="selectedLibraryIds"
+              aria-label="选择需要同步的媒体库"
               class="library-checkbox-group"
             >
               <el-checkbox
@@ -663,7 +674,7 @@ onMounted(loadSettings)
           <SettingRow
             label="每日首次全量同步"
             prop="enable_daily_first_full_sync"
-            description="启用后，每天第一次定时同步执行全量同步，之后当天定时同步执行增量同步。"
+            description="启用后，每天第一次定时同步执行全量同步，之后当天定时同步执行增量同步"
             :class="{ 'is-disabled': !form.sync_enabled }"
           >
             <el-switch
@@ -678,7 +689,7 @@ onMounted(loadSettings)
           <SettingRow
             label="同步后刷新媒体库"
             prop="enable_refresh_library"
-            :description="`开启后，已保存的 STRM 同步目录新增 STRM 或元数据下载任务，以及上传后 STRM 实际新增或更新时，QMediaSync 会通知 ${productName} 刷新相关媒体。`"
+            :description="`开启后，已保存的 STRM 同步目录新增 STRM 或元数据下载任务，以及上传后 STRM 实际新增或更新时，QMediaSync 会通知 ${productName} 刷新相关媒体`"
             :class="{ 'is-disabled': !form.sync_enabled }"
           >
             <el-switch
@@ -753,11 +764,12 @@ onMounted(loadSettings)
             <template #actions>
               <el-button
                 type="primary"
+                native-type="submit"
                 size="large"
                 :icon="Check"
                 :loading="busy"
                 :disabled="formDisabled"
-                @click="save"
+                @click.prevent="save"
                 >保存设置</el-button
               >
 
@@ -778,7 +790,7 @@ onMounted(loadSettings)
             </template>
             <template #help
               ><p>
-                提取结果可在<router-link to="/download-queue">下载队列页</router-link>查看。
+                提取结果可在<router-link to="/download-queue">下载队列页</router-link>查看
               </p></template
             >
           </ResponsiveActionBar>
@@ -843,7 +855,7 @@ onMounted(loadSettings)
   padding: 10px 14px;
   border-radius: var(--qms-radius-control);
   background: var(--qms-warning-soft);
-  border-left: 3px solid var(--qms-warning);
+  border: 1px solid var(--qms-warning-border);
   color: var(--qms-text-regular);
   font-size: var(--qms-font-size-caption, 12.5px);
   line-height: 1.6;

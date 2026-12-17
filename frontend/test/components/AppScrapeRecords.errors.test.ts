@@ -207,6 +207,19 @@ async function createWrapper(
           template:
             '<section v-if="modelValue" role="dialog" :aria-label="title" :data-width="width" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
         },
+        ElDrawer: {
+          props: [
+            'modelValue',
+            'title',
+            'size',
+            'closeOnClickModal',
+            'closeOnPressEscape',
+            'showClose',
+            'beforeClose',
+          ],
+          template:
+            '<section v-if="modelValue" role="dialog" :aria-label="title" :data-size="size" :data-close-on-click-modal="String(closeOnClickModal)" :data-close-on-press-escape="String(closeOnPressEscape)" :data-show-close="String(showClose)"><slot /><slot name="footer" /></section>',
+        },
         ElForm: {
           props: ['labelPosition', 'labelWidth'],
           template: '<form :data-label-position="labelPosition"><slot /></form>',
@@ -273,16 +286,20 @@ async function click(wrapper: VueWrapper, label: string) {
 }
 
 const inlineConfirmButtons: Record<string, string> = {
-  删除所选记录: '确定删除',
-  重新整理所选: '确定',
-  清除失败记录: '确定清除',
+  删除所选记录: '删除记录',
+  重新整理所选: '重新整理',
+  清除失败记录: '清除失败记录',
 }
 
 async function triggerAction(wrapper: VueWrapper, label: string) {
   await click(wrapper, label)
   const confirmLabel = inlineConfirmButtons[label]
   if (confirmLabel) {
-    await click(wrapper, confirmLabel)
+    const popover = wrapper.get('[role="alertdialog"]')
+    const confirmBtn = popover.findAll('button').find((item) => item.text().trim() === confirmLabel)
+    expect(confirmBtn, `确认按钮 ${confirmLabel}`).toBeDefined()
+    await confirmBtn!.trigger('click')
+    await flushPromises()
   }
 }
 
@@ -810,31 +827,37 @@ describe('AppScrapeRecords 请求失败', () => {
     expect(pathCells).toHaveLength(3)
     expect(pathCells[2]!.text()).toContain('不整理')
 
-    await pathCells[0]!.trigger('mouseenter')
-    const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
-    expect(fullTooltip.exists()).toBe(true)
-    expect(fullTooltip.attributes('data-strategy')).toBe('fixed')
-    expect(JSON.parse(fullTooltip.attributes('data-popper-modifiers') || '[]')).toEqual([
-      { name: 'preventOverflow', options: { padding: 12 } },
-      { name: 'flip', options: { padding: 12 } },
-    ])
-    expect(fullTooltip.attributes('data-content')).toBe(
-      '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
-    )
-    expect(fullTooltip.attributes('data-content')).not.toContain('移动')
+    vi.useFakeTimers()
+    try {
+      await pathCells[0]!.trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(300)
+      const fullTooltip = wrapper.find('[data-testid="tooltip"][data-visible="true"]')
+      expect(fullTooltip.exists()).toBe(true)
+      expect(fullTooltip.attributes('data-strategy')).toBe('fixed')
+      expect(JSON.parse(fullTooltip.attributes('data-popper-modifiers') || '[]')).toEqual([
+        { name: 'preventOverflow', options: { padding: 12 } },
+        { name: 'flip', options: { padding: 12 } },
+      ])
+      expect(fullTooltip.attributes('data-content')).toBe(
+        '/source/movie.mkv\n到\n/dest/Movie (2024)/movie.mkv',
+      )
+      expect(fullTooltip.attributes('data-content')).not.toContain('移动')
 
-    await pathCells[1]!.trigger('mouseenter')
-    expect(
-      wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
-    ).toBe('-\n到\n-')
+      await pathCells[1]!.trigger('mouseenter')
+      expect(
+        wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
+      ).toBe('-\n到\n-')
 
-    await pathCells[2]!.trigger('mouseenter')
-    expect(
-      wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
-    ).toBe('/source/only.mkv\n到\n-')
+      await pathCells[2]!.trigger('mouseenter')
+      expect(
+        wrapper.find('[data-testid="tooltip"][data-visible="true"]').attributes('data-content'),
+      ).toBe('/source/only.mkv\n到\n-')
 
-    await pathCells[2]!.trigger('mouseleave')
-    expect(wrapper.find('[data-testid="tooltip"][data-visible="true"]').exists()).toBe(false)
+      await pathCells[2]!.trigger('mouseleave')
+      expect(wrapper.find('[data-testid="tooltip"][data-visible="true"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('分段状态筛选即时带参请求，表格挂 .qms-table，就地确认支持取消且详情弹窗无边框带复制按钮', async () => {
@@ -929,8 +952,8 @@ describe('AppScrapeRecords 请求失败', () => {
   })
 
   it.each([
-    ['删除所选记录', '确定删除', '/scrape/records?ids=2,7,9'],
-    ['重新整理所选', '确定', '/scrape/rename-failed?ids=2,7,9'],
+    ['删除所选记录', '删除记录', '/scrape/records?ids=2,7,9'],
+    ['重新整理所选', '重新整理', '/scrape/rename-failed?ids=2,7,9'],
   ])(
     '%s 在途期间防重入并禁用按钮与就地气泡，气泡打开时禁用内嵌 Tooltip',
     async (triggerLabel, confirmLabel, endpoint) => {
@@ -1049,15 +1072,15 @@ describe('AppScrapeRecords 请求失败', () => {
 
       await click(wrapper, '详情 301')
       const detailDialog = wrapper.get('[role="dialog"][aria-label="刮削详情"]')
-      expect(detailDialog.attributes('data-width')).toBe('var(--qms-dialog-width-lg)')
+      expect(detailDialog.attributes('data-size')).toBe('min(560px, 100vw)')
       expect(wrapper.get('[data-testid="el-descriptions"]').attributes('data-column')).toBe('1')
 
       await click(wrapper, '重新识别 301')
-      const rollbackDialog = wrapper.get('[role="dialog"][aria-label="注意"]')
+      const rollbackDialog = wrapper.get('[role="dialog"][aria-label="回滚刮削记录"]')
       expect(rollbackDialog.attributes('data-width')).toBe('var(--qms-dialog-width-xs)')
       expect(rollbackDialog.attributes('data-close-on-click-modal')).toBe('false')
 
-      await click(wrapper, '确认')
+      await click(wrapper, '确认回滚')
       const reScrapeDialog = wrapper.get('[role="dialog"][aria-label="重新识别"]')
       expect(reScrapeDialog.attributes('data-width')).toBe('var(--qms-dialog-width-lg)')
       expect(reScrapeDialog.get('form').attributes('data-label-position')).toBe('top')
@@ -2156,7 +2179,7 @@ describe('ScrapeRecordDetailDialog 桌面端详情跨列布局', () => {
         global: {
           plugins: [ElementPlus],
           stubs: {
-            ElDialog: { template: '<div role="dialog"><slot /></div>' },
+            ElDrawer: { template: '<div role="dialog"><slot /></div>' },
           },
         },
       })

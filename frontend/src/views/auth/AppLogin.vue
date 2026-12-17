@@ -126,7 +126,8 @@ onMounted(() => {
 
 <style scoped>
 .login-container {
-  min-height: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
   display: flex;
   flex-direction: column;
   background: var(--qms-bg-canvas);
@@ -158,6 +159,7 @@ onMounted(() => {
   letter-spacing: -0.02em;
   color: var(--qms-text-primary);
   margin: 0 0 6px 0;
+  text-wrap: balance;
 }
 
 .login-subtitle {

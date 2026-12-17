@@ -46,11 +46,11 @@ describe('AppBackupRestore', () => {
     await flushPromises()
 
     const pageText = wrapper.text()
-    expect(pageText).toContain('提示：恢复结束后服务保持暂停，需重启应用服务后重新登录')
+    expect(pageText).toContain('恢复结束后服务保持暂停，需重启应用服务后重新登录')
     expect(pageText).toContain('原 config/')
     expect(pageText).toContain('encryption.key')
-    expect(pageText.indexOf('提示：恢复结束后服务保持暂停')).toBeLessThan(
-      pageText.indexOf('重要提示：当前备份与恢复功能仍在完善'),
+    expect(pageText.indexOf('恢复结束后服务保持暂停')).toBeLessThan(
+      pageText.indexOf('当前备份与恢复功能仍在完善'),
     )
 
     const uploadOption = wrapper
@@ -280,7 +280,7 @@ describe('恢复结果与重启服务交互', () => {
       expect(wrapper.get('[role="dialog"]').text()).toContain(expectedTitle)
       await button(wrapper, '重启服务')!.trigger('click')
       await flushPromises()
-      expect(button(wrapper, '正在重启服务')!.attributes('disabled')).toBeDefined()
+      expect(button(wrapper, '正在重启服务…')!.attributes('disabled')).toBeDefined()
       expect(wrapper.text()).toContain('正在等待服务重新上线')
       expect(wrapper.text()).toContain(expectedTitle)
       http.get.mockRejectedValue(

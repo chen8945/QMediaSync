@@ -60,6 +60,14 @@ const pagerCount = computed(() => (props.isMobile ? 5 : 7))
   justify-content: center;
   flex-wrap: wrap;
   gap: 8px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.responsive-pagination :deep(.btn-prev),
+.responsive-pagination :deep(.btn-next),
+.responsive-pagination :deep(.el-pager li) {
+  touch-action: manipulation;
+  user-select: none;
 }
 
 .responsive-pagination :deep(.el-pagination__total),
@@ -90,9 +98,18 @@ const pagerCount = computed(() => (props.isMobile ? 5 : 7))
   .responsive-pagination :deep(.el-pagination.is-background .btn-prev),
   .responsive-pagination :deep(.el-pagination.is-background .btn-next),
   .responsive-pagination :deep(.el-pagination.is-background .el-pager li) {
-    min-width: 36px;
-    height: 36px;
-    line-height: 36px;
+    position: relative;
+    min-width: 38px;
+    height: 38px;
+    line-height: 38px;
+  }
+
+  .responsive-pagination :deep(.el-pagination.is-background .btn-prev::after),
+  .responsive-pagination :deep(.el-pagination.is-background .btn-next::after),
+  .responsive-pagination :deep(.el-pagination.is-background .el-pager li::after) {
+    content: '';
+    position: absolute;
+    inset: -3px;
   }
 }
 </style>

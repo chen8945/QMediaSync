@@ -72,7 +72,7 @@ describe('首页小时趋势', () => {
     expect(wrapper.find('path.trend-area').exists()).toBe(true)
     expect(wrapper.find('polyline').exists()).toBe(true)
     expect(wrapper.findAll('rect.throttled')).toHaveLength(2)
-    const buttons = wrapper.findAll('button[aria-pressed]')
+    const buttons = wrapper.findAll('.chart-legend button[aria-pressed]')
     for (const button of buttons) {
       await button.trigger('click')
       expect(button.attributes('aria-pressed')).toBe('false')
@@ -85,7 +85,7 @@ describe('首页小时趋势', () => {
 
   it('键盘选择首尾小时，展示对应精确值和单位，Escape 和失焦清除明细', async () => {
     const { wrapper } = await render()
-    const plot = wrapper.get('[role="group"]')
+    const plot = wrapper.get('.chart-plot[role="group"]')
     await plot.trigger('keydown', { key: 'ArrowRight' })
     expect(wrapper.get('time').text()).toBe(formatDateTime(start))
     await plot.trigger('keydown', { key: 'End' })
@@ -107,7 +107,7 @@ describe('首页小时趋势', () => {
   it('按实际容器宽度定位鼠标和触屏选择，触屏移出后保留明细', async () => {
     const { wrapper } = await render()
     await resizeTo(300)
-    const plot = wrapper.get('[role="group"]')
+    const plot = wrapper.get('.chart-plot[role="group"]')
     vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
       left: 10,
       width: 300,
@@ -143,7 +143,7 @@ describe('首页小时趋势', () => {
     queuedFrames.clear()
     rafSpy.mockClear()
     cafSpy.mockClear()
-    const plot = wrapper.get('[role="group"]')
+    const plot = wrapper.get('.chart-plot[role="group"]')
     const rectSpy = vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
       left: 10,
       width: 300,
@@ -201,13 +201,13 @@ describe('首页小时趋势', () => {
     for (const node of wrapper.findAll('svg *')) {
       expect(Object.values(node.attributes()).join(' ')).not.toMatch(/NaN|Infinity/)
     }
-    await wrapper.get('[role="group"]').trigger('keydown', { key: 'Home' })
+    await wrapper.get('.chart-plot[role="group"]').trigger('keydown', { key: 'Home' })
     expect(wrapper.findAll('dd').map((item) => item.text())).toEqual(['0 次', '0 次', '0 ms'])
   })
 
   it('刷新进行中保留图表并阻止重复请求，失败保留明细，成功 null 清空', async () => {
     const { wrapper, get } = await render()
-    await wrapper.get('[role="group"]').trigger('keydown', { key: 'End' })
+    await wrapper.get('.chart-plot[role="group"]').trigger('keydown', { key: 'End' })
     let reject!: (error: Error) => void
     get.mockImplementationOnce(
       () =>
@@ -236,7 +236,7 @@ describe('首页小时趋势', () => {
   it('明细槽位常驻占位避免悬停跳动，点击柱条可锁定并在再次点击时解除锁定', async () => {
     const { wrapper } = await render()
     await resizeTo(300)
-    const plot = wrapper.get('[role="group"]')
+    const plot = wrapper.get('.chart-plot[role="group"]')
     vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
       left: 10,
       width: 300,
@@ -266,7 +266,7 @@ describe('首页小时趋势', () => {
   it('失焦仅清除悬停态并保留已锁定时段，悬停或锁定时非选中柱条降暗', async () => {
     const { wrapper } = await render()
     await resizeTo(300)
-    const plot = wrapper.get('[role="group"]')
+    const plot = wrapper.get('.chart-plot[role="group"]')
     vi.spyOn(plot.element, 'getBoundingClientRect').mockReturnValue({
       left: 10,
       width: 300,
@@ -362,7 +362,7 @@ describe('首页小时趋势', () => {
     })
 
     const sevenDaysTab = wrapper
-      .findAll('button[role="tab"]')
+      .findAll('.chart-range-switch button[aria-pressed]')
       .find((button) => button.text().trim() === '7 天')!
     await sevenDaysTab.trigger('click')
     await flushPromises()
@@ -377,7 +377,7 @@ describe('首页小时趋势', () => {
     expect(wrapper.get('[aria-label="请求汇总"]').text()).toContain('3,500')
     expect(wrapper.findAll('rect.requests')).toHaveLength(2)
 
-    await wrapper.get('[role="group"]').trigger('keydown', { key: 'End' })
+    await wrapper.get('.chart-plot[role="group"]').trigger('keydown', { key: 'End' })
     expect(wrapper.get('time').text()).toBe('2026-12-01')
     expect(wrapper.get('[aria-live="polite"]').findAll('dd')[0]?.text()).toBe('2,000 次')
   })

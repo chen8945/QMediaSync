@@ -23,26 +23,9 @@
     "
   >
     <span style="color: #92400e; font-weight: 500">
-      安全模式（?safe_theme=1）：已跳过自定义 CSS，可一键清空或退出安全模式。
+      安全模式（?safe_theme=1）：已跳过自定义 CSS，可一键清空或退出安全模式
     </span>
     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-      <button
-        type="button"
-        class="safe-theme-banner__btn"
-        style="
-          background: #b45309;
-          color: #ffffff;
-          border: 0;
-          border-radius: 8px;
-          padding: 5px 12px;
-          font-size: 12px;
-          font-weight: 500;
-          cursor: pointer;
-        "
-        @click="handleClearAndExit"
-      >
-        清空并恢复
-      </button>
       <button
         type="button"
         class="safe-theme-banner__btn"
@@ -51,14 +34,37 @@
           color: #92400e;
           border: 1px solid #f59e0b;
           border-radius: 8px;
-          padding: 5px 12px;
+          padding: 6px 12px;
+          min-height: 32px;
           font-size: 12px;
           font-weight: 500;
           cursor: pointer;
+          touch-action: manipulation;
+          user-select: none;
         "
         @click="handleExitSafeMode"
       >
         退出安全模式
+      </button>
+      <button
+        type="button"
+        class="safe-theme-banner__btn"
+        style="
+          background: #b45309;
+          color: #ffffff;
+          border: 0;
+          border-radius: 8px;
+          padding: 6px 12px;
+          min-height: 32px;
+          font-size: 12px;
+          font-weight: 500;
+          cursor: pointer;
+          touch-action: manipulation;
+          user-select: none;
+        "
+        @click="handleClearAndExit"
+      >
+        清空并恢复
       </button>
     </div>
   </div>
@@ -78,13 +84,15 @@ const {
 <style scoped>
 @media (max-width: 768px) {
   .safe-theme-banner {
-    padding: 8px 12px !important;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+      8px max(12px, env(safe-area-inset-left, 0px)) !important;
     font-size: 12px !important;
     gap: 8px !important;
   }
 
   .safe-theme-banner__btn {
-    padding: 4px 10px !important;
+    min-height: 36px !important;
+    padding: 6px 12px !important;
   }
 }
 </style>

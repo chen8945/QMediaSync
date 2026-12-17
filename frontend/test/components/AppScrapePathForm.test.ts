@@ -87,7 +87,7 @@ const mountForm = async (existing?: Partial<ScrapePath>, accountList = accounts)
   const submit = async () => {
     await wrapper
       .findAll('button')
-      .find((button) => button.text() === (existing ? '保存修改' : '确定添加'))!
+      .find((button) => button.text() === (existing ? '保存修改' : '添加刮削目录'))!
       .trigger('click')
     await flushPromises()
   }
@@ -720,7 +720,7 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
   it('最小视频文件大小支持无损字节往返（1 B / 0.5 MiB）与小数 MiB 编辑', async () => {
     const preserved = await mountForm({ min_video_size_bytes: 1 })
     const sizeField = field(preserved.wrapper, '最小视频文件大小')
-    expect(sizeField.text()).toContain('MiB')
+    expect(sizeField.text()).toContain('MB')
     expect(sizeField.text()).toContain('1 B')
     await preserved.submit()
     expect(preserved.http.post).toHaveBeenCalledWith(

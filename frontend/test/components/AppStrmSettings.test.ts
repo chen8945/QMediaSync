@@ -368,7 +368,7 @@ describe('STRM 设置双卡片与 115 播放设置', () => {
     await flushPromises()
 
     const sizeItem = formItemByProp(wrapper, 'min_video_size_mib')
-    expect(sizeItem.text()).toContain('MiB')
+    expect(sizeItem.text()).toContain('MB')
     expect(sizeItem.text()).toContain('1 B')
 
     // 仅修改无关字段保存，1 B 原样回传

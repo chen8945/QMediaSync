@@ -141,7 +141,7 @@ onMounted(() => {
           </el-button>
           <InlineConfirmPopover
             title="确定撤销除当前设备外的所有登录设备吗？"
-            description="撤销后其他设备需要重新登录。"
+            description="撤销后其他设备需要重新登录"
             confirm-text="撤销"
             confirm-type="danger"
             placement="bottom-end"
@@ -177,15 +177,15 @@ onMounted(() => {
       >
         <template v-if="!isMobile">
           <el-table-column label="状态" width="104">
-            <template #default="{ row }">
-              <el-tag :type="row.current ? 'success' : 'info'">
+            <template #default="{ row, $index }">
+              <el-tag v-if="$index >= 0" :type="row.current ? 'success' : 'info'">
                 {{ row.current ? '当前设备' : '其他设备' }}
               </el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="ip_address" label="登录 IP" width="140">
-            <template #default="{ row }">
-              <span class="qms-mono qms-tabular">{{ row.ip_address }}</span>
+            <template #default="{ row, $index }">
+              <span v-if="$index >= 0" class="qms-mono qms-tabular">{{ row.ip_address }}</span>
             </template>
           </el-table-column>
           <el-table-column
@@ -195,13 +195,17 @@ onMounted(() => {
             :show-overflow-tooltip="{ popperClass: 'qms-contained-tooltip', strategy: 'fixed' }"
           />
           <el-table-column label="最后活跃" width="160">
-            <template #default="{ row }">
-              <span class="qms-tabular">{{ formatDateTime(row.last_seen_at) }}</span>
+            <template #default="{ row, $index }">
+              <span v-if="$index >= 0" class="qms-tabular">{{
+                formatDateTime(row.last_seen_at)
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column label="过期时间" width="160">
-            <template #default="{ row }">
-              <span class="qms-tabular">{{ formatDateTime(row.expires_at) }}</span>
+            <template #default="{ row, $index }">
+              <span v-if="$index >= 0" class="qms-tabular">{{
+                formatDateTime(row.expires_at)
+              }}</span>
             </template>
           </el-table-column>
         </template>
@@ -236,7 +240,7 @@ onMounted(() => {
             <InlineConfirmPopover
               v-if="$index >= 0"
               title="确定撤销该登录设备吗？"
-              description="撤销后该设备需要重新登录。"
+              description="撤销后该设备需要重新登录"
               confirm-text="撤销"
               confirm-type="danger"
               :placement="isMobile ? 'top-end' : 'left'"
@@ -246,6 +250,7 @@ onMounted(() => {
             >
               <template #reference>
                 <el-button
+                  class="session-revoke-btn"
                   type="danger"
                   size="small"
                   :icon="Delete"
@@ -262,6 +267,13 @@ onMounted(() => {
             </InlineConfirmPopover>
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty description="暂无登录设备" :image-size="72">
+            <el-button size="small" :icon="Refresh" :loading="loading" @click="loadSessions">
+              刷新
+            </el-button>
+          </el-empty>
+        </template>
       </el-table>
     </section>
   </div>
@@ -332,6 +344,12 @@ onMounted(() => {
   font-size: var(--qms-font-size-micro, 11.5px);
   line-height: 1.45;
   color: var(--qms-text-secondary);
+}
+
+@media (pointer: coarse) {
+  .session-revoke-btn {
+    min-height: 36px;
+  }
 }
 
 @media (max-width: 768px) {

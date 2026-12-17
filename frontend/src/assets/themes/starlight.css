@@ -5,6 +5,7 @@ html[data-theme='starlight'] {
   --qms-bg-canvas: #f5f3ee;
   --qms-bg-sidebar: #edeae2;
   --qms-bg-surface: #fdfcfa;
+  --qms-bg-elevated: #fdfcfa;
   --qms-bg-grouped: #f4f1ea;
   --qms-bg-subtle: #f8f6f1;
   --qms-bg-track: rgba(96, 86, 70, 0.11);

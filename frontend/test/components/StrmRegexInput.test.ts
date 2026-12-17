@@ -171,7 +171,7 @@ describe('正则排除名称输入', () => {
     await controls[2]!.trigger('click')
     await vi.waitFor(() => expect(wrapper.find('.qms-inline-confirm').exists()).toBe(true))
     expect(wrapper.get('.qms-inline-confirm').text()).toContain('清空当前列表？')
-    expect(wrapper.get('.qms-inline-confirm').text()).toContain('保存后生效。')
+    expect(wrapper.get('.qms-inline-confirm').text()).toContain('保存后生效')
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     await wrapper
       .get('.qms-inline-confirm')

@@ -224,7 +224,7 @@ const handleItemAction = (item: AttentionItem) => {
         >
           <el-icon><WarningFilled /></el-icon>
         </span>
-        <span class="attention-heading">需要处理</span>
+        <h2 class="attention-heading">需要处理</h2>
         <span class="attention-sep" aria-hidden="true">·</span>
         <span class="attention-text">{{ singleItem.title }}</span>
       </div>
@@ -260,18 +260,24 @@ const handleItemAction = (item: AttentionItem) => {
           </el-tag>
         </div>
         <div v-if="!expanded" class="attention-pills">
-          <button
+          <el-tooltip
             v-for="item in attentionItems"
             :key="item.key"
-            type="button"
-            class="attention-pill"
-            :class="`is-${item.severity}`"
-            :title="item.title"
-            @click="handleItemAction(item)"
+            :content="item.title"
+            placement="top"
+            popper-class="qms-contained-tooltip"
+            :popper-options="{ strategy: 'fixed' }"
           >
-            <span class="attention-dot" :class="`is-${item.severity}`" aria-hidden="true" />
-            <span>{{ item.shortLabel }}</span>
-          </button>
+            <button
+              type="button"
+              class="attention-pill qms-tabular"
+              :class="`is-${item.severity}`"
+              @click="handleItemAction(item)"
+            >
+              <span class="attention-dot" :class="`is-${item.severity}`" aria-hidden="true" />
+              <span>{{ item.shortLabel }}</span>
+            </button>
+          </el-tooltip>
         </div>
         <el-button
           link
@@ -423,8 +429,8 @@ const handleItemAction = (item: AttentionItem) => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid var(--qms-border-default, var(--el-border-color-lighter));
   border-radius: var(--qms-radius-pill, 999px);
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
@@ -433,6 +439,8 @@ const handleItemAction = (item: AttentionItem) => {
   font-size: var(--qms-font-size-micro, 12px);
   line-height: 1;
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   white-space: nowrap;
   transition:
     border-color var(--qms-duration-fast) var(--qms-ease-out),
@@ -539,10 +547,15 @@ const handleItemAction = (item: AttentionItem) => {
 
   .attention-toggle {
     order: 2;
-    width: 28px;
-    height: 28px;
+    width: 44px;
+    height: 44px;
     padding: 0;
     justify-content: center;
+  }
+
+  .attention-pill {
+    min-height: 44px;
+    padding: 0 12px;
   }
 
   .attention-toggle :deep(.el-icon) {

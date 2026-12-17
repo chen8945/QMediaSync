@@ -36,7 +36,7 @@ describe('首页状态卡片加载与空态守卫', () => {
     })
     await nextTick()
 
-    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.compact-empty-row').exists()).toBe(false)
     expect(wrapper.find('.status-badge').exists()).toBe(false)
 
     resolveStats({
@@ -78,7 +78,7 @@ describe('首页状态卡片加载与空态守卫', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    expect(wrapper.find('.compact-empty-row').exists()).toBe(true)
   })
 
   it('VersionManager 加载中抑制空态，加载完成后渲染版本与构建时间', async () => {
@@ -160,7 +160,11 @@ describe('首页状态卡片加载与空态守卫', () => {
     const hint = wrapper.get('.last-throttle-hint')
     expect(hint.text()).toContain('上次限流：')
     expect(hint.text()).toContain('2 小时前')
-    expect(hint.attributes('title')).toBe(formatDateTime(lastThrottleMs))
+    expect(
+      wrapper
+        .findAllComponents({ name: 'ElTooltip' })
+        .some((tooltip) => tooltip.props('content') === formatDateTime(lastThrottleMs)),
+    ).toBe(true)
     expect(hint.attributes('aria-label')).toBe(`上次限流：${formatDateTime(lastThrottleMs)}`)
   })
 })

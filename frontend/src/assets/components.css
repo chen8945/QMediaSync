@@ -329,9 +329,13 @@
   animation: qms-pulse-dot 2s ease-in-out infinite;
 }
 
-.qms-fade-enter-active,
-.qms-fade-leave-active {
+.qms-fade-enter-active {
   transition: opacity var(--qms-duration-base) var(--qms-ease-out);
+}
+
+.qms-fade-leave-active {
+  transition: opacity 100ms var(--qms-ease-out);
+  pointer-events: none;
 }
 
 .qms-fade-enter-from,
@@ -339,11 +343,17 @@
   opacity: 0;
 }
 
-.qms-pop-enter-active,
-.qms-pop-leave-active {
+.qms-pop-enter-active {
   transition:
     opacity var(--qms-duration-fast) var(--qms-ease-out),
     transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.qms-pop-leave-active {
+  transition:
+    opacity 100ms var(--qms-ease-out),
+    transform 100ms var(--qms-ease-out);
+  pointer-events: none;
 }
 
 .qms-pop-enter-from,
@@ -371,8 +381,9 @@
 
 .qms-card-list-leave-active {
   transition:
-    opacity var(--qms-duration-fast) var(--qms-ease-in),
-    transform var(--qms-duration-fast) var(--qms-ease-in);
+    opacity var(--qms-duration-fast) var(--qms-ease-out),
+    transform var(--qms-duration-fast) var(--qms-ease-out);
+  pointer-events: none;
 }
 
 .qms-card-list-enter-from,
@@ -382,11 +393,17 @@
 }
 
 /* 批量操作条入场与离场过渡 */
-.qms-batch-bar-enter-active,
-.qms-batch-bar-leave-active {
+.qms-batch-bar-enter-active {
   transition:
     opacity var(--qms-duration-fast) var(--qms-ease-out),
     transform var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+.qms-batch-bar-leave-active {
+  transition:
+    opacity 100ms var(--qms-ease-out),
+    transform 100ms var(--qms-ease-out);
+  pointer-events: none;
 }
 
 .qms-batch-bar-enter-from,
@@ -829,6 +846,48 @@
   transition: background-color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
 }
 
-.qms-task-toast-action:hover {
-  background: var(--qms-brand-soft, rgba(64, 158, 255, 0.12));
+@media (hover: hover) {
+  .qms-task-toast-action:hover {
+    background: var(--qms-brand-soft, rgba(64, 158, 255, 0.12));
+  }
+}
+
+.qms-prose {
+  text-wrap: pretty;
+}
+
+.qms-setting-group__title,
+.qms-form-section-title {
+  text-wrap: balance;
+}
+
+/* 路径头部截断：优先保留末端目录与文件名，搭配内层 <bdi dir="ltr"> 避免 RTL 标点重排 */
+.qms-path-truncate {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qms-path-truncate > bdi {
+  unicode-bidi: isolate;
+}
+
+/* 主题切换 View Transitions 圆形扩散视图层控制 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
 }

@@ -16,7 +16,7 @@
 
     <!-- 任务基本信息 -->
     <section class="qms-card task-section-card" v-loading="showTaskLoading">
-      <h3>任务信息</h3>
+      <h2>任务信息</h2>
       <el-descriptions
         class="qms-descriptions task-info-descriptions"
         :column="detailColumns"

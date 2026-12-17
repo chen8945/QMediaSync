@@ -12,6 +12,7 @@ import { httpKey } from '@/http/client'
 import appRouter from '@/router'
 import {
   APPEARANCE_STORAGE_KEY,
+  CUSTOM_CSS_STORAGE_KEY,
   USER_CUSTOM_CSS_STYLE_ID,
   initAppearance,
   resetAppearanceForTests,
@@ -29,10 +30,10 @@ const seedCustomCss = (css: string) => {
     JSON.stringify({
       version: 1,
       theme: 'dark',
-      customCss: css,
       customCssEnabled: true,
     }),
   )
+  localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, css)
 }
 
 describe('SafeThemeBanner', () => {
@@ -74,8 +75,9 @@ describe('SafeThemeBanner', () => {
     expect(window.location.search).toBe('')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
     const saved = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
-    expect(saved.customCss).toBe('')
+    expect(saved.customCss).toBeUndefined()
     expect(saved.customCssEnabled).toBe(false)
+    expect(localStorage.getItem(CUSTOM_CSS_STORAGE_KEY)).toBeNull()
     wrapper.unmount()
   })
 
@@ -255,7 +257,12 @@ describe('SafeThemeBanner', () => {
     expect(router.currentRoute.value.query).toEqual({ tab: '1' })
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe(unsavedDraft)
 
-    // 动态路径参数切换仍按 routeView.path 重建页面实例
+    // 先放弃未保存草稿，再验证动态路径参数切换仍按 routeView.path 重建页面实例
+    const discardBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '放弃更改')
+    expect(discardBtn).toBeDefined()
+    await discardBtn!.trigger('click')
+    await flushPromises()
+
     await router.push('/sync-directory/edit/1')
     await flushPromises()
     expect(editMountCount).toBe(1)

@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
-    title="注意"
+    title="回滚刮削记录"
     width="var(--qms-dialog-width-xs)"
     :close-on-click-modal="false"
     :close-on-press-escape="!submitting"
@@ -16,8 +16,8 @@
     <template #footer>
       <div class="dialog-footer">
         <el-button :disabled="Boolean(submitting)" @click="handleCancel">取消</el-button>
-        <el-button type="primary" :loading="Boolean(submitting)" @click="emit('confirm')">
-          确认
+        <el-button type="warning" :loading="Boolean(submitting)" @click="emit('confirm')">
+          确认回滚
         </el-button>
       </div>
     </template>

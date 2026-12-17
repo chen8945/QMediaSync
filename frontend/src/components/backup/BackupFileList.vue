@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { fetchBackupFiles, type BackupFile } from '@/api/backup'
+import MiddleTruncateText from '@/components/common/MiddleTruncateText.vue'
 import ResponsiveRecordTable from '@/components/records/ResponsiveRecordTable.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHttpClient } from '@/http/client'
@@ -79,10 +80,20 @@ onUnmounted(() => {
     <div class="file-list-header qms-card-sm">
       <div class="file-list-toolbar">
         <span v-if="directory" class="backup-directory">
-          备份目录：<span class="qms-mono backup-directory-path">{{ directory }}</span>
+          备份目录：<el-tooltip
+            :content="directory"
+            placement="top"
+            popper-class="qms-contained-tooltip"
+            :popper-options="{ strategy: 'fixed' }"
+          >
+            <span class="qms-mono qms-path-truncate backup-directory-path"
+              ><bdi dir="ltr">{{ directory }}</bdi></span
+            >
+          </el-tooltip>
         </span>
         <el-button
           size="small"
+          class="backup-refresh-btn"
           :icon="Refresh"
           :loading="loading"
           :disabled="disabled"
@@ -92,7 +103,7 @@ onUnmounted(() => {
         </el-button>
       </div>
       <p class="file-list-notice">
-        列表仅表示文件存在，每次恢复时会校验所选备份。上传或手动放入目录的文件不参与自动清理，需自行删除。
+        列表仅表示文件存在，每次恢复时会校验所选备份。上传或手动放入目录的文件不参与自动清理，需自行删除
       </p>
     </div>
     <el-alert
@@ -112,8 +123,25 @@ onUnmounted(() => {
       :empty-text="loadError ? '文件列表暂不可用，请刷新重试' : '备份目录中暂无 ZIP 文件'"
       @action="handleAction"
     >
+      <template #empty>
+        <el-empty
+          :description="loadError ? '文件列表暂不可用，请刷新重试' : '备份目录中暂无 ZIP 文件'"
+          :image-size="56"
+        >
+          <el-button size="small" :icon="Refresh" :loading="loading" @click="loadFiles">
+            刷新文件列表
+          </el-button>
+        </el-empty>
+      </template>
       <template #cell-file_name="{ row }">
-        <span class="qms-mono backup-file-name">{{ row.file_name }}</span>
+        <el-tooltip
+          :content="row.file_name"
+          placement="top"
+          popper-class="qms-contained-tooltip"
+          :popper-options="{ strategy: 'fixed' }"
+        >
+          <MiddleTruncateText class="qms-mono backup-file-name" :text="row.file_name" />
+        </el-tooltip>
       </template>
       <template #cell-file_size="{ row }">
         <span class="qms-tabular">{{ formatFileSize(row.file_size) }}</span>
@@ -148,14 +176,23 @@ onUnmounted(() => {
 }
 
 .backup-directory {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
   font-size: var(--qms-font-size-sub, 13px);
   color: var(--qms-text-secondary);
-  overflow-wrap: anywhere;
 }
 
 .backup-directory-path {
+  display: inline-block;
+  max-width: min(420px, 65vw);
   color: var(--qms-text-primary);
   font-size: var(--qms-font-size-caption, 12.5px);
+}
+
+.backup-refresh-btn {
+  min-height: 32px;
 }
 
 .file-list-notice {
@@ -171,13 +208,15 @@ onUnmounted(() => {
 
 .backup-file-name {
   font-size: var(--qms-font-size-caption, 12.5px);
-  overflow-wrap: anywhere;
-  word-break: break-all;
 }
 
 @media (max-width: 768px) {
   .file-list-header {
     padding: 10px 12px;
+  }
+
+  .backup-refresh-btn {
+    min-height: 44px;
   }
 }
 </style>

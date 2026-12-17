@@ -34,7 +34,7 @@ describe('AppMobileHeader 快速跳转入口与图标规范', () => {
     const router = await createHeaderRouter()
     const wrapper = mount(AppMobileHeader, {
       props: {
-        title: '控制台',
+        title: '仪表盘',
         username: 'admin',
         isMenuOpen: false,
       },
@@ -57,7 +57,7 @@ describe('AppMobileHeader 快速跳转入口与图标规范', () => {
         provideQuickJumpTrigger(onOpen, enabled)
         return () =>
           h(AppMobileHeader, {
-            title: '控制台',
+            title: '仪表盘',
             username: 'admin',
             isMenuOpen: false,
           })

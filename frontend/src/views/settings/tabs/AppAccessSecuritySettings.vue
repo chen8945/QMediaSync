@@ -337,14 +337,14 @@ onMounted(() => {
     >
       <SettingSection
         title="受信任访问来源"
-        description="通过反向代理或自定义域名访问管理页面时，可在此补充允许的浏览器来源地址，保存后立即生效。"
+        description="通过反向代理或自定义域名访问管理页面时，可在此补充允许的浏览器来源地址，保存后立即生效"
       >
         <SettingRow
           label="受信任来源列表"
           prop="trustedOriginsText"
           :error="fieldErrors.trustedOrigins"
           layout="stacked"
-          description="每行填写一个完整来源（格式：http(s)://主机[:端口]，不含路径），留空表示仅信任当前访问域名。"
+          description="每行填写一个完整来源（格式：http(s)://主机[:端口]，不含路径），留空表示仅信任当前访问域名"
         >
           <el-input
             v-model="formData.trustedOriginsText"
@@ -352,6 +352,9 @@ onMounted(() => {
             :rows="4"
             :disabled="formDisabled"
             aria-label="受信任来源列表"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
             placeholder="例如：&#10;https://qms.example.com&#10;http://192.168.1.10:12333"
             class="setting-wide-input qms-mono"
             @input="fieldErrors.trustedOrigins = ''"
@@ -368,14 +371,14 @@ onMounted(() => {
 
       <SettingSection
         title="受信任反向代理"
-        description="配置允许透传客户端真实 IP 与协议头的反向代理地址，确保登录限流与安全校验准确识别访客来源。"
+        description="配置允许透传客户端真实 IP 与协议头的反向代理地址，确保登录限流与安全校验准确识别访客来源"
       >
         <SettingRow
           label="受信任代理 IP / 网段"
           prop="trustedProxiesText"
           :error="fieldErrors.trustedProxies"
           layout="stacked"
-          description="默认已信任本机与局域网/Docker 常见私网代理（127.0.0.1/8、::1/128、10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、fc00::/7）；如使用公网云服务器反代可按需补充代理 IP 或网段，保存即时生效。"
+          description="默认已信任本机与局域网/Docker 常见私网代理（127.0.0.1/8、::1/128、10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、fc00::/7）；如使用公网云服务器反代可按需补充代理 IP 或网段，保存即时生效"
         >
           <el-input
             v-model="formData.trustedProxiesText"
@@ -383,6 +386,9 @@ onMounted(() => {
             :rows="6"
             :disabled="formDisabled"
             aria-label="受信任代理 IP / 网段"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
             placeholder="每行一个 IP 或 CIDR 网段，例如：&#10;127.0.0.1/8&#10;192.168.0.0/16&#10;203.0.113.10"
             class="setting-wide-input qms-mono"
             @input="fieldErrors.trustedProxies = ''"
@@ -402,9 +408,9 @@ onMounted(() => {
                   恢复默认私网代理
                 </el-button>
                 <InlineConfirmPopover
-                  title="确认清空受信任代理列表？"
-                  description="清空并保存后，系统将不再信任任何反向代理转发的访客地址头，可随时恢复默认。"
-                  confirm-text="确认清空"
+                  title="清空受信任代理列表？"
+                  description="清空并保存后，系统将不再信任任何反向代理转发的访客地址头，可随时恢复默认"
+                  confirm-text="清空列表"
                   confirm-type="danger"
                   :disabled="formDisabled || parsedProxies.length === 0"
                   @confirm="clearProxies"
@@ -430,11 +436,12 @@ onMounted(() => {
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="Check"
               :loading="saving"
               :disabled="formDisabled"
-              @click="saveSettings"
+              @click.prevent="saveSettings"
             >
               保存设置
             </el-button>
@@ -483,7 +490,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  max-width: 680px;
+  max-width: 600px;
 }
 
 .list-count {
@@ -498,9 +505,17 @@ onMounted(() => {
   gap: 8px;
 }
 
+.proxy-quick-actions :deep(.el-button--small) {
+  min-height: 32px;
+}
+
 @media (max-width: 768px) {
   .list-meta-row {
     max-width: none;
+  }
+
+  .proxy-quick-actions :deep(.el-button--small) {
+    min-height: 44px;
   }
 }
 </style>

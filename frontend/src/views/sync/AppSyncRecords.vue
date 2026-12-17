@@ -17,6 +17,7 @@
         />
         <div class="sync-batch-bar">
           <el-button
+            class="sync-batch-toggle-btn"
             :type="batchMode ? 'primary' : undefined"
             :plain="batchMode"
             size="small"
@@ -44,9 +45,9 @@
           </div>
           <div class="sync-batch-strip__actions">
             <InlineConfirmPopover
-              :title="`确认删除选中的 ${selectedIds.length} 条同步记录？`"
-              description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
-              confirm-text="确定删除"
+              :title="`删除选中的 ${selectedIds.length} 条同步记录？`"
+              description="仅删除同步历史记录，不影响网盘与本地媒体文件"
+              confirm-text="删除记录"
               confirm-type="danger"
               :disabled="selectedIds.length === 0 || hasActiveDeleteMutation || isQueryRefreshing"
               :loading="batchDeleteLoading"
@@ -93,6 +94,9 @@
             >
               <el-button v-if="isEmptyFilteredResult" @click="resetStatusFilter">
                 查看全部
+              </el-button>
+              <el-button v-else type="primary" plain @click="router.push('/sync-directories')">
+                前往同步目录
               </el-button>
             </el-empty>
           </div>
@@ -218,9 +222,9 @@
             </el-button>
             <InlineConfirmPopover
               v-if="!batchMode && isDeletableRecord(row)"
-              :title="`确认删除同步记录 #${row.id}？`"
-              description="仅删除同步历史记录，不影响网盘与本地媒体文件。"
-              confirm-text="确定删除"
+              :title="`删除同步记录 #${row.id}？`"
+              description="仅删除同步历史记录，不影响网盘与本地媒体文件"
+              confirm-text="删除记录"
               confirm-type="danger"
               placement="left"
               :disabled="hasActiveDeleteMutation || isQueryRefreshing"
@@ -261,16 +265,22 @@
         <template #cell-start_time="{ row }">
           <span
             class="qms-tabular"
+            :tabindex="row.start_time ? 0 : undefined"
             @mouseenter="showTimeTooltip($event, row.start_time)"
             @mouseleave="hideTimeTooltip($event)"
+            @focusin="showTimeTooltip($event, row.start_time)"
+            @focusout="hideTimeTooltip($event)"
             >{{ row.start_time ? formatRelativeTime(row.start_time, relativeNowMs) : '-' }}</span
           >
         </template>
         <template #cell-end_time="{ row }">
           <span
             class="qms-tabular"
+            :tabindex="row.end_time ? 0 : undefined"
             @mouseenter="showTimeTooltip($event, row.end_time)"
             @mouseleave="hideTimeTooltip($event)"
+            @focusin="showTimeTooltip($event, row.end_time)"
+            @focusout="hideTimeTooltip($event)"
             >{{ row.end_time ? formatRelativeTime(row.end_time, relativeNowMs) : '-' }}</span
           >
         </template>
@@ -516,7 +526,7 @@ const {
   pruneOn: syncRecords,
 })
 
-const showTimeTooltip = (event: MouseEvent, timestamp: number | null | undefined) => {
+const showTimeTooltip = (event: Event, timestamp: number | null | undefined) => {
   if (!timestamp || isQueryRefreshing.value) {
     clearTimeTooltip()
     return
@@ -969,6 +979,10 @@ watch(statusFilter, () => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.sync-batch-toggle-btn {
+  min-width: 74px;
 }
 
 .sync-batch-strip {

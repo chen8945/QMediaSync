@@ -27,7 +27,7 @@
       <InlineConfirmPopover
         v-if="clearable"
         title="清空当前列表？"
-        description="保存后生效。"
+        description="保存后生效"
         confirm-text="清空"
         confirm-type="danger"
         :disabled="disabled || !modelValue.length"
@@ -47,6 +47,11 @@
         aria-label="正则排除名称"
         :aria-invalid="!!draftCheck.error"
         placeholder="输入一条正则后按回车添加"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         size="default"
         :disabled="disabled"
         @keydown.enter="handleEnter"
@@ -136,7 +141,7 @@ function addPattern() {
 }
 
 function handleEnter(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   addPattern()
 }
@@ -148,7 +153,7 @@ function cancelInput() {
 }
 
 function handleEscape(event: KeyboardEvent) {
-  if (event.isComposing || props.disabled) return
+  if (event.isComposing || event.keyCode === 229 || props.disabled) return
   event.preventDefault()
   event.stopPropagation()
   cancelInput()

@@ -44,15 +44,18 @@ const load = async (nextPage = 1) => {
 }
 watch(
   [() => props.syncId, () => props.status],
-  () => {
+  ([nextSyncId], [prevSyncId]) => {
     controller?.abort()
-    entries.value = []
-    total.value = 0
-    recorded.value = false
-    page.value = 1
+    const syncChanged = nextSyncId !== prevSyncId
+    if (syncChanged) {
+      entries.value = []
+      total.value = 0
+      recorded.value = false
+      page.value = 1
+    }
     loading.value = false
     errorMessage.value = ''
-    if (props.status >= 2) void load()
+    if (props.status >= 2) void load(syncChanged ? 1 : page.value)
   },
   { immediate: true },
 )
@@ -70,7 +73,7 @@ onBeforeUnmount(() => controller?.abort())
     :aria-busy="showInitialLoading || isPageRefreshing || undefined"
   >
     <div v-if="isPageRefreshing" class="qms-refresh-bar" aria-hidden="true" />
-    <span v-if="errorMessage"
+    <span v-if="errorMessage" class="scan-failures-error" role="alert"
       >{{ errorMessage }} <el-button link @click="load(requestedPage)">重试</el-button></span
     >
     <div
@@ -86,8 +89,12 @@ onBeforeUnmount(() => controller?.abort())
         />
       </div>
       <ul class="scan-failures">
-        <li v-for="(failure, index) in entries" :key="index" class="scan-failure-item">
-          <span class="scan-failure-text">{{ formatFailureCopyText(failure) }}</span>
+        <li
+          v-for="(failure, index) in entries"
+          :key="`${failure.kind}:${failure.path}:${index}`"
+          class="scan-failure-item"
+        >
+          <span class="scan-failure-text qms-mono">{{ formatFailureCopyText(failure) }}</span>
           <CopyTextButton
             :text="formatFailureCopyText(failure)"
             icon-only
@@ -114,6 +121,10 @@ onBeforeUnmount(() => controller?.abort())
 </template>
 
 <style scoped>
+.scan-failures-error {
+  color: var(--qms-danger, var(--el-color-danger));
+}
+
 .scan-failures-container {
   display: flex;
   flex-direction: column;

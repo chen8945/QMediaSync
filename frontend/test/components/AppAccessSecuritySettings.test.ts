@@ -161,7 +161,7 @@ describe('AppAccessSecuritySettings 访问与代理安全', () => {
     await click('清空列表')
     const confirmBtn = new DOMWrapper(document.body)
       .findAll('.qms-inline-confirm button')
-      .find((btn) => btn.text().trim() === '确认清空')
+      .find((btn) => btn.text().trim() === '清空列表')
     expect(confirmBtn).toBeDefined()
     await confirmBtn!.trigger('click')
     await flushPromises()

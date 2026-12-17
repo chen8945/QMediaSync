@@ -69,9 +69,9 @@ const confirmDelete = async (wrapper: VueWrapper) => {
   const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="删除"]')
   expect(popover, '删除确认气泡').toBeTruthy()
   const confirm = Array.from(popover!.querySelectorAll('button')).find(
-    (button) => button.textContent?.trim() === '确定删除',
+    (button) => button.textContent?.trim() === '删除分类',
   )
-  expect(confirm, '确定删除按钮').toBeDefined()
+  expect(confirm, '删除分类按钮').toBeDefined()
   confirm!.click()
   await flushPromises()
 }
@@ -145,7 +145,7 @@ describe('分类策略请求', () => {
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
     expect(dialog.props('width')).toBe('var(--qms-dialog-width-md)')
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '保存修改')
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalledWith(`${message}；${warning}`)
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -186,7 +186,7 @@ describe('分类策略请求', () => {
     const region = type === 'movie' ? 'en' : 'CN'
     selects[0].vm.$emit('update:modelValue', [region])
     selects[1].vm.$emit('update:modelValue', [18])
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '添加分类')
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/${type}-categories`, {
       id: 0,
       name: 'keep category',
@@ -221,7 +221,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     await dialog.get('input').setValue('edited name')
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '保存修改')
     expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/scrape/${type}-categories`, {
       ...(type === 'movie' ? movie : tvshow),
       name: 'edited name',
@@ -239,7 +239,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '添加分类')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '添加分类')
     expect(http.post).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -252,7 +252,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     http.get.mockResolvedValue(failureBody)
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '保存修改')
     expect(dialog.props('modelValue')).toBe(false)
     expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('编辑成功')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
@@ -267,7 +267,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')
     http.get.mockRejectedValue(new Error('secret'))
-    await clickButton(wrapper.findComponent(ElDialog), '确认')
+    await clickButton(wrapper.findComponent(ElDialog), '保存修改')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('操作已成功，但刷新分类列表失败')
   })
 
@@ -298,7 +298,7 @@ describe('分类策略请求', () => {
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
     expect(dialog.props('closeOnClickModal')).toBe(false)
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '保存修改')
     expect(dialog.props('modelValue')).toBe(true)
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -369,7 +369,8 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
-    const confirmBtn = () => dialog.findAll('button').find((item) => item.text().trim() === '确认')!
+    const confirmBtn = () =>
+      dialog.findAll('button').find((item) => item.text().trim() === '保存修改')!
 
     await confirmBtn().trigger('click')
     await flushPromises()
@@ -476,7 +477,7 @@ describe('分类策略请求', () => {
     const dialog = wrapper.findComponent(ElDialog)
     await dialog
       .findAll('button')
-      .find((item) => item.text().trim() === '确认')!
+      .find((item) => item.text().trim() === '保存修改')!
       .trigger('click')
     await flushPromises()
 
@@ -531,7 +532,7 @@ describe('分类策略请求', () => {
     expect(dialog.get<HTMLInputElement>('input').element.value).toBe('')
     expect(dialog.findAllComponents(ElSelect)[0]!.props('modelValue')).toEqual([])
     expect(dialog.findAllComponents(ElSelect)[1]!.props('modelValue')).toEqual([])
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '添加分类')
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入分类名称'))
     expect(http.post).not.toHaveBeenCalled()
   })
@@ -552,7 +553,7 @@ describe('分类策略请求', () => {
     const wrapper = await mountPage(http)
     await clickButton(wrapper, '编辑分类')
     const dialog = wrapper.findComponent(ElDialog)
-    await clickButton(dialog, '确认')
+    await clickButton(dialog, '保存修改')
 
     // 保存已成功并关闭弹窗，列表刷新仍在途
     expect(dialog.props('modelValue')).toBe(false)
@@ -564,7 +565,7 @@ describe('分类策略请求', () => {
     expect(dialog.props('showClose')).toBe(true)
     expect(dialog.props('closeOnPressEscape')).toBe(true)
     const cancelBtn = dialog.findAll('button').find((item) => item.text().trim() === '取消')!
-    const confirmBtn = dialog.findAll('button').find((item) => item.text().trim() === '确认')!
+    const confirmBtn = dialog.findAll('button').find((item) => item.text().trim() === '添加分类')!
     expect(cancelBtn.attributes('disabled')).toBeUndefined()
     expect(confirmBtn.attributes('disabled')).toBeUndefined()
 

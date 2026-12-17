@@ -19,8 +19,10 @@
         >
           <el-input
             v-model="formData.username"
-            placeholder="请输入新的管理员用户名"
             aria-label="用户名"
+            autocomplete="username"
+            spellcheck="false"
+            autocapitalize="off"
             :disabled="formDisabled"
             maxlength="20"
             class="setting-text-input"
@@ -36,10 +38,10 @@
         >
           <el-input
             v-model="formData.currentPassword"
-            placeholder="请输入当前管理员密码"
             aria-label="当前密码"
             type="password"
             autocomplete="current-password"
+            spellcheck="false"
             :disabled="formDisabled"
             show-password
             maxlength="100"
@@ -56,10 +58,11 @@
         >
           <el-input
             v-model="formData.password"
-            placeholder="请输入新的管理员密码（留空不修改）"
+            placeholder="留空则不修改"
             aria-label="新密码"
             type="password"
             autocomplete="new-password"
+            spellcheck="false"
             :disabled="formDisabled"
             show-password
             maxlength="72"
@@ -71,10 +74,10 @@
         <SettingRow label="确认新密码" prop="confirmPassword" description="请再次输入新密码以确认">
           <el-input
             v-model="formData.confirmPassword"
-            placeholder="请再次输入密码"
             aria-label="确认新密码"
             type="password"
             autocomplete="new-password"
+            spellcheck="false"
             :disabled="formDisabled"
             show-password
             maxlength="72"
@@ -91,8 +94,10 @@
         >
           <el-input
             v-model="formData.totpCode"
-            placeholder="请输入 6 位动态验证码"
+            placeholder="6 位数字"
             aria-label="两步验证码"
+            autocomplete="one-time-code"
+            spellcheck="false"
             :disabled="formDisabled"
             maxlength="6"
             inputmode="numeric"
@@ -105,11 +110,12 @@
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :disabled="!canSubmit"
               :loading="saving"
               :icon="Check"
-              @click="saveSettings"
+              @click.prevent="saveSettings"
             >
               保存设置
             </el-button>
@@ -136,10 +142,8 @@
 
     <div class="security-content">
       <div class="warning-section">
-        <el-alert title="重要提醒" type="warning" :closable="false" show-icon>
-          <template #default>
-            用户名或密码修改后，你需要重新登录。请记好新的用户名和密码。
-          </template>
+        <el-alert title="修改后需重新登录" type="warning" :closable="false" show-icon>
+          <template #default> 用户名或密码修改后，需要重新登录，请妥善保存新凭据 </template>
         </el-alert>
       </div>
     </div>

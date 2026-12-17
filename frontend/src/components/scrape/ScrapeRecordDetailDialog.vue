@@ -1,8 +1,10 @@
 <template>
-  <el-dialog
+  <el-drawer
     :model-value="visible"
     title="刮削详情"
-    width="var(--qms-dialog-width-lg)"
+    direction="rtl"
+    size="min(560px, 100vw)"
+    class="scrape-detail-drawer"
     @update:model-value="emit('update:visible', $event)"
   >
     <div v-if="record" class="detail-content">
@@ -126,7 +128,9 @@
               record.subtitle_count || '-'
             }}</span></el-descriptions-item
           >
-          <el-descriptions-item label="分辨率">{{ record.resolution || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="分辨率"
+            ><span class="qms-tabular">{{ record.resolution || '-' }}</span></el-descriptions-item
+          >
           <el-descriptions-item label="分辨率等级">{{
             record.resolution_level || '-'
           }}</el-descriptions-item>
@@ -164,7 +168,7 @@
         </el-descriptions>
       </div>
     </div>
-  </el-dialog>
+  </el-drawer>
 </template>
 
 <script setup lang="ts">
@@ -191,8 +195,7 @@ const emit = defineEmits<{
 
 <style scoped>
 .detail-content {
-  max-height: min(65vh, 460px);
-  max-height: min(65dvh, 460px);
+  height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -236,8 +239,9 @@ const emit = defineEmits<{
   font-family: var(--qms-font-mono);
   white-space: pre-wrap;
   word-break: break-all;
-  max-height: 120px;
+  max-height: 140px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 @media (max-width: 768px) {

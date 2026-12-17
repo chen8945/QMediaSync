@@ -508,7 +508,7 @@ const isExpiringSoon = (expireTime: string): boolean => {
   margin: 0;
   padding: 6px 10px;
   border-radius: var(--qms-radius-control, 10px);
-  border-left: 3px solid var(--qms-danger);
+  border: 1px solid var(--qms-danger-border);
   background: var(--qms-danger-soft);
   color: var(--qms-danger);
   font-size: var(--qms-font-size-micro, 12px);

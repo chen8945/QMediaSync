@@ -118,7 +118,22 @@ onUnmounted(() => {
 
 <style scoped>
 .qms-copy-button {
+  position: relative;
   flex-shrink: 0;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.qms-copy-button.is-icon-only::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+@media (pointer: coarse) {
+  .qms-copy-button.is-icon-only::after {
+    inset: -10px;
+  }
 }
 
 .qms-copy-button__label {
@@ -167,7 +182,12 @@ onUnmounted(() => {
   --el-button-active-color: var(--qms-brand-active, var(--qms-brand, var(--el-color-primary)));
 }
 
-.qms-copy-button.is-icon-only:not(.is-copied):not(.is-disabled):hover,
+@media (hover: hover) {
+  .qms-copy-button.is-icon-only:not(.is-copied):not(.is-disabled):hover {
+    color: var(--qms-brand, var(--el-color-primary));
+  }
+}
+
 .qms-copy-button.is-icon-only:not(.is-copied):not(.is-disabled):focus-visible {
   color: var(--qms-brand, var(--el-color-primary));
 }

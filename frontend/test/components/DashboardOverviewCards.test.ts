@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElTooltip } from 'element-plus'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DashboardSummary } from '@/api/dashboard'
 import ActionRequiredCard from '@/components/dashboard/ActionRequiredCard.vue'
@@ -358,7 +358,11 @@ describe('首页总览子卡片', () => {
 
     const rows = wrapper.findAll('.activity-row')
     expect(rows[0]!.get('time').text()).toBe('15 分钟前')
-    expect(rows[0]!.get('time').attributes('title')).toBe(formatDateTime(finishedAt))
+    expect(
+      wrapper
+        .findAllComponents(ElTooltip)
+        .some((tooltip) => tooltip.props('content') === formatDateTime(finishedAt)),
+    ).toBe(true)
     expect(rows[0]!.text()).toContain('未完成')
     expect(rows[1]!.text()).toContain('已超时')
     expect(rows[2]!.get('.activity-kind.kind-backup').text()).toBe('备份')
@@ -444,9 +448,11 @@ describe('首页总览子卡片', () => {
 
     expect(wrapper.findAll('.schedule-row')).toHaveLength(5)
     expect(wrapper.findAll('.schedule-row')[0]!.get('time').text()).toBe('15 分钟后')
-    expect(wrapper.findAll('.schedule-row')[0]!.get('time').attributes('title')).toBe(
-      formatDateTime(items[0]!.next_run_at),
-    )
+    expect(
+      wrapper
+        .findAllComponents(ElTooltip)
+        .some((tooltip) => tooltip.props('content') === formatDateTime(items[0]!.next_run_at)),
+    ).toBe(true)
 
     await wrapper.findAll('.schedule-row')[1]!.trigger('click')
     expect(wrapper.emitted('navigate')).toEqual([['/settings/media-library#emby']])

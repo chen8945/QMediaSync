@@ -65,9 +65,22 @@ const normalizeAnnouncementHtml = (cleanHtml: string): string => {
   const template = document.createElement('template')
   template.innerHTML = cleanHtml
 
-  const elements = template.content.querySelectorAll('*')
-  for (const el of elements) {
-    if (!(el instanceof HTMLElement)) continue
+  const elements = Array.from(template.content.querySelectorAll('*'))
+  for (const rawEl of elements) {
+    if (!(rawEl instanceof HTMLElement)) continue
+    let el: HTMLElement = rawEl
+
+    if (el.tagName === 'H1' || el.tagName === 'H2') {
+      const replacement = document.createElement(el.tagName === 'H1' ? 'h3' : 'h4')
+      for (const attr of Array.from(el.attributes)) {
+        replacement.setAttribute(attr.name, attr.value)
+      }
+      while (el.firstChild) {
+        replacement.appendChild(el.firstChild)
+      }
+      el.replaceWith(replacement)
+      el = replacement
+    }
 
     let rawColor = el.style.color || ''
     if (el.tagName === 'FONT') {
@@ -166,8 +179,13 @@ const sanitizeHtml = (content: string): string => {
       class="announcement-section"
       title="系统公告"
       :icon="Bell"
-      :loading="announcementLoading"
+      :loading="announcementLoading && announcementList.length === 0"
     >
+      <template #skeleton>
+        <div class="announcement-skeleton" aria-hidden="true">
+          <el-skeleton animated :rows="2" />
+        </div>
+      </template>
       <div class="qms-grouped-list announcement-list">
         <div
           v-for="(announcement, index) in announcementList"
@@ -176,7 +194,7 @@ const sanitizeHtml = (content: string): string => {
         >
           <div class="announcement-body">
             <div class="announcement-header">
-              <div class="announcement-title">{{ announcement.title }}</div>
+              <h3 class="announcement-title">{{ announcement.title }}</h3>
               <div v-if="announcement.time" class="announcement-time qms-tabular">
                 {{ announcement.time }}
               </div>
@@ -225,12 +243,18 @@ const sanitizeHtml = (content: string): string => {
   white-space: nowrap;
 }
 
+.announcement-skeleton {
+  padding: 6px 2px;
+}
+
 .announcement-title {
+  margin: 0;
   font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   flex: 1 1 160px;
   min-width: 0;
+  text-wrap: balance;
 }
 
 .announcement-content .content-text {
@@ -249,6 +273,7 @@ const sanitizeHtml = (content: string): string => {
 .announcement-content .content-text :deep(table) {
   display: block;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-width: 100%;
 }
 
@@ -284,8 +309,10 @@ const sanitizeHtml = (content: string): string => {
   text-decoration: none;
 }
 
-.announcement-content .content-text :deep(a:hover) {
-  text-decoration: underline;
+@media (hover: hover) {
+  .announcement-content .content-text :deep(a:hover) {
+    text-decoration: underline;
+  }
 }
 
 .announcement-content .content-text :deep(.qms-announcement-danger) {

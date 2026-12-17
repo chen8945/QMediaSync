@@ -24,6 +24,12 @@
         >
           <el-input
             v-model="networkData.outbound_proxy_url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :placeholder="PROXY_URL_PLACEHOLDER"
             aria-label="出站代理地址"
             :disabled="inputsDisabled"
@@ -46,7 +52,7 @@
         <SettingRow
           v-if="activeGitHubChannel"
           label="当前生效通道"
-          description="检查更新与在线升级安装包将按当前生效通道下载。"
+          description="检查更新与在线升级安装包将按当前生效通道下载"
         >
           <div class="active-channel-display">
             <el-tag
@@ -68,10 +74,16 @@
           prop="github_mirror_url"
           :error="mirrorFieldError"
           layout="stacked"
-          description="支持前缀拼接地址或带 {url} 占位符的模板；仅支持 http:// 或 https://，不能包含用户名或密码。"
+          description="支持前缀拼接地址或带 {url} 占位符的模板；仅支持 http:// 或 https://，不能包含用户名或密码"
         >
           <el-input
             v-model="networkData.github_mirror_url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             placeholder="例如：https://mirror.example.com 或 https://mirror.example.com/{url}"
             aria-label="GitHub 加速镜像地址"
             :disabled="inputsDisabled"
@@ -109,6 +121,17 @@
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
+              type="primary"
+              native-type="submit"
+              size="large"
+              :icon="Check"
+              :loading="saving"
+              :disabled="isTesting || configLoading || !configLoaded"
+              @click.prevent="saveSettings"
+            >
+              保存设置
+            </el-button>
+            <el-button
               size="large"
               :icon="Connection"
               :loading="testingTarget === 'proxy'"
@@ -136,16 +159,6 @@
               全部测试
             </el-button>
             <el-button
-              type="primary"
-              size="large"
-              :icon="Check"
-              :loading="saving"
-              :disabled="isTesting || configLoading || !configLoaded"
-              @click="saveSettings"
-            >
-              保存
-            </el-button>
-            <el-button
               v-if="!configLoaded"
               size="large"
               :loading="configLoading"
@@ -170,7 +183,7 @@
       :dirty="isDirty"
       :saving="saving"
       :save-disabled="isTesting || configLoading || !configLoaded"
-      save-label="保存"
+      save-label="保存设置"
       @save="saveSettings"
       @discard="discardChanges"
     />

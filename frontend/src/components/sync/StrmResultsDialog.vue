@@ -133,8 +133,6 @@ async function load() {
     }
   } catch (error) {
     if (requestGate.isCurrent(requestId)) {
-      items.value = []
-      total.value = 0
       notifyHttpError(error, '读取 STRM 结果失败')
     }
   } finally {
@@ -195,10 +193,12 @@ watch(
 </script>
 
 <template>
-  <el-dialog
+  <el-drawer
     v-model="visible"
     title="STRM 后处理结果"
-    width="var(--qms-dialog-width-xl)"
+    direction="rtl"
+    size="min(920px, 100vw)"
+    class="strm-results-drawer"
     :close-on-click-modal="!hasActiveCancel"
     :close-on-press-escape="!hasActiveCancel"
     :show-close="!hasActiveCancel"
@@ -233,8 +233,12 @@ watch(
           :show-header="!isMobile"
           style="width: 100%"
           v-loading="showInitialLoading"
-          empty-text="暂无 STRM 后处理记录"
         >
+          <template #empty>
+            <el-empty description="暂无 STRM 后处理记录" :image-size="56">
+              <el-button size="small" :loading="loading" @click="load">刷新结果</el-button>
+            </el-empty>
+          </template>
           <template v-if="!isMobile">
             <el-table-column prop="id" label="任务 ID" width="90">
               <template #default="{ row, $index }">
@@ -260,7 +264,7 @@ watch(
             </el-table-column>
             <el-table-column label="文件或目录" min-width="180">
               <template #default="{ row, $index }">
-                <span v-if="$index >= 0" class="strm-results-dialog__target">
+                <span v-if="$index >= 0" class="strm-results-dialog__target qms-mono">
                   {{ row.file_name || row.directory_path || row.path || '批量文件' }}
                 </span>
               </template>
@@ -347,9 +351,9 @@ watch(
                       </el-button>
                       <InlineConfirmPopover
                         v-if="canCancelTask(row)"
-                        title="确定取消该 STRM 任务吗？"
-                        description="将中止尚未完成的任务及待处理子项。"
-                        confirm-text="确定取消"
+                        title="取消该 STRM 任务？"
+                        description="将中止尚未完成的任务及待处理子项"
+                        confirm-text="取消任务"
                         confirm-type="warning"
                         placement="top-end"
                         :loading="isCancelling(row.id)"
@@ -411,9 +415,9 @@ watch(
                     </el-button>
                     <InlineConfirmPopover
                       v-if="canCancelTask(row)"
-                      title="确定取消该 STRM 任务吗？"
-                      description="将中止尚未完成的任务及待处理子项。"
-                      confirm-text="确定取消"
+                      title="取消该 STRM 任务？"
+                      description="将中止尚未完成的任务及待处理子项"
+                      confirm-text="取消任务"
                       confirm-type="warning"
                       placement="top-end"
                       :loading="isCancelling(row.id)"
@@ -435,7 +439,7 @@ watch(
                     </InlineConfirmPopover>
                   </div>
                 </div>
-                <div class="strm-results-dialog__mobile-target">
+                <div class="strm-results-dialog__mobile-target qms-mono">
                   {{ row.file_name || row.directory_path || row.path || '批量文件' }}
                 </div>
                 <div
@@ -476,7 +480,7 @@ watch(
         @size-change="resizePage"
       />
     </div>
-  </el-dialog>
+  </el-drawer>
 </template>
 
 <style scoped>
@@ -514,8 +518,9 @@ watch(
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   overflow: auto;
-  max-height: min(56vh, 520px);
-  max-height: min(56dvh, 520px);
+  flex: 1 1 auto;
+  max-height: min(68vh, 640px);
+  max-height: min(68dvh, 640px);
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -570,7 +575,17 @@ watch(
 
 .strm-results-dialog__children-btn,
 .strm-results-dialog__cancel-btn {
-  padding: 0;
+  min-height: 32px;
+  padding: 0 4px;
+}
+
+@media (max-width: 768px) {
+  .strm-results-dialog__children-btn,
+  .strm-results-dialog__cancel-btn,
+  .strm-results-dialog__mobile-children-btn {
+    min-height: 44px;
+    padding: 0 6px;
+  }
 }
 
 .strm-results-dialog__mobile-row {

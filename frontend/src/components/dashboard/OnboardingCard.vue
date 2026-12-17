@@ -101,9 +101,11 @@ const progressScale = computed(() =>
         <div
           class="onboarding-progress"
           role="progressbar"
+          aria-label="快速上手完成进度"
           :aria-valuenow="completedCount"
           aria-valuemin="0"
           :aria-valuemax="steps.length"
+          :aria-valuetext="`已完成 ${completedCount} / ${steps.length} 步`"
         >
           <div class="onboarding-progress-track">
             <div
@@ -112,12 +114,7 @@ const progressScale = computed(() =>
             />
           </div>
         </div>
-        <el-button
-          link
-          size="small"
-          class="onboarding-dismiss-btn"
-          @click="emit('dismiss')"
-        >
+        <el-button link size="small" class="onboarding-dismiss-btn" @click="emit('dismiss')">
           {{ onboarding?.all_done ? '收起' : '跳过引导' }}
         </el-button>
       </div>
@@ -130,7 +127,7 @@ const progressScale = computed(() =>
         class="onboarding-step"
         :class="{ 'is-done': step.done }"
       >
-        <span class="step-badge" aria-hidden="true">
+        <span class="step-badge qms-tabular" aria-hidden="true">
           <el-icon v-if="step.done"><CircleCheckFilled /></el-icon>
           <span v-else>{{ index + 1 }}</span>
         </span>
@@ -169,8 +166,15 @@ const progressScale = computed(() =>
 }
 
 .onboarding-dismiss-btn {
-  padding: 0;
+  min-height: 32px;
+  padding: 0 4px;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+@media (max-width: 768px) {
+  .onboarding-dismiss-btn {
+    min-height: 44px;
+  }
 }
 
 .onboarding-progress-track {

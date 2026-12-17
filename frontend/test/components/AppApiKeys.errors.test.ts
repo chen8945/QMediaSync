@@ -75,8 +75,8 @@ const confirmInlineDelete = async (wrapper: VueWrapper, index = 0) => {
   await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
   const confirmButton = visibleConfirmPopovers()[0]!
     .findAll('button')
-    .find((button) => button.text() === '确定删除')
-  expect(confirmButton, '确定删除').toBeDefined()
+    .find((button) => button.text() === '删除')
+  expect(confirmButton, '删除').toBeDefined()
   await confirmButton!.trigger('click')
   await flushPromises()
 }
@@ -312,7 +312,9 @@ describe('API Key 请求失败行为', () => {
 
     const wrapper = await mountPage(http)
     const deleteButtons = () =>
-      wrapper.findAllComponents(ElButton).filter((button) => button.text() === '删除')
+      wrapper
+        .findAllComponents(ElButton)
+        .filter((button) => button.classes().includes('api-key-row-delete-btn'))
     const switches = () => wrapper.findAllComponents(ElSwitch)
 
     // 确认后进入删除在途：当前行按钮 loading + disabled、开关 disabled，其他行不受影响，重触发不发二次 DELETE

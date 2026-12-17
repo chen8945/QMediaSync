@@ -35,7 +35,7 @@
         class="qms-sidebar-theme-btn"
         :title="isDark ? '切换为浅色模式' : '切换为深色模式'"
         :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'"
-        @click="emit('toggleDark')"
+        @click="handleThemeToggleClick"
       >
         <Transition name="qms-theme-icon" mode="out-in">
           <el-icon :key="isDark ? 'dark' : 'light'" :size="16" aria-hidden="true">
@@ -59,7 +59,7 @@
         <!-- 如果是子菜单 -->
         <el-sub-menu v-if="menu.children && menu.children.length > 0" :index="menu.path">
           <template #title>
-            <el-icon>
+            <el-icon aria-hidden="true">
               <component :is="menu.iconComponent" :key="menu.meta.icon" />
             </el-icon>
             <span>{{ menu.meta.title }}</span>
@@ -71,7 +71,7 @@
         </el-sub-menu>
         <!-- 如果是普通菜单 -->
         <el-menu-item v-else :index="menu.path">
-          <el-icon>
+          <el-icon aria-hidden="true">
             <component :is="menu.iconComponent" :key="menu.meta.icon" />
           </el-icon>
           <span class="qms-menu-item-label">{{ menu.meta.title }}</span>
@@ -143,7 +143,7 @@
         >
           <div :id="logoutTitleId" class="qms-sidebar-logout-popover__title">退出当前登录？</div>
           <p :id="logoutDescId" class="qms-sidebar-logout-popover__desc">
-            退出后需重新验证管理员密码。
+            退出后需重新验证管理员密码
           </p>
           <div class="qms-sidebar-logout-popover__actions">
             <el-button
@@ -187,6 +187,7 @@ import { Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import type { PageMeta } from '@/router/pageMeta'
+import type { ThemeTransitionOrigin } from '@/theme/appearance'
 
 const props = withDefaults(
   defineProps<{
@@ -206,9 +207,23 @@ const props = withDefaults(
 const emit = defineEmits<{
   toggleMenu: []
   closeMenu: []
-  toggleDark: []
+  toggleDark: [origin?: ThemeTransitionOrigin]
   logout: []
 }>()
+
+const handleThemeToggleClick = (event: MouseEvent) => {
+  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (event.clientX || event.clientY) {
+    emit('toggleDark', { x: event.clientX, y: event.clientY })
+    return
+  }
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    emit('toggleDark', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+    return
+  }
+  emit('toggleDark')
+}
 
 const route = useRoute()
 const router = useRouter()

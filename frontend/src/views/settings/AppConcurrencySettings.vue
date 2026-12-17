@@ -2,16 +2,17 @@
   <div class="main-content-container thread-settings-container">
     <PageHeader />
 
-    <el-form :model="formData" scroll-to-error class="thread-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="thread-form" @submit.prevent="saveSettings">
       <SettingSection title="通用并发" description="控制下载、上传并发任务数与文件列表分页参数">
         <SettingRow
           label="同时下载任务数量"
           prop="downloadThreads"
-          description="同时处理的下载任务数，也是每秒启动任务数的上限，范围 1 到 10。调低时让正在处理的任务完成，暂停状态不变。"
+          description="同时处理的下载任务数，也是每秒启动任务数的上限，范围 1 到 10。调低时让正在处理的任务完成，暂停状态不变"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.downloadThreads"
+              aria-label="同时下载任务数量"
               :min="THREAD_LIMITS.downloadThreads.min"
               :max="THREAD_LIMITS.downloadThreads.max"
               :precision="0"
@@ -26,11 +27,12 @@
         <SettingRow
           label="同时上传任务数量"
           prop="uploadThreads"
-          description="同时处理的上传任务数，包含准备、秒传等待和完成处理，范围 1 到 10，默认 1。调低时让正在处理的任务完成，暂停状态不变。多个任务共用网盘接口请求上限，增加任务数不会提高每秒请求上限。"
+          description="同时处理的上传任务数，包含准备、秒传等待和完成处理，范围 1 到 10，默认 1。调低时让正在处理的任务完成，暂停状态不变。多个任务共用网盘接口请求上限，增加任务数不会提高每秒请求上限"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.uploadThreads"
+              aria-label="同时上传任务数量"
               :min="THREAD_LIMITS.uploadThreads.min"
               :max="THREAD_LIMITS.uploadThreads.max"
               :step="1"
@@ -46,11 +48,12 @@
         <SettingRow
           label="文件列表每页查询数量"
           prop="fileListPageSize"
-          description="网盘文件列表接口每页返回的文件数量。网络较慢时可减小此值避免超时，范围 100 到 1150，默认 1150。"
+          description="网盘文件列表接口每页返回的文件数量。网络较慢时可减小此值避免超时，范围 100 到 1150，默认 1150"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.fileListPageSize"
+              aria-label="文件列表每页查询数量"
               :min="THREAD_LIMITS.fileListPageSize.min"
               :max="THREAD_LIMITS.fileListPageSize.max"
               :precision="0"
@@ -70,11 +73,12 @@
         <SettingRow
           label="115 接口每秒请求数量"
           prop="fileDetailThreads"
-          description="控制 115 开放平台每秒请求上限，影响同步与文件查询速度，范围 2 到 10。"
+          description="控制 115 开放平台每秒请求上限，影响同步与文件查询速度，范围 2 到 10"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.fileDetailThreads"
+              aria-label="115 接口每秒请求数量"
               :min="THREAD_LIMITS.fileDetailThreads.min"
               :max="THREAD_LIMITS.fileDetailThreads.max"
               :precision="0"
@@ -89,125 +93,134 @@
         <SettingRow
           label="启用秒传等待"
           prop="uploadRapidWaitEnabled"
-          description="上传初始化未命中秒传时，按配置重复尝试秒传；默认关闭。"
+          description="上传初始化未命中秒传时，按配置重复尝试秒传，默认关闭"
         >
           <el-switch
             v-model="formData.uploadRapidWaitEnabled"
+            aria-label="启用秒传等待"
             :active-value="true"
             :inactive-value="false"
             :disabled="loading"
           />
         </SettingRow>
 
-        <SettingRow
-          label="最小等待文件大小"
-          prop="uploadRapidWaitMinSizeMiB"
-          description="小于该大小的文件不进入秒传等待。设置为 0 表示不限制。"
-        >
-          <div class="setting-number-control">
-            <el-input-number
-              v-model="formData.uploadRapidWaitMinSizeMiB"
-              :min="0"
-              :max="MAX_SAFE_MIB"
-              :step="100"
-              :disabled="loading || !formData.uploadRapidWaitEnabled"
-              controls-position="right"
-              class="setting-number-input qms-tabular"
-              @update:model-value="minSizeBaseline.edited = true"
-            />
-            <span class="field-unit">MiB</span>
-          </div>
-          <template v-if="minSizeExactHint" #extra>
-            <p>{{ minSizeExactHint }}</p>
-          </template>
-        </SettingRow>
+        <div v-show="formData.uploadRapidWaitEnabled" class="rapid-wait-subfields">
+          <SettingRow
+            label="最小等待文件大小"
+            prop="uploadRapidWaitMinSizeMiB"
+            description="小于该大小的文件不进入秒传等待，设置为 0 表示不限制"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitMinSizeMiB"
+                aria-label="最小等待文件大小（MB）"
+                :min="0"
+                :max="MAX_SAFE_MIB"
+                :step="100"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+                @update:model-value="minSizeBaseline.edited = true"
+              />
+              <span class="field-unit">MB</span>
+            </div>
+            <template v-if="minSizeExactHint" #extra>
+              <p>{{ minSizeExactHint }}</p>
+            </template>
+          </SettingRow>
 
-        <SettingRow
-          label="强制等待文件大小"
-          prop="uploadRapidWaitForceSizeMiB"
-          description="达到该大小的文件会等待到超时。设置为 0 表示不启用强制等待。"
-        >
-          <div class="setting-number-control">
-            <el-input-number
-              v-model="formData.uploadRapidWaitForceSizeMiB"
-              :min="0"
-              :max="MAX_SAFE_MIB"
-              :step="100"
-              :disabled="loading || !formData.uploadRapidWaitEnabled"
-              controls-position="right"
-              class="setting-number-input qms-tabular"
-              @update:model-value="forceSizeBaseline.edited = true"
-            />
-            <span class="field-unit">MiB</span>
-          </div>
-          <template v-if="forceSizeExactHint" #extra>
-            <p>{{ forceSizeExactHint }}</p>
-          </template>
-        </SettingRow>
+          <SettingRow
+            label="强制等待文件大小"
+            prop="uploadRapidWaitForceSizeMiB"
+            description="达到该大小的文件会等待到超时，设置为 0 表示不启用强制等待"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitForceSizeMiB"
+                aria-label="强制等待文件大小（MB）"
+                :min="0"
+                :max="MAX_SAFE_MIB"
+                :step="100"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+                @update:model-value="forceSizeBaseline.edited = true"
+              />
+              <span class="field-unit">MB</span>
+            </div>
+            <template v-if="forceSizeExactHint" #extra>
+              <p>{{ forceSizeExactHint }}</p>
+            </template>
+          </SettingRow>
 
-        <SettingRow
-          label="等待间隔"
-          prop="uploadRapidWaitIntervalSeconds"
-          description="没秒传成功时，每隔多少秒再问一次 115。间隔越短越快发现秒传，接口请求也会更多。"
-        >
-          <div class="setting-number-control">
-            <el-input-number
-              v-model="formData.uploadRapidWaitIntervalSeconds"
-              :min="RAPID_WAIT_LIMITS.intervalSeconds.min"
-              :max="RAPID_WAIT_LIMITS.intervalSeconds.max"
-              :step="10"
-              :precision="0"
-              :disabled="loading || !formData.uploadRapidWaitEnabled"
-              controls-position="right"
-              class="setting-number-input qms-tabular"
-            />
-            <span class="field-unit">秒</span>
-          </div>
-        </SettingRow>
+          <SettingRow
+            label="等待间隔"
+            prop="uploadRapidWaitIntervalSeconds"
+            description="未命中秒传时每隔多少秒重试一次，间隔越短越快发现秒传，接口请求也会更多"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitIntervalSeconds"
+                aria-label="等待间隔（秒）"
+                :min="RAPID_WAIT_LIMITS.intervalSeconds.min"
+                :max="RAPID_WAIT_LIMITS.intervalSeconds.max"
+                :step="10"
+                :precision="0"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+              />
+              <span class="field-unit">秒</span>
+            </div>
+          </SettingRow>
 
-        <SettingRow
-          label="等待超时"
-          prop="uploadRapidWaitTimeoutSeconds"
-          description="最多等多久。到点后就停止等待，不会因为上面的间隔更长而多等；设置为 0 表示不等待，未命中秒传时直接进入真实上传。"
-        >
-          <div class="setting-number-control">
-            <el-input-number
-              v-model="formData.uploadRapidWaitTimeoutSeconds"
-              :min="RAPID_WAIT_LIMITS.timeoutSeconds.min"
-              :max="RAPID_WAIT_LIMITS.timeoutSeconds.max"
-              :step="60"
-              :precision="0"
-              :disabled="loading || !formData.uploadRapidWaitEnabled"
-              controls-position="right"
-              class="setting-number-input qms-tabular"
-            />
-            <span class="field-unit">秒</span>
-          </div>
-        </SettingRow>
+          <SettingRow
+            label="等待超时"
+            prop="uploadRapidWaitTimeoutSeconds"
+            description="最长等待时间，到点即停止等待；设置为 0 表示不等待，未命中秒传时直接进入真实上传"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitTimeoutSeconds"
+                aria-label="等待超时（秒）"
+                :min="RAPID_WAIT_LIMITS.timeoutSeconds.min"
+                :max="RAPID_WAIT_LIMITS.timeoutSeconds.max"
+                :step="60"
+                :precision="0"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+              />
+              <span class="field-unit">秒</span>
+            </div>
+          </SettingRow>
 
-        <SettingRow
-          label="超时后跳过真实上传"
-          prop="uploadRapidWaitSkipUpload"
-          description="开启后，秒传等待超时不会进入分片上传；该任务不会生成后续 STRM。"
-        >
-          <el-switch
-            v-model="formData.uploadRapidWaitSkipUpload"
-            :active-value="true"
-            :inactive-value="false"
-            :disabled="loading || !formData.uploadRapidWaitEnabled"
-          />
-        </SettingRow>
+          <SettingRow
+            label="超时后跳过真实上传"
+            prop="uploadRapidWaitSkipUpload"
+            description="开启后，秒传等待超时不会进入分片上传，该任务不会生成后续 STRM"
+          >
+            <el-switch
+              v-model="formData.uploadRapidWaitSkipUpload"
+              aria-label="超时后跳过真实上传"
+              :active-value="true"
+              :inactive-value="false"
+              :disabled="loading || !formData.uploadRapidWaitEnabled"
+            />
+          </SettingRow>
+        </div>
       </SettingSection>
 
       <SettingSection title="OpenList" description="控制 OpenList 接口并发数与失败重试策略">
         <SettingRow
           label="OpenList 接口并发数量"
           prop="openlistQPS"
-          description="控制 OpenList 接口同时执行的请求数，影响同步速度，范围 2 到 10。"
+          description="控制 OpenList 接口同时执行的请求数，影响同步速度，范围 2 到 10"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.openlistQPS"
+              aria-label="OpenList 接口并发数量"
               :min="THREAD_LIMITS.openlistQPS.min"
               :max="THREAD_LIMITS.openlistQPS.max"
               :precision="0"
@@ -222,11 +235,12 @@
         <SettingRow
           label="OpenList 接口重试次数"
           prop="openlistRetryCount"
-          description="OpenList 接口请求失败后的重试次数。超过次数仍失败时会停止同步；次数越多，失败场景下耗时越长。范围 1 到 10。"
+          description="OpenList 接口请求失败后的重试次数，超过次数仍失败时会停止同步，范围 1 到 10"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.openlistRetryCount"
+              aria-label="OpenList 接口重试次数"
               :min="THREAD_LIMITS.openlistRetry.min"
               :max="THREAD_LIMITS.openlistRetry.max"
               :precision="0"
@@ -241,11 +255,12 @@
         <SettingRow
           label="OpenList 接口重试间隔"
           prop="openlistRetryDelay"
-          description="OpenList 接口每次重试的间隔时间，间隔越大失败后恢复越慢，范围 30 到 3600 秒。"
+          description="OpenList 接口每次重试的间隔时间，间隔越大失败后恢复越慢，范围 30 到 3600 秒"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.openlistRetryDelay"
+              aria-label="OpenList 接口重试间隔（秒）"
               :min="THREAD_LIMITS.openlistRetryDelay.min"
               :max="THREAD_LIMITS.openlistRetryDelay.max"
               :precision="0"
@@ -265,11 +280,12 @@
         <SettingRow
           label="百度网盘接口每秒请求数量"
           prop="baiduPanApiQPS"
-          description="控制百度网盘开放平台每秒请求上限，独立于 115 速率，范围 1 到 10，默认 3。"
+          description="控制百度网盘开放平台每秒请求上限，独立于 115 速率，范围 1 到 10，默认 3"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.baiduPanApiQPS"
+              aria-label="百度网盘接口每秒请求数量"
               :min="THREAD_LIMITS.baiduPanApiQPS.min"
               :max="THREAD_LIMITS.baiduPanApiQPS.max"
               :step="1"
@@ -286,11 +302,12 @@
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :loading="loading"
               :disabled="!configLoaded"
               :icon="Check"
-              @click="saveSettings"
+              @click.prevent="saveSettings"
             >
               保存设置
             </el-button>
@@ -314,14 +331,16 @@
       @close="loadError = null"
     />
 
-    <div class="security-content" style="margin-top: 20px">
+    <div class="security-content thread-usage-tips">
       <div class="warning-section">
         <el-alert title="使用提示" type="warning" :closable="false" show-icon>
           <template #default>
-            请求频率过高可能导致 115 或百度网盘提示访问量过高，一般建议总并发控制在合理范围内。<br />
-            如果还授权了其他第三方平台，也要把它们的请求量一起算进去。<br />
-            如果日志提示访问量过高或触发限流，请适当降低对应网盘的每秒请求数量。<br />
-            如果下载文件时出现 403，请降低同时下载任务数量。<br />
+            <ul class="usage-tip-list">
+              <li>请求频率过高可能导致 115 或百度网盘提示访问量过高，建议总并发控制在合理范围内</li>
+              <li>若还授权了其他第三方平台，应将其请求量一并计入</li>
+              <li>若日志提示访问量过高或触发限流，请适当降低对应网盘的每秒请求数量</li>
+              <li>若下载文件时出现 403，请降低同时下载任务数量</li>
+            </ul>
           </template>
         </el-alert>
       </div>
@@ -671,3 +690,17 @@ async function saveSettings() {
   }
 }
 </script>
+
+<style scoped>
+.thread-usage-tips {
+  margin-top: 20px;
+}
+
+.usage-tip-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+</style>

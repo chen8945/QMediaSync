@@ -29,13 +29,17 @@ const renderQrCode = async () => {
     const qrCodeModule = (await import('qrcode')) as QrCodeModule
     const toCanvas = qrCodeModule.default?.toCanvas ?? qrCodeModule.toCanvas
     if (token !== renderToken || canvasRef.value !== canvas) return
+    const rootStyle =
+      typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null
+    const qrFg = rootStyle?.getPropertyValue('--qms-qr-fg').trim() || '#1f2937'
+    const qrBg = rootStyle?.getPropertyValue('--qms-qr-bg').trim() || '#ffffff'
     await toCanvas(canvas, content, {
       width: 220,
       margin: 2,
       errorCorrectionLevel: 'M',
       color: {
-        dark: '#1f2937',
-        light: '#ffffff',
+        dark: qrFg,
+        light: qrBg,
       },
     })
     if (token === renderToken) renderError.value = ''
@@ -75,6 +79,7 @@ watch(
 <style scoped>
 .v115-qr-code {
   position: relative;
+  width: min(220px, 55vw, 38vh);
   width: min(220px, 55vw, 38dvh);
   aspect-ratio: 1;
   padding: 10px;
@@ -97,7 +102,7 @@ watch(
   place-items: center;
   padding: 16px;
   text-align: center;
-  color: var(--el-color-danger);
+  color: var(--qms-danger, var(--el-color-danger));
   background-color: var(--qms-bg-surface, var(--el-bg-color));
   background-image: linear-gradient(
     var(--qms-danger-soft, var(--el-color-danger-light-9)),

@@ -1,5 +1,8 @@
-import { reactive, ref, toValue } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { defineComponent, h, reactive, ref, toValue } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { ElMessageBox } from 'element-plus'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { describe, expect, it, vi } from 'vitest'
 import {
   cloneSettingsValue,
   isSettingsValueEqual,
@@ -125,5 +128,62 @@ describe('useSettingsDirty', () => {
     const cloned = cloneSettingsValue(source)
     cloned.list[0]!.k = 2
     expect(source.list[0]!.k).toBe(1)
+  })
+
+  it('在路由组件内仅脏态拦截离页与 beforeunload，同路径参数切换放行且卸载清理监听', async () => {
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const draft = ref('initial')
+
+    const SettingsPage = defineComponent({
+      setup() {
+        const { markSaved } = useSettingsDirty(draft)
+        markSaved()
+        return () => h('div', draft.value)
+      },
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/settings', component: SettingsPage },
+        { path: '/other', component: { template: '<div>other</div>' } },
+      ],
+    })
+    await router.push('/settings')
+    await router.isReady()
+
+    const wrapper = mount({ template: '<router-view />' }, { global: { plugins: [router] } })
+    try {
+      // 干净态不注册 beforeunload
+      expect(addSpy.mock.calls.filter(([event]) => event === 'beforeunload')).toHaveLength(0)
+
+      // 脏态挂载 beforeunload，且同路径 query/hash 切换不拦截
+      draft.value = 'modified'
+      await flushPromises()
+      expect(addSpy.mock.calls.filter(([event]) => event === 'beforeunload')).toHaveLength(1)
+
+      await router.replace('/settings?tab=1#sec')
+      await flushPromises()
+      expect(confirmSpy).not.toHaveBeenCalled()
+
+      // 跨路径跳转时取消则停留原页，确认则放行
+      confirmSpy.mockRejectedValueOnce('cancel')
+      await router.push('/other')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/settings')
+
+      confirmSpy.mockResolvedValueOnce('confirm' as never)
+      await router.push('/other')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/other')
+      expect(
+        removeSpy.mock.calls.filter(([event]) => event === 'beforeunload').length,
+      ).toBeGreaterThanOrEqual(1)
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
   })
 })

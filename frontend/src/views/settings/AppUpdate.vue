@@ -117,7 +117,8 @@ const latestAvailableUpdate = computed(() =>
 )
 
 const hasCurrentAsLatest = computed(
-  () => !latestAvailableUpdate.value && updateList.value.some((item) => item.latest && item.current),
+  () =>
+    !latestAvailableUpdate.value && updateList.value.some((item) => item.latest && item.current),
 )
 
 const channelTagType = computed<'success' | 'primary' | 'info'>(() => {
@@ -134,15 +135,15 @@ const channelTagType = computed<'success' | 'primary' | 'info'>(() => {
 const channelModeHint = computed(() => {
   switch (updateChannelStatus.value?.mode) {
     case 'custom_mirror':
-      return '当前通过自定义 GitHub 加速镜像获取版本信息与安装包。'
+      return '当前通过自定义 GitHub 加速镜像获取版本信息与安装包'
     case 'proxy':
-      return '当前通过系统出站代理访问 GitHub 发布版本。'
+      return '当前通过系统出站代理访问 GitHub 发布版本'
     case 'builtin_mirror':
-      return '当前通过内置加速通道获取 GitHub 发布版本，可在网络代理中自定义镜像或代理。'
+      return '当前通过内置加速通道获取 GitHub 发布版本，可在网络代理中自定义镜像或代理'
     case 'direct':
-      return '当前直连 GitHub 获取发布版本，如访问较慢可在网络代理中配置代理或加速镜像。'
+      return '当前直连 GitHub 获取发布版本，如访问较慢可在网络代理中配置代理或加速镜像'
     default:
-      return '在线更新仅通过 GitHub 发布渠道获取，可在网络代理中调整出站代理或加速镜像。'
+      return '在线更新仅通过 GitHub 发布渠道获取，可在网络代理中调整出站代理或加速镜像'
   }
 })
 
@@ -216,12 +217,12 @@ const isPrereleaseCurrent = computed(() =>
 
 const autoUpdateDescription = computed(() => {
   if (!settingsMeta.value.online_update_supported) {
-    return '当前运行环境不支持程序内在线安装，已禁用自动更新；您仍可保留自动检查以点亮更新角标。'
+    return '当前运行环境不支持程序内在线安装，已禁用自动更新；您仍可保留自动检查以点亮更新角标'
   }
   if (isPrereleaseCurrent.value) {
-    return '当前正在运行测试版，系统将跳过无人值守自动更新，仅点亮「新」角标供您手动确认。开启自动更新仅对正式版生效，升级时可能触发服务重启。'
+    return '当前正在运行测试版，系统将跳过无人值守自动更新，仅点亮「新」角标供您手动确认。开启自动更新仅对正式版生效，升级时可能触发服务重启'
   }
-  return '仅在每日定时检查发现新版本且系统空闲时无人值守安装，升级期间会触发服务重启；手动点击检查不会自动安装。'
+  return '仅在每日定时检查发现新版本且系统空闲时无人值守安装，升级期间会触发服务重启；手动点击检查不会自动安装'
 })
 
 const {
@@ -527,7 +528,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
     >
       <div class="update-channel-main">
         <div class="update-channel-head">
-          <el-icon class="update-channel-icon"><Connection /></el-icon>
+          <el-icon class="update-channel-icon" aria-hidden="true"><Connection /></el-icon>
           <span class="update-channel-title">当前更新通道</span>
           <el-tag
             v-if="updateChannelStatus"
@@ -571,7 +572,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                   size="small"
                   effect="light"
                 >
-                  发现新版本 {{ latestAvailableUpdate.version }}
+                  <span class="qms-tabular">发现新版本 {{ latestAvailableUpdate.version }}</span>
                 </el-tag>
                 <el-tag
                   v-else-if="isFnOSChecked && !isFnOS && hasCurrentAsLatest"
@@ -585,7 +586,10 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
               <div class="version-number qms-mono">{{ versionInfo.version }}</div>
               <div class="version-meta-row qms-tabular">
                 <span class="version-date">编译时间：{{ formatVersionBuildTime() }}</span>
-                <span v-if="isFnOSChecked && !isFnOS && updateStatus?.checked_at" class="version-date">
+                <span
+                  v-if="isFnOSChecked && !isFnOS && updateStatus?.checked_at"
+                  class="version-date"
+                >
                   上次检查：{{ formatMaybeUnixDateTime(updateStatus.checked_at) }}
                 </span>
               </div>
@@ -608,8 +612,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       <section class="qms-card section-card" v-loading="isFnOSLoading || updateLoading">
         <div class="section-header">
           <div class="section-header-left">
-            <el-icon class="section-icon"><Promotion /></el-icon>
-            <span>可用版本</span>
+            <el-icon class="section-icon" aria-hidden="true"><Promotion /></el-icon>
+            <h2 class="section-header-title">可用版本</h2>
           </div>
         </div>
 
@@ -656,11 +660,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                 <div
                   v-if="isUpdating && update.version === updatingVersion"
                   class="update-progress"
+                  role="status"
+                  aria-live="polite"
                 >
                   <el-progress
                     :percentage="updateProgress.progress"
                     :stroke-width="8"
                     :show-text="false"
+                    aria-label="更新包下载进度"
                   />
                   <div class="progress-info qms-tabular">
                     <span
@@ -683,7 +690,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                     :disabled="cancelling"
                     @click="cancelUpdate"
                   >
-                    取消
+                    取消下载
                   </el-button>
                 </div>
 
@@ -695,7 +702,9 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
         </div>
 
         <div v-else-if="!isFnOSLoading && !updateLoading" class="empty-state">
-          <el-empty description="暂无版本信息" :image-size="80" />
+          <el-empty description="暂无可用版本信息" :image-size="80">
+            <el-button :icon="Refresh" @click="handleCheckUpdates">重新检查</el-button>
+          </el-empty>
         </div>
         <div v-else class="loading-placeholder loading-placeholder--list" aria-hidden="true" />
       </section>
@@ -705,12 +714,12 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       <section class="qms-card section-card">
         <div class="section-header">
           <div class="section-header-left">
-            <el-icon class="section-icon"><InfoFilled /></el-icon>
-            <span>提示</span>
+            <el-icon class="section-icon" aria-hidden="true"><InfoFilled /></el-icon>
+            <h2 class="section-header-title">飞牛环境更新方式</h2>
           </div>
         </div>
         <div class="fnos-content">
-          <p>请在飞牛应用中心更新 QMediaSync。手动安装的版本，请按发布说明下载对应的 FPK 更新。</p>
+          <p>请在飞牛应用中心更新 QMediaSync。手动安装的版本，请按发布说明下载对应的 FPK 更新</p>
         </div>
       </section>
     </div>
@@ -722,8 +731,8 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
             <template #title>
               <div class="update-settings-title">
                 <span class="update-settings-title__lead">
-                  <el-icon class="section-icon"><Setting /></el-icon>
-                  <span class="update-settings-title__main">更新设置</span>
+                  <el-icon class="section-icon" aria-hidden="true"><Setting /></el-icon>
+                  <h2 class="update-settings-title__main">更新设置</h2>
                 </span>
                 <span class="update-settings-title__sub qms-tabular">
                   {{ updateSettingsSummary }}
@@ -733,7 +742,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
             <div class="update-settings-body">
               <p class="update-settings-note">
-                配置后台自动检查正式版与无人值守自动升级策略，保存后即时生效。
+                配置后台自动检查正式版与无人值守自动升级策略，保存后即时生效
               </p>
 
               <el-form
@@ -742,7 +751,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                 hide-required-asterisk
                 scroll-to-error
                 class="update-settings-form"
-                @submit.prevent
+                @submit.prevent="saveUpdateSettingsConfig"
               >
                 <SettingRow
                   label="自动检查更新"
@@ -789,11 +798,12 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
                   <template #actions>
                     <el-button
                       type="primary"
+                      native-type="submit"
                       size="large"
                       :icon="Check"
                       :loading="settingsSaving"
                       :disabled="!settingsLoaded || settingsLoading"
-                      @click="saveUpdateSettingsConfig"
+                      @click.prevent="saveUpdateSettingsConfig"
                     >
                       保存更新设置
                     </el-button>
@@ -918,7 +928,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
 .update-channel-mirror {
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-xs, 4px);
   background: var(--qms-code-bg, var(--el-fill-color-light));
   color: var(--qms-text-regular);
   font-size: var(--qms-font-size-micro, 12px);
@@ -997,7 +1007,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 
 .update-settings-card {
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .update-settings-collapse {
@@ -1042,6 +1052,7 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 }
 
 .update-settings-title__main {
+  margin: 0;
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);
@@ -1098,6 +1109,14 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
   gap: 8px;
 }
 
+.section-header-title {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
 .section-icon {
   font-size: 17px;
   color: var(--qms-brand);
@@ -1118,9 +1137,10 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
 .update-collapse :deep(.el-collapse-item__header) {
   background: var(--qms-bg-grouped);
   border-radius: var(--qms-radius-inner);
-  padding: 0 16px;
+  padding: 10px 16px;
   border: 1px solid var(--qms-border-subtle);
-  height: 52px;
+  height: auto;
+  min-height: 52px;
   color: var(--qms-text-primary);
 }
 

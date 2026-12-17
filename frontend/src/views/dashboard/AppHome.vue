@@ -100,11 +100,7 @@ const firstVisible115CardId = computed<HomeCardId | null>(
 const is115Collapsed = computed(() => hasNo115Account.value && !manual115Expanded.value)
 
 const getEffectiveCardSpan = (cardId: HomeCardId): HomeCardSpan => {
-  if (
-    is115Collapsed.value &&
-    !isEditingLayout.value &&
-    firstVisible115CardId.value === cardId
-  ) {
+  if (is115Collapsed.value && !isEditingLayout.value && firstVisible115CardId.value === cardId) {
     return 12
   }
   return getHomeCardSpan(layout, cardId)
@@ -491,7 +487,9 @@ onBeforeUnmount(() => {
               </section>
               <template v-else-if="show115Monitor">
                 <div
-                  v-if="hasNo115Account && manual115Expanded && firstVisible115CardId === 'v115-monitor'"
+                  v-if="
+                    hasNo115Account && manual115Expanded && firstVisible115CardId === 'v115-monitor'
+                  "
                   class="v115-expanded-bar"
                 >
                   <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
@@ -530,7 +528,9 @@ onBeforeUnmount(() => {
               </section>
               <template v-else-if="show115Monitor">
                 <div
-                  v-if="hasNo115Account && manual115Expanded && firstVisible115CardId === 'v115-chart'"
+                  v-if="
+                    hasNo115Account && manual115Expanded && firstVisible115CardId === 'v115-chart'
+                  "
                   class="v115-expanded-bar"
                 >
                   <span class="v115-expanded-note">当前未绑定 115 账号（手动展开）</span>
@@ -567,19 +567,19 @@ onBeforeUnmount(() => {
               <div class="qms-grouped-list notice-list">
                 <div class="qms-grouped-row notice-item notice-important">
                   <span class="notice-number">1</span>
-                  <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务。</span>
+                  <span>115 开放平台有频率限制，高频扫描可能触发限流，请按需开启定时任务</span>
                 </div>
                 <div class="qms-grouped-row notice-item">
                   <span class="notice-number">2</span>
-                  <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内。</span>
+                  <span>播放、下载与媒体提取等操作的总并发建议控制在 5 以内</span>
                 </div>
                 <div class="qms-grouped-row notice-item">
                   <span class="notice-number">3</span>
-                  <span>建议将神医助手线程数设置为 1 或 2。</span>
+                  <span>建议将神医助手线程数设置为 1 或 2</span>
                 </div>
                 <div class="qms-grouped-row notice-item">
                   <span class="notice-number">4</span>
-                  <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发。</span>
+                  <span>刮削整理与 STRM 同步互不干扰，可在同步目录中按需关联触发</span>
                 </div>
                 <div class="qms-grouped-row notice-item">
                   <span class="notice-number">5</span>
@@ -591,7 +591,7 @@ onBeforeUnmount(() => {
                       rel="noopener noreferrer"
                       >GitHub</a
                     >
-                    提交 Issue。
+                    提交 Issue
                   </span>
                 </div>
               </div>
@@ -697,6 +697,10 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.home-layout-button {
+  min-width: 112px;
+}
+
 .home-card-slot.is-empty-slot {
   display: none;
 }
@@ -712,6 +716,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   width: 100%;
+  transition:
+    box-shadow var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
+    transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
 }
 
 .home-card-inner.is-editing {
@@ -726,6 +733,8 @@ onBeforeUnmount(() => {
 .home-card-inner.is-dragging {
   border-color: var(--qms-brand, var(--el-color-primary));
   background: var(--qms-bg-surface, var(--el-bg-color));
+  box-shadow: var(--qms-shadow-pop);
+  transform: scale(1.01);
 }
 
 @keyframes home-card-enter {
@@ -755,14 +764,15 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   border-radius: var(--qms-radius-xs, 6px);
   background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   cursor: grab;
+  user-select: none;
   touch-action: none;
   flex-shrink: 0;
   transition:
@@ -789,6 +799,7 @@ onBeforeUnmount(() => {
 }
 
 .home-card-chrome-hint {
+  min-width: 0;
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   white-space: nowrap;
@@ -825,7 +836,8 @@ onBeforeUnmount(() => {
 .home-span-option {
   border: none;
   background: transparent;
-  padding: 2px 6px;
+  min-height: 26px;
+  padding: 2px 7px;
   border-radius: 4px;
   font: inherit;
   font-size: 11px;
@@ -833,6 +845,8 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   transition:
     background-color var(--qms-duration-fast) var(--qms-ease-out),
     color var(--qms-duration-fast) var(--qms-ease-out);
@@ -912,8 +926,8 @@ onBeforeUnmount(() => {
 }
 
 .notice-item.notice-important {
-  background: var(--qms-danger-soft, var(--el-color-danger-light-9));
-  color: var(--qms-danger, var(--el-color-danger));
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  color: var(--qms-warning, var(--el-color-warning));
   font-weight: 500;
 }
 
@@ -938,9 +952,9 @@ onBeforeUnmount(() => {
 }
 
 .notice-item.notice-important .notice-number {
-  background: var(--qms-danger, var(--el-color-danger));
+  background: var(--qms-warning, var(--el-color-warning));
   border-color: transparent;
-  color: var(--qms-on-danger, var(--el-color-white));
+  color: var(--qms-on-warning, var(--el-color-white));
 }
 
 .notice-item a {
@@ -949,8 +963,10 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
-.notice-item a:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  .notice-item a:hover {
+    text-decoration: underline;
+  }
 }
 
 .log-dialog-content {

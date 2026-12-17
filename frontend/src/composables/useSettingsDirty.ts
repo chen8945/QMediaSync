@@ -1,19 +1,31 @@
 import {
   computed,
+  getCurrentInstance,
+  inject,
   isReactive,
   isRef,
+  onActivated,
+  onDeactivated,
+  onScopeDispose,
   shallowRef,
   toRaw,
   toValue,
+  watch,
   type ComputedRef,
   type MaybeRefOrGetter,
 } from 'vue'
+import { ElMessageBox } from 'element-plus'
+import { matchedRouteKey, onBeforeRouteLeave, routerKey } from 'vue-router'
 
 export interface UseSettingsDirtyOptions<T> {
   /** 比较前归一化表单值，例如忽略只读字段或裁剪空白；返回值同样参与深比较。 */
   normalize?: (value: T) => unknown
   /** 自定义“放弃更改”的写回方式；默认对 Ref 赋值，对 reactive 对象就地替换字段。 */
   restore?: (snapshot: T) => void
+  /** 是否在脏态时拦截路由离开与关闭标签页（在组件内默认开启）。 */
+  guardLeave?: boolean
+  /** 离开前确认提示文案。 */
+  leaveMessage?: string
 }
 
 export interface UseSettingsDirtyReturn<T> {
@@ -125,6 +137,81 @@ export function useSettingsDirty<T>(
     if (!saved) return false
     writeBack(cloneSettingsValue(saved.value))
     return true
+  }
+
+  if (options.guardLeave !== false && getCurrentInstance()) {
+    const active = shallowRef(true)
+    let leavePromptPending = false
+    let unloadBound = false
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!active.value || !isDirty.value) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+
+    const syncBeforeUnload = (shouldGuard: boolean) => {
+      if (typeof window === 'undefined') return
+      if (shouldGuard && !unloadBound) {
+        window.addEventListener('beforeunload', handleBeforeUnload)
+        unloadBound = true
+      } else if (!shouldGuard && unloadBound) {
+        window.removeEventListener('beforeunload', handleBeforeUnload)
+        unloadBound = false
+      }
+    }
+
+    watch(
+      () => active.value && isDirty.value,
+      (shouldGuard) => syncBeforeUnload(shouldGuard),
+      { immediate: true },
+    )
+
+    onActivated(() => {
+      active.value = true
+    })
+    onDeactivated(() => {
+      active.value = false
+    })
+    onScopeDispose(() => {
+      active.value = false
+      syncBeforeUnload(false)
+    })
+
+    try {
+      const hasRouter = Boolean(
+        inject(routerKey, null) &&
+        inject(matchedRouteKey, null) &&
+        typeof onBeforeRouteLeave === 'function',
+      )
+      if (hasRouter) {
+        const leaveMessage = options.leaveMessage ?? '当前页面有未保存的更改，离开后这些修改将丢失'
+        onBeforeRouteLeave(async (to, from) => {
+          if (!active.value || !isDirty.value || to.path === from.path) {
+            return true
+          }
+          if (leavePromptPending) {
+            return false
+          }
+          leavePromptPending = true
+          try {
+            await ElMessageBox.confirm(leaveMessage, '离开当前页面', {
+              confirmButtonText: '离开并放弃修改',
+              cancelButtonText: '继续编辑',
+              type: 'warning',
+              closeOnClickModal: false,
+            })
+            return true
+          } catch {
+            return false
+          } finally {
+            leavePromptPending = false
+          }
+        })
+      }
+    } catch {
+      // 无真实 vue-router 实例或单测局部 mock 路由时降级跳过路由离开守卫
+    }
   }
 
   return { isDirty, hasSnapshot, markSaved, reset, discard }

@@ -367,9 +367,9 @@ describe('清理历史数据与清空重置数据库', () => {
       .trigger('click')
     await flushPromises()
 
-    const confirmDialog = wrapper.get('[data-title="危险操作确认：清空全部数据表"]')
+    const confirmDialog = wrapper.get('[data-title="清空全部数据表"]')
     const confirmResetBtn = () =>
-      confirmDialog.findAll('button').find((button) => button.text().includes('确认清空数据库'))!
+      confirmDialog.findAll('button').find((button) => button.text().includes('清空数据库'))!
     expect(confirmResetBtn().attributes('disabled')).toBeDefined()
 
     await confirmDialog.get('input[type="checkbox"]').setValue(true)

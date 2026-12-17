@@ -45,32 +45,32 @@ const cleanupItems: Array<{
   {
     key: 'clean_sync_and_transfer',
     label: '同步与传输记录',
-    description: '清理已完成的旧同步任务记录、上传/下载历史及临时后处理记录。',
+    description: '清理已完成的旧同步任务记录、上传/下载历史及临时后处理记录',
   },
   {
     key: 'clean_media_server_history',
     label: '媒体库旧记录与快照',
-    description: '清理过期的媒体库通知记录、已完成的刷新队列与历史同步快照。',
+    description: '清理过期的媒体库通知记录、已完成的刷新队列与历史同步快照',
   },
   {
     key: 'clean_sessions_and_temp',
     label: '失效会话与临时记录',
-    description: '清理已过期或已注销的登录会话以及临时任务状态记录。',
+    description: '清理已过期或已注销的登录会话以及临时任务状态记录',
   },
   {
     key: 'clean_scrape_records',
     label: '过期刮削记录',
-    description: '默认保留最近 30 天记录，不影响正常回滚。',
+    description: '默认保留最近 30 天记录，不影响正常回滚',
   },
   {
     key: 'clean_failed_backups',
     label: '无效历史备份记录',
-    description: '清理失败或已失效的备份历史记录，不会删除有效的备份文件。',
+    description: '清理失败或已失效的备份历史记录，不会删除有效的备份文件',
   },
   {
     key: 'compact_database',
     label: '空间压缩',
-    description: '按需勾选，大数据库可能耗时数秒。',
+    description: '按需勾选，大数据库可能耗时数秒',
   },
 ]
 
@@ -274,6 +274,7 @@ const goToLoginAfterReset = () => {
       <div class="repair-footer">
         <el-button
           type="warning"
+          class="repair-action-btn"
           :loading="loading"
           :disabled="loading || restartRequired"
           @click="repairDatabase"
@@ -314,11 +315,14 @@ const goToLoginAfterReset = () => {
             <el-checkbox
               v-model="cleanupForm[item.key]"
               :disabled="cleanupLoading || restartRequired"
+              :aria-describedby="`cleanup-desc-${item.key}`"
               class="cleanup-option-checkbox"
             >
               <span class="cleanup-option-label">{{ item.label }}</span>
             </el-checkbox>
-            <span class="cleanup-option-desc">{{ item.description }}</span>
+            <span :id="`cleanup-desc-${item.key}`" class="cleanup-option-desc">{{
+              item.description
+            }}</span>
           </li>
         </ul>
 
@@ -336,6 +340,7 @@ const goToLoginAfterReset = () => {
       <div class="repair-footer">
         <el-button
           type="primary"
+          class="repair-action-btn"
           :icon="Delete"
           :loading="cleanupLoading"
           :disabled="cleanupLoading || !hasCleanupSelection || restartRequired"
@@ -372,7 +377,7 @@ const goToLoginAfterReset = () => {
     <!-- 清空全部数据表确认弹窗 -->
     <el-dialog
       v-model="showResetConfirmDialog"
-      title="危险操作确认：清空全部数据表"
+      title="清空全部数据表"
       width="var(--qms-dialog-width-sm)"
       :close-on-click-modal="false"
       :close-on-press-escape="!resetLoading"
@@ -384,8 +389,8 @@ const goToLoginAfterReset = () => {
           type="error"
           show-icon
           :closable="false"
-          title="此操作将删除数据库中的所有数据且无法撤销！"
-          description="清空后当前登录会话会立即失效，您需要重启应用并重新进入初始化流程。"
+          title="此操作将删除数据库中的所有数据且无法撤销"
+          description="清空后当前登录会话会立即失效，需要重启应用并重新进入初始化流程"
         />
         <el-checkbox v-model="resetConfirmed" :disabled="resetLoading">
           我已确认备份完成，了解清空后需要重启应用并重新初始化
@@ -396,11 +401,12 @@ const goToLoginAfterReset = () => {
           <el-button :disabled="resetLoading" @click="handleResetDialogCancel">取消</el-button>
           <el-button
             type="danger"
+            class="reset-confirm-btn"
             :loading="resetLoading"
             :disabled="!resetConfirmed || resetLoading"
             @click="confirmDeleteAllTables"
           >
-            {{ resetLoading ? '清空中…' : '确认清空数据库' }}
+            {{ resetLoading ? '清空中…' : '清空数据库' }}
           </el-button>
         </div>
       </template>
@@ -504,7 +510,7 @@ const goToLoginAfterReset = () => {
 .repair-error-code {
   min-width: 0;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-xs, 4px);
   background: var(--qms-code-bg);
   color: var(--qms-text-primary);
   font-size: var(--qms-font-size-micro, 12px);
@@ -564,12 +570,22 @@ const goToLoginAfterReset = () => {
 }
 
 .cleanup-result-item__label {
+  min-width: 0;
   color: var(--qms-text-secondary);
 }
 
 .cleanup-result-item__value {
+  flex-shrink: 0;
   font-weight: 600;
   color: var(--qms-text-primary);
+}
+
+.repair-action-btn {
+  min-width: 112px;
+}
+
+.reset-confirm-btn {
+  min-width: 108px;
 }
 
 .repair-footer {

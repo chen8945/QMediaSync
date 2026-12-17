@@ -177,10 +177,8 @@ describe('AppUserSettings 基础交互', () => {
     const wrapper = mountBasicUserSettings()
     const text = wrapper.text()
 
-    expect(text).toContain('用户名或密码修改后，你需要重新登录')
-    expect(text.indexOf('用户名或密码修改后，你需要重新登录')).toBeLessThan(
-      text.indexOf('两步验证'),
-    )
+    expect(text).toContain('用户名或密码修改后，需要重新登录')
+    expect(text.indexOf('用户名或密码修改后，需要重新登录')).toBeLessThan(text.indexOf('两步验证'))
   })
 
   it('保存按钮使用主题蓝、接入 .qms-action-bar 与 SettingsDirtyBar 放弃更改', async () => {
@@ -193,15 +191,9 @@ describe('AppUserSettings 基础交互', () => {
     expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
-    const usernameInput = wrapper.get<HTMLInputElement>(
-      'input[placeholder="请输入新的管理员用户名"]',
-    )
-    const currentPasswordInput = wrapper.get<HTMLInputElement>(
-      'input[placeholder="请输入当前管理员密码"]',
-    )
-    const passwordInput = wrapper.get<HTMLInputElement>(
-      'input[placeholder="请输入新的管理员密码（留空不修改）"]',
-    )
+    const usernameInput = wrapper.get<HTMLInputElement>('input[aria-label="用户名"]')
+    const currentPasswordInput = wrapper.get<HTMLInputElement>('input[aria-label="当前密码"]')
+    const passwordInput = wrapper.get<HTMLInputElement>('input[aria-label="新密码"]')
     await usernameInput.setValue('draft-admin')
     await currentPasswordInput.setValue('OldPass123')
     await passwordInput.setValue('NewPass123')
@@ -226,11 +218,9 @@ describe('用户凭据设置', () => {
       return reply
     })
     await flushPromises()
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
-    await wrapper
-      .get('input[placeholder="请输入新的管理员密码（留空不修改）"]')
-      .setValue('NewPass123')
-    await wrapper.get('input[placeholder="请再次输入密码"]').setValue('NewPass123')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="新密码"]').setValue('NewPass123')
+    await wrapper.get('input[aria-label="确认新密码"]').setValue('NewPass123')
     await click(wrapper, '保存设置')
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -242,10 +232,9 @@ describe('用户凭据设置', () => {
       }),
     )
     expect(wrapper.find('.save-status').exists()).toBe(false)
-    expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员密码（留空不修改）"]')
-        .element.value,
-    ).toBe('NewPass123')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="新密码"]').element.value).toBe(
+      'NewPass123',
+    )
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(auth.isAuthenticated).toBe(true)
@@ -269,8 +258,8 @@ describe('用户凭据设置', () => {
       }
     })
     await flushPromises()
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="用户名"]').setValue('newadmin')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     const changeCall = request.mock.calls.find(([config]) => config.url?.endsWith('/user/change'))
     expect(JSON.parse(String(changeCall?.[0].data))).toEqual({
@@ -298,13 +287,8 @@ describe('用户凭据设置', () => {
     }
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.find('.save-status').exists()).toBe(false)
-    expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入当前管理员密码"]').element.value,
-    ).toBe('')
-    expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员密码（留空不修改）"]')
-        .element.value,
-    ).toBe('')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="当前密码"]').element.value).toBe('')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="新密码"]').element.value).toBe('')
   })
 
   it('开启 2FA 时条件展示并必填两步验证码，提交携带 current_password 与 totp_code', async () => {
@@ -314,9 +298,9 @@ describe('用户凭据设置', () => {
     })
     await flushPromises()
 
-    const totpInput = wrapper.get<HTMLInputElement>('input[placeholder="请输入 6 位动态验证码"]')
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    const totpInput = wrapper.get<HTMLInputElement>('input[aria-label="两步验证码"]')
+    await wrapper.get('input[aria-label="用户名"]').setValue('newadmin')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
 
     // 未填验证码时本地校验拦截
     await click(wrapper, '保存设置')
@@ -381,16 +365,16 @@ describe('用户凭据设置', () => {
     })
     await flushPromises()
 
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="用户名"]').setValue('newadmin')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     await vi.waitFor(() => {
       expect(wrapper.text()).toContain('请输入当前密码')
-      expect(wrapper.find('input[placeholder="请输入 6 位动态验证码"]').exists()).toBe(true)
+      expect(wrapper.find('input[aria-label="两步验证码"]').exists()).toBe(true)
       expect(wrapper.text()).toContain('请输入动态验证码')
     })
 
-    await wrapper.get('input[placeholder="请输入 6 位动态验证码"]').setValue('654321')
+    await wrapper.get('input[aria-label="两步验证码"]').setValue('654321')
     await click(wrapper, '保存设置')
     expect(ElNotification.error).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -468,8 +452,8 @@ describe('用户凭据设置', () => {
       throw error
     })
     await flushPromises()
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('newadmin')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="用户名"]').setValue('newadmin')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     expect(wrapper.find('.save-status').exists()).toBe(false)
     expect(ElNotification.error).not.toHaveBeenCalled()
@@ -493,8 +477,7 @@ describe('用户凭据设置', () => {
       { prefillUser: false },
     )
 
-    const usernameInput = () =>
-      wrapper.get<HTMLInputElement>('input[placeholder="请输入新的管理员用户名"]')
+    const usernameInput = () => wrapper.get<HTMLInputElement>('input[aria-label="用户名"]')
     const saveButton = () =>
       wrapper.findAll('button').find((button) => button.text() === '保存设置')!
 
@@ -524,7 +507,7 @@ describe('用户凭据设置', () => {
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
 
     await usernameInput().setValue('updatedadmin')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
     expect(saveButton().attributes('disabled')).toBeUndefined()
     await click(wrapper, '保存设置')
     expect(request.mock.calls.filter(([config]) => config.method === 'post')).toHaveLength(1)
@@ -558,8 +541,8 @@ describe('用户凭据设置', () => {
     expect(saveBtn.classes()).toContain('el-button--large')
 
     // 先产生一条错误通知
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('validuser')
-    await wrapper.get('input[placeholder="请输入当前管理员密码"]').setValue('CurrentPass1')
+    await wrapper.get('input[aria-label="用户名"]').setValue('validuser')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('CurrentPass1')
     await click(wrapper, '保存设置')
     expect(ElNotification.error).toHaveBeenCalledTimes(1)
     const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
@@ -567,7 +550,7 @@ describe('用户凭据设置', () => {
     }
 
     // 输入非法短用户名触发内联校验错误：不关闭现有错误通知、不弹 ElMessage.error、不发请求
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('ab')
+    await wrapper.get('input[aria-label="用户名"]').setValue('ab')
     await click(wrapper, '保存设置')
     expect(postCount).toBe(1)
     expect(errorHandle.close).not.toHaveBeenCalled()
@@ -575,7 +558,7 @@ describe('用户凭据设置', () => {
     await vi.waitFor(() => expect(wrapper.get('.el-form-item__error').text()).toContain('3'))
 
     // 卸载时清理已打开的通知并丢弃在途保存的认证清理与跳转
-    await wrapper.get('input[placeholder="请输入新的管理员用户名"]').setValue('validnext')
+    await wrapper.get('input[aria-label="用户名"]').setValue('validnext')
     await saveBtn.trigger('click')
     wrapper.unmount()
     expect(errorHandle.close).toHaveBeenCalledTimes(1)
@@ -614,12 +597,12 @@ describe('两步验证设置', () => {
         .find((button) => button.text() === '启用两步验证')!
       expect(enableBtn.classes()).toContain('el-button--primary')
       expect(enableBtn.classes()).not.toContain('el-button--success')
-      await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-      await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+      await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+      await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
       await click(wrapper, '启用两步验证')
     } else {
-      await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
-      await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+      await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+      await wrapper.get('input[aria-label="当前动态验证码"]').setValue('123456')
       await click(wrapper, '关闭两步验证')
     }
     expect(ElNotification.warning).toHaveBeenCalledWith(
@@ -646,16 +629,16 @@ describe('两步验证设置', () => {
     })
     await flushPromises()
     await click(wrapper, '生成配置')
-    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+    await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
     await click(wrapper, '启用两步验证')
     expect(wrapper.find('img').exists()).toBe(true)
-    expect(wrapper.get<HTMLInputElement>('input[placeholder="请输入当前密码"]').element.value).toBe(
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="当前密码"]').element.value).toBe(
       'Pass123',
     )
-    expect(
-      wrapper.get<HTMLInputElement>('input[placeholder="输入动态验证码确认启用"]').element.value,
-    ).toBe('123456')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="动态验证码"]').element.value).toBe(
+      '123456',
+    )
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '启用两步验证失败',
@@ -678,10 +661,10 @@ describe('两步验证设置', () => {
       config.url?.endsWith('/status') ? ok({ enabled: true }) : fail(403, 'REQUEST_ORIGIN_INVALID'),
     )
     await flushPromises()
-    await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
-    await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+    await wrapper.get('input[aria-label="当前动态验证码"]').setValue('123456')
     await click(wrapper, '关闭两步验证')
-    expect(wrapper.get<HTMLInputElement>('input[placeholder="当前密码"]').element.value).toBe(
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="当前密码"]').element.value).toBe(
       'Pass123',
     )
     expect(ElNotification.error).toHaveBeenCalledWith(
@@ -725,11 +708,11 @@ describe('两步验证设置', () => {
       const targetLabel = action === 'enable' ? '启用两步验证' : '关闭两步验证'
       if (action === 'enable') {
         await click(wrapper, '生成配置')
-        await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-        await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+        await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
       } else {
-        await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
-        await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+        await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[aria-label="当前动态验证码"]').setValue('123456')
       }
 
       const submitBtn = () =>
@@ -739,9 +722,9 @@ describe('两步验证设置', () => {
       expect(submitBtn().classes()).toContain('is-loading')
       expect(submitBtn().attributes('disabled')).toBeDefined()
       if (action === 'disable') {
-        expect(wrapper.get('input[placeholder="当前密码"]').attributes('disabled')).toBeDefined()
+        expect(wrapper.get('input[aria-label="当前密码"]').attributes('disabled')).toBeDefined()
         expect(
-          wrapper.get('input[placeholder="当前动态验证码"]').attributes('disabled'),
+          wrapper.get('input[aria-label="当前动态验证码"]').attributes('disabled'),
         ).toBeDefined()
       }
 
@@ -776,14 +759,14 @@ describe('两步验证设置', () => {
     ).toBeDefined()
     expect(setupWrapper.get('input[aria-label="当前密码"]').attributes('type')).toBe('password')
     expect(setupWrapper.get('input[aria-label="动态验证码"]').attributes('placeholder')).toBe(
-      '输入动态验证码确认启用',
+      '6 位数字',
     )
 
     const { wrapper: disableWrapper } = mountPage(TwoFactorSettings, () => ok({ enabled: true }))
     await flushPromises()
     expect(disableWrapper.get('input[aria-label="当前密码"]').attributes('type')).toBe('password')
     expect(disableWrapper.get('input[aria-label="当前动态验证码"]').attributes('placeholder')).toBe(
-      '当前动态验证码',
+      '6 位数字',
     )
   })
 
@@ -841,8 +824,8 @@ describe('两步验证设置', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))).toHaveLength(0)
 
-    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+    await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
     await enableBtn.trigger('click')
     await flushPromises()
     const errorHandle = vi.mocked(ElNotification.error).mock.results[0]?.value as {
@@ -885,8 +868,8 @@ describe('两步验证设置', () => {
     })
     await flushPromises()
     await click(wrapper, '生成配置')
-    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('WrongPass1')
-    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('WrongPass1')
+    await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
     await click(wrapper, '启用两步验证')
     await vi.waitFor(() => expect(wrapper.text()).toContain('请输入当前密码'))
 
@@ -957,14 +940,14 @@ describe('两步验证设置', () => {
 
       if (action === 'enable') {
         await click(wrapper, '生成配置')
-        await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-        await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+        await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
         await click(wrapper, '启用两步验证')
         expect(wrapper.text()).toContain('已启用')
         expect(wrapper.findAll('button').some((b) => b.text() === '关闭两步验证')).toBe(true)
       } else {
-        await wrapper.get('input[placeholder="当前密码"]').setValue('Pass123')
-        await wrapper.get('input[placeholder="当前动态验证码"]').setValue('123456')
+        await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+        await wrapper.get('input[aria-label="当前动态验证码"]').setValue('123456')
         await click(wrapper, '关闭两步验证')
         expect(wrapper.text()).toContain('未启用')
         expect(wrapper.findAll('button').some((b) => b.text() === '生成配置')).toBe(true)
@@ -1002,8 +985,7 @@ describe('两步验证设置', () => {
 
     await click(wrapper, '生成配置')
     const secretInput = () => wrapper.get<HTMLInputElement>('input[aria-label="两步验证密钥"]')
-    const enableCodeInput = () =>
-      wrapper.get<HTMLInputElement>('input[placeholder="输入动态验证码确认启用"]')
+    const enableCodeInput = () => wrapper.get<HTMLInputElement>('input[aria-label="动态验证码"]')
     const enableBtn = () => wrapper.findAll('button').find((b) => b.text() === '启用两步验证')!
     const enableCalls = () =>
       request.mock.calls.filter(([config]) => config.url?.endsWith('/enable'))
@@ -1041,7 +1023,7 @@ describe('两步验证设置', () => {
     expect(enableBtn().attributes('disabled')).toBeUndefined()
 
     await enableCodeInput().setValue('654321')
-    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('MyPass123')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('MyPass123')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(enableCalls()).toHaveLength(1)
@@ -1070,8 +1052,8 @@ describe('两步验证设置', () => {
     await flushPromises()
 
     await click(wrapper, '生成配置')
-    await wrapper.get('input[placeholder="请输入当前密码"]').setValue('Pass123')
-    await wrapper.get('input[placeholder="输入动态验证码确认启用"]').setValue('123456')
+    await wrapper.get('input[aria-label="当前密码"]').setValue('Pass123')
+    await wrapper.get('input[aria-label="动态验证码"]').setValue('123456')
 
     const setupBtn = wrapper.findAll('button').find((b) => b.text() === '生成配置')!
     const submitPromise = wrapper.get('form').trigger('submit')

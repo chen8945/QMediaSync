@@ -505,7 +505,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
     await field(wrapper, '本地监控目录').get('input').setValue('/downloads/4k')
     await wrapper
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定创建')!
+      .find((btn) => btn.text().trim() === '创建监控规则')!
       .trigger('click')
     await flushPromises()
 
@@ -588,7 +588,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
 
     // 首次提交收到 400 field_errors，在字段下展示并不跳转
     const submitBtn = () =>
-      wrapper.findAll('button').find((btn) => btn.text().trim() === '确定创建')!
+      wrapper.findAll('button').find((btn) => btn.text().trim() === '创建监控规则')!
     await submitBtn().trigger('click')
     await flushPromises()
 
@@ -875,7 +875,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
     await field(wrapper, '本地监控目录').get('input').setValue('/downloads/movies-b')
     await wrapper
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定创建')!
+      .find((btn) => btn.text().trim() === '创建监控规则')!
       .trigger('click')
     await flushPromises()
 
@@ -913,7 +913,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
 
     await wrapper
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定创建')!
+      .find((btn) => btn.text().trim() === '创建监控规则')!
       .trigger('click')
     await flushPromises()
 
@@ -972,7 +972,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
     await field(wrapper, '本地监控目录').get('input').setValue('/downloads/same-account')
     await wrapper
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定创建')!
+      .find((btn) => btn.text().trim() === '创建监控规则')!
       .trigger('click')
     await flushPromises()
 
@@ -1010,7 +1010,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
 
     await wrapper
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定创建')!
+      .find((btn) => btn.text().trim() === '创建监控规则')!
       .trigger('click')
     await flushPromises()
 
@@ -1068,7 +1068,7 @@ describe('独立目录监控表单页 (AppDirectoryUploadForm)', () => {
       })
 
       const sizeField = field(wrapper, '最小视频大小')
-      expect(sizeField.text()).toContain('MiB')
+      expect(sizeField.text()).toContain('MB')
       if (expectedHint) {
         expect(sizeField.text()).toContain(expectedHint)
       }

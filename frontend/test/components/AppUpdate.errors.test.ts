@@ -164,7 +164,7 @@ describe('更新页面请求反馈', () => {
       message,
       warnings: warn ? [warning] : [],
     })
-    await click('取消')
+    await click('取消下载')
     expect(wrapper.find('.update-progress').exists()).toBe(false)
     if (warn) {
       expect(ElMessage.warning).toHaveBeenCalledExactlyOnceWith(`${message}；${warning}`)
@@ -208,7 +208,7 @@ describe('更新页面请求反馈', () => {
       error_code: 'TEST_REQUEST_FAILED',
       instance: '/request-errors/ComponentTestFailure0001',
     })
-    await click('取消')
+    await click('取消下载')
     expect(wrapper.get('.update-progress').text()).toContain('下载中')
     expect(wrapper.get('.update-progress').text()).toContain('取消')
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -226,10 +226,10 @@ describe('更新页面请求反馈', () => {
     ['在线更新', '当前运行方式不支持在线更新，请手动下载安装'],
     ['在线更新', '安装目录不可写，无法在线更新，请手动下载安装'],
     ['在线更新', '该版本未发布校验文件，无法在线更新，请手动下载安装'],
-    ['取消', '正在安装更新，无法取消'],
+    ['取消下载', '正在安装更新，无法取消'],
   ])('%s被拒绝时展示后端说明：%s', async (action, message) => {
     const { reply, click } = await setup()
-    if (action === '取消') await click('在线更新')
+    if (action === '取消下载') await click('在线更新')
     reply.mockResolvedValueOnce({
       status: 500,
       message,
@@ -383,11 +383,12 @@ describe('更新页面请求反馈', () => {
     await startBtn.trigger('click')
     await flushPromises()
     expect(wrapper.find('.update-progress').exists()).toBe(true)
-    expect(wrapper.findAll('button').some((button) => button.text() === '取消')).toBe(false)
+    expect(wrapper.findAll('button').some((button) => button.text() === '取消下载')).toBe(false)
 
     resolveStart({ status: 200, message: '', data: null })
     await flushPromises()
-    const cancelBtn = () => wrapper.findAll('button').find((button) => button.text() === '取消')!
+    const cancelBtn = () =>
+      wrapper.findAll('button').find((button) => button.text() === '取消下载')!
     expect(cancelBtn()).toBeDefined()
     expect(cancelBtn().attributes('disabled')).toBeUndefined()
 
@@ -582,7 +583,10 @@ describe('更新页面请求反馈', () => {
     const updateSectionEl = wrapper.get('.update-section').element
     const settingsSectionEl = wrapper.get('.update-settings-section').element
     expect(
-      Boolean(updateSectionEl.compareDocumentPosition(settingsSectionEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(
+        updateSectionEl.compareDocumentPosition(settingsSectionEl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
     ).toBe(true)
     expect(wrapper.find('.update-settings-collapse .el-collapse-item.is-active').exists()).toBe(
       false,
@@ -605,9 +609,7 @@ describe('更新页面请求反馈', () => {
 
     const cronInput = wrapper.get('input[placeholder*="Cron"]')
     await cronInput.setValue(' 30 6 * * * ')
-    const saveBtn = wrapper
-      .findAll('button')
-      .find((btn) => btn.text().trim() === '保存更新设置')!
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存更新设置')!
     await saveBtn.trigger('click')
     await flushPromises()
     expect(savedPayload).toEqual({
@@ -638,7 +640,13 @@ describe('更新页面请求反馈', () => {
         const fnos = await new Promise<boolean>((resolve) => {
           resolveFnOS = resolve
         })
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: fnos } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: fnos },
+        }
       }
       if (config.url.endsWith('/version')) {
         return {
@@ -646,7 +654,10 @@ describe('更新页面请求反馈', () => {
           status: 200,
           statusText: 'OK',
           headers: {},
-          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+          data: {
+            status: 200,
+            data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true },
+          },
         }
       }
       return {
@@ -707,7 +718,13 @@ describe('更新页面请求反馈', () => {
         }
       }
       if (config.url.endsWith('/is-fn-os')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: false } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: false },
+        }
       }
       if (config.url.endsWith('/version')) {
         return {
@@ -715,20 +732,47 @@ describe('更新页面请求反馈', () => {
           status: 200,
           statusText: 'OK',
           headers: {},
-          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+          data: {
+            status: 200,
+            data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true },
+          },
         }
       }
       if (config.url.endsWith('/update/channel')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultChannelStatus } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultChannelStatus },
+        }
       }
       if (config.url.endsWith('/setting/update')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultUpdateSettings } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultUpdateSettings },
+        }
       }
       if (config.url.includes('/setting/cron')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: ['2026-12-16 05:00:00'] } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: ['2026-12-16 05:00:00'] },
+        }
       }
       if (config.url.includes('/update/last')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: [] },
+        }
       }
       return {
         config,
@@ -798,20 +842,47 @@ describe('更新页面请求反馈', () => {
           status: 200,
           statusText: 'OK',
           headers: {},
-          data: { status: 200, data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true } },
+          data: {
+            status: 200,
+            data: { version: 'v1.0.0', date: '', isWindows: false, isRelease: true },
+          },
         }
       }
       if (config.url.endsWith('/is-fn-os')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: false } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: false },
+        }
       }
       if (config.url.endsWith('/update/channel')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultChannelStatus } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultChannelStatus },
+        }
       }
       if (config.url.endsWith('/update/status')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: defaultStatusSummary } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: defaultStatusSummary },
+        }
       }
       if (config.url.includes('/update/last')) {
-        return { config, status: 200, statusText: 'OK', headers: {}, data: { status: 200, data: [] } }
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { status: 200, data: [] },
+        }
       }
       return {
         config,
@@ -831,9 +902,7 @@ describe('更新页面请求反馈', () => {
     expect(wrapper.find('.update-settings-collapse .el-collapse-item.is-active').exists()).toBe(
       true,
     )
-    const saveBtn = wrapper
-      .findAll('button')
-      .find((btn) => btn.text().trim() === '保存更新设置')!
+    const saveBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '保存更新设置')!
     expect(saveBtn.attributes('disabled')).toBeDefined()
     const retryBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '重试加载')!
     expect(retryBtn).toBeDefined()

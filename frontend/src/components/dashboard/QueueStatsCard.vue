@@ -46,8 +46,13 @@ const lastThrottleAbsoluteText = computed(() =>
     title="115 接口监控"
     subtitle="请求频率与限流状态"
     :icon="DataAnalysis"
-    :loading="queueStatsLoading"
+    :loading="queueStatsLoading && !queueStats"
   >
+    <template #skeleton>
+      <div class="stats-skeleton" aria-hidden="true">
+        <el-skeleton animated :rows="3" />
+      </div>
+    </template>
     <template v-if="queueStats" #header-extra>
       <div
         class="status-badge"
@@ -81,20 +86,29 @@ const lastThrottleAbsoluteText = computed(() =>
         </div>
       </Transition>
 
-      <div
+      <el-tooltip
         v-if="showLastThrottleHint"
-        class="last-throttle-hint"
-        :title="lastThrottleAbsoluteText"
-        :aria-label="`上次限流：${lastThrottleAbsoluteText}`"
+        :content="lastThrottleAbsoluteText"
+        placement="top"
+        popper-class="qms-contained-tooltip"
+        :popper-options="{ strategy: 'fixed' }"
       >
-        <span>上次限流：</span>
-        <span class="last-throttle-value qms-tabular">{{ lastThrottleRelativeText }}</span>
-      </div>
+        <div
+          class="last-throttle-hint"
+          tabindex="0"
+          :aria-label="`上次限流：${lastThrottleAbsoluteText}`"
+        >
+          <span>上次限流：</span>
+          <span class="last-throttle-value qms-tabular">{{ lastThrottleRelativeText }}</span>
+        </div>
+      </el-tooltip>
 
       <div class="qms-grouped-list rate-strip">
         <div class="rate-cell" :class="{ 'is-warning': queueStats.qps_count > 3 }">
           <div class="rate-value qms-tabular">{{ queueStats.qps_count }}</div>
-          <div class="rate-label">每秒 QPS</div>
+          <div class="rate-label">
+            每秒 QPS<span v-if="queueStats.qps_count > 3" class="rate-warn-badge">偏高</span>
+          </div>
         </div>
         <div class="rate-cell">
           <div class="rate-value qms-tabular">{{ queueStats.qpm_count }}</div>
@@ -116,7 +130,7 @@ const lastThrottleAbsoluteText = computed(() =>
         </div>
         <div
           class="highlight-card"
-          :class="queueStats.throttled_count > 0 ? 'highlight-danger' : 'highlight-warning'"
+          :class="queueStats.throttled_count > 0 ? 'highlight-danger' : 'highlight-neutral'"
         >
           <div class="highlight-label">触发限流</div>
           <div class="highlight-value qms-tabular">
@@ -126,8 +140,8 @@ const lastThrottleAbsoluteText = computed(() =>
       </div>
     </div>
 
-    <div v-else-if="!queueStatsLoading" class="empty-state">
-      <el-empty description="暂无统计数据" :image-size="60" />
+    <div v-else-if="!queueStatsLoading" class="compact-empty-row">
+      <span class="compact-empty-text">暂无接口统计数据</span>
     </div>
   </DashboardCard>
 </template>
@@ -135,6 +149,21 @@ const lastThrottleAbsoluteText = computed(() =>
 <style scoped>
 .stats-card-main {
   min-height: 180px;
+}
+
+.stats-skeleton {
+  padding: 6px 2px;
+}
+
+.compact-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 12px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary);
 }
 
 .status-badge {
@@ -294,6 +323,21 @@ const lastThrottleAbsoluteText = computed(() =>
 .highlight-danger {
   background: var(--qms-danger-soft, var(--el-color-danger-light-9));
   color: var(--qms-danger, var(--el-color-danger));
+}
+
+.highlight-card.highlight-neutral {
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
+  color: var(--qms-text-regular, var(--el-text-color-regular));
+}
+
+.rate-warn-badge {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: var(--qms-radius-xs, 4px);
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  color: var(--qms-warning, var(--el-color-warning));
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .highlight-label {

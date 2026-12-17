@@ -40,30 +40,37 @@ const goToUpdatePage = () => {
     title="系统信息"
     :icon="Setting"
     icon-tone="neutral"
-    :loading="versionLoading"
+    :loading="versionLoading && !versionInfo"
   >
+    <template #skeleton>
+      <div class="system-info-skeleton" aria-hidden="true">
+        <el-skeleton animated :rows="3" />
+      </div>
+    </template>
     <div v-if="versionInfo" class="qms-grouped-list system-info-list">
       <div class="qms-grouped-row info-row">
         <span class="info-label">当前版本</span>
-        <span class="version-tag qms-mono">{{ versionInfo.version }}</span>
+        <span class="version-tag qms-mono qms-tabular">{{ versionInfo.version }}</span>
       </div>
       <div class="qms-grouped-row info-row">
         <span class="info-label">构建时间</span>
         <span class="info-value qms-mono qms-tabular">{{ formatBuildTime() }}</span>
       </div>
-      <button type="button" class="qms-grouped-row info-row info-row--action" @click="goToUpdatePage">
+      <button
+        type="button"
+        class="qms-grouped-row info-row info-row--action"
+        @click="goToUpdatePage"
+      >
         <span class="info-label">版本状态</span>
-        <span
-          class="info-action-value"
-          :class="{ 'is-has-update': hasUpdateBadge }"
-        >
+        <span class="info-action-value qms-tabular" :class="{ 'is-has-update': hasUpdateBadge }">
           <span>{{ versionStatusLabel }}</span>
           <el-icon class="info-action-arrow" aria-hidden="true"><ArrowRight /></el-icon>
         </span>
       </button>
     </div>
-    <div v-else-if="!versionLoading" class="empty-state-small">
-      <el-empty description="暂无信息" :image-size="40" />
+    <div v-else-if="!versionLoading" class="compact-empty-row">
+      <span class="compact-empty-text">暂无法读取版本信息</span>
+      <el-button link type="primary" size="small" @click="goToUpdatePage">前往版本更新</el-button>
     </div>
   </DashboardCard>
 </template>
@@ -73,6 +80,22 @@ const goToUpdatePage = () => {
   container-type: inline-size;
   container-name: system-info;
   min-height: 120px;
+}
+
+.system-info-skeleton {
+  padding: 6px 2px;
+}
+
+.compact-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--qms-radius-inner);
+  background: var(--qms-bg-grouped);
+  font-size: var(--qms-font-size-sub, 13px);
+  color: var(--qms-text-secondary);
 }
 
 .info-label {

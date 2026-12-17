@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { getPageTitle } from '@/router/pageMeta'
 
 const { error } = defineProps<{ error: Error }>()
 const route = useRoute()
+const { isMobile } = useDeviceType()
 const pageTitle = computed(() => getPageTitle(route.meta))
 const reload = () => window.location.reload()
 </script>
 
 <template>
   <section class="route-load-error" data-testid="route-load-error" role="alert">
-    <h1 class="route-load-error-title">{{ pageTitle }}</h1>
+    <h1 v-if="!isMobile" class="route-load-error-title">{{ pageTitle }}</h1>
     <p v-if="error" class="route-load-error-message">页面加载失败</p>
     <button class="route-load-error-retry" type="button" aria-label="重新加载页面" @click="reload">
       重新加载
@@ -37,6 +39,7 @@ const reload = () => window.location.reload()
   margin: 0;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   font-size: var(--qms-font-size-page-title, 20px);
+  text-wrap: balance;
 }
 
 .route-load-error-message {
@@ -46,6 +49,7 @@ const reload = () => window.location.reload()
 }
 
 .route-load-error-retry {
+  min-height: var(--qms-control-height, 36px);
   padding: 8px 14px;
   border: 0;
   border-radius: var(--qms-radius-control, 10px);
@@ -54,6 +58,15 @@ const reload = () => window.location.reload()
   cursor: pointer;
   font: inherit;
   font-size: var(--qms-font-size-control, 14px);
+  touch-action: manipulation;
+  user-select: none;
+}
+
+@media (max-width: 768px) {
+  .route-load-error-retry {
+    min-height: 44px;
+    padding: 10px 18px;
+  }
 }
 
 .route-load-error-retry:focus-visible {

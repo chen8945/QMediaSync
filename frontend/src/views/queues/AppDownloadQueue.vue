@@ -194,8 +194,11 @@
             <div v-if="scope.$index >= 0" class="desktop-task-summary">
               <div
                 class="desktop-task-summary-text"
+                tabindex="0"
                 @mouseenter="showCellTooltip($event, getDownloadTaskTooltipContent(scope.row))"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showCellTooltip($event, getDownloadTaskTooltipContent(scope.row))"
+                @focusout="hideCellTooltip($event)"
               >
                 <span class="desktop-task-file-name">{{ getDownloadTaskName(scope.row) }}</span>
                 <span class="desktop-task-meta">
@@ -218,10 +221,13 @@
                 v-if="scope.row.error"
                 :type="getDownloadStatusTagType(scope.row.status)"
                 class="has-detail-tooltip"
+                tabindex="0"
                 @mouseenter="showCellTooltip($event, scope.row.error)"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showCellTooltip($event, scope.row.error)"
+                @focusout="hideCellTooltip($event)"
               >
-                <el-icon class="status-error-icon">
+                <el-icon class="status-error-icon" aria-hidden="true">
                   <WarningFilled />
                 </el-icon>
                 {{ getDownloadStatusText(scope.row.status) }}
@@ -244,20 +250,25 @@
             <div
               v-if="scope.$index >= 0 && getDownloadQueueLocationSummary(scope.row)"
               class="desktop-location-summary qms-mono"
+              tabindex="0"
               @mouseenter="showCellTooltip($event, getDownloadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
+              @focusin="showCellTooltip($event, getDownloadQueueLocationSummary(scope.row))"
+              @focusout="hideCellTooltip($event)"
             >
               <template v-if="hasDownloadPathPair(scope.row)">
-                <span class="location-line location-source">
-                  {{ getQueueRemotePathSummary(scope.row.remote_full_path) }}
+                <span class="location-line location-source qms-path-truncate">
+                  <bdi dir="ltr">{{ getQueueRemotePathSummary(scope.row.remote_full_path) }}</bdi>
                 </span>
-                <span class="location-line location-target">
-                  <span class="location-arrow" aria-hidden="true">→</span>
-                  {{ scope.row.local_full_path }}
+                <span class="location-line location-target qms-path-truncate">
+                  <bdi dir="ltr"
+                    ><span class="location-arrow" aria-hidden="true">→ </span
+                    >{{ scope.row.local_full_path }}</bdi
+                  >
                 </span>
               </template>
-              <span v-else class="location-line location-target">
-                {{ getDownloadQueueLocationSummary(scope.row) }}
+              <span v-else class="location-line location-target qms-path-truncate">
+                <bdi dir="ltr">{{ getDownloadQueueLocationSummary(scope.row) }}</bdi>
               </span>
             </div>
           </template>
@@ -273,8 +284,11 @@
             <div
               v-if="scope.$index >= 0"
               class="queue-time-summary qms-tabular"
+              tabindex="0"
               @mouseenter="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
               @mouseleave="hideCellTooltip($event)"
+              @focusin="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
+              @focusout="hideCellTooltip($event)"
             >
               <span v-if="scope.row.start_time" class="queue-time-primary">
                 {{ formatRelativeTime(scope.row.start_time, relativeNowMs) }}

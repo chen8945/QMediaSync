@@ -284,7 +284,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(logoutBtn.attributes('aria-expanded')).toBe('true')
     const popover = wrapper.get('.qms-sidebar-logout-popover[role="alertdialog"]')
     expect(popover.text()).toContain('退出当前登录？')
-    expect(popover.text()).toContain('退出后需重新验证管理员密码。')
+    expect(popover.text()).toContain('退出后需重新验证管理员密码')
     expect(logoutSpy).not.toHaveBeenCalled()
 
     // 取消按钮获得焦点；点击取消关闭并恢复焦点到退出按钮
@@ -457,7 +457,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(wrapper.find('.user-menu-popover [role="menu"]').exists()).toBe(false)
     const confirmBox = wrapper.get('.user-menu-popover [role="alertdialog"]')
     expect(confirmBox.element.closest('[role="menu"]')).toBeNull()
-    expect(confirmBox.text()).toContain('确认退出登录？')
+    expect(confirmBox.text()).toContain('退出当前登录？')
     expect(logoutSpy).not.toHaveBeenCalled()
 
     // 取消按钮获得焦点；点击取消回到一步菜单并恢复焦点到用户按钮
@@ -494,7 +494,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     await wrapper
       .get('.user-menu-popover [role="alertdialog"]')
       .findAll('button')
-      .find((button) => button.text().trim() === '确认退出')!
+      .find((button) => button.text().trim() === '退出登录')!
       .trigger('click')
     await flushPromises()
 

@@ -24,15 +24,11 @@
         label-width="140px"
         :label-position="checkIsMobile ? 'top' : 'left'"
         scroll-to-error
-        @submit.prevent
+        @submit.prevent="handleSubmit"
       >
         <div class="qms-form-section-title qms-form-section-title--first">基础与路径</div>
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
-          <el-radio-group
-            v-model="form.source_type"
-            placeholder="请选择来源类型"
-            @change="handleSourceTypeChange"
-          >
+          <el-radio-group v-model="form.source_type" @change="handleSourceTypeChange">
             <el-radio-button
               v-for="typeItem in sourceTypeOptions"
               :key="typeItem.value"
@@ -71,7 +67,6 @@
         <el-form-item label="媒体类型" prop="media_type">
           <el-radio-group
             v-model="form.media_type"
-            placeholder="请选择媒体类型"
             :disabled="formDisabled || isEditMode"
             @change="handleMediaTypeChange"
           >
@@ -135,8 +130,15 @@
           "
         >
           <div class="qms-form-dir-input">
-            <el-input v-model="form.source_path" placeholder="点击选择按钮选择目录" readonly />
-            <el-button type="primary" @click="openDirSelector(true)"> 选择目录 </el-button>
+            <el-input
+              v-model="form.source_path"
+              placeholder="点击选择目录"
+              spellcheck="false"
+              autocomplete="off"
+              class="qms-mono"
+              readonly
+            />
+            <el-button @click="openDirSelector(true)"> 选择目录 </el-button>
           </div>
           <div v-if="form.source_path != ''" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -155,8 +157,15 @@
           "
         >
           <div class="qms-form-dir-input">
-            <el-input v-model="form.dest_path" placeholder="点击选择按钮选择目标目录" readonly />
-            <el-button type="primary" @click="openDirSelector(false)"> 选择目录 </el-button>
+            <el-input
+              v-model="form.dest_path"
+              placeholder="点击选择目标目录"
+              spellcheck="false"
+              autocomplete="off"
+              class="qms-mono"
+              readonly
+            />
+            <el-button @click="openDirSelector(false)"> 选择目录 </el-button>
           </div>
           <div v-if="form.dest_path != ''" class="selected-path-inline">
             <span class="path-label">选中目录路径：</span>
@@ -182,7 +191,13 @@
           prop="folder_name_template"
           v-if="form.scrape_type !== 'only_scrape'"
         >
-          <el-input v-model="form.folder_name_template" placeholder="留空保留原名称" />
+          <el-input
+            v-model="form.folder_name_template"
+            placeholder="留空保留原名称"
+            spellcheck="false"
+            autocomplete="off"
+            class="qms-mono"
+          />
           <div class="form-tip">
             详细请参考：<a
               href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
@@ -197,7 +212,13 @@
           prop="file_name_template"
           v-if="form.scrape_type !== 'only_scrape'"
         >
-          <el-input v-model="form.file_name_template" placeholder="留空保留原名称" />
+          <el-input
+            v-model="form.file_name_template"
+            placeholder="留空保留原名称"
+            spellcheck="false"
+            autocomplete="off"
+            class="qms-mono"
+          />
           <div class="form-tip">
             详细请参考：<a
               href="https://github.com/chen8945/QMediaSync/wiki/%E6%95%B4%E7%90%86%E6%96%87%E4%BB%B6%EF%BC%88%E5%A4%B9%EF%BC%89%E6%A8%A1%E6%9D%BF%E5%8F%AF%E7%94%A8%E5%8F%98%E9%87%8F"
@@ -232,10 +253,10 @@
               placeholder="请输入最小视频文件大小"
               @update:model-value="minVideoSizeBaseline.edited = true"
             />
-            <span class="field-unit">MiB</span>
+            <span class="field-unit">MB</span>
           </div>
           <div class="form-tip">
-            单位：MiB，小于此值的视频文件将被忽略
+            单位：MB，小于此值的视频文件将被忽略
             <template v-if="minVideoSizeExactHint">（{{ minVideoSizeExactHint }}）</template>
           </div>
         </el-form-item>
@@ -291,7 +312,7 @@
         </el-form-item>
         <div class="qms-form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
-          <el-radio-group v-model="form.enable_ai" placeholder="请选择 AI 识别模式">
+          <el-radio-group v-model="form.enable_ai">
             <el-radio-button value="">跟随全局</el-radio-button>
             <el-radio-button value="off">禁用</el-radio-button>
             <el-radio-button value="assist">辅助识别</el-radio-button>
@@ -373,9 +394,7 @@
           v-if="form.media_type == 'movie'"
         >
           <el-switch v-model="form.enable_fanart_tv" :active-value="true" :inactive-value="false" />
-          <div class="form-tip">
-            开启后会从 fanart.tv 下载高清图片，速度较慢，可能降低刮削效率。
-          </div>
+          <div class="form-tip">开启后会从 fanart.tv 下载高清图片，速度较慢，可能降低刮削效率</div>
         </el-form-item>
       </el-form>
 
@@ -391,7 +410,7 @@
           :loading="loading"
           :disabled="isEditMode && !directoryLoaded"
         >
-          {{ isEditMode ? '保存修改' : '确定添加' }}
+          {{ isEditMode ? '保存修改' : '添加刮削目录' }}
         </el-button>
       </div>
     </section>
@@ -685,7 +704,6 @@ const loadAccounts = async () => {
   if (!accountsRequestGate.isActive()) return
   const requestId = accountsRequestGate.next()
   const sourceType = form.source_type
-  accounts.value = []
   try {
     accountsLoading.value = true
     const loadedAccounts = await listAccounts(http, sourceType)
@@ -1023,7 +1041,7 @@ onMounted(async () => {
   color: var(--qms-text-primary);
   background: var(--qms-bg-surface);
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--qms-radius-xs, 4px);
   border: 1px solid var(--qms-border-subtle);
   font-family: var(--qms-font-mono);
   word-break: break-word;

@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f5f7" />
 
     <title>QMediaSync</title>
     <script>
@@ -46,11 +47,21 @@
               : validThemes[pref]
                 ? pref
                 : 'light'
+          const themeColors = {
+            light: '#f5f5f7',
+            dark: '#0f0f11',
+            starlight: '#f5f3ee',
+            'midnight-titanium': '#0b111b',
+          }
           const isDark = Boolean(darkThemes[theme])
           const root = document.documentElement
           root.setAttribute('data-theme', theme)
           root.classList.toggle('dark', isDark)
           root.style.colorScheme = isDark ? 'dark' : 'light'
+          const metaThemeColor = document.querySelector('meta[name="theme-color"]')
+          if (metaThemeColor && themeColors[theme]) {
+            metaThemeColor.setAttribute('content', themeColors[theme])
+          }
           if (safe) root.setAttribute('data-safe-theme', '1')
         } catch {
           // 忽略受限运行环境异常

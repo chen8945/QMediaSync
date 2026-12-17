@@ -24,7 +24,7 @@
       <InlineConfirmPopover
         v-if="clearable"
         title="清空当前列表？"
-        description="保存后生效。"
+        description="保存后生效"
         confirm-text="清空"
         confirm-type="danger"
         :disabled="disabled || !tags.length"
@@ -41,6 +41,10 @@
       ref="inputRef"
       v-model="inputValue"
       :placeholder="placeholder"
+      autocomplete="off"
+      :spellcheck="false"
+      autocapitalize="off"
+      autocorrect="off"
       @keydown.enter="handleEnter"
       class="limited-width-input"
       size="default"
@@ -140,7 +144,7 @@ const addTags = () => {
 }
 
 const handleEnter = (event: KeyboardEvent) => {
-  if (event.isComposing) return
+  if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   addTags()
 }

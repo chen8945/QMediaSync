@@ -32,17 +32,23 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
     <div class="webhook-headers-editor">
       <div v-for="(row, index) in headers" :key="row.id" class="webhook-header-row">
         <el-input
-          class="webhook-header-name"
+          class="webhook-header-name qms-mono"
           :model-value="row.key"
           :aria-label="`Header ${index + 1} 名称`"
           placeholder="Header 名称"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
           @update:model-value="updateHeader(row.id, 'key', $event)"
         />
         <el-input
-          class="webhook-header-value"
+          class="webhook-header-value qms-mono"
           :model-value="row.value"
           :aria-label="`Header ${index + 1} 值`"
           placeholder="Header 值"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
           @update:model-value="updateHeader(row.id, 'value', $event)"
         />
         <el-button
@@ -99,14 +105,19 @@ const updateHeader = (id: number, field: 'key' | 'value', value: string) => {
 
 @media (max-width: 768px) {
   .webhook-header-row {
-    grid-template-columns: minmax(0, 1fr) 32px;
+    grid-template-columns: minmax(0, 1fr) 44px;
     grid-template-areas:
       'name remove'
       'value value';
     padding: 8px;
     border: 1px solid var(--qms-border-subtle);
-    border-radius: var(--qms-radius-control);
+    border-radius: var(--qms-radius-inner);
     background: var(--qms-bg-grouped);
+  }
+
+  .webhook-header-remove {
+    width: 44px;
+    height: 44px;
   }
 }
 </style>

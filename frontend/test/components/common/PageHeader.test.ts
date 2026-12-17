@@ -160,7 +160,7 @@ describe('PageHeader', () => {
         {
           path: '/',
           component: { template: '<div />' },
-          meta: { title: '控制台', requiresAuth: true },
+          meta: { title: '仪表盘', requiresAuth: true },
         },
       ],
     })

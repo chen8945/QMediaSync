@@ -129,7 +129,7 @@ const mountForm = async (edit = false) => {
   const submit = async () => {
     await wrapper
       .findAll('button')
-      .find((button) => button.text() === (edit ? '保存修改' : '确定添加'))!
+      .find((button) => button.text() === (edit ? '保存修改' : '添加同步目录'))!
       .trigger('click')
     await flushPromises()
   }

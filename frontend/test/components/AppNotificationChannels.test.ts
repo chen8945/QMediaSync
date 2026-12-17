@@ -146,8 +146,8 @@ const confirmDelete = async (wrapper: VueWrapper) => {
   const confirm = wrapper
     .get('.qms-inline-confirm')
     .findAll('button')
-    .find((item) => item.text() === '确定删除')
-  expect(confirm, '确定删除').toBeDefined()
+    .find((item) => item.text() === '删除')
+  expect(confirm, '删除').toBeDefined()
   await confirm!.trigger('click')
   await flushPromises()
 }
@@ -519,7 +519,7 @@ describe('通知渠道创建字段兼容', () => {
     await wrapper.get('.empty-state button').trigger('click')
     const form = dialog(wrapper, '添加通知渠道')
     await form.get('.channel-type-card.type-webhook').trigger('click')
-    await form.get('input[placeholder="请输入渠道显示名称"]').setValue('Webhook')
+    await field(form, '渠道名称').setValue('Webhook')
     await form
       .get('input[placeholder="https://example.com/webhook"]')
       .setValue('https://example.com/webhook')
@@ -552,9 +552,17 @@ describe('通知渠道创建字段兼容', () => {
     const form = await createForm(wrapper, 'webhook')
     await field(form, '请求地址').setValue('https://hook.example')
     await field(form, '消息模板').setValue('{{content}}')
-    await form.get('select[placeholder="选择请求方法"]').setValue('GET')
+    await form
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text().trim() === '请求方法')!
+      .get('select')
+      .setValue('GET')
     await field(form, '查询参数名').setValue('message')
-    await form.get('select[placeholder="选择鉴权方式"]').setValue('query')
+    await form
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text().trim() === '鉴权类型')!
+      .get('select')
+      .setValue('query')
     await field(form, '参数值').setValue('private-token')
     await field(form, '参数名').setValue('access_key')
     await click(form, '创建')
@@ -590,7 +598,11 @@ describe('通知渠道创建字段兼容', () => {
     const deleteHeaderButton = form.get('.webhook-header-row button')
     expect(deleteHeaderButton.attributes('aria-label')).toBe('删除 Header 1')
     await deleteHeaderButton.trigger('click')
-    await form.get('select[placeholder="选择鉴权方式"]').setValue('none')
+    await form
+      .findAll('.el-form-item')
+      .find((item) => item.find('.el-form-item__label').text().trim() === '鉴权类型')!
+      .get('select')
+      .setValue('none')
     const savedMessage = 'updated-channel-feedback'
     transport.reply.mockResolvedValueOnce(success(null, undefined, savedMessage))
     await click(form, '保存')
@@ -1431,7 +1443,7 @@ describe('通知渠道创建字段兼容', () => {
     const confirmBtn = wrapper
       .get('.qms-inline-confirm')
       .findAll('button')
-      .find((item) => item.text() === '确定删除')!
+      .find((item) => item.text() === '删除')!
     await confirmBtn.trigger('click')
     await flushPromises()
     expect(transport.reply).toHaveBeenCalledTimes(3)

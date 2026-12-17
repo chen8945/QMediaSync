@@ -136,8 +136,15 @@ const rootRules = [
       :aria-label="`路径映射 ${index + 1}`"
     >
       <div class="mapping-row__header">
-        <span class="mapping-row__title">路径映射 {{ index + 1 }}</span>
-        <el-button type="danger" plain size="small" :disabled="disabled" @click="removeRow(index)">
+        <span class="mapping-row__title qms-tabular">路径映射 {{ index + 1 }}</span>
+        <el-button
+          type="danger"
+          plain
+          size="small"
+          class="mapping-delete-btn"
+          :disabled="disabled"
+          @click="removeRow(index)"
+        >
           删除此映射
         </el-button>
       </div>
@@ -150,6 +157,10 @@ const rootRules = [
           :model-value="mapping.fnos_root"
           :aria-label="`映射 ${index + 1} 飞牛影视中的 STRM 文件夹`"
           placeholder="如 /vol1/media/strm"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          class="qms-mono"
           :disabled="disabled"
           @update:model-value="updateRow(index, { fnos_root: $event })"
         />
@@ -164,6 +175,10 @@ const rootRules = [
             :model-value="mapping.local_root"
             :aria-label="`映射 ${index + 1} QMediaSync 中的 STRM 文件夹`"
             placeholder="如 /media/strm"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            class="qms-mono"
             :disabled="disabled"
             @update:model-value="updateRow(index, { local_root: $event })"
           />
@@ -171,7 +186,7 @@ const rootRules = [
         </div>
       </el-form-item>
     </div>
-    <p class="form-help">请先确认 QMediaSync 能访问这些文件夹；使用 Docker 时填写容器内的路径。</p>
+    <p class="form-help">请先确认 QMediaSync 能访问这些文件夹，使用 Docker 时填写容器内的路径</p>
     <el-button :disabled="disabled" @click="addRow">添加路径映射</el-button>
 
     <el-dialog
@@ -208,6 +223,14 @@ const rootRules = [
 .mapping-example summary {
   cursor: pointer;
   font-size: var(--qms-font-size-sub, 13px);
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  user-select: none;
+  touch-action: manipulation;
+}
+.mapping-delete-btn {
+  min-height: 32px;
 }
 .mapping-row {
   min-width: 0;
@@ -244,6 +267,11 @@ const rootRules = [
 }
 
 @media (max-width: 768px) {
+  .mapping-example summary,
+  .mapping-delete-btn {
+    min-height: 44px;
+  }
+
   .mapping-row {
     margin: 12px 0;
     padding: 12px;

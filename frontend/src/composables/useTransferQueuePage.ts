@@ -164,7 +164,7 @@ export function useTransferQueuePage<
       : null,
   )
 
-  const showCellTooltip = (event: MouseEvent, content: string) => {
+  const showCellTooltip = (event: Event, content: string) => {
     if (isQueryRefreshing.value) {
       clearCellTooltip()
       return

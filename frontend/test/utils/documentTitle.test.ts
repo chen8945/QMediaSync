@@ -116,13 +116,13 @@ describe('documentTitle 统一标题管理', () => {
     clearActiveTaskTitleCount()
     expect(document.title).toBe('自定义初始标题')
 
-    setRouteDocumentTitle('控制台')
+    setRouteDocumentTitle('仪表盘')
     setActiveTaskTitleCount(1, '刮削中')
-    expect(document.title).toBe('(1) 刮削中 · 控制台 - QMediaSync')
+    expect(document.title).toBe('(1) 刮削中 · 仪表盘 - QMediaSync')
 
     clearActiveTaskTitleCount()
-    expect(document.title).toBe('控制台 - QMediaSync')
-    expect(syncDocumentTitle()).toBe('控制台 - QMediaSync')
+    expect(document.title).toBe('仪表盘 - QMediaSync')
+    expect(syncDocumentTitle()).toBe('仪表盘 - QMediaSync')
   })
 
   it('准确识别认证隔离路由名', () => {

@@ -153,7 +153,7 @@ describe('queueTaskDetailUtils', () => {
         expect.objectContaining({ label: '来源', value: 'STRM 同步' }),
         expect.objectContaining({ label: '来源类型', value: '115 网盘' }),
         expect.objectContaining({ label: '状态', value: '下载完成' }),
-        expect.objectContaining({ label: '文件大小', value: '1 KiB' }),
+        expect.objectContaining({ label: '文件大小', value: '1 KB' }),
         expect.objectContaining({ label: '远端文件 ID', value: 'file-id' }),
         expect.objectContaining({ label: 'PickCode', value: 'pick-code' }),
         expect.objectContaining({ label: '远端目录路径', value: '/remote', fullWidth: true }),
@@ -187,7 +187,7 @@ describe('queueTaskDetailUtils', () => {
 
     const sizeOnlyGroups = buildDownloadTaskDetailGroups(createDownloadTask({ file_size: 1024 }))
     expect(getGroup(sizeOnlyGroups, 'summary').fields).toEqual(
-      expect.arrayContaining([expect.objectContaining({ label: '文件大小', value: '1 KiB' })]),
+      expect.arrayContaining([expect.objectContaining({ label: '文件大小', value: '1 KB' })]),
     )
     expect(sizeOnlyGroups.map((group) => group.key)).not.toContain('transfer')
 

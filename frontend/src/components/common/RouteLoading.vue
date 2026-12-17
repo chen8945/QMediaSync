@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useDeviceType } from '@/composables/useDeviceType'
 import { getPageTitle } from '@/router/pageMeta'
 
 const route = useRoute()
+const { isMobile } = useDeviceType()
 const pageTitle = computed(() => getPageTitle(route.meta))
 </script>
 
@@ -16,9 +18,9 @@ const pageTitle = computed(() => getPageTitle(route.meta))
     aria-busy="true"
   >
     <header class="route-loading-header">
-      <h1 class="route-loading-title">{{ pageTitle }}</h1>
+      <h1 v-if="!isMobile" class="route-loading-title">{{ pageTitle }}</h1>
       <span class="route-loading-status"
-        ><span class="route-loading-spinner qms-spin" />加载中…</span
+        ><span class="route-loading-spinner qms-spin" aria-hidden="true" />加载中…</span
       >
     </header>
     <div class="route-loading-skeleton" aria-hidden="true">
@@ -49,6 +51,7 @@ const pageTitle = computed(() => getPageTitle(route.meta))
   color: var(--qms-text-primary, var(--el-text-color-primary));
   font-size: var(--qms-font-size-page-title, 20px);
   font-weight: 600;
+  text-wrap: balance;
 }
 
 .route-loading-status {

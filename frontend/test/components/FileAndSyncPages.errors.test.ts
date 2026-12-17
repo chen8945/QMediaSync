@@ -155,7 +155,7 @@ const click = async (wrapper: VueWrapper, label: string) => {
 const confirmSingleDelete = async (wrapper: VueWrapper) => {
   await click(wrapper, '删除')
   expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
-  await click(wrapper, '确定删除')
+  await click(wrapper, '删除记录')
 }
 const mountPage = async (
   kind: 'files' | 'records' | 'directories' = 'files',
@@ -228,7 +228,7 @@ const mountPage = async (
 }
 const openCreate = async (wrapper: VueWrapper) => {
   await click(wrapper, '新建文件夹')
-  await wrapper.get('input[placeholder="请输入文件夹名称"]').setValue(' 保留名称 ')
+  await wrapper.get('[role="dialog"] input').setValue(' 保留名称 ')
 }
 const fileAction = async (wrapper: VueWrapper, command: string) => {
   await wrapper.get('.file-operation-trigger').trigger('click')
@@ -259,9 +259,9 @@ describe('file manager HTTP feedback', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('创建目录失败：名称已存在')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-    expect(
-      (wrapper.get('input[placeholder="请输入文件夹名称"]').element as HTMLInputElement).value,
-    ).toBe(' 保留名称 ')
+    expect((wrapper.get('[role="dialog"] input').element as HTMLInputElement).value).toBe(
+      ' 保留名称 ',
+    )
     expect(
       adapter.mock.calls.filter(([config]) => config.url?.endsWith('/path/files')),
     ).toHaveLength(1)
@@ -294,9 +294,9 @@ describe('file manager HTTP feedback', () => {
       await click(wrapper, '确定')
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(ElMessage.success).not.toHaveBeenCalled()
-      expect(
-        (wrapper.get('input[placeholder="请输入文件夹名称"]').element as HTMLInputElement).value,
-      ).toBe(' 保留名称 ')
+      expect((wrapper.get('[role="dialog"] input').element as HTMLInputElement).value).toBe(
+        ' 保留名称 ',
+      )
     },
   )
 
@@ -395,12 +395,12 @@ describe('directory selector HTTP feedback', () => {
     await flushPromises()
     await openCreate(wrapper)
     writeReply.mockResolvedValueOnce(envelope(null, 500, '创建目录失败：名称已存在'))
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     expect(ElMessage.error).toHaveBeenCalledWith('创建目录失败：名称已存在')
     expect(ElMessage.success).not.toHaveBeenCalled()
-    expect(
-      (wrapper.get('input[placeholder="请输入文件夹名称"]').element as HTMLInputElement).value,
-    ).toBe(' 保留名称 ')
+    expect((wrapper.get('[role="dialog"] input').element as HTMLInputElement).value).toBe(
+      ' 保留名称 ',
+    )
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
   })
 
@@ -497,7 +497,7 @@ describe('sync records HTTP feedback', () => {
     readReply.mockResolvedValueOnce(envelope({ records: [remaining], total: 29 }))
     await click(wrapper, '删除选中')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
-    await click(wrapper, '确定删除')
+    await click(wrapper, '删除记录')
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith(
       '已删除 1 条同步记录；部分同步记录删除失败',
@@ -514,7 +514,7 @@ describe('sync records HTTP feedback', () => {
     expect(request.timeout).toBe(60000)
     expect(request.headers.get('Content-Type')).toBe('application/json')
     await click(wrapper, '删除选中')
-    await click(wrapper, '确定删除')
+    await click(wrapper, '删除记录')
     expect(ElMessage.success).toHaveBeenCalledWith('批量删除成功')
     expect(wrapper.get('.sync-batch-count').text()).toBe('已选 0 条')
     expect(button(wrapper, '删除选中').attributes('disabled')).toBeDefined()
@@ -686,7 +686,7 @@ describe('sync records HTTP feedback', () => {
     await flushPromises()
 
     await click(wrapper, '删除选中')
-    await click(wrapper, '确定删除')
+    await click(wrapper, '删除记录')
     // 批量删除成功但随后的列表刷新失败，row1 仍保留在当前表格，但内部勾选态必须已清空
     expect((checkboxes()[0]!.element as HTMLInputElement).checked).toBe(false)
 
@@ -694,7 +694,7 @@ describe('sync records HTTP feedback', () => {
     await checkboxes()[1]!.setValue(true)
     await flushPromises()
     await click(wrapper, '删除选中')
-    await click(wrapper, '确定删除')
+    await click(wrapper, '删除记录')
 
     const deleteBodies = adapter.mock.calls
       .filter(([config]) => config.method === 'post')

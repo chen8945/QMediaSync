@@ -15,6 +15,8 @@ const FLIP_CLEANUP_FALLBACK_MS = 240
 const HIT_INSET_MAX_PX = 14
 const HIT_INSET_RATIO = 0.1
 const REVERSE_SWAP_THRESHOLD_PX = 24
+const EDGE_SCROLL_ZONE_PX = 64
+const EDGE_SCROLL_MAX_STEP_PX = 14
 
 export interface UseHomeCardDragOptions {
   isEditing: MaybeRefOrGetter<boolean>
@@ -117,6 +119,91 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
   let lastSwappedTargetId: HomeCardId | null = null
   let listenersBound = false
   let reorderInFlight = false
+  let capturedHandleEl: HTMLElement | null = null
+  let edgeScrollRafId: number | null = null
+  let scrollContainerEl: HTMLElement | null = null
+
+  const stopEdgeScroll = () => {
+    if (edgeScrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(edgeScrollRafId)
+    }
+    edgeScrollRafId = null
+  }
+
+  const resolveScrollContainer = (el: HTMLElement | undefined): HTMLElement | null => {
+    let node = el?.parentElement ?? null
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = window.getComputedStyle(node)
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 2) {
+        return node
+      }
+      node = node.parentElement
+    }
+    return null
+  }
+
+  const computeEdgeScrollDelta = (): number => {
+    if (typeof window === 'undefined') return 0
+    const container = scrollContainerEl
+    const rect = container
+      ? container.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight }
+    const distTop = lastPointerClientY - rect.top
+    const distBottom = rect.bottom - lastPointerClientY
+    if (distTop < EDGE_SCROLL_ZONE_PX && distTop >= -40) {
+      const ratio = Math.min(1, Math.max(0, (EDGE_SCROLL_ZONE_PX - distTop) / EDGE_SCROLL_ZONE_PX))
+      return -Math.ceil(ratio * EDGE_SCROLL_MAX_STEP_PX)
+    }
+    if (distBottom < EDGE_SCROLL_ZONE_PX && distBottom >= -40) {
+      const ratio = Math.min(
+        1,
+        Math.max(0, (EDGE_SCROLL_ZONE_PX - distBottom) / EDGE_SCROLL_ZONE_PX),
+      )
+      return Math.ceil(ratio * EDGE_SCROLL_MAX_STEP_PX)
+    }
+    return 0
+  }
+
+  const runEdgeScrollFrame = () => {
+    edgeScrollRafId = null
+    const currentId = draggingId.value
+    if (!currentId) return
+    const delta = computeEdgeScrollDelta()
+    if (delta === 0) return
+
+    const container = scrollContainerEl
+    const before = container ? container.scrollTop : window.scrollY
+    if (container) {
+      container.scrollTop += delta
+    } else {
+      window.scrollBy(0, delta)
+    }
+    const after = container ? container.scrollTop : window.scrollY
+    const scrolled = after - before
+    if (scrolled !== 0) {
+      anchorClientY -= scrolled
+      const draggedEl = cardElements.get(currentId)
+      applyDraggedTransform(
+        draggedEl,
+        lastPointerClientX - anchorClientX,
+        lastPointerClientY - anchorClientY,
+      )
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      edgeScrollRafId = requestAnimationFrame(runEdgeScrollFrame)
+    }
+  }
+
+  const syncEdgeScroll = () => {
+    if (typeof requestAnimationFrame !== 'function') return
+    if (computeEdgeScrollDelta() !== 0) {
+      if (edgeScrollRafId === null) {
+        edgeScrollRafId = requestAnimationFrame(runEdgeScrollFrame)
+      }
+    } else {
+      stopEdgeScroll()
+    }
+  }
 
   const clearElementFlip = (el: HTMLElement) => {
     const cleanup = flipCleanupMap.get(el)
@@ -216,6 +303,22 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
   }
 
   const unbindWindowListeners = () => {
+    if (capturedHandleEl) {
+      capturedHandleEl.removeEventListener('lostpointercapture', endDrag)
+      if (
+        activePointerId !== null &&
+        typeof capturedHandleEl.releasePointerCapture === 'function'
+      ) {
+        try {
+          if (capturedHandleEl.hasPointerCapture?.(activePointerId)) {
+            capturedHandleEl.releasePointerCapture(activePointerId)
+          }
+        } catch {
+          // 忽略已释放或不支持 pointer capture 的环境
+        }
+      }
+      capturedHandleEl = null
+    }
     if (!listenersBound || typeof window === 'undefined') return
     window.removeEventListener('pointermove', handlePointerMove)
     window.removeEventListener('pointerup', handlePointerEnd)
@@ -225,7 +328,9 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
   }
 
   const endDrag = () => {
+    stopEdgeScroll()
     unbindWindowListeners()
+    scrollContainerEl = null
     const currentId = draggingId.value
     if (currentId) {
       const el = cardElements.get(currentId)
@@ -300,12 +405,7 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     try {
       options.onReorder(nextOrder)
       await nextTick()
-      if (
-        draggingId.value === cardId &&
-        draggedEl &&
-        oldFlowLeft !== null &&
-        oldFlowTop !== null
-      ) {
+      if (draggingId.value === cardId && draggedEl && oldFlowLeft !== null && oldFlowTop !== null) {
         const nextRect = draggedEl.getBoundingClientRect()
         const newFlowLeft = nextRect.left - dragOffsetX
         const newFlowTop = nextRect.top - dragOffsetY
@@ -335,6 +435,7 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     lastPointerClientY = event.clientY
     const draggedEl = cardElements.get(currentId)
     applyDraggedTransform(draggedEl, event.clientX - anchorClientX, event.clientY - anchorClientY)
+    syncEdgeScroll()
 
     if (reorderInFlight || !draggedEl) return
 
@@ -361,11 +462,15 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
           const reversedPastThreshold =
             Math.abs(relX) >= Math.abs(relY)
               ? relX > 0
-                ? event.clientX < Math.min(guardCenterX, lastSwapClientX) - REVERSE_SWAP_THRESHOLD_PX
-                : event.clientX > Math.max(guardCenterX, lastSwapClientX) + REVERSE_SWAP_THRESHOLD_PX
+                ? event.clientX <
+                  Math.min(guardCenterX, lastSwapClientX) - REVERSE_SWAP_THRESHOLD_PX
+                : event.clientX >
+                  Math.max(guardCenterX, lastSwapClientX) + REVERSE_SWAP_THRESHOLD_PX
               : relY > 0
-                ? event.clientY < Math.min(guardCenterY, lastSwapClientY) - REVERSE_SWAP_THRESHOLD_PX
-                : event.clientY > Math.max(guardCenterY, lastSwapClientY) + REVERSE_SWAP_THRESHOLD_PX
+                ? event.clientY <
+                  Math.min(guardCenterY, lastSwapClientY) - REVERSE_SWAP_THRESHOLD_PX
+                : event.clientY >
+                  Math.max(guardCenterY, lastSwapClientY) + REVERSE_SWAP_THRESHOLD_PX
           if (reversedPastThreshold) {
             lastSwappedTargetId = null
           }
@@ -410,6 +515,19 @@ export function useHomeCardDrag(options: UseHomeCardDragOptions) {
     lastPointerClientX = event.clientX
     lastPointerClientY = event.clientY
     lastSwappedTargetId = null
+    scrollContainerEl =
+      typeof window !== 'undefined' ? resolveScrollContainer(cardElements.get(cardId)) : null
+
+    const handleEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    if (handleEl && typeof handleEl.setPointerCapture === 'function') {
+      try {
+        handleEl.setPointerCapture(event.pointerId)
+        handleEl.addEventListener('lostpointercapture', endDrag)
+        capturedHandleEl = handleEl
+      } catch {
+        // 忽略合成指针事件或不支持捕获的浏览器
+      }
+    }
 
     if (typeof window !== 'undefined') {
       window.addEventListener('pointermove', handlePointerMove, { passive: true })

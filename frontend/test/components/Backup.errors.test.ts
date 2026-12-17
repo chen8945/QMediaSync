@@ -118,8 +118,8 @@ const confirmInlineRecordDelete = async (wrapper: VueWrapper) => {
   await vi.waitFor(() => expect(visibleConfirmPopovers()).toHaveLength(1))
   const confirmButton = visibleConfirmPopovers()[0]!
     .findAll('button')
-    .find((button) => button.text() === '确定删除')
-  expect(confirmButton, '确定删除').toBeDefined()
+    .find((button) => button.text() === '删除')
+  expect(confirmButton, '删除').toBeDefined()
   await confirmButton!.trigger('click')
   await flushPromises()
 }

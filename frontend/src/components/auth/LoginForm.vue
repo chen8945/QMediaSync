@@ -71,7 +71,9 @@ const handleSubmit = async () => {
         name="username"
         aria-label="用户名"
         autocomplete="username"
-        placeholder="请输入用户名…"
+        spellcheck="false"
+        autocapitalize="off"
+        placeholder="用户名"
         :prefix-icon="User"
         :disabled="loading"
       />
@@ -85,7 +87,8 @@ const handleSubmit = async () => {
         name="password"
         aria-label="密码"
         autocomplete="current-password"
-        placeholder="请输入密码…"
+        spellcheck="false"
+        placeholder="密码"
         :prefix-icon="Lock"
         show-password
         :disabled="loading"
@@ -99,6 +102,7 @@ const handleSubmit = async () => {
         name="one-time-code"
         aria-label="动态验证码"
         autocomplete="one-time-code"
+        spellcheck="false"
         placeholder="动态验证码（启用两步验证时填写）"
         :prefix-icon="Key"
         :disabled="loading"
@@ -147,7 +151,7 @@ const handleSubmit = async () => {
   }
 
   .login-button {
-    height: 38px;
+    min-height: 44px;
     font-size: 14px;
   }
 }
@@ -158,7 +162,7 @@ const handleSubmit = async () => {
   }
 
   .login-button {
-    height: 36px;
+    min-height: 44px;
   }
 }
 </style>

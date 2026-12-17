@@ -228,8 +228,35 @@ const tiles = computed<OverviewTile[]>(() => {
 </script>
 
 <template>
-  <section v-loading="loading && !summary" class="overview-grid" aria-label="业务总览">
+  <section
+    class="overview-grid"
+    aria-label="业务总览"
+    :aria-busy="(loading && !summary) || undefined"
+  >
+    <template v-if="loading && !summary">
+      <div
+        v-for="idx in 5"
+        :key="`sk-${idx}`"
+        class="qms-card-sm overview-tile overview-tile--skeleton"
+        aria-hidden="true"
+      >
+        <el-skeleton animated>
+          <template #template>
+            <div class="overview-skeleton-head">
+              <el-skeleton-item variant="text" style="width: 52%" />
+              <el-skeleton-item
+                variant="rect"
+                style="width: 22px; height: 22px; border-radius: 6px"
+              />
+            </div>
+            <el-skeleton-item variant="h3" style="width: 44%; margin-top: 8px" />
+            <el-skeleton-item variant="text" style="width: 72%; margin-top: 6px" />
+          </template>
+        </el-skeleton>
+      </div>
+    </template>
     <button
+      v-else
       v-for="tile in tiles"
       :key="tile.key"
       type="button"
@@ -257,7 +284,14 @@ const tiles = computed<OverviewTile[]>(() => {
         </span>
         <span v-if="tile.unit && tile.available" class="tile-unit">{{ tile.unit }}</span>
       </span>
-      <span class="tile-meta" :title="tile.meta">{{ tile.meta }}</span>
+      <el-tooltip
+        :content="tile.meta"
+        placement="bottom"
+        popper-class="qms-contained-tooltip"
+        :popper-options="{ strategy: 'fixed' }"
+      >
+        <span class="tile-meta qms-tabular">{{ tile.meta }}</span>
+      </el-tooltip>
     </button>
   </section>
 </template>
@@ -300,10 +334,21 @@ const tiles = computed<OverviewTile[]>(() => {
   transform: scale(0.985);
 }
 
+.overview-tile--skeleton {
+  cursor: default;
+  pointer-events: none;
+}
+
+.overview-skeleton-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .overview-tile:focus-visible {
   outline: 2px solid var(--qms-brand, var(--el-color-primary));
   outline-offset: 2px;
-  z-index: 1;
 }
 
 .tile-header {
@@ -316,6 +361,7 @@ const tiles = computed<OverviewTile[]>(() => {
 }
 
 .tile-label {
+  min-width: 0;
   font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
   color: var(--qms-text-secondary, var(--el-text-color-secondary));

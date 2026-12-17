@@ -136,7 +136,10 @@ defineExpose({
   .qms-settings-tab-shell__tabs-wrap {
     width: 100%;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
+    padding: 2px;
+    margin: -2px;
   }
 
   .qms-settings-tab-shell__tabs-wrap::-webkit-scrollbar {
@@ -146,6 +149,10 @@ defineExpose({
   .qms-settings-tab-shell__tabs {
     width: 100%;
     min-width: max-content;
+  }
+
+  .qms-settings-tab-shell__tabs :deep(.el-segmented__item) {
+    min-height: 40px;
   }
 }
 </style>

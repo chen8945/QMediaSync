@@ -85,6 +85,7 @@
     <template v-if="showDialogFooter" #footer>
       <div class="progress-dialog-footer">
         <template v-if="showBackupErrorFooter">
+          <el-button @click="backupStore.closeProgressDialog">关闭</el-button>
           <el-button
             type="primary"
             :loading="backupStore.isPolling"
@@ -92,7 +93,6 @@
           >
             重新查询
           </el-button>
-          <el-button @click="backupStore.closeProgressDialog">关闭</el-button>
         </template>
         <template v-else>
           <el-button
@@ -111,20 +111,21 @@
           </el-button>
           <template v-else-if="backupStore.restartRequired">
             <el-button
-              v-if="backupStore.canRestart || restartingService"
-              type="primary"
-              :loading="restartingService"
-              :disabled="!backupStore.canRestart"
-              @click="backupStore.requestRestart"
-            >
-              {{ restartingService ? '正在重启服务' : '重启服务' }}
-            </el-button>
-            <el-button
               v-if="!restartingService"
               :loading="backupStore.restartPhase === 'checking'"
               @click="backupStore.checkRestartStatus"
             >
               检查服务状态
+            </el-button>
+            <el-button
+              v-if="backupStore.canRestart || restartingService"
+              class="restart-service-btn"
+              type="primary"
+              :loading="restartingService"
+              :disabled="!backupStore.canRestart"
+              @click="backupStore.requestRestart"
+            >
+              {{ restartingService ? '正在重启服务…' : '重启服务' }}
             </el-button>
           </template>
           <el-button v-else-if="backupStore.progress" @click="backupStore.closeProgressDialog">

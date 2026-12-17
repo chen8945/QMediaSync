@@ -67,7 +67,7 @@
               aria-modal="false"
               aria-label="确认退出登录"
             >
-              <div class="user-menu-confirm__title">确认退出登录？</div>
+              <div class="user-menu-confirm__title">退出当前登录？</div>
               <div class="user-menu-confirm__actions">
                 <el-button
                   ref="logoutCancelBtnRef"
@@ -83,7 +83,7 @@
                   :loading="loggingOut"
                   @click="handleConfirmLogout"
                 >
-                  确认退出
+                  退出登录
                 </el-button>
               </div>
             </div>

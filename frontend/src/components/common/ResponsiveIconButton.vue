@@ -55,9 +55,12 @@ function handleClick(event: MouseEvent) {
 
 <style scoped>
 .responsive-icon-button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  touch-action: manipulation;
+  user-select: none;
 }
 
 .responsive-icon-button--icon-only {
@@ -71,11 +74,24 @@ function handleClick(event: MouseEvent) {
   height: var(--qms-control-height-sm, 28px);
 }
 
+.responsive-icon-button--icon-only.el-button--small::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+}
+
 @media (max-width: 768px) {
   .responsive-icon-button--icon-only,
   .responsive-icon-button--icon-only.el-button--small {
     width: 36px;
     height: 36px;
+  }
+
+  .responsive-icon-button--icon-only::after,
+  .responsive-icon-button--icon-only.el-button--small::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
   }
 }
 
@@ -84,6 +100,11 @@ function handleClick(event: MouseEvent) {
   .responsive-icon-button--icon-only.el-button--small {
     width: 40px;
     height: 40px;
+  }
+
+  .responsive-icon-button--icon-only::after,
+  .responsive-icon-button--icon-only.el-button--small::after {
+    inset: -2px;
   }
 }
 </style>

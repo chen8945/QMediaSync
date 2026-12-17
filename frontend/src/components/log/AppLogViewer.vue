@@ -33,7 +33,7 @@
           <!-- 日志显示区域 -->
           <div
             class="logs"
-            id="logs"
+            :id="logsContainerId"
             ref="logsContainer"
             @scroll="handleScroll"
             @wheel.passive="handleWheel"
@@ -52,13 +52,20 @@
               class="log-line"
               :class="`log-level-${log.level}`"
             >
-              <span class="log-timestamp">{{ log.timestamp }}</span>
+              <span class="log-timestamp qms-tabular">{{ log.timestamp }}</span>
               <span class="log-level">{{ log.level.toUpperCase() }}</span>
               <span class="log-message">{{ log.message }}</span>
             </div>
             <div :style="{ height: `${after}px` }" aria-hidden="true" />
+            <div class="log-bottom-anchor" aria-hidden="true" />
             <div v-if="!loading && limitedLogLines.length === 0" class="empty-logs">
-              暂无日志内容
+              <template v-if="loadedCount > 0">
+                <span>当前筛选级别下暂无匹配日志</span>
+                <el-button link type="primary" size="small" @click="selectedLogLevels = []">
+                  重置筛选
+                </el-button>
+              </template>
+              <span v-else>暂无日志内容</span>
             </div>
           </div>
 
@@ -67,7 +74,7 @@
               <button
                 v-if="history"
                 type="button"
-                class="return-latest-pill"
+                class="return-latest-pill qms-tabular"
                 aria-label="返回最新日志"
                 @click="returnLatest"
               >
@@ -102,7 +109,9 @@
             >
               <span class="status-dot" aria-hidden="true">●</span> 已断开
             </span>
-            当前显示 {{ limitedLogLines.length }} / 已加载 {{ loadedCount }} 行日志
+            <span class="qms-tabular"
+              >当前显示 {{ limitedLogLines.length }} / 已加载 {{ loadedCount }} 行日志</span
+            >
             <span
               v-if="props.isRealTime && streamConnectionState === 'unsupported'"
               class="stream-status-message"
@@ -134,7 +143,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, shallowRef, watch, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  onMounted,
+  onUnmounted,
+  shallowRef,
+  useId,
+  watch,
+  useTemplateRef,
+} from 'vue'
 import { Top } from '@element-plus/icons-vue'
 import LogActionToolbar from '@/components/log/LogActionToolbar.vue'
 import LogLevelFilter from '@/components/log/LogLevelFilter.vue'
@@ -163,6 +181,7 @@ const props = withDefaults(defineProps<Props>(), {
   fullscreen: false,
 })
 const { isMobile } = useDeviceType()
+const logsContainerId = `logs-${useId()}`
 const logViewerStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {}
   if (props.height) {
@@ -647,7 +666,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 14px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -659,7 +678,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  min-height: 32px;
   padding: 0 14px;
   border: 0;
   border-radius: var(--qms-radius-pill, 999px);
@@ -670,13 +689,20 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   transition:
     background-color var(--qms-duration-fast) var(--qms-ease-out),
     transform var(--qms-duration-instant) var(--qms-ease-out);
 }
 
-.return-latest-pill:hover {
-  background: var(--qms-brand-solid-hover, var(--qms-brand-hover, var(--el-color-primary-light-3)));
+@media (hover: hover) {
+  .return-latest-pill:hover {
+    background: var(
+      --qms-brand-solid-hover,
+      var(--qms-brand-hover, var(--el-color-primary-light-3))
+    );
+  }
 }
 
 .return-latest-pill:active {
@@ -690,6 +716,12 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   align-items: flex-start;
   word-break: break-all;
   white-space: pre-wrap;
+  overflow-anchor: none;
+}
+
+.log-bottom-anchor {
+  height: 1px;
+  overflow-anchor: auto;
 }
 
 .log-timestamp {
@@ -749,10 +781,15 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .log-message {
   flex: 1;
+  min-width: 0;
   color: var(--el-text-color-primary);
 }
 
 .empty-logs {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   text-align: center;
   color: var(--el-text-color-secondary);
   padding: 20px 0;
@@ -769,7 +806,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
 
 .log-info > .el-button {
   flex-shrink: 0;
-  min-height: 24px;
+  min-height: 32px;
 }
 
 .history-status {

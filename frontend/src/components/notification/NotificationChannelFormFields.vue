@@ -36,6 +36,7 @@ export interface NotificationChannelFormData {
 const props = defineProps<{
   channelType: ChannelType | ''
   modelValue: NotificationChannelFormData
+  mode?: 'create' | 'edit'
 }>()
 
 const emit = defineEmits<{
@@ -54,26 +55,38 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 </script>
 
 <template>
-  <el-form-item label="渠道名称" required>
+  <el-form-item label="渠道名称" prop="channel_name" required>
     <el-input
       :model-value="modelValue.channel_name"
-      placeholder="请输入渠道显示名称"
+      placeholder="例如：运维告警群"
       @update:model-value="updateField('channel_name', $event)"
     />
   </el-form-item>
 
   <!-- Telegram 配置 -->
   <template v-if="channelType === 'telegram'">
-    <el-form-item label="Bot Token" required>
+    <el-form-item label="Bot Token" prop="bot_token" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.bot_token"
-        placeholder="123456:ABC-DEF..."
+        type="password"
+        show-password
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
+        placeholder="123456:ABC-DEF…"
         @update:model-value="updateField('bot_token', $event)"
       />
     </el-form-item>
-    <el-form-item label="Chat ID" required>
+    <el-form-item label="Chat ID" prop="chat_id" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.chat_id"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono qms-tabular"
         placeholder="123456789"
         @update:model-value="updateField('chat_id', $event)"
       />
@@ -82,16 +95,24 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 
   <!-- MeoW 配置 -->
   <template v-if="channelType === 'meow'">
-    <el-form-item label="昵称" required>
+    <el-form-item label="昵称" prop="nickname" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.nickname"
+        autocomplete="off"
+        :spellcheck="false"
         placeholder="my_nickname"
         @update:model-value="updateField('nickname', $event)"
       />
     </el-form-item>
-    <el-form-item label="API 地址">
+    <el-form-item label="API 地址" prop="endpoint">
       <el-input
         :model-value="modelValue.endpoint"
+        inputmode="url"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="http://api.chuckfang.com"
         @update:model-value="updateField('endpoint', $event)"
       />
@@ -100,30 +121,51 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 
   <!-- Bark 配置 -->
   <template v-if="channelType === 'bark'">
-    <el-form-item label="设备密钥" required>
+    <el-form-item label="设备密钥" prop="device_key" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.device_key"
+        type="password"
+        show-password
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="your_device_key_here"
         @update:model-value="updateField('device_key', $event)"
       />
     </el-form-item>
-    <el-form-item label="服务器地址">
+    <el-form-item label="服务器地址" prop="server_url">
       <el-input
         :model-value="modelValue.server_url"
+        inputmode="url"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="https://api.day.app"
         @update:model-value="updateField('server_url', $event)"
       />
     </el-form-item>
-    <el-form-item label="通知声音">
+    <el-form-item label="通知声音" prop="sound">
       <el-input
         :model-value="modelValue.sound"
+        autocomplete="off"
+        :spellcheck="false"
         placeholder="alert"
         @update:model-value="updateField('sound', $event)"
       />
     </el-form-item>
-    <el-form-item label="通知图标">
+    <el-form-item label="通知图标" prop="icon">
       <el-input
         :model-value="modelValue.icon"
+        inputmode="url"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="https://example.com/icon.png"
         @update:model-value="updateField('icon', $event)"
       />
@@ -132,16 +174,29 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 
   <!-- Server酱 配置 -->
   <template v-if="channelType === 'serverchan'">
-    <el-form-item label="SCKEY" required>
+    <el-form-item label="SCKEY" prop="sc_key" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.sc_key"
+        type="password"
+        show-password
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="SCU1234567890abcdef"
         @update:model-value="updateField('sc_key', $event)"
       />
     </el-form-item>
-    <el-form-item label="API 地址">
+    <el-form-item label="API 地址" prop="endpoint">
       <el-input
         :model-value="modelValue.endpoint"
+        inputmode="url"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="https://sc.ftqq.com"
         @update:model-value="updateField('endpoint', $event)"
       />
@@ -150,17 +205,22 @@ const updateField = <K extends keyof NotificationChannelFormData>(
 
   <!-- Webhook 配置 -->
   <template v-if="channelType === 'webhook'">
-    <el-form-item label="请求地址" required>
+    <el-form-item label="请求地址" prop="endpoint" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.endpoint"
+        inputmode="url"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="https://example.com/webhook"
         @update:model-value="updateField('endpoint', $event)"
       />
     </el-form-item>
-    <el-form-item label="请求方法" required>
+    <el-form-item label="请求方法" prop="method" :required="mode !== 'edit'">
       <el-select
         :model-value="modelValue.method"
-        placeholder="选择请求方法"
         class="full-width-control"
         @update:model-value="updateField('method', $event)"
       >
@@ -168,10 +228,14 @@ const updateField = <K extends keyof NotificationChannelFormData>(
         <el-option label="POST" value="POST" />
       </el-select>
     </el-form-item>
-    <el-form-item v-if="modelValue.method === 'POST'" label="数据格式" required>
+    <el-form-item
+      v-if="modelValue.method === 'POST'"
+      label="数据格式"
+      prop="format"
+      :required="mode !== 'edit'"
+    >
       <el-select
         :model-value="modelValue.format"
-        placeholder="选择数据格式"
         class="full-width-control"
         @update:model-value="updateField('format', $event)"
       >
@@ -180,11 +244,16 @@ const updateField = <K extends keyof NotificationChannelFormData>(
         <el-option label="Text" value="text" />
       </el-select>
     </el-form-item>
-    <el-form-item label="消息模板" required>
+    <el-form-item label="消息模板" prop="template" :required="mode !== 'edit'">
       <el-input
         :model-value="modelValue.template"
         type="textarea"
         :rows="6"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="支持变量：&#123;&#123;title&#125;&#125;, &#123;&#123;content&#125;&#125;, &#123;&#123;timestamp&#125;&#125;, &#123;&#123;image&#125;&#125;"
         @update:model-value="updateField('template', $event)"
       />
@@ -235,17 +304,21 @@ const updateField = <K extends keyof NotificationChannelFormData>(
         </div>
       </div>
     </el-form-item>
-    <el-form-item v-if="modelValue.method === 'GET'" label="查询参数名">
+    <el-form-item v-if="modelValue.method === 'GET'" label="查询参数名" prop="query_param">
       <el-input
         :model-value="modelValue.query_param"
+        autocomplete="off"
+        :spellcheck="false"
+        autocapitalize="off"
+        autocorrect="off"
+        class="qms-mono"
         placeholder="默认：q"
         @update:model-value="updateField('query_param', $event)"
       />
     </el-form-item>
-    <el-form-item label="鉴权类型">
+    <el-form-item label="鉴权类型" prop="auth_type">
       <el-select
         :model-value="modelValue.auth_type"
-        placeholder="选择鉴权方式"
         class="full-width-control"
         @update:model-value="updateField('auth_type', $event)"
       >
@@ -257,51 +330,80 @@ const updateField = <K extends keyof NotificationChannelFormData>(
       </el-select>
     </el-form-item>
     <template v-if="modelValue.auth_type === 'bearer' || modelValue.auth_type === 'query'">
-      <el-form-item :label="modelValue.auth_type === 'bearer' ? 'Token' : '参数值'">
+      <el-form-item
+        :label="modelValue.auth_type === 'bearer' ? 'Token' : '参数值'"
+        prop="auth_token"
+      >
         <el-input
           :model-value="modelValue.auth_token"
-          placeholder="输入 Token 或参数值"
+          type="password"
+          show-password
+          autocomplete="off"
+          :spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          class="qms-mono"
           @update:model-value="updateField('auth_token', $event)"
         />
       </el-form-item>
-      <el-form-item v-if="modelValue.auth_type === 'query'" label="参数名">
+      <el-form-item v-if="modelValue.auth_type === 'query'" label="参数名" prop="auth_query_key">
         <el-input
           :model-value="modelValue.auth_query_key"
+          autocomplete="off"
+          :spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          class="qms-mono"
           placeholder="例如：token"
           @update:model-value="updateField('auth_query_key', $event)"
         />
       </el-form-item>
     </template>
     <template v-if="modelValue.auth_type === 'basic'">
-      <el-form-item label="用户名">
+      <el-form-item label="用户名" prop="auth_user">
         <el-input
           :model-value="modelValue.auth_user"
-          placeholder="Basic Auth 用户名"
+          autocomplete="off"
+          :spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
           @update:model-value="updateField('auth_user', $event)"
         />
       </el-form-item>
-      <el-form-item label="密码">
+      <el-form-item label="密码" prop="auth_pass">
         <el-input
           :model-value="modelValue.auth_pass"
           type="password"
-          placeholder="Basic Auth 密码"
+          autocomplete="new-password"
+          :spellcheck="false"
           show-password
           @update:model-value="updateField('auth_pass', $event)"
         />
       </el-form-item>
     </template>
     <template v-if="modelValue.auth_type === 'header'">
-      <el-form-item label="Header 名称">
+      <el-form-item label="Header 名称" prop="auth_header_key">
         <el-input
           :model-value="modelValue.auth_header_key"
+          autocomplete="off"
+          :spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          class="qms-mono"
           placeholder="例如：X-Api-Key"
           @update:model-value="updateField('auth_header_key', $event)"
         />
       </el-form-item>
-      <el-form-item label="Header 值">
+      <el-form-item label="Header 值" prop="auth_token">
         <el-input
           :model-value="modelValue.auth_token"
-          placeholder="输入 Header 值"
+          type="password"
+          show-password
+          autocomplete="off"
+          :spellcheck="false"
+          autocapitalize="off"
+          autocorrect="off"
+          class="qms-mono"
           @update:model-value="updateField('auth_token', $event)"
         />
       </el-form-item>

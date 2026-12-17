@@ -142,7 +142,7 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'upload_rapid_wait_force_size：取值超出允许范围': '强制等待文件大小不能小于 0',
   'upload_rapid_wait_skip_upload：不是允许的取值': '秒传等待跳过上传设置无效',
   'level：必须是 debug、info、warn 或 error': '日志等级必须是 debug、info、warn 或 error',
-  'max_size_bytes：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MiB 之间',
+  'max_size_bytes：取值超出允许范围': '单文件最大大小必须在 1 到 1024 MB 之间',
   'max_backups：取值超出允许范围': '保留备份数必须在 1 到 100 之间',
   'max_age_days：取值超出允许范围': '保留天数必须在 1 到 365 之间',
 }

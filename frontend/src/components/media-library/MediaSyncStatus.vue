@@ -242,7 +242,7 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 .stat-icon {
   width: 34px;
   height: 34px;
-  border-radius: var(--qms-radius-control);
+  border-radius: var(--qms-radius-sm, 8px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -250,8 +250,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .status-icon {
-  background: var(--qms-success-soft);
-  color: var(--qms-success);
+  background: var(--qms-info-soft);
+  color: var(--qms-text-regular);
 }
 
 .auto-sync-icon {
@@ -270,8 +270,8 @@ const formatSyncAbsoluteTime = (timestamp: number | null | undefined) => {
 }
 
 .time-icon {
-  background: var(--qms-warning-soft);
-  color: var(--qms-warning);
+  background: var(--qms-info-soft);
+  color: var(--qms-text-secondary);
 }
 
 .error-icon {

@@ -114,7 +114,7 @@ const isErrorField = (field: QueueTaskDetailField): boolean => ERROR_FIELD_KEYS.
 <template>
   <div class="queue-task-details qms-detail-card">
     <section v-for="group in groups" :key="group.key" class="queue-task-detail-section">
-      <h3 class="queue-task-detail-title">{{ group.label }}</h3>
+      <h2 class="queue-task-detail-title">{{ group.label }}</h2>
       <el-descriptions
         :class="[
           'qms-descriptions',

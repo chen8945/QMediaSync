@@ -197,7 +197,7 @@ const canAddAsset = computed(
 
         <div class="emby-advanced-body">
           <p class="emby-advanced-note">
-            以下配置保存后会立即热生效，无需重启服务，并会随数据库自动备份与恢复。
+            以下配置保存后会立即热生效，无需重启服务，并会随数据库自动备份与恢复
           </p>
 
           <p v-if="proxyOptionsError" role="alert" class="advanced-inline-error">
@@ -209,7 +209,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="忽略上游 HTTPS 证书校验"
-              description="当 Emby 使用自签名或内网 HTTPS 证书时可开启。"
+              description="当 Emby 使用自签名或内网 HTTPS 证书时可开启"
             >
               <el-switch
                 :model-value="proxyOptions.insecure_skip_verify"
@@ -221,7 +221,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="下载请求策略"
-              description="控制客户端发起文件下载时的处理方式，默认使用直链重定向（会校验 Emby 用户下载权限，本地或代理资源回源下载）。"
+              description="控制客户端发起文件下载时的处理方式，默认使用直链重定向（会校验 Emby 用户下载权限，本地或代理资源回源下载）"
             >
               <el-radio-group
                 :model-value="proxyOptions.download_strategy"
@@ -246,7 +246,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="直链异常兜底策略"
-              description="获取直链或重定向失败时的处理方式，默认回源 Emby 播放。"
+              description="获取直链或重定向失败时的处理方式，默认回源 Emby 播放"
             >
               <el-radio-group
                 :model-value="proxyOptions.proxy_error_strategy"
@@ -271,7 +271,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="返回原图"
-              description="开启后跳过图片质量压缩，直接返回 Emby 原始海报与剧照。"
+              description="开启后跳过图片质量压缩，直接返回 Emby 原始海报与剧照"
             >
               <el-switch
                 :model-value="proxyOptions.images_original"
@@ -283,7 +283,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="图片压缩质量"
-              description="未开启返回原图时生效，范围 1 到 100，默认 100。"
+              description="未开启返回原图时生效，范围 1 到 100，默认 100"
               :class="{ 'is-disabled': proxyOptions.images_original }"
             >
               <div class="setting-number-control">
@@ -305,7 +305,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="重排随机推荐条目"
-              description="对 Emby 随机推荐接口返回结果重新排序，提升推荐多样性。"
+              description="对 Emby 随机推荐接口返回结果重新排序，提升推荐多样性"
             >
               <el-switch
                 :model-value="proxyOptions.resort_random_items"
@@ -317,7 +317,7 @@ const canAddAsset = computed(
 
             <SettingRow
               label="启用接口响应缓存"
-              description="开启后缓存部分 Emby 元数据接口响应以降低回源压力，默认关闭。"
+              description="开启后缓存部分 Emby 元数据接口响应以降低回源压力，默认关闭"
             >
               <el-switch
                 :model-value="proxyOptions.cache_enable"
@@ -330,16 +330,19 @@ const canAddAsset = computed(
             <SettingRow
               layout="stacked"
               label="缓存有效时长"
-              description="缓存保留时长，支持正整数加 s / m / h / d 单位（最长 365 天），如 12h、24h、1d、7d。"
+              description="缓存保留时长，支持正整数加 s / m / h / d 单位（最长 365 天），如 12h、24h、1d、7d"
               :class="{ 'is-disabled': !proxyOptions.cache_enable }"
             >
               <div class="cache-expired-control">
                 <el-input
                   :model-value="proxyOptions.cache_expired"
                   :disabled="disabled || !proxyOptions.cache_enable"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
                   aria-label="缓存有效时长"
                   placeholder="例如：12h、1d、7d"
-                  class="cache-expired-input qms-mono"
+                  class="setting-short-input qms-mono"
                   @update:model-value="updateProxyOption('cache_expired', String($event))"
                 />
                 <div class="cache-preset-list">
@@ -347,6 +350,7 @@ const canAddAsset = computed(
                     v-for="preset in EMBY_CACHE_EXPIRED_PRESETS"
                     :key="preset"
                     size="small"
+                    class="qms-tabular"
                     :type="proxyOptions.cache_expired.trim() === preset ? 'primary' : 'default'"
                     plain
                     :disabled="disabled || !proxyOptions.cache_enable"
@@ -365,7 +369,7 @@ const canAddAsset = computed(
                 <h3 class="advanced-subgroup__title">自定义脚本与样式（JS / CSS）</h3>
                 <p class="assets-desc">
                   向 Emby
-                  网页端注入自定义脚本或样式，支持内联代码与外部链接；保存后即时生效，并随数据库自动备份。
+                  网页端注入自定义脚本或样式，支持内联代码与外部链接；保存后即时生效，并随数据库自动备份
                 </p>
               </div>
               <el-button
@@ -384,7 +388,12 @@ const canAddAsset = computed(
               {{ customAssetsError }}
             </p>
 
-            <div v-if="editorOpen" class="asset-editor">
+            <form
+              v-if="editorOpen"
+              class="asset-editor"
+              @submit.prevent="saveAssetDraft"
+              @keydown.esc.stop="closeEditor"
+            >
               <div class="asset-editor__title">
                 {{ editingIndex === null ? '新增自定义资源' : '编辑自定义资源' }}
               </div>
@@ -448,6 +457,10 @@ const canAddAsset = computed(
                     v-if="assetDraft.kind === 'url'"
                     id="emby-asset-content"
                     v-model="assetDraft.content"
+                    inputmode="url"
+                    spellcheck="false"
+                    autocomplete="off"
+                    autocapitalize="off"
                     :disabled="disabled"
                     aria-label="自定义资源内容"
                     placeholder="例如：https://cdn.example.com/emby-theme.css"
@@ -460,12 +473,13 @@ const canAddAsset = computed(
                     v-model="assetDraft.content"
                     type="textarea"
                     :rows="4"
+                    spellcheck="false"
+                    autocomplete="off"
+                    autocapitalize="off"
                     :disabled="disabled"
                     aria-label="自定义资源内容"
                     :placeholder="
-                      assetDraft.asset_type === 'css'
-                        ? '请输入 CSS 样式代码'
-                        : '请输入 JavaScript 代码'
+                      assetDraft.asset_type === 'css' ? 'CSS 样式代码' : 'JavaScript 代码'
                     "
                     class="qms-mono"
                     @input="editorError = ''"
@@ -482,14 +496,15 @@ const canAddAsset = computed(
                 <el-button
                   size="small"
                   type="primary"
+                  native-type="submit"
                   :icon="Check"
                   :disabled="disabled"
-                  @click="saveAssetDraft"
+                  @click.prevent="saveAssetDraft"
                 >
-                  {{ editingIndex === null ? '确认添加' : '更新条目' }}
+                  {{ editingIndex === null ? '添加条目' : '更新条目' }}
                 </el-button>
               </div>
-            </div>
+            </form>
 
             <div v-if="customAssets.length > 0" class="asset-list qms-grouped-list">
               <div
@@ -503,7 +518,7 @@ const canAddAsset = computed(
                     <el-tag
                       size="small"
                       effect="light"
-                      :type="item.asset_type === 'js' ? 'warning' : 'primary'"
+                      :type="item.asset_type === 'js' ? 'info' : 'primary'"
                     >
                       {{ item.asset_type.toUpperCase() }}
                     </el-tag>
@@ -530,9 +545,9 @@ const canAddAsset = computed(
                     编辑
                   </el-button>
                   <InlineConfirmPopover
-                    :title="`确定删除“${item.name}”吗？`"
-                    description="删除后需点击“保存设置”才会同步到服务器。"
-                    confirm-text="确定删除"
+                    :title="`删除“${item.name}”？`"
+                    description="删除后需点击“保存设置”才会同步到服务器"
+                    confirm-text="删除"
                     confirm-type="danger"
                     placement="top-end"
                     :disabled="disabled"
@@ -554,9 +569,19 @@ const canAddAsset = computed(
               </div>
             </div>
 
-            <p v-else class="assets-empty">
-              暂未添加自定义脚本或样式，点击右上角「添加自定义资源」可按需配置。
-            </p>
+            <div v-else class="assets-empty">
+              <span>暂未添加自定义脚本或样式</span>
+              <el-button
+                size="small"
+                type="primary"
+                link
+                :icon="Plus"
+                :disabled="!canAddAsset"
+                @click="openAddEditor"
+              >
+                添加自定义资源
+              </el-button>
+            </div>
           </div>
         </div>
       </el-collapse-item>
@@ -758,6 +783,14 @@ const canAddAsset = computed(
 .asset-list {
   display: flex;
   flex-direction: column;
+  overflow: visible;
+}
+
+.cache-preset-list :deep(.el-button--small),
+.assets-header :deep(.el-button--small),
+.asset-editor__actions :deep(.el-button--small),
+.asset-row__controls :deep(.el-button--small) {
+  min-height: 32px;
 }
 
 .asset-row {
@@ -816,6 +849,11 @@ const canAddAsset = computed(
 }
 
 .assets-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
   margin: 0;
   padding: 12px 14px;
   border-radius: var(--qms-radius-inner);
@@ -826,6 +864,12 @@ const canAddAsset = computed(
 }
 
 @media (max-width: 768px) {
+  .cache-preset-list :deep(.el-button--small),
+  .assets-header :deep(.el-button--small),
+  .asset-editor__actions :deep(.el-button--small),
+  .asset-row__controls :deep(.el-button--small) {
+    min-height: 44px;
+  }
   .emby-advanced-collapse :deep(.el-collapse-item__header) {
     padding: 12px 16px;
   }

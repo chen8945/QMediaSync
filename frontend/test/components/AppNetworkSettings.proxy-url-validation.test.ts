@@ -95,7 +95,7 @@ const mountNetworkSettings = async (
     messageError.mockClear()
     http.post.mockClear()
     await proxyInput().setValue(raw)
-    await findButton('保存').trigger('click')
+    await findButton('保存设置').trigger('click')
     await flushPromises()
 
     expect(messageError).not.toHaveBeenCalled()
@@ -112,7 +112,7 @@ const mountNetworkSettings = async (
     messageError.mockClear()
     http.post.mockClear()
     await mirrorInput().setValue(raw)
-    await findButton('保存').trigger('click')
+    await findButton('保存设置').trigger('click')
     await flushPromises()
 
     expect(messageError).not.toHaveBeenCalled()
@@ -231,7 +231,7 @@ describe('AppNetworkSettings 脱敏凭据意图', () => {
   it('未编辑脱敏地址时自动请求保留当前凭据', async () => {
     const { findButton, http } = await mountNetworkSettings(maskedProxy, true)
 
-    await findButton('保存').trigger('click')
+    await findButton('保存设置').trigger('click')
     await flushPromises()
 
     expect(http.post).toHaveBeenCalledWith(
@@ -252,7 +252,7 @@ describe('AppNetworkSettings 脱敏凭据意图', () => {
     await proxyInput().setValue('')
     await proxyInput().setValue(maskedProxy)
     expect(wrapper.text()).not.toContain(PROXY_CREDENTIALS_MASKED_HINT)
-    await findButton('保存').trigger('click')
+    await findButton('保存设置').trigger('click')
     await flushPromises()
 
     expect(http.post).toHaveBeenCalledWith(

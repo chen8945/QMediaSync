@@ -275,6 +275,57 @@ describe('生命周期与反竞态组合函数', () => {
     expect(exposed.active.value).toBeNull()
   })
 
+  it('useVirtualTooltip 对 mouseenter 启用冷启延时与热切换宽限，focusin 立即显示且卸载不泄漏定时器', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { wrapper, exposed } = mountInKeepAlive(
+        () => useVirtualTooltip<string>({ openDelayMs: 260, warmGraceMs: 200 }),
+        () =>
+          h('div', [
+            h('span', { 'data-row': 'a' }, 'item-a'),
+            h('span', { 'data-row': 'b' }, 'item-b'),
+          ]),
+      )
+
+      const elA = wrapper.get('[data-row="a"]').element as HTMLElement
+      const elB = wrapper.get('[data-row="b"]').element as HTMLElement
+
+      // 首次指针掠过在冷启延时前移出不会闪现
+      exposed.show({ type: 'mouseenter', currentTarget: elA }, 'tip-a')
+      expect(exposed.active.value).toBeNull()
+      vi.advanceTimersByTime(150)
+      exposed.hide({ type: 'mouseleave', currentTarget: elA })
+      vi.advanceTimersByTime(300)
+      expect(exposed.active.value).toBeNull()
+
+      // 悬停超过冷启延时后显示；热窗口内切换邻格 0ms 立即切换
+      exposed.show({ type: 'mouseenter', currentTarget: elA }, 'tip-a')
+      vi.advanceTimersByTime(260)
+      expect(exposed.active.value?.data).toBe('tip-a')
+
+      exposed.hide({ type: 'mouseleave', currentTarget: elA })
+      expect(exposed.active.value).toBeNull()
+      vi.advanceTimersByTime(100)
+      exposed.show({ type: 'mouseenter', currentTarget: elB }, 'tip-b')
+      expect(exposed.active.value?.data).toBe('tip-b')
+
+      // 超出热宽限窗口后恢复冷启延时；键盘 focusin 始终 0ms 即显
+      exposed.hide({ type: 'mouseleave', currentTarget: elB })
+      vi.advanceTimersByTime(220)
+      exposed.show({ type: 'focusin', currentTarget: elA }, 'tip-focus')
+      expect(exposed.active.value?.data).toBe('tip-focus')
+
+      // 卸载前挂起冷启定时器也会被彻底取消
+      exposed.clear()
+      exposed.show({ type: 'mouseenter', currentTarget: elB }, 'tip-stale')
+      wrapper.unmount()
+      vi.advanceTimersByTime(500)
+      expect(exposed.active.value).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('useCronPreview 支持防抖、enabled 开关、可调用 Axios 实例安全读取与失活/卸载清理', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.spyOn(console, 'error').mockImplementation(() => {})

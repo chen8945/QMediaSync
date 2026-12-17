@@ -21,9 +21,9 @@
               </el-button>
             </el-tooltip>
             <InlineConfirmPopover
-              title="确认清除所有刮削失败记录？"
-              description="将清除全部刮削失败的记录，对应文件会在下次扫描时重新识别和刮削。"
-              confirm-text="确定清除"
+              title="清除所有刮削失败记录？"
+              description="将清除全部刮削失败的记录，对应文件会在下次扫描时重新识别和刮削"
+              confirm-text="清除失败记录"
               confirm-type="danger"
               :disabled="hasActiveBatchMutation"
               :loading="clearingFailed"
@@ -42,7 +42,7 @@
               </template>
             </InlineConfirmPopover>
             <el-tooltip
-              content="删除所有刮削记录，慎用！"
+              content="删除所有刮削记录，操作不可恢复"
               placement="top"
               popper-class="qms-contained-tooltip"
               :popper-options="{ strategy: 'fixed' }"
@@ -84,7 +84,7 @@
             aria-label="按文件名模糊搜索"
             placeholder="按文件名模糊搜索"
             class="filter-input"
-            @keyup.enter="applyFilter"
+            @keyup.enter="handleNameFilterEnter"
             @clear="applyFilter"
           />
           <el-button
@@ -158,9 +158,9 @@
               <el-button size="small" @click="handleExportErrors">导出识别错误</el-button>
             </el-tooltip>
             <InlineConfirmPopover
-              :title="`确认重新整理选中的 ${selectedRecords.length} 条记录？`"
-              description="所选记录会被标记为待整理，并在下次整理时重试。"
-              confirm-text="确定"
+              :title="`重新整理选中的 ${selectedRecords.length} 条记录？`"
+              description="所选记录会被标记为待整理，并在下次整理时重试"
+              confirm-text="重新整理"
               confirm-type="warning"
               :disabled="hasActiveBatchMutation"
               :loading="renamingSelected"
@@ -170,7 +170,7 @@
                 <span class="action-trigger-wrap">
                   <el-tooltip
                     :disabled="open"
-                    content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试。"
+                    content="请选择整理失败的记录；所选记录会被标记为待整理，并在下次整理时重试"
                     placement="top"
                     popper-class="qms-contained-tooltip"
                     :popper-options="{ strategy: 'fixed' }"
@@ -187,9 +187,9 @@
               </template>
             </InlineConfirmPopover>
             <InlineConfirmPopover
-              :title="`确认删除选中的 ${selectedRecords.length} 条记录？`"
-              description="删除后对应文件会在下次扫描时重新识别和刮削。"
-              confirm-text="确定删除"
+              :title="`删除选中的 ${selectedRecords.length} 条记录？`"
+              description="删除后对应文件会在下次扫描时重新识别和刮削"
+              confirm-text="删除记录"
               confirm-type="danger"
               :disabled="hasActiveBatchMutation"
               :loading="deletingSelected"
@@ -199,7 +199,7 @@
                 <span class="action-trigger-wrap">
                   <el-tooltip
                     :disabled="open"
-                    content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削。"
+                    content="删除刮削记录后，对应文件会在下次扫描时重新识别和刮削"
                     placement="top"
                     popper-class="qms-contained-tooltip"
                     :popper-options="{ strategy: 'fixed' }"
@@ -241,9 +241,17 @@
           @expand-change="handleExpandChange"
           @action="handleScrapeRecordAction"
         >
+          <template #empty>
+            <el-empty
+              :description="hasActiveFilters ? '没有符合筛选条件的刮削记录' : '暂无刮削记录'"
+              :image-size="64"
+            >
+              <el-button v-if="hasActiveFilters" @click="resetFilter">重置筛选</el-button>
+            </el-empty>
+          </template>
           <template #cell-path_is_scraping="{ row }">
             <span class="info-value" v-if="row.path_is_scraping">
-              <el-icon class="is-loading">
+              <el-icon class="is-loading" aria-hidden="true">
                 <Loading />
               </el-icon>
               <el-text type="primary">刮削中…</el-text>
@@ -257,8 +265,11 @@
               <el-tag
                 :type="getScrapeStatusTagType(row.status)"
                 class="scrape-status-tag"
+                tabindex="0"
                 @mouseenter="showStatusTooltip($event, row.status)"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showStatusTooltip($event, row.status)"
+                @focusout="hideCellTooltip($event)"
               >
                 {{ getScrapeStatusLabel(row.status) }}
               </el-tag>
@@ -277,8 +288,11 @@
           <template #cell-path="{ row }">
             <div
               class="scrape-path-cell"
+              tabindex="0"
               @mouseenter="showPathTooltip($event, row)"
               @mouseleave="hideCellTooltip($event)"
+              @focusin="showPathTooltip($event, row)"
+              @focusout="hideCellTooltip($event)"
             >
               <div class="scrape-path-line scrape-path-line--source qms-mono">
                 {{ row.source_full_path || '-' }}
@@ -503,7 +517,7 @@ const activeCellTooltipContent = computed(() => {
   return tip.data.kind === 'status' ? tip.data.content : getPathTooltip(tip.data.row)
 })
 
-const showStatusTooltip = (event: MouseEvent, status: string) => {
+const showStatusTooltip = (event: Event, status: string) => {
   if (isQueryRefreshing.value) {
     clearCellTooltips()
     return
@@ -511,7 +525,7 @@ const showStatusTooltip = (event: MouseEvent, status: string) => {
   showVirtualTooltip(event, { kind: 'status', content: getStatusTooltip(status) })
 }
 
-const showPathTooltip = (event: MouseEvent, row: ScrapeRecord) => {
+const showPathTooltip = (event: Event, row: ScrapeRecord) => {
   if (isQueryRefreshing.value) {
     clearCellTooltips()
     return
@@ -1007,6 +1021,13 @@ const toggleMergeEpisodes = () => {
   )
 }
 
+const hasActiveFilters = computed(
+  () =>
+    Boolean(statusFilter.value) ||
+    typeFilter.value !== ALL_SCRAPE_TYPE_VALUE ||
+    Boolean(nameFilter.value.trim()),
+)
+
 // 应用筛选
 const applyFilter = () => {
   pageStateStore.setPagination('scrape-records', 1, pageState.pageSize)
@@ -1015,6 +1036,11 @@ const applyFilter = () => {
   if (isMerged.value) {
     isMerged.value = false
   }
+}
+
+const handleNameFilterEnter = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  applyFilter()
 }
 
 const handleStatusFilterChange = (value: string | number | boolean) => {
@@ -1263,8 +1289,6 @@ const searchTmdb = async () => {
 
   try {
     searchLoading.value = true
-    hasSearched.value = false
-    searchResults.value = []
 
     const params: TmdbSearchQuery = {
       type: reScrapeForm.value.type,
@@ -1459,10 +1483,11 @@ const handleTruncateAll = async () => {
 
   try {
     // 第一次确认
-    await ElMessageBox.confirm('此操作将删除所有刮削记录，是否继续？', '警告', {
-      confirmButtonText: '确定',
+    await ElMessageBox.confirm('此操作将删除所有刮削记录，是否继续？', '清空全部刮削记录', {
+      confirmButtonText: '继续',
       cancelButtonText: '取消',
       type: 'warning',
+      closeOnClickModal: false,
     })
 
     if (!batchMutationContext.isCurrent(operationContext)) {
@@ -1470,10 +1495,11 @@ const handleTruncateAll = async () => {
     }
 
     // 第二次确认
-    await ElMessageBox.confirm('确认要清空所有刮削记录吗？此操作不可恢复！', '二次确认', {
-      confirmButtonText: '确认清空',
+    await ElMessageBox.confirm('清空后无法恢复全部刮削记录，确认继续？', '再次确认清空', {
+      confirmButtonText: '清空全部记录',
       cancelButtonText: '取消',
       type: 'error',
+      closeOnClickModal: false,
     })
 
     if (!batchMutationContext.isCurrent(operationContext)) {
@@ -1524,11 +1550,12 @@ const markAsFinished = async (record: ScrapeRecord) => {
     // 显示确认对话框
     await ElMessageBox.confirm(
       '请确保文件已在目标位置存在，变为已整理的文件不会继续整理',
-      '确认操作',
+      '标记为已整理',
       {
-        confirmButtonText: '确定',
+        confirmButtonText: '标记为已整理',
         cancelButtonText: '取消',
         type: 'warning',
+        closeOnClickModal: false,
       },
     )
 

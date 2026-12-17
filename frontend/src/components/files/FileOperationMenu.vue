@@ -10,6 +10,7 @@ import {
   type ComponentPublicInstance,
 } from 'vue'
 import type { DropdownInstance } from 'element-plus'
+import MiddleTruncateText from '@/components/common/MiddleTruncateText.vue'
 import type { FileOperationType, FileSystemItem } from '@/types/files'
 
 const emit = defineEmits<{
@@ -71,7 +72,9 @@ const isEventInsideElement = (event: Event, el: HTMLElement | null | undefined):
 
 const handleEscapeKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && isOpen.value) {
+    const triggerEl = virtualRef.value instanceof HTMLElement ? virtualRef.value : null
     close()
+    triggerEl?.focus?.()
   }
 }
 
@@ -207,7 +210,7 @@ defineExpose({
     <template #dropdown>
       <el-dropdown-menu ref="menuRef">
         <li v-if="activeRow" class="file-operation-menu-header" role="presentation">
-          <span class="file-operation-menu-name">{{ activeRow.name }}</span>
+          <MiddleTruncateText class="file-operation-menu-name" :text="activeRow.name" />
         </li>
         <el-dropdown-item command="STRM_GENERATE">STRM 生成</el-dropdown-item>
         <!-- 刮削整理与生成 ED2K 尚未实装，入口保持隐藏；处理分支留在父组件。 -->
@@ -244,17 +247,26 @@ defineExpose({
   color: var(--qms-text-secondary);
 }
 
-:global(.file-operation-dropdown-popper.el-popper),
+:global(.file-operation-dropdown-popper.el-popper) {
+  border-radius: var(--qms-radius-popover, 12px);
+}
+
 :global(.file-operation-dropdown-popper .el-dropdown-menu) {
-  border-radius: var(--qms-radius-inner, 12px);
+  border-radius: calc(var(--qms-radius-popover, 12px) - 2px);
 }
 
 :global(.file-operation-dropdown-popper .file-operation-item-danger) {
   color: var(--qms-danger);
 }
 
-:global(.file-operation-dropdown-popper .file-operation-item-danger:hover),
-:global(.file-operation-dropdown-popper .file-operation-item-danger:focus) {
+@media (hover: hover) {
+  :global(.file-operation-dropdown-popper .file-operation-item-danger:hover) {
+    background-color: var(--qms-danger-soft);
+    color: var(--qms-danger);
+  }
+}
+
+:global(.file-operation-dropdown-popper .file-operation-item-danger:focus-visible) {
   background-color: var(--qms-danger-soft);
   color: var(--qms-danger);
 }

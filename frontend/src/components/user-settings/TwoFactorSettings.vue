@@ -414,14 +414,16 @@ onMounted(() => {
         <SettingRow
           label="扫码或复制密钥"
           layout="stacked"
-          description="使用身份验证器应用扫描下方二维码，或手动复制密钥完成添加。"
+          description="使用身份验证器应用扫描下方二维码，或手动复制密钥完成添加"
         >
           <div class="two-factor-bind">
-            <img :src="twoFactorQrCode" alt="TOTP QR Code" class="two-factor-qr" />
+            <img :src="twoFactorQrCode" alt="两步验证二维码" class="two-factor-qr" />
             <div class="two-factor-secret-row">
               <el-input
                 v-model="twoFactorSetup.secret"
                 readonly
+                spellcheck="false"
+                autocomplete="off"
                 aria-label="两步验证密钥"
                 class="two-factor-secret-input qms-mono"
               />
@@ -442,7 +444,7 @@ onMounted(() => {
           label="当前密码"
           prop="currentPassword"
           :error="enableFieldErrors.currentPassword"
-          description="启用两步验证前需要验证当前管理员密码。"
+          description="启用两步验证前需要验证当前管理员密码"
         >
           <el-input
             v-model="twoFactorEnableForm.currentPassword"
@@ -450,8 +452,8 @@ onMounted(() => {
             type="password"
             show-password
             autocomplete="current-password"
+            spellcheck="false"
             aria-label="当前密码"
-            placeholder="请输入当前密码"
             class="setting-text-input"
             @input="enableFieldErrors.currentPassword = ''"
           />
@@ -461,13 +463,15 @@ onMounted(() => {
           label="动态验证码"
           prop="enableCode"
           :error="enableFieldErrors.enableCode"
-          description="输入验证器当前显示的 6 位数字验证码以确认启用。"
+          description="输入验证器当前显示的 6 位数字验证码以确认启用"
         >
           <el-input
             v-model="twoFactorEnableForm.enableCode"
             :disabled="twoFactorSubmitting || twoFactorLoading"
             aria-label="动态验证码"
-            placeholder="输入动态验证码确认启用"
+            placeholder="6 位数字"
+            autocomplete="one-time-code"
+            spellcheck="false"
             maxlength="6"
             inputmode="numeric"
             class="setting-short-input qms-tabular"
@@ -479,11 +483,12 @@ onMounted(() => {
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="CircleCheck"
               :loading="twoFactorSubmitting"
               :disabled="twoFactorSubmitting || twoFactorLoading"
-              @click="enableTwoFactor"
+              @click.prevent="enableTwoFactor"
             >
               启用两步验证
             </el-button>
@@ -503,7 +508,7 @@ onMounted(() => {
           label="当前密码"
           prop="password"
           :error="disableFieldErrors.password"
-          description="关闭两步验证前需要验证当前管理员密码。"
+          description="关闭两步验证前需要验证当前管理员密码"
         >
           <el-input
             v-model="twoFactorDisableForm.password"
@@ -511,8 +516,8 @@ onMounted(() => {
             type="password"
             show-password
             autocomplete="current-password"
+            spellcheck="false"
             aria-label="当前密码"
-            placeholder="当前密码"
             class="setting-text-input"
             @input="disableFieldErrors.password = ''"
           />
@@ -522,13 +527,15 @@ onMounted(() => {
           label="当前动态验证码"
           prop="totpCode"
           :error="disableFieldErrors.totpCode"
-          description="输入验证器当前显示的 6 位动态验证码。"
+          description="输入验证器当前显示的 6 位动态验证码"
         >
           <el-input
             v-model="twoFactorDisableForm.totpCode"
             :disabled="twoFactorSubmitting"
             aria-label="当前动态验证码"
-            placeholder="当前动态验证码"
+            placeholder="6 位数字"
+            autocomplete="one-time-code"
+            spellcheck="false"
             maxlength="6"
             inputmode="numeric"
             class="setting-short-input qms-tabular"
@@ -540,11 +547,12 @@ onMounted(() => {
           <template #actions>
             <el-button
               type="danger"
+              native-type="submit"
               size="large"
               :icon="Lock"
               :loading="twoFactorSubmitting"
               :disabled="twoFactorSubmitting"
-              @click="disableTwoFactor"
+              @click.prevent="disableTwoFactor"
             >
               关闭两步验证
             </el-button>

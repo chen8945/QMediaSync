@@ -21,7 +21,7 @@
 ## 技术栈与规范入口
 
 - **后端（Go 1.27.3 / Gin / GORM，模块 `qmediasync`）**：位于 `backend/`，`internal/` 采用**严格单向无环分层架构（0 包环 / 0 目录环）**，由 `internal/app` 组装生命周期与路由，支持 SQLite（`modernc.org/sqlite`）与 PostgreSQL（默认）。Go 编码约定、`errors.AsType[T]`、`goimports -local qmediasync`、分层依赖红线、脱敏日志与配置优先级见 [后端开发约定](backend-development.md#分层架构与依赖边界)。
-- **前端（Vue 3 / Vite / TypeScript）**：位于 `frontend/`，采用 `<script setup lang="ts">`、ESLint 分目录架构门禁、唯一 Axios 客户端与 KeepAlive 5 列表页缓存，构建产物经 `web_statics` 提供服务。工程规范与 ESLint 门禁见 [前端开发约定](frontend-development.md)。
+- **前端（Vue 3 / Vite / TypeScript）**：位于 `frontend/`，采用 `<script setup lang="ts">`、ESLint 分目录架构门禁、唯一 Axios 客户端与 KeepAlive 5 列表页缓存，构建产物经 `web_statics` 提供服务。工程规范与 ESLint 门禁见 [前端开发约定](frontend-development.md)，UI 视觉、交互、组件选型、动效与主题规范见 [前端 UI 与交互规范](ui-guidelines.md)。
 - **代码注释与仓库布局**：注释边界见 [注释规范](comment-guidelines.md)，顶层目录职责见 [仓库结构](repository-structure.md)，本地运行方式见 [开发调试](local-development.md)。
 
 ## 修改前的文档导航
@@ -35,7 +35,7 @@
 | 配置字段、密钥优先级、日志脱敏与部署恢复 | [配置、密钥与日志](../operations/configuration.md)、[部署与持久化](../operations/deployment.md)、[认证与浏览器会话](../architecture/authentication-sessions.md)、[示例引导配置](../examples/config.yaml) |
 | 数据模型、索引、迁移、备份恢复与历史清理 | [数据库 schema 与迁移](../reference/database-schema.md)、[数据库运维](../operations/database.md) |
 | SSE、快照、事件回放、日志流或任务流 | [实时事件](../architecture/realtime-events.md)、[反向代理](../operations/reverse-proxy.md) |
-| Vue 组件、ESLint 门禁、HTTP/SSE 消费、主题与路由 | [前端开发约定](frontend-development.md)、[验证说明](verification.md) |
+| Vue 组件、ESLint 门禁、HTTP/SSE 消费、UI 规范与主题 | [前端开发约定](frontend-development.md)、[前端 UI 与交互规范](ui-guidelines.md)、[验证说明](verification.md) |
 | 同步目录、Cron 调度、任务受理与 `sync` 记录 | [STRM 同步调度与任务记录](../architecture/sync-orchestration.md)、[同步目录与目录监控 API](../reference/sync-path-api.md) |
 | 网盘账号、OAuth 授权、Token 刷新与客户端缓存 | [账号授权、刷新与关联语义](../reference/account-authorization.md) |
 | 上传队列、目录监控、STRM 生成与 Webhook | [上传和 STRM 后处理流程](../architecture/upload-and-strm-processing.md)、[STRM Webhook 与任务查询](../reference/strm-webhook.md) |

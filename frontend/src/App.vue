@@ -282,6 +282,8 @@ const handleLogout = async () => {
 
 .login-layout {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   -webkit-overflow-scrolling: touch;
   background-color: var(--qms-bg-canvas, var(--el-bg-color-page));
 }
@@ -308,6 +310,7 @@ const handleLogout = async () => {
   background-color: var(--qms-bg-canvas, var(--el-bg-color-page));
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .qms-main-inner {

@@ -8,14 +8,6 @@
       <template #actions>
         <div class="action-bar qms-btn-stack-reset">
           <el-button
-            type="primary"
-            :size="isMobile ? 'small' : 'default'"
-            :icon="Plus"
-            @click="openCreateDialog"
-          >
-            生成 API Key
-          </el-button>
-          <el-button
             :size="isMobile ? 'small' : 'default'"
             :icon="Refresh"
             :loading="loading"
@@ -23,15 +15,23 @@
           >
             刷新
           </el-button>
+          <el-button
+            type="primary"
+            :size="isMobile ? 'small' : 'default'"
+            :icon="Plus"
+            @click="openCreateDialog"
+          >
+            生成 API Key
+          </el-button>
         </div>
       </template>
     </PanelHeaderWrapper>
 
     <el-alert type="info" :closable="false" show-icon class="api-keys-alert">
       <template #title>
-        API Key 认证已启用，推荐在请求头中使用 X-API-Key，也可以在 URL 中追加 api_key 参数。
+        API Key 认证已启用，推荐在请求头中使用 X-API-Key，也可以在 URL 中追加 api_key 参数
       </template>
-      <p class="alert-tip">完整密钥仅在创建时显示一次，请妥善保存。</p>
+      <p class="alert-tip">完整密钥仅在创建时显示一次，请妥善保存</p>
     </el-alert>
 
     <section class="qms-card table-card">
@@ -47,13 +47,14 @@
         <template v-if="!isMobile">
           <el-table-column prop="name" label="名称" min-width="120" />
           <el-table-column prop="key_prefix" label="API Key 前缀" width="150">
-            <template #default="{ row }">
-              <el-tag type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
+            <template #default="{ row, $index }">
+              <el-tag v-if="$index >= 0" type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="is_active" label="状态" width="128">
-            <template #default="{ row }">
+            <template #default="{ row, $index }">
               <el-switch
+                v-if="$index >= 0"
                 :model-value="row.is_active"
                 :loading="isRowUpdating(row.id)"
                 :disabled="isRowDeleting(row.id)"
@@ -65,13 +66,17 @@
             </template>
           </el-table-column>
           <el-table-column label="最后使用" min-width="168">
-            <template #default="{ row }">
-              <span class="qms-tabular">{{ formatUnixDateTime(row.last_used_at) }}</span>
+            <template #default="{ row, $index }">
+              <span v-if="$index >= 0" class="qms-tabular">{{
+                formatUnixDateTime(row.last_used_at)
+              }}</span>
             </template>
           </el-table-column>
           <el-table-column label="创建时间" min-width="168">
-            <template #default="{ row }">
-              <span class="qms-tabular">{{ formatUnixDateTime(row.created_at) }}</span>
+            <template #default="{ row, $index }">
+              <span v-if="$index >= 0" class="qms-tabular">{{
+                formatUnixDateTime(row.created_at)
+              }}</span>
             </template>
           </el-table-column>
         </template>
@@ -109,8 +114,8 @@
             <InlineConfirmPopover
               v-if="$index >= 0"
               :title="`确认删除“${row.name}”吗？`"
-              :description="`前缀 ${row.key_prefix}，删除后无法恢复。`"
-              confirm-text="确定删除"
+              :description="`前缀 ${row.key_prefix}，删除后无法恢复`"
+              confirm-text="删除"
               confirm-type="danger"
               :placement="isMobile ? 'top-end' : 'left'"
               :disabled="isRowDeleting(row.id)"
@@ -119,6 +124,7 @@
             >
               <template #reference>
                 <el-button
+                  class="api-key-row-delete-btn"
                   type="danger"
                   size="small"
                   link
@@ -132,6 +138,13 @@
             </InlineConfirmPopover>
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty description="暂无 API Key" :image-size="72">
+            <el-button type="primary" size="small" :icon="Plus" @click="openCreateDialog">
+              生成 API Key
+            </el-button>
+          </el-empty>
+        </template>
       </el-table>
     </section>
 
@@ -174,9 +187,11 @@
       width="var(--qms-dialog-width-md)"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
+      :show-close="false"
+      @closed="createdKey = null"
     >
       <el-alert type="warning" show-icon :closable="false" class="created-warning">
-        <template #title> 只会显示一次，关闭后无法再次查看完整密钥。 </template>
+        <template #title> 只会显示一次，关闭后无法再次查看完整密钥 </template>
         <p class="alert-tip">
           推荐：X-API-Key: YOUR_API_KEY；兼容：/api/user/info?api_key=YOUR_API_KEY
         </p>
@@ -189,8 +204,10 @@
             <el-input
               v-model="createdKey.key"
               readonly
+              autocomplete="off"
+              :spellcheck="false"
               aria-label="新生成的 API Key"
-              class="qms-mono"
+              class="qms-mono key-value-input"
             />
             <CopyTextButton
               :text="createdKey.key"
@@ -514,6 +531,22 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   align-items: center;
+  min-width: 0;
+}
+
+.key-value-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.api-key-row-delete-btn {
+  min-height: 32px;
+}
+
+@media (pointer: coarse) {
+  .api-key-row-delete-btn {
+    min-height: 44px;
+  }
 }
 
 .key-meta {

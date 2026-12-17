@@ -104,7 +104,7 @@ function validateLogSettingForm(): string | null {
     maxSizeBytes < LOG_ROTATION_LIMITS.maxSizeBytes.min ||
     maxSizeBytes > LOG_ROTATION_LIMITS.maxSizeBytes.max
   ) {
-    return `单文件最大大小必须在 ${LOG_ROTATION_LIMITS.maxSizeMiB.min}-${LOG_ROTATION_LIMITS.maxSizeMiB.max} MiB 之间`
+    return `单文件最大大小必须在 ${LOG_ROTATION_LIMITS.maxSizeMiB.min}-${LOG_ROTATION_LIMITS.maxSizeMiB.max} MB 之间`
   }
 
   const backupsError = validateIntegerRange(
@@ -236,14 +236,14 @@ onMounted(() => {
   <div class="main-content-container log-settings-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form :model="formData" scroll-to-error class="log-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="log-form" @submit.prevent="saveLogSetting">
       <SettingSection title="日志输出">
         <SettingRow
           label="日志等级"
           prop="level"
-          description="控制主日志及各子系统的记录详略程度，排查问题时可临时切换为调试级别。"
+          description="控制主日志及各子系统的记录详略程度，排查问题时可临时切换为调试级别"
         >
-          <el-radio-group v-model="formData.level" :disabled="loading">
+          <el-radio-group v-model="formData.level" aria-label="日志等级" :disabled="loading">
             <el-radio-button
               v-for="option in LOG_LEVEL_OPTIONS"
               :key="option.value"
@@ -257,16 +257,17 @@ onMounted(() => {
 
       <SettingSection
         title="日志轮转与保留"
-        description="历史日志按天数和数量清理，达到任一上限会删除较早的日志。"
+        description="历史日志按天数和数量清理，达到任一上限会删除较早的日志"
       >
         <SettingRow
           label="单文件最大大小"
           prop="maxSizeMiB"
-          description="单个日志文件达到上限后自动切分归档，范围 1 到 1024 MiB。"
+          description="单个日志文件达到上限后自动切分归档，范围 1 到 1024 MB"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.maxSizeMiB"
+              aria-label="单文件最大大小（MB）"
               :disabled="loading"
               :min="LOG_ROTATION_LIMITS.maxSizeMiB.min"
               :max="LOG_ROTATION_LIMITS.maxSizeMiB.max"
@@ -275,7 +276,7 @@ onMounted(() => {
               class="setting-number-input qms-tabular"
               @update:model-value="maxSizeBaseline.edited = true"
             />
-            <span class="field-unit">MiB</span>
+            <span class="field-unit">MB</span>
           </div>
           <template v-if="maxSizeExactHint" #extra>
             <p>{{ maxSizeExactHint }}</p>
@@ -285,11 +286,12 @@ onMounted(() => {
         <SettingRow
           label="保留备份数"
           prop="maxBackups"
-          description="最多保留的历史归档日志数量，范围 1 到 100 个。"
+          description="最多保留的历史归档日志数量，范围 1 到 100 个"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.maxBackups"
+              aria-label="保留备份数"
               :disabled="loading"
               :min="LOG_ROTATION_LIMITS.maxBackups.min"
               :max="LOG_ROTATION_LIMITS.maxBackups.max"
@@ -305,11 +307,12 @@ onMounted(() => {
         <SettingRow
           label="保留天数"
           prop="maxAgeDays"
-          description="超过保留天数的历史日志将在维护时自动清理，范围 1 到 365 天。"
+          description="超过保留天数的历史日志将在维护时自动清理，范围 1 到 365 天"
         >
           <div class="setting-number-control">
             <el-input-number
               v-model="formData.maxAgeDays"
+              aria-label="保留天数"
               :disabled="loading"
               :min="LOG_ROTATION_LIMITS.maxAgeDays.min"
               :max="LOG_ROTATION_LIMITS.maxAgeDays.max"
@@ -326,11 +329,12 @@ onMounted(() => {
           <template #actions>
             <el-button
               type="primary"
+              native-type="submit"
               size="large"
               :icon="Check"
               :loading="loading"
               :disabled="!configLoaded"
-              @click="saveLogSetting"
+              @click.prevent="saveLogSetting"
             >
               保存设置
             </el-button>

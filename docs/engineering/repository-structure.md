@@ -55,7 +55,7 @@ qmediasync/
 │   │   │   ├── accounts/             # 网盘账号管理
 │   │   │   ├── auth/                 # 登录与首次管理员设置
 │   │   │   ├── backup/               # 备份设置、备份记录、备份恢复与数据库修复
-│   │   │   ├── dashboard/            # 控制台首页
+│   │   │   ├── dashboard/            # 仪表盘首页
 │   │   │   ├── files/                # 网盘文件管理
 │   │   │   ├── queues/               # 上传队列与下载队列
 │   │   │   ├── scrape/               # 刮削目录、记录、分类策略、设置（tabs/: AI / TMDB）

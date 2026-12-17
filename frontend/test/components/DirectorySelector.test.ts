@@ -578,7 +578,7 @@ describe('DirectorySelector', () => {
       -1,
     )
     const confirmButton = Array.from(createDialog?.querySelectorAll('button') || []).find(
-      (button) => button.textContent?.includes('确定'),
+      (button) => button.textContent?.includes('创建'),
     )
     expect(confirmButton).toBeDefined()
 
@@ -614,7 +614,7 @@ describe('DirectorySelector', () => {
     )
     const createInput = createDialog?.querySelector<HTMLInputElement>('.el-input__inner')
     const confirmButton = Array.from(createDialog?.querySelectorAll('button') || []).find(
-      (button) => button.textContent?.includes('确定'),
+      (button) => button.textContent?.includes('创建'),
     )
     expect(createInput).not.toBeNull()
     expect(confirmButton).toBeDefined()
@@ -673,7 +673,7 @@ describe('DirectorySelector', () => {
     )
     const createInput = createDialog?.querySelector<HTMLInputElement>('.el-input__inner')
     const confirmButton = Array.from(createDialog?.querySelectorAll('button') || []).find(
-      (button) => button.textContent?.includes('确定'),
+      (button) => button.textContent?.includes('创建'),
     )
     expect(createInput).not.toBeNull()
     expect(confirmButton).toBeDefined()
@@ -811,7 +811,7 @@ describe('DirectorySelector', () => {
       await flushPromises()
       get.mockRejectedValueOnce(new Error('refresh failed'))
       Array.from(dialog.querySelectorAll('button'))
-        .find((button) => button.textContent?.includes('确定'))!
+        .find((button) => button.textContent?.includes('创建'))!
         .click()
       await flushPromises()
       await flushPromises()
@@ -851,7 +851,7 @@ describe('DirectorySelector', () => {
 
     const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
     Array.from(dialog.querySelectorAll('button'))
-      .find((button) => button.textContent?.includes('确定'))!
+      .find((button) => button.textContent?.includes('创建'))!
       .click()
     await flushPromises()
 
@@ -882,7 +882,7 @@ describe('DirectorySelector', () => {
     const dialogComponent = wrapper.findComponent(ElDialog)
     const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
     Array.from(dialog.querySelectorAll('button'))
-      .find((button) => button.textContent?.includes('确定'))!
+      .find((button) => button.textContent?.includes('创建'))!
       .click()
     await flushPromises()
 
@@ -1062,7 +1062,7 @@ describe('DirectorySelector', () => {
     const dialog = Array.from(document.body.querySelectorAll<HTMLElement>('.el-dialog')).at(-1)!
     const input = dialog.querySelector<HTMLInputElement>('.el-input__inner')!
     const confirmButton = Array.from(dialog.querySelectorAll('button')).find((button) =>
-      button.textContent?.includes('确定'),
+      button.textContent?.includes('创建'),
     )!
 
     input.value = '新建目录'
@@ -1147,7 +1147,7 @@ describe('DirectorySelector', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
     Array.from(dialog.querySelectorAll('button'))
-      .find((button) => button.textContent?.includes('确定'))!
+      .find((button) => button.textContent?.includes('创建'))!
       .click()
     await flushPromises()
     await flushPromises()
@@ -1156,7 +1156,7 @@ describe('DirectorySelector', () => {
     const cancelBtn = wrapper.findAll('button').find((button) => button.text().trim() === '取消')!
     const selectBtn = wrapper.findAll('button').find((button) => button.text().trim() === '选择')!
 
-    expect(breadcrumbBtn.attributes('disabled')).toBeDefined()
+    expect(breadcrumbBtn.attributes('aria-current')).toBe('page')
     expect(findTreeItem('其他目录').attributes('aria-disabled')).toBe('true')
     expect(cancelBtn.attributes('disabled')).toBeDefined()
     expect(selectBtn.attributes('disabled')).toBeDefined()
@@ -1216,7 +1216,7 @@ describe('DirectorySelector', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await flushPromises()
     Array.from(dialog.querySelectorAll('button'))
-      .find((button) => button.textContent?.includes('确定'))!
+      .find((button) => button.textContent?.includes('创建'))!
       .click()
     await flushPromises()
     await flushPromises()

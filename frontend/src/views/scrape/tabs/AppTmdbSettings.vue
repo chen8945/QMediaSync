@@ -2,7 +2,7 @@
   <div class="main-content-container tmdb-settings-container">
     <PageHeader v-if="!embedded" />
 
-    <el-form :model="formData" scroll-to-error class="tmdb-form" @submit.prevent>
+    <el-form :model="formData" scroll-to-error class="tmdb-form" @submit.prevent="saveSettings">
       <SettingSection
         title="接口与凭据"
         description="配置 TMDB 与 fanart.tv 的代理、镜像地址和访问密钥"
@@ -28,6 +28,12 @@
         >
           <el-input
             v-model="formData.tmdbUrl"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             placeholder="https://api.tmdb.org"
             :disabled="loading"
             maxlength="255"
@@ -42,6 +48,12 @@
         >
           <el-input
             v-model="formData.tmdbImageUrl"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             placeholder="https://image.tmdb.org"
             :disabled="loading"
             maxlength="255"
@@ -58,10 +70,14 @@
             v-model="formData.tmdbApiKey"
             placeholder="留空使用内置默认 Key"
             type="password"
+            autocomplete="new-password"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :disabled="loading"
             show-password
             maxlength="255"
-            class="setting-text-input"
+            class="setting-text-input qms-mono"
           />
         </SettingRow>
 
@@ -74,10 +90,14 @@
             v-model="formData.fanartApiKey"
             placeholder="留空使用内置默认 Key"
             type="password"
+            autocomplete="new-password"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :disabled="loading"
             show-password
             maxlength="255"
-            class="setting-text-input"
+            class="setting-text-input qms-mono"
           />
         </SettingRow>
       </SettingSection>
@@ -117,16 +137,6 @@
               测试连通性
             </el-button>
             <el-button
-              type="primary"
-              size="large"
-              :loading="loading"
-              :disabled="loading || testing || !settingsLoaded"
-              :icon="Check"
-              @click="saveSettings"
-            >
-              保存设置
-            </el-button>
-            <el-button
               v-if="!settingsLoaded"
               size="large"
               :loading="loading"
@@ -134,6 +144,17 @@
               @click="fetchTmdbSettings"
             >
               重试加载
+            </el-button>
+            <el-button
+              type="primary"
+              native-type="submit"
+              size="large"
+              :loading="loading"
+              :disabled="loading || testing || !settingsLoaded"
+              :icon="Check"
+              @click="saveSettings"
+            >
+              保存设置
             </el-button>
           </template>
         </ResponsiveActionBar>
@@ -149,10 +170,10 @@
 
     <div class="security-content">
       <div class="warning-section">
-        <el-alert title="使用提示" type="warning" :closable="false" show-icon>
+        <el-alert title="使用提示" type="info" :closable="false" show-icon>
           <template #default>
             如果不了解如何设置，请全部留空，系统会使用默认配置。默认配置可能需要代理才能访问。<br />
-            如果 TMDB 无法直接访问，请开启代理，并确认代理配置正确。<br />
+            如果 TMDB 无法直接访问，请开启代理，并确认代理配置正确
           </template>
         </el-alert>
       </div>

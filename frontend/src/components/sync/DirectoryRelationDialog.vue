@@ -67,6 +67,7 @@ const handleSave = () => {
       />
       <el-select
         :model-value="selectedIds"
+        :aria-label="title"
         multiple
         collapse-tags
         collapse-tags-tooltip
@@ -98,7 +99,7 @@ const handleSave = () => {
           :disabled="!ready || saving"
           @click="handleSave"
         >
-          确定
+          保存关联
         </el-button>
       </div>
     </template>
@@ -112,7 +113,7 @@ const handleSave = () => {
 
 .dialog-tip {
   margin: 0 0 12px 0;
-  font-size: 13.5px;
+  font-size: var(--qms-font-size-sub, 13.5px);
   color: var(--qms-text-regular);
 }
 

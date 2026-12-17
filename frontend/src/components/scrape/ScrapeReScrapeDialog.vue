@@ -36,18 +36,20 @@
                 :model-value="form.name"
                 placeholder="请输入影视剧名称"
                 @update:model-value="updateFormField('name', $event)"
-                @keydown.enter.prevent="handleSearch"
+                @keydown.enter="handleEnterSearch"
               />
             </el-form-item>
             <el-form-item label="年份" class="year-input">
               <el-input
                 :model-value="form.year"
                 placeholder="年份"
-                type="number"
-                :min="1900"
-                :max="maxYear"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :spellcheck="false"
+                class="qms-tabular"
                 @update:model-value="updateFormField('year', $event)"
-                @keydown.enter.prevent="handleSearch"
+                @keydown.enter="handleEnterSearch"
               />
             </el-form-item>
           </div>
@@ -56,10 +58,13 @@
               <el-input
                 :model-value="form.tmdb_id"
                 placeholder="请输入 TMDB ID"
-                type="number"
-                :min="1"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :spellcheck="false"
+                class="qms-mono qms-tabular"
                 @update:model-value="updateFormField('tmdb_id', $event)"
-                @keydown.enter.prevent="handleSearch"
+                @keydown.enter="handleEnterSearch"
               />
             </el-form-item>
           </div>
@@ -68,25 +73,27 @@
               <el-input
                 :model-value="form.season"
                 placeholder="季数"
-                type="number"
-                :min="0"
-                :max="100"
-                class="season-episode-input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :spellcheck="false"
+                class="season-episode-input qms-tabular"
                 aria-label="季数"
                 @update:model-value="updateFormField('season', $event)"
-                @keydown.enter.prevent="handleSearch"
+                @keydown.enter="handleEnterSearch"
               />
               <span class="episode-label">集</span>
               <el-input
                 :model-value="form.episode"
                 placeholder="集数"
-                type="number"
-                :min="0"
-                :max="10000"
-                class="season-episode-input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :spellcheck="false"
+                class="season-episode-input qms-tabular"
                 aria-label="集数"
                 @update:model-value="updateFormField('episode', $event)"
-                @keydown.enter.prevent="handleSearch"
+                @keydown.enter="handleEnterSearch"
               />
             </div>
           </el-form-item>
@@ -95,10 +102,10 @@
 
       <div class="search-results-section" v-if="searchResults.length > 0">
         <div class="results-header">
-          <el-icon>
+          <el-icon aria-hidden="true">
             <Film />
           </el-icon>
-          <span>搜索结果（{{ searchResults.length }}）</span>
+          <span class="qms-tabular">搜索结果（{{ searchResults.length }}）</span>
         </div>
         <div class="results-list">
           <div class="result-item" v-for="item in searchResults" :key="item.tmdb_id">
@@ -106,7 +113,7 @@
               <el-image :src="item.poster_url" fit="cover" lazy>
                 <template #error>
                   <div class="poster-placeholder">
-                    <el-icon>
+                    <el-icon aria-hidden="true">
                       <Picture />
                     </el-icon>
                   </div>
@@ -122,7 +129,7 @@
                 <el-tag size="small" type="info" class="qms-tabular">{{
                   item.year || '未知年份'
                 }}</el-tag>
-                <el-tag size="small" type="warning" class="qms-tabular"
+                <el-tag size="small" type="info" class="qms-mono qms-tabular"
                   >TMDB ID：{{ item.tmdb_id }}</el-tag
                 >
               </div>
@@ -146,7 +153,15 @@
       </div>
 
       <div class="empty-results" v-if="hasSearched && searchResults.length === 0">
-        <el-empty description="未找到匹配结果" :image-size="60" />
+        <el-empty description="未找到匹配结果" :image-size="60">
+          <el-button
+            v-if="searchMode === 'name'"
+            size="small"
+            @click="handleSearchModeUpdate('tmdb')"
+          >
+            改用 TMDB ID 搜索
+          </el-button>
+        </el-empty>
       </div>
     </div>
     <template #footer>
@@ -212,7 +227,6 @@ const emit = defineEmits<{
 }>()
 
 const { isMobile } = useDeviceType()
-const maxYear = new Date().getFullYear() + 5
 
 const updateFormField = <K extends keyof ReScrapeFormState>(
   key: K,
@@ -261,6 +275,12 @@ const handleSearch = () => {
   emit('search')
 }
 
+const handleEnterSearch = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  handleSearch()
+}
+
 const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   if (props.reidentifying) return
   emit('select-result', item)
@@ -293,6 +313,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 .search-row .name-input {
   flex: 1;
+  min-width: 0;
 }
 
 .search-row .year-input {
@@ -301,6 +322,7 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
 
 .search-row .tmdb-input {
   flex: 1;
+  min-width: 0;
   max-width: 250px;
 }
 
@@ -356,14 +378,6 @@ const handleSelectResult = (item: SelectableTmdbSearchResult) => {
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
   background: var(--qms-bg-grouped);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.result-item:hover {
-  border-color: var(--qms-brand);
-  background: var(--qms-bg-subtle);
 }
 
 .result-poster {

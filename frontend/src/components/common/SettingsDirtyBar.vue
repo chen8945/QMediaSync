@@ -145,16 +145,16 @@ const emit = defineEmits<{
   }
 
   .qms-dirty-bar__actions :deep(.el-button) {
-    min-height: 34px;
+    min-height: 44px;
     height: auto;
-    padding: 6px 12px;
+    padding: 8px 14px;
     font-size: var(--qms-font-size-control-sm, 12px);
   }
 }
 
 @media (max-width: 768px) and (pointer: coarse) {
   .qms-dirty-bar__actions :deep(.el-button) {
-    min-height: 36px;
+    min-height: 44px;
   }
 }
 

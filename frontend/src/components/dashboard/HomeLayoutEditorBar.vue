@@ -31,7 +31,7 @@ const cardOptions = computed(() =>
   <section class="qms-card-sm home-layout-editor-bar" aria-label="自定义首页布局">
     <div class="editor-bar-top">
       <div class="editor-bar-copy">
-        <span class="editor-bar-title">自定义首页布局</span>
+        <h2 class="editor-bar-title">自定义首页布局</h2>
         <span class="editor-bar-hint">
           拖动手柄自由调整位置，点卡片列宽切换宽窄，点击开关显示或隐藏模块；隐藏后不会发起后台请求
         </span>
@@ -114,10 +114,12 @@ const cardOptions = computed(() =>
 }
 
 .editor-bar-title {
+  margin: 0;
   font-size: var(--qms-font-size-body, 14px);
   font-weight: 600;
   color: var(--qms-text-primary, var(--el-text-color-primary));
   white-space: nowrap;
+  text-wrap: balance;
 }
 
 .editor-bar-hint {
@@ -147,8 +149,8 @@ const cardOptions = computed(() =>
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 0 12px;
   border-radius: var(--qms-radius-pill, 999px);
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
@@ -157,10 +159,24 @@ const cardOptions = computed(() =>
   font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
   transition:
     border-color var(--qms-duration-fast) var(--qms-ease-out),
     background-color var(--qms-duration-fast) var(--qms-ease-out),
     color var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+@media (hover: hover) {
+  .editor-card-chip:hover {
+    border-color: var(--qms-brand-border, var(--el-color-primary-light-5));
+  }
+}
+
+@media (max-width: 768px) {
+  .editor-card-chip {
+    min-height: 44px;
+  }
 }
 
 .editor-card-chip.is-visible {

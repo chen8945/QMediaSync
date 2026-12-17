@@ -30,6 +30,7 @@ const status = computed(() => {
     <el-alert
       v-if="runtime?.last_error"
       class="runtime-error"
+      role="alert"
       :title="runtime.running ? '部分服务未能启用' : '未能启用飞牛影视'"
       :description="runtime.last_error"
       :type="runtime.running ? 'warning' : 'error'"
@@ -40,7 +41,7 @@ const status = computed(() => {
       v-if="runtime?.restart_required && !runtime.last_error"
       class="restart-notice"
       title="设置尚未完全应用"
-      description="请检查运行提示，处理后重新保存设置。"
+      description="请检查运行提示，处理后重新保存设置"
       type="warning"
       :closable="false"
       show-icon

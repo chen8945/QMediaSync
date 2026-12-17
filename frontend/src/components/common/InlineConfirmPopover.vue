@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onDeactivated,
+  onUnmounted,
+  ref,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import type { ButtonInstance } from 'element-plus'
 import { useDeviceType } from '@/composables/useDeviceType'
 
@@ -21,7 +30,7 @@ const props = withDefaults(
   }>(),
   {
     description: undefined,
-    confirmText: '确定',
+    confirmText: '继续',
     cancelText: '取消',
     confirmType: 'warning',
     placement: 'top',
@@ -41,6 +50,7 @@ defineSlots<{
 }>()
 
 const { isMobile } = useDeviceType()
+const descriptionId = useId()
 const visible = ref(false)
 const dialogRef = useTemplateRef<HTMLElement>('dialogRef')
 const cancelBtnRef = useTemplateRef<ButtonInstance>('cancelBtnRef')
@@ -157,10 +167,36 @@ const handleConfirm = () => {
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && visible.value) {
+  if (!visible.value) return
+  if (event.key === 'Escape') {
     event.stopPropagation()
     if (!props.loading) {
       handleCancel()
+    }
+    return
+  }
+  if (event.key === 'Tab' && dialogRef.value) {
+    const focusables = Array.from(
+      dialogRef.value.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => canFocusElement(el))
+    if (focusables.length === 0) {
+      event.preventDefault()
+      dialogRef.value.focus({ preventScroll: true })
+      return
+    }
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    const activeEl = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (!activeEl || activeEl === first || !dialogRef.value.contains(activeEl)) {
+        event.preventDefault()
+        last.focus({ preventScroll: true })
+      }
+    } else if (!activeEl || activeEl === last || !dialogRef.value.contains(activeEl)) {
+      event.preventDefault()
+      first.focus({ preventScroll: true })
     }
   }
 }
@@ -235,10 +271,13 @@ onUnmounted(() => {
       class="qms-inline-confirm"
       role="alertdialog"
       :aria-label="title"
+      :aria-describedby="description ? descriptionId : undefined"
       tabindex="-1"
     >
       <p class="qms-inline-confirm__title">{{ title }}</p>
-      <p v-if="description" class="qms-inline-confirm__description">{{ description }}</p>
+      <p v-if="description" :id="descriptionId" class="qms-inline-confirm__description">
+        {{ description }}
+      </p>
       <div class="qms-inline-confirm__actions">
         <el-button ref="cancelBtnRef" size="small" :disabled="loading" @click="handleCancel">
           {{ cancelText }}
@@ -270,6 +309,7 @@ onUnmounted(() => {
   font-size: var(--qms-font-size-sub, 13px);
   font-weight: 600;
   line-height: 1.45;
+  text-wrap: balance;
 }
 
 .qms-inline-confirm__description {
@@ -290,5 +330,22 @@ onUnmounted(() => {
 
 .qms-inline-confirm__actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+.qms-inline-confirm__actions :deep(.el-button) {
+  position: relative;
+  min-height: var(--qms-control-height, 32px);
+}
+
+@media (pointer: coarse) {
+  .qms-inline-confirm__actions :deep(.el-button) {
+    min-height: 36px;
+  }
+
+  .qms-inline-confirm__actions :deep(.el-button::after) {
+    content: '';
+    position: absolute;
+    inset: -4px -2px;
+  }
 }
 </style>

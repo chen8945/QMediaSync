@@ -28,6 +28,11 @@
         :empty="activeCategories.length === 0"
         :empty-description="activeTab === 'movie' ? '暂无电影分类策略' : '暂无电视剧分类策略'"
       >
+        <template #empty-actions>
+          <el-button type="primary" :icon="Plus" @click="handleAdd(activeTab)">
+            添加分类
+          </el-button>
+        </template>
         <TransitionGroup tag="div" :name="cardTransitionName" class="qms-card-grid">
           <EntityCard
             v-for="row in activeCategories"
@@ -88,9 +93,9 @@
                     />
                   </el-tooltip>
                   <InlineConfirmPopover
-                    title="确定要删除该分类吗？"
-                    :description="`将删除分类策略“${row.name}”，删除后无法恢复。`"
-                    confirm-text="确定删除"
+                    title="删除该分类策略？"
+                    :description="`将删除分类策略“${row.name}”，删除后无法恢复`"
+                    confirm-text="删除分类"
                     confirm-type="danger"
                     placement="top-end"
                     :loading="isDeletingCategory(activeTab, row.id)"
@@ -201,7 +206,7 @@
           :disabled="submitting"
           @click="handleSubmit"
         >
-          确认
+          {{ dialogType === 'add' ? '添加分类' : '保存修改' }}
         </el-button>
       </template>
     </el-dialog>
@@ -567,6 +572,7 @@ onMounted(async () => {
 }
 
 .category-card-title {
+  min-width: 0;
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);

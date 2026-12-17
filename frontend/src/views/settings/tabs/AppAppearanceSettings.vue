@@ -15,7 +15,7 @@ import SettingsFeedbackAlert, {
 import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
-import { MAX_CUSTOM_CSS_BYTES, validateCustomCss } from '@/theme/appearance'
+import { getCustomCssByteLength, MAX_CUSTOM_CSS_BYTES } from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { useTaskToastPrefs } from '@/utils/taskToastPrefs'
@@ -106,8 +106,9 @@ const taskToastSuccessSwitch = computed({
   },
 })
 
-const draftValidation = computed(() => validateCustomCss(draftCss.value))
-const isOverSizeLimit = computed(() => draftValidation.value.bytes > MAX_CUSTOM_CSS_BYTES)
+const maxCustomCssSizeLabel = formatFileSize(MAX_CUSTOM_CSS_BYTES, { decimals: 0 })
+const draftBytes = computed(() => getCustomCssByteLength(draftCss.value))
+const isOverSizeLimit = computed(() => draftBytes.value > MAX_CUSTOM_CSS_BYTES)
 const hasCopyableCss = computed(() => draftCss.value.trim().length > 0)
 const hasExportableCss = computed(() => customCss.value.trim().length > 0)
 const errorFeedback = computed<SettingsFeedback | null>(() =>
@@ -185,7 +186,7 @@ const handleImportFile = async (event: Event) => {
 
   try {
     if (file.size > MAX_CUSTOM_CSS_BYTES * 2) {
-      feedbackError.value = '所选样式文件过大，请控制在 32 KiB 以内。'
+      feedbackError.value = `所选样式文件过大，请控制在 ${maxCustomCssSizeLabel} 以内`
       feedbackWarnings.value = []
       return
     }
@@ -325,10 +326,7 @@ const handleExitSafeMode = () => {
           label="标签页显示运行中任务（默认关）"
           description="有后台同步、刮削、目录操作或传输任务运行时，在浏览器标签页标题显示活跃任务数与状态摘要"
         >
-          <el-switch
-            v-model="showTabTaskTitleSwitch"
-            aria-label="标签页显示运行中任务（默认关）"
-          />
+          <el-switch v-model="showTabTaskTitleSwitch" aria-label="标签页显示运行中任务（默认关）" />
         </SettingRow>
         <SettingRow
           label="失败提示（默认关）"
@@ -347,7 +345,7 @@ const handleExitSafeMode = () => {
       <SettingSection title="自定义样式 (CSS)">
         <SettingRow
           label="启用自定义样式"
-          description="自定义 CSS 会实时生效，可随时关闭开关对比效果。"
+          description="启用或暂停已应用的自定义样式，方便随时对比效果"
         >
           <el-switch v-model="customCssSwitch" aria-label="启用自定义样式" />
         </SettingRow>
@@ -375,7 +373,7 @@ const handleExitSafeMode = () => {
 
           <div class="editor-meta">
             <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
-              已用 {{ formatFileSize(draftValidation.bytes, { decimals: 1 }) }} / 32 KiB
+              已用 {{ formatFileSize(draftBytes, { decimals: 1 }) }} / {{ maxCustomCssSizeLabel }}
             </span>
             <span v-if="hasUnsavedCss" class="editor-dirty">内容已修改，点击「应用样式」生效</span>
           </div>

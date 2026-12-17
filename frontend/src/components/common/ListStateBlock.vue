@@ -26,6 +26,7 @@ withDefaults(
 
 defineSlots<{
   default?: () => unknown
+  skeleton?: () => unknown
   actions?: () => unknown
   'empty-actions'?: () => unknown
   'filtered-actions'?: () => unknown
@@ -35,15 +36,21 @@ defineSlots<{
 <template>
   <div
     v-if="loading"
-    :class="['qms-list-state', 'qms-list-state--loading', { 'qms-card': card }]"
+    :class="[
+      'qms-list-state',
+      $slots.skeleton ? 'qms-list-state--skeleton' : 'qms-list-state--loading',
+      { 'qms-card': card },
+    ]"
     role="status"
     aria-live="polite"
     aria-busy="true"
   >
-    <el-icon class="qms-list-state__spinner qms-spin" :size="20" aria-hidden="true">
-      <Loading />
-    </el-icon>
-    <span class="qms-list-state__text">{{ loadingText }}</span>
+    <slot name="skeleton">
+      <el-icon class="qms-list-state__spinner qms-spin" :size="20" aria-hidden="true">
+        <Loading />
+      </el-icon>
+      <span class="qms-list-state__text">{{ loadingText }}</span>
+    </slot>
   </div>
   <div
     v-else-if="filteredEmpty"
@@ -87,6 +94,11 @@ defineSlots<{
   color: var(--qms-brand, var(--el-color-primary));
 }
 
+.qms-list-state--skeleton {
+  display: block;
+  padding: 16px;
+}
+
 .qms-list-state--empty {
   padding: 24px 16px;
 }
@@ -95,6 +107,11 @@ defineSlots<{
   .qms-list-state--loading {
     min-height: 120px;
     padding: 28px 16px;
+  }
+
+  .qms-list-state--skeleton {
+    display: block;
+    padding: 16px;
   }
 
   .qms-list-state--empty {

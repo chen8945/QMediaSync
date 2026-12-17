@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
-import { ElButton, ElDialog, ElMessage } from 'element-plus'
+import { ElButton, ElDrawer, ElMessage } from 'element-plus'
 import { createPinia } from 'pinia'
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -979,7 +979,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
     await vi.dynamicImportSettled()
     await flushPromises()
 
-    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(wrapper.getComponent(ElDrawer).props('modelValue')).toBe(true)
     expect(document.body.classList.contains('el-popup-parent--hidden')).toBe(true)
     expect(findRefreshButton().props('loading')).toBe(true)
     expect(strmRequestConfig).toBeDefined()
@@ -1001,7 +1001,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
     active.value = true
     await flushPromises()
 
-    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(false)
+    expect(wrapper.getComponent(ElDrawer).props('modelValue')).toBe(false)
     expect(findRefreshButton().props('loading')).toBe(false)
 
     strmResultsResponder = () => ({
@@ -1018,7 +1018,7 @@ describe('KeepAlive 页面生命周期与资源收敛', () => {
     await wrapper.get('button[aria-label="查看 STRM 后处理结果"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(wrapper.getComponent(ElDrawer).props('modelValue')).toBe(true)
     expect(findRefreshButton().props('loading')).toBe(false)
     expect(wrapper.text()).toContain('after-reactivate.mkv')
 

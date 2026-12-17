@@ -431,7 +431,7 @@ describe('同步目录列表请求行为', () => {
     await wrapper
       .get('[role="dialog"]')
       .findAll('button')
-      .find((item) => item.text() === '确定')!
+      .find((item) => item.text() === '保存关联')!
       .trigger('click')
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
@@ -452,7 +452,7 @@ describe('同步目录列表请求行为', () => {
     const confirm = wrapper
       .get('[role="dialog"]')
       .findAll('button')
-      .find((item) => item.text() === '确定')!
+      .find((item) => item.text() === '保存关联')!
     expect(confirm.attributes('disabled')).toBeDefined()
     await confirm.trigger('click')
     expect(reply).not.toHaveBeenCalled()
@@ -1203,11 +1203,11 @@ describe('同步目录关联窗口请求归属', () => {
             : relationSuccess([5]),
       )
       await act('关联刮削目录')
-      expect(dialogButton(wrapper, '确定').attributes('disabled')).toBeDefined()
+      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeDefined()
       expect(wrapper.getComponent(ElSelect).props('disabled')).toBe(true)
       expect(wrapper.get('[role="dialog"]').text()).toContain('同步目录操作失败，请稍后重试')
       expect(wrapper.text()).not.toContain('private')
-      await dialogButton(wrapper, '确定').trigger('click')
+      await dialogButton(wrapper, '保存关联').trigger('click')
       expect(reply).not.toHaveBeenCalled()
 
       const candidates = createDeferred<APIResponse<unknown>>()
@@ -1219,13 +1219,13 @@ describe('同步目录关联窗口请求归属', () => {
       candidates.resolve(relationCandidates())
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('loading')).toBe(true)
-      expect(dialogButton(wrapper, '确定').attributes('disabled')).toBeDefined()
+      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeDefined()
       bindings.resolve(relationSuccess([6]))
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
       expect(wrapper.getComponent(ElSelect).props('loading')).toBe(false)
-      expect(dialogButton(wrapper, '确定').attributes('disabled')).toBeUndefined()
-      await dialogButton(wrapper, '确定').trigger('click')
+      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
+      await dialogButton(wrapper, '保存关联').trigger('click')
       await flushPromises()
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       const write = adapter.mock.calls.find(([config]) => config.method === 'post')![0]
@@ -1271,20 +1271,20 @@ describe('同步目录关联窗口请求归属', () => {
       currentState === '已加载' ? [7] : [],
     )
     expect(wrapper.getComponent(ElSelect).props('loading')).toBe(currentState === '加载中')
-    expect(dialogButton(wrapper, '确定').attributes('disabled') !== undefined).toBe(
+    expect(dialogButton(wrapper, '保存关联').attributes('disabled') !== undefined).toBe(
       currentState !== '已加载',
     )
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
     if (currentState !== '已加载') {
-      await dialogButton(wrapper, '确定').trigger('click')
+      await dialogButton(wrapper, '保存关联').trigger('click')
       expect(reply).not.toHaveBeenCalled()
     }
     if (currentState === '加载中') {
       newBindings.resolve(relationSuccess([6]))
       await flushPromises()
       expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
-      expect(dialogButton(wrapper, '确定').attributes('disabled')).toBeUndefined()
+      expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
     }
   })
 
@@ -1332,7 +1332,7 @@ describe('同步目录关联窗口请求归属', () => {
     oldBindings.resolve(relationSuccess([5]))
     await flushPromises()
     expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([6])
-    expect(dialogButton(wrapper, '确定').attributes('disabled')).toBeUndefined()
+    expect(dialogButton(wrapper, '保存关联').attributes('disabled')).toBeUndefined()
   })
 
   it.each([
@@ -1373,17 +1373,17 @@ describe('同步目录关联窗口请求归属', () => {
     const newSave = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(oldSave.promise).mockReturnValueOnce(newSave.promise)
     await act('关联刮削目录')
-    await dialogButton(wrapper, '确定').trigger('click')
+    await dialogButton(wrapper, '保存关联').trigger('click')
     await flushPromises()
     expect(reply).toHaveBeenCalledOnce()
     wrapper.getComponent(DirectoryRelationDialog).vm.$emit('update:modelValue', false)
     await flushPromises()
     await act('关联刮削目录', 1)
-    expect(dialogButton(wrapper, '确定').classes()).not.toContain('is-loading')
+    expect(dialogButton(wrapper, '保存关联').classes()).not.toContain('is-loading')
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', [7])
     await flushPromises()
     if (newSaving) {
-      await dialogButton(wrapper, '确定').trigger('click')
+      await dialogButton(wrapper, '保存关联').trigger('click')
       await flushPromises()
       expect(reply).toHaveBeenCalledTimes(2)
     }
@@ -1391,13 +1391,13 @@ describe('同步目录关联窗口请求归属', () => {
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
     expect(wrapper.getComponent(ElSelect).props('modelValue')).toEqual([7])
-    expect(dialogButton(wrapper, '确定').classes().includes('is-loading')).toBe(newSaving)
+    expect(dialogButton(wrapper, '保存关联').classes().includes('is-loading')).toBe(newSaving)
     expect(wrapper.getComponent(ElSelect).props('disabled')).toBe(newSaving)
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
     expect(console.error).not.toHaveBeenCalled()
     if (!newSaving) {
-      await dialogButton(wrapper, '确定').trigger('click')
+      await dialogButton(wrapper, '保存关联').trigger('click')
       await flushPromises()
     }
     const writes = adapter.mock.calls
@@ -1418,7 +1418,7 @@ describe('同步目录关联窗口请求归属', () => {
     const save = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValue(save.promise)
     await act('关联刮削目录')
-    const confirm = dialogButton(wrapper, '确定')
+    const confirm = dialogButton(wrapper, '保存关联')
     await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
     await flushPromises()
     expect(reply).toHaveBeenCalledOnce()
@@ -1433,7 +1433,7 @@ describe('同步目录关联窗口请求归属', () => {
     const save = createDeferred<APIResponse<unknown>>()
     reply.mockReturnValueOnce(save.promise)
     await act('关联刮削目录')
-    await dialogButton(wrapper, '确定').trigger('click')
+    await dialogButton(wrapper, '保存关联').trigger('click')
     await flushPromises()
     wrapper.unmount()
     save.resolve(oldResult === '成功' ? relationSuccess() : relationFailure())
@@ -1489,7 +1489,7 @@ describe('同步目录关联窗口请求归属', () => {
     expect(dialog.props('closeOnPressEscape')).toBe(true)
     expect(dialog.props('showClose')).toBe(true)
 
-    await dialogButton(wrapper, '确定').trigger('click')
+    await dialogButton(wrapper, '保存关联').trigger('click')
     await flushPromises()
 
     expect(dialog.props('closeOnPressEscape')).toBe(false)

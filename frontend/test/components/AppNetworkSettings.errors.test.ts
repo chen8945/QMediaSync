@@ -210,7 +210,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
       data: defaultNetworkSettings,
       warnings: [warning],
     })
-    await act('保存')
+    await act('保存设置')
     expect(ElNotification.warning).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '网络设置已保存，尚未完全生效',
@@ -226,7 +226,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     const warningHandle = vi.mocked(ElNotification.warning).mock.results[0]?.value as {
       close: ReturnType<typeof vi.fn>
     }
-    await act('保存')
+    await act('保存设置')
     expect(warningHandle.close).toHaveBeenCalledTimes(1)
     expect(ElNotification.success).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -240,20 +240,21 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     const { wrapper, postReply, act, proxyInput } = await mountSettings(
       rejectedRequest('REQUEST_ORIGIN_INVALID'),
     )
-    const save = () => wrapper.findAll('button').find((button) => button.text().trim() === '保存')!
+    const save = () =>
+      wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
     expect(wrapper.get('.proxy-status').text()).toContain('请求被 QMediaSync 拒绝')
     expect(wrapper.get('.proxy-status').text()).toContain('访问地址校验失败')
     expect(wrapper.get('.proxy-status').text()).not.toContain('private')
     expect(ElNotification.error).not.toHaveBeenCalled()
     expect(save().attributes('disabled')).toBeDefined()
-    await act('保存')
+    await act('保存设置')
     expect(postReply).not.toHaveBeenCalled()
 
     await act('重试加载')
     expect(wrapper.find('.proxy-status').exists()).toBe(false)
     expect(proxyInput().element.value).toBe(masked)
     expect(save().attributes('disabled')).toBeUndefined()
-    await act('保存')
+    await act('保存设置')
     expect(postReply).toHaveBeenCalledTimes(1)
   })
 
@@ -267,7 +268,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
       error_code: 'TEST_REQUEST_FAILED',
       instance: '/request-errors/ComponentTestFailure0001',
     })
-    await act('保存')
+    await act('保存设置')
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存网络设置失败',
@@ -317,7 +318,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
     )
   })
 
-  it.each(['保存', '测试代理'])('%s 的取消和已处理认证错误不重复提示', async (action) => {
+  it.each(['保存设置', '测试代理'])('%s 的取消和已处理认证错误不重复提示', async (action) => {
     const { wrapper, postReply, act } = await mountSettings()
     const handled = rejectedRequest('SESSION_INVALID', 401)
     markAuthInvalidationHandled(handled)
@@ -332,7 +333,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
 
   it('主保存按钮使用主题蓝，放弃更改恢复脱敏凭据保留状态与镜像地址', async () => {
     const { wrapper, postReply, act, proxyInput, mirrorInput } = await mountSettings()
-    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存')!
+    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
     expect(saveBtn.classes()).toContain('el-button--primary')
     expect(wrapper.find('.qms-action-bar').exists()).toBe(true)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
@@ -361,7 +362,7 @@ describe('AppNetworkSettings 网络代理与 GitHub 更新镜像请求反馈', (
 
   it('测试与保存互斥禁用，卸载时关闭通知并丢弃迟到测试响应', async () => {
     const { wrapper, postReply, proxyInput } = await mountSettings()
-    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存')!
+    const saveBtn = wrapper.findAll('button').find((button) => button.text().trim() === '保存设置')!
     const testBtn = wrapper.findAll('button').find((button) => button.text().trim() === '测试代理')!
     expect(saveBtn.classes()).toContain('el-button--large')
     expect(testBtn.classes()).toContain('el-button--large')

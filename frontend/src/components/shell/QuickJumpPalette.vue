@@ -20,7 +20,7 @@
               v-model="query"
               type="search"
               class="qms-quick-jump-input"
-              placeholder="搜索页面或设置项（如 代理、STRM、Emby、密码）..."
+              placeholder="搜索页面或设置项（如 代理、STRM、Emby、密码）…"
               autocomplete="off"
               autocapitalize="off"
               autocorrect="off"
@@ -188,7 +188,7 @@ const attachWindowKeydown = () => {
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
-  if (!props.open || event.isComposing) return
+  if (!props.open || event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape' || isQuickJumpShortcut(event)) {
     event.preventDefault()
     event.stopPropagation()
@@ -264,7 +264,7 @@ const selectCandidate = (item: QuickJumpCandidate) => {
 }
 
 const handlePanelKeydown = (event: KeyboardEvent) => {
-  if (event.isComposing) return
+  if (event.isComposing || event.keyCode === 229) return
 
   if (event.key === 'Escape' || isQuickJumpShortcut(event)) {
     event.preventDefault()
@@ -322,13 +322,14 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
 .qms-quick-jump-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 2100;
+  z-index: var(--qms-z-quick-jump, 2100);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding: max(12vh, env(safe-area-inset-top, 0px) + 20px)
     max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px))
     max(16px, env(safe-area-inset-left, 0px));
+  padding-top: max(12svh, env(safe-area-inset-top, 0px) + 20px);
   background: var(--qms-scrim, rgba(15, 23, 42, 0.45));
   overscroll-behavior: contain;
 }
@@ -341,8 +342,8 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--qms-radius-popover, 14px);
-  border: 1px solid var(--qms-border-default, var(--el-border-color));
-  background: var(--qms-bg-surface, var(--el-bg-color));
+  border: 0;
+  background: var(--qms-bg-elevated, var(--qms-bg-surface, var(--el-bg-color)));
   box-shadow: var(--qms-shadow-pop, 0 18px 42px rgba(15, 23, 42, 0.22));
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
@@ -421,6 +422,7 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .qms-quick-jump-item {
@@ -429,8 +431,10 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px;
-  border-radius: 10px;
+  border-radius: var(--qms-radius-control, 10px);
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
   transition: background-color var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
 }
 
@@ -563,32 +567,34 @@ const handlePanelKeydown = (event: KeyboardEvent) => {
   gap: 5px;
 }
 
-.qms-quick-jump-fade-enter-active,
-.qms-quick-jump-fade-leave-active {
-  transition: opacity var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
+.qms-quick-jump-fade-enter-active {
+  transition: none;
 }
 
-.qms-quick-jump-fade-enter-active .qms-quick-jump-panel,
+.qms-quick-jump-fade-leave-active {
+  transition: opacity 100ms var(--qms-ease-out, ease-out);
+  pointer-events: none;
+}
+
 .qms-quick-jump-fade-leave-active .qms-quick-jump-panel {
   transition:
-    opacity var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
-    transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
+    opacity 100ms var(--qms-ease-out, ease-out),
+    transform 100ms var(--qms-ease-out, ease-out);
 }
 
-.qms-quick-jump-fade-enter-from,
 .qms-quick-jump-fade-leave-to {
   opacity: 0;
 }
 
-.qms-quick-jump-fade-enter-from .qms-quick-jump-panel,
 .qms-quick-jump-fade-leave-to .qms-quick-jump-panel {
   opacity: 0;
-  transform: translateY(-6px) scale(0.98);
+  transform: translateY(-4px) scale(0.98);
 }
 
 @media (max-width: 768px) {
   .qms-quick-jump-backdrop {
     padding-top: max(6vh, env(safe-area-inset-top, 0px) + 12px);
+    padding-top: max(6svh, env(safe-area-inset-top, 0px) + 12px);
   }
 
   .qms-quick-jump-search {

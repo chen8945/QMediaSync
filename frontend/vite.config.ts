@@ -255,7 +255,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'app-http',
               tags: ['$initial'],
-              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:envelope|errors)\.ts|api[\\/]response\.ts|composables[\\/]useQuickJumpTrigger\.ts)$/,
+              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:authInvalidation|envelope|errors)\.ts|api[\\/](?:auth|response)\.ts|stores[\\/]pageState\.ts|composables[\\/](?:realtimeSources|useBackupDialogSignal|useQuickJumpTrigger)\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 25,
             },
@@ -270,7 +270,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDelayedFlag|useDialogSubmitGuard|useDirectoryOperationRefresh|useOperationContext|usePageScrollRestore|usePendingKeys|useRelativeTimeNow|useScopedSettingsFeedback|useSettingsDirty|useStableList|useStatusFilter|useVersion|useVirtualTooltip)\.ts|components\/common\/(?:CopyTextButton|EntityCard|ListStateBlock|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
+                  !/\/src\/(?:api\/(?!backup\.ts$)|constants\/|utils\/|composables\/(?:useActiveRequestGate|useBackgroundRefresh|useDelayedFlag|useDialogSubmitGuard|useDirectoryOperationRefresh|useOperationContext|usePageScrollRestore|usePendingKeys|useRelativeTimeNow|useScopedSettingsFeedback|useStableList|useStatusFilter|useVersion|useVirtualTooltip)\.ts|components\/common\/(?:CopyTextButton|EntityCard|ListStateBlock|PageFooterTips|PageHeader|PageStats|ResponsiveActionBar|SettingsDirtyBar|SettingsFeedbackAlert)\.vue)/.test(
                     normalized,
                   )
                 ) {
@@ -293,7 +293,7 @@ export default defineConfig(({ mode }) => ({
               name(moduleId, ctx) {
                 const normalized = moduleId.split('\\').join('/')
                 if (
-                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput|SettingsTabShell)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/(?:useBrowseSort|useCronPreview|useDirectoryRelationDialog|useHashTabs)\.ts)/.test(
+                  !/\/src\/(?:components\/common\/(?:CronPreviewInput|CronSelector|MetadataExtInput|SettingsTabShell)\.vue|components\/sync\/(?:DirectoryRelationDialog|StrmRegexInput)\.vue|components\/files\/(?:BrowseSortControl|DirectorySelector|TreeNode)\.vue|composables\/(?:useBrowseSort|useCronPreview|useDirectoryRelationDialog|useHashTabs|useSettingsDirty)\.ts)/.test(
                     normalized,
                   )
                 ) {

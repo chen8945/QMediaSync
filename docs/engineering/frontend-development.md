@@ -1,12 +1,12 @@
 # 前端开发约定
 
-> 职责：定义 Vue 前端的目录与类型归属、ESLint 架构门禁、HTTP/SSE 生命周期、路由与 KeepAlive 不变量、主题安全护栏及公共样式地标。
+> 职责：定义 Vue 前端的目录与类型归属、ESLint 架构门禁、HTTP/SSE 生命周期、路由与 KeepAlive 不变量及组件状态契约。
 >
-> 权威范围：本文档是前端工程规范与 ESLint 架构门禁的唯一权威出处；输入范围常量与预检边界见 [请求校验约定](request-validation.md)，SSE 协议见 [实时事件](../architecture/realtime-events.md)。
+> 权威范围：本文档是前端工程架构、ESLint 门禁、状态流转与生命周期的唯一权威出处；UI 视觉、去 AI 味、组件选型、动效、主题与公共 `.qms-*` 地标见 [前端 UI 与交互规范](ui-guidelines.md)，输入范围常量与预检边界见 [请求校验约定](request-validation.md)，SSE 协议见 [实时事件](../architecture/realtime-events.md)。
 >
-> 修改时机：调整目录归属、ESLint 架构规则、KeepAlive 缓存名单、主题安全护栏或公共 `.qms-*` 地标类名时必须更新本文档。
+> 修改时机：调整目录归属、ESLint 架构规则、KeepAlive 缓存名单、HTTP/SSE 生命周期或组件状态不变量时必须更新本文档。
 >
-> 相关代码：`frontend/eslint.config.js`、`frontend/vite.config.ts`、`frontend/index.html`、`frontend/src/`、`frontend/test/`。
+> 相关代码：`frontend/eslint.config.js`、`frontend/vite.config.ts`、`frontend/src/`、`frontend/test/`。
 
 ## 目录与类型归属
 
@@ -46,7 +46,7 @@
 - **写法与解引用边界**：统一使用 Vue 3 `<script setup lang="ts">` 与 Composition API。组合式函数接收普通响应式值时使用 `MaybeRefOrGetter` + `toValue()`；接收 axios 实例、回调、SDK client 等可调用对象时必须使用 `MaybeRef` + `unref()`，防止将可调用对象误当作 getter 执行。
 - **单根 `v-show` 面板**：由 `v-show` 切换的嵌入 Tab 面板必须保持单一根节点或由宿主（优先复用 `SettingsTabShell` + `useHashTabs`）外包 `<div class="settings-tab-panel">`，防止 Vue 3 多根节点（Fragment）导致 `v-show` 失效与多标签重叠渲染。
 - **表单与弹窗安全**：`<el-form>` 统一绑定 `@submit.prevent`；调用 Element Plus `validate()` 时显式捕获校验拒绝（`.catch(() => false)` 或 `try/catch`）；含未保存状态的写入弹窗设置 `:close-on-click-modal="false"` 与提交期关闭保护（可复用 `useDialogSubmitGuard`），宽度统一引用 `--qms-dialog-width-{xs,sm,md,lg,xl}`；外部链接使用 `'noopener,noreferrer'`（需检测拦截的同源下载弹窗使用 `window.open(url, '_blank')` 后置空 `popup.opener = null`）。
-- **低配机克制与动效边界**：大表行内浮层使用单例虚拟触发（`useVirtualTooltip` + `VirtualCellTooltip`、`FileOperationMenu`）；动效仅限合成层 `opacity`/`transform` 与轻量颜色过渡（80–240ms，引用 `--qms-duration-*` / `--qms-ease-*`），终态不依赖动画（入场关键帧只写 `from` + `both`）；避免热路径 `backdrop-filter`、`transition: all` / `box-shadow` 或逐帧 `max-height` 动画；所有动效遵守 `prefers-reduced-motion: reduce`（同时豁免 `.el-icon.is-loading` / `.qms-spin` / `.el-loading-spinner .path` 慢速旋转以保留加载反馈）。
+- **UI、动效与低配机视觉边界**：视觉底线、去 AI 味、组件选型、合成层动效与低配机克制准则见 [前端 UI 与交互规范](ui-guidelines.md)。
 
 ## HTTP 与实时状态生命周期
 
@@ -81,37 +81,13 @@
 - **KeepAlive 白名单 `route.query` 消费**：从首页提醒或外部入口经 `route.query`（如 `?status=failed`、`?status=unauthorized`）跳入目标列表页时，仅接受白名单内合法筛选值；在 `onMounted` 与 `onActivated` 中均须执行消费逻辑，命中后应用筛选、将分页重置为 `currentPage = 1` 并触发数据加载，随后立即通过 `router.replace` 剥离已消费的 query 参数。因 `getRouteViewKey` 按 `route.name` 生成视图 key，剥离 query 不会重建页面，同时避免后续再次激活页面时把用户手动切换的筛选条件锁死在旧 query 上。
 - **菜单归属与侧栏护栏**：一级菜单仅作 `redirect` 容器，子菜单归属以 `meta.parent` 为唯一来源（`版本更新` 路由 `/update`、`name: 'update'` 无 `meta.parent`，作为独立一级菜单位于「系统设置」之后）；`App.vue` 维持薄装配壳（不静态导入 `stores/backup.ts`、`api/backup.ts`、`ElDropdown` 或 `ElMessageBox`），并挂载 `useUpdateBadge()`（初始化拉取 `/api/update/status`、订阅 SSE `update_status_changed` 并在切回前台满 `1h` 且开启自动检查时补查，无前端轮询定时器）将 `hasUpdate` 传入 `AppSidebar.vue` 渲染柔和绿色「新」胶囊角标（`.qms-menu-badge`）；`.el-menu-vertical` 必须保留 `will-change: transform` 以规避 Chromium 子菜单位移后 `<svg><path>` 漏绘缺陷；移动端抽屉仅在打开/关闭过渡态启用 `will-change: transform`，开关通过 `:inert` 与 `focusNavigation()`/`focusMenuToggle()` 隔离并恢复焦点。
 
-## 主题、样式与自定义 CSS 护栏
+## UI、主题与公共地标入口
 
-- **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接，包含明暗/反色对比度 Token（`--qms-on-*`、`--qms-brand-solid*`、`--qms-*-disabled-text`、`--qms-scrim`、`--qms-qr-fg/bg`）、字号与圆角 Token（含 `--qms-font-size-nav: 13.5px`、`--qms-radius-xs/sm/popover`）、5 档弹窗宽度（`--qms-dialog-width-{xs,sm,md,lg,xl}`）、动效时长与缓动（`--qms-duration-{instant,fast,base,slow}`、`--qms-ease-{out,in,in-out}`）、全局层级标尺（`--qms-z-{sticky,local-loading,header,header-popover,drawer-scrim,drawer,sidebar-popover,safe-banner}`）及布局限宽 `--qms-page-max-width`。`src/assets/themes/` 与 `src/theme/registry.ts` 提供 `light`（默认）、`dark`、`starlight`、`midnight-titanium` 4 套主题与 `system` 跟随系统外观；`setTheme()` 在浏览器支持且未开启 `prefers-reduced-motion: reduce` 时通过 `document.startViewTransition` 平滑切换主题（`applyThemeToDom()` 保持同步直写）。`frontend/index.html` 声明 `viewport-fit=cover`，并通过内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `.dark`，防止首屏 FOUC。
-- **响应式断点与移动端适配**：全站媒体查询固定使用 `360px` / `480px` / `768px` / `1024px` 阶梯（保留 `min-width: 769px` 桌面态）；JS 侧统一消费 `src/constants/layout.ts` 导出的 `BREAKPOINTS` 与 `MOBILE_BREAKPOINT_PX`（仍经 `useDeviceType` 订阅）；满屏容器成对声明 `100vh` 与 `100dvh`，移动端顶栏、主内容区、侧栏抽屉与吸底操作条统一适配 `env(safe-area-inset-*)` 与 `overscroll-behavior: contain`。
-- **自定义 CSS 6 道安全护栏（`src/theme/appearance.ts`）**：
-  1. 仅通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML/脚本逃逸；
-  2. UTF-8 体积硬上限 `32 KiB`（`MAX_CUSTOM_CSS_BYTES = 32768`）；
-  3. 禁止 `@import`，防止阻塞与外联加载；
-  4. 检测到外部 `url(...)`、`backdrop-filter` 或通配符 `* { transition... }` 时提示内网与低配机性能告警；
-  5. `login`、`setup`、`init` 路由强制物理隔离并移除注入节点；
-  6. 支持 URL 参数 `?safe_theme=1`（或 `safe_theme=true`）激活安全模式（`data-safe-theme="1"` + `SafeThemeBanner.vue` 顶部高对比逃生条），退出或清空时经 `useSafeThemeActions()` 同步清理地址栏与路由 query 而不重建未缓存草稿；异步路由加载完成后自动调用 `ensureCustomCssOrder()` 保持自定义样式处于层叠末尾。
-- **交互与布局不变量**：页面四周留白仅由单一 `.main-content` 提供；`PageHeader` 为全站唯一页面级 `h1` 来源；高频/卡片级确认统一使用 `InlineConfirmPopover`（全局不用 `el-popconfirm`），高危不可逆批量操作使用 `ElMessageBox.confirm`；带固定操作列的 `ElTable`（如 `ResponsiveRecordTable`、`AppApiKeys`、`LoginSessions`、`StrmResultsDialog`）插槽必须通过 `$index >= 0` 拦截 `.hidden-columns` 探测渲染幽灵节点。
-- **桌面端设置组对齐与语义输入宽度（`src/assets/tokens.css`）**：在 `>=769px` 桌面态下，所有 `SettingRow`（`.qms-setting-row--grid` / `.el-form-item.qms-setting-row`，含输入框、开关、单选、分段与只读信息行，仅排除 `.custom-css-editor` / `.theme-grid` / `.asset-list` / `.asset-editor` 全宽区）统一采用左标签列（桌面 `168px`、平板 `148px`）+ 右控件列两栏对齐；`<=768px` 移动端保持非开关行堆叠与单开关行内右对齐布局不变。设置项输入控件按语义统一使用 `.setting-short-input`（`220px`，Cron 与 2FA 验证码）、`.setting-text-input`（`360px` / 平板 `280px`，账号、密码、密钥、模型与下拉框）、`.setting-url-input`（`480px` / 平板 `360px`，服务地址、代理、镜像与 Webhook URL）、`.setting-wide-input`（`600px`，扩展名标签、正则与多行文本框）及 `.setting-number-input`（`150px`），并在 `<=768px` 统一收敛为 `100%`。
-
-## 公共 .qms-* 地标约定
-
-以下公开语义类名与属性钩子用于主题样式及用户自定义 CSS 定位，重构或升级组件时**不得擅自改名**：
-
-| 分类 | 稳定地标类名 / 属性 | 归属组件 / 位置 |
-| --- | --- | --- |
-| 应用壳与导航 | `.qms-shell`、`.qms-sidebar`、`.qms-sidebar-brand`、`.qms-sidebar-user`、`.qms-mobile-header` | `App.vue`、`AppSidebar.vue`、`AppMobileHeader.vue` |
-| 主内容与页面定位 | `.qms-main-shell`、`.qms-main`、`data-qms-page="<route.name>"`、`.qms-main-inner` | `App.vue` |
-| 页头与统计提示 | `.qms-page-header`、`.qms-page-stats`、`.qms-usage-tips` | `PageHeader.vue`、`PageStats.vue`、`AppHome.vue` |
-| 卡片与设置组 | `.qms-card`、`.qms-card-sm`、`.qms-dashboard-card`、`.qms-card-status-bar`、`.qms-card-tool`、`.qms-card-grid`、`.qms-entity-card__*`、`.qms-status-pill`、`.qms-setting-group`、`.qms-setting-row`、`.qms-settings-tab-shell`、`.settings-tab-panel` | `assets/components.css`、`DashboardCard.vue`、`EntityCard.vue`、`SettingSection.vue`、`SettingRow.vue`、`SettingsTabShell.vue` |
-| 表单、描述与列表态 | `.qms-descriptions`、`.qms-form-card`、`.qms-form-section-title`、`.qms-form-footer`、`.qms-dir-selector`、`.qms-settings-save-status`、`.qms-settings-section-body`、`.qms-list-state`、`.setting-short-input`、`.setting-text-input`、`.setting-url-input`、`.setting-wide-input`、`.setting-number-input` | `assets/tokens.css`、`assets/components.css`、`ListStateBlock.vue` |
-| 表格与工具组件 | `.qms-table`、`.qms-action-bar`、`.qms-log-viewer`、`.qms-code-example-list`、`.qms-segmented--natural`、`.qms-refresh-bar`、`.qms-refresh-dimmed` | `ResponsiveRecordTable.vue`、`ResponsiveActionBar.vue`、`AppLogViewer.vue`、`StatusFilterBar.vue`、`assets/components.css` |
-| 动效、按钮与浮层提示 | `.qms-spin`、`.qms-value-in`、`.qms-live-dot`、`.qms-setting-highlight`、`.qms-btn-tinted-danger`、`.qms-btn-stack-reset`、`.qms-contained-tooltip`、`.qms-settings-notification--*` | `assets/tokens.css`、`assets/components.css`、`utils/settingsFeedback.ts`、`utils/settingFocus.ts` |
+Design Token、4 套内置主题、响应式断点、自定义 CSS 6 道安全护栏（`frontend/index.html`、`src/assets/tokens.css`、`src/assets/themes/`、`src/theme/appearance.ts`）见 [前端 UI 与交互规范 · 主题与自定义 CSS 安全护栏](ui-guidelines.md#主题与自定义-css-安全护栏)；所有禁止擅自改名的 `.qms-*` 公共语义地标类名与属性钩子见 [公共样式地标约定](ui-guidelines.md#公共样式地标约定)。
 
 ## 关键交互与组件不变量
 
-- **表格稳定引用与选区清理**：接入 `useStableList`（原地复用行引用）且开启多选的 `ResponsiveRecordTable` / `el-table` 页面，在批量操作完成、切换筛选/分页或退出批量模式时必须同步调用 `clearSelection()`，防止内部缓存旧行引用在后续勾选时被静默复活。
+- **Element Plus 固定列探测幽灵节点防护**：带固定操作列的 `ElTable`（如 `ResponsiveRecordTable`、`AppApiKeys`、`LoginSessions`、`StrmResultsDialog`）插槽必须通过 `$index >= 0` 拦截 `.hidden-columns` 探测渲染幽灵节点。
 - **文件管理常驻选择列与晚到事件**：`AppFileManager` 桌面与移动端原生选择列必须常驻（退出批量仅收窄隐藏内部控件），严禁增删首列切换批量模式以免重建单元格与图标/菜单；退出批量后晚到的非空全选/选择事件须同步清空原生表格。
 - **批量写入失败保护**：批量删除、单个或批量移动/复制发出后失败时，保留原错误提示、清空旧选择并强制重读操作目录，同时关闭移动/复制目标弹窗，前端绝不自动重发写入请求；切换账号、目录或离页后旧请求不得污染新上下文。
 - **遮罩层叠与浮层定位**：正文局部 `v-loading`（`.main-content .el-loading-mask:not(.is-fullscreen)`）层级须低于移动抽屉遮罩与侧栏，且不得为 `.main-content` 引入隔离层叠上下文；表格、菜单及确认浮层 Tooltip 统一使用 `strategy: 'fixed'`（配 `.qms-contained-tooltip`），严禁改为 `absolute` 导致被滚动容器裁切。
@@ -119,7 +95,7 @@
 - **超时与认证错误边界**：Axios 实例开启 `transitional.clarifyTimeoutError`，`http/errors.ts` 仅将 `ETIMEDOUT` 与 `TimeoutError` 归为超时，浏览器中止产生的 `ECONNABORTED` 不冒充超时；写入超时不自动重发；登录凭据失败固定显示「登录失败」而不透传具体原因。
 - **目录关联与设置状态隔离**：关联目录弹窗（`useDirectoryRelationDialog`）须同时读到候选目录与当前绑定后才允许保存，编辑详情回填不得触发来源/账号联动清理；通知规则切渠道或重开先清空旧列表，仅接受当前窗口代次结果且失败不残留他渠道规则；备份下载须识别以 `Blob` 接收的 JSON 错误响应而非保存为 ZIP。
 - **账号行隔离、更新核验与目录选择器**：账号状态检查结果、错误与 loading 只归属发起请求的当前账号 ID，刷新/删除后旧响应严禁按原数组下标回写；在线更新重启丢失进度时只有实测运行版本等于目标版本才提示完成；`DirectorySelector` 根目录读取失败禁止视为空目录，受限根目录不可作为树节点或「选择」提交值，`TreeNode` 叶子节点禁止设置 `aria-expanded`。
-- **时间精度、共享相对时钟与无损字节换算（`utils/timeUtils.ts`、`composables/useRelativeTimeNow.ts`、`utils/fileSizeUtils.ts`）**：所有业务与审计时间戳按后端返回的 **UTC Unix 毫秒 `int64`** 直接以 `new Date(ms)` 本地格式化（`0` 视为未设置，严禁再做 `* 1000`）；7 天内的近期时间与下次定时运行时间分别使用 `formatRelativeTime` / `formatUpcomingTime`（可配合 `isWithinRelativeWindow` 判定窗口）渲染相对文案，并在 Tooltip（固定 `strategy: 'fixed'` + `.qms-contained-tooltip`，大表复用 `VirtualCellTooltip`）中展示完整绝对时间，超窗自动回退绝对时间；所有相对时间统一订阅 `useRelativeTimeNow()` 全局共享分钟级时钟（单一定时器按订阅计数启停、`document.hidden` 时暂停并在恢复可见后立即刷新、作用域销毁经 `onScopeDispose` 释放），严禁按卡片或表格行各自创建定时器；耗时展示统一经 `formatDurationMs` / `formatSyncDuration` 优先渲染毫秒（`queueTaskDetailUtils.ts` 同用 `formatDurationMs`）。所有视频大小阈值与日志上限表单统一通过 `createLosslessMiBBaseline` / `resolveLosslessBytes` 执行 **Byte ↔ MiB 无损表单往返**（回显保留精确字节基线，未编辑字段回传原精确字节），文件与配额标签统一使用二进制单位 `B`/`KiB`/`MiB`/`GiB`/`TiB`/`PiB`。
+- **时间精度、共享相对时钟与无损字节换算（`utils/timeUtils.ts`、`composables/useRelativeTimeNow.ts`、`utils/fileSizeUtils.ts`）**：所有业务与审计时间戳按后端返回的 **UTC Unix 毫秒 `int64`** 直接以 `new Date(ms)` 本地格式化（`0` 视为未设置，严禁再做 `* 1000`）；7 天内的近期时间与下次定时运行时间分别使用 `formatRelativeTime` / `formatUpcomingTime`（可配合 `isWithinRelativeWindow` 判定窗口）渲染相对文案，并在 Tooltip（固定 `strategy: 'fixed'` + `.qms-contained-tooltip`，大表复用 `VirtualCellTooltip`）中展示完整绝对时间，超窗自动回退绝对时间；所有相对时间统一订阅 `useRelativeTimeNow()` 全局共享分钟级时钟（单一定时器按订阅计数启停、`document.hidden` 时暂停并在恢复可见后立即刷新、作用域销毁经 `onScopeDispose` 释放），严禁按卡片或表格行各自创建定时器；耗时展示统一经 `formatDurationMs` / `formatSyncDuration` 优先渲染毫秒（`queueTaskDetailUtils.ts` 同用 `formatDurationMs`）。所有视频大小阈值与日志上限表单统一通过 `createLosslessMiBBaseline` / `resolveLosslessBytes` 执行 **Byte ↔ MB（1024 进制）无损表单往返**（回显保留精确字节基线，未编辑字段回传原精确字节），文件与配额标签统一按 1024 进制展示为 `B`/`KB`/`MB`/`GB`/`TB`/`PB`。
 
 ## 验证方式
 

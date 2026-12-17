@@ -2,9 +2,45 @@
   <div class="directory-selector">
     <div class="selector-toolbar">
       <el-breadcrumb class="directory-breadcrumb" separator="›" aria-label="当前目录位置">
-        <el-breadcrumb-item>{{ rootPathLabel }}</el-breadcrumb-item>
-        <el-breadcrumb-item v-for="node in breadcrumbNodes" :key="node.id">
+        <el-breadcrumb-item>
+          <span :aria-current="breadcrumbNodes.length === 0 ? 'page' : undefined">{{
+            rootPathLabel
+          }}</span>
+        </el-breadcrumb-item>
+        <el-breadcrumb-item v-if="collapsedBreadcrumbNodes.length > 0">
+          <el-dropdown trigger="click" @command="handleCollapsedBreadcrumbCommand">
+            <button
+              type="button"
+              class="breadcrumb-button breadcrumb-ellipsis-btn"
+              :disabled="loading || createLoading || submitting"
+              aria-label="展开折叠的上级目录"
+            >
+              …
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-for="node in collapsedBreadcrumbNodes"
+                  :key="node.id"
+                  :command="node.id"
+                >
+                  {{ node.name }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </el-breadcrumb-item>
+        <el-breadcrumb-item v-for="(node, idx) in visibleBreadcrumbNodes" :key="node.id">
+          <span
+            v-if="idx === visibleBreadcrumbNodes.length - 1"
+            class="breadcrumb-current"
+            aria-current="page"
+            :data-testid="`directory-breadcrumb-${node.id}`"
+          >
+            {{ node.name }}
+          </span>
           <button
+            v-else
             type="button"
             class="breadcrumb-button"
             :disabled="loading || createLoading || submitting"
@@ -39,7 +75,7 @@
 
     <el-alert
       v-if="isFnOS && sourceType === 'local'"
-      title="找不到目录或无法写入时，请到 fnOS 应用设置检查目录授权；授权后返回此处刷新，必要时重启应用。"
+      title="找不到目录或无法写入时，请到 fnOS 应用设置检查目录授权，授权后返回此处刷新，必要时重启应用"
       type="info"
       :closable="false"
       show-icon
@@ -63,7 +99,7 @@
           </el-empty>
         </div>
         <div v-else-if="!loading && treeData.length === 0" class="empty-state">
-          <el-empty description="暂无目录" :image-size="60" />
+          <el-empty description="暂无子目录" :image-size="60" />
         </div>
         <div v-else-if="treeData.length > 0">
           <TreeNode
@@ -124,7 +160,7 @@
         @submit.prevent="handleCreateDirectory"
       >
         <el-form-item label="文件夹名称" prop="name">
-          <el-input v-model="createForm.name" placeholder="请输入文件夹名称" clearable />
+          <el-input v-model="createForm.name" spellcheck="false" autocomplete="off" clearable />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -136,7 +172,7 @@
             :disabled="loading"
             @click="handleCreateDirectory"
           >
-            确定
+            创建
           </el-button>
         </span>
       </template>
@@ -334,6 +370,18 @@ const breadcrumbNodes = computed(() => {
   if (!selectedDir.value) return []
   return findNodeAncestors(treeData.value, selectedDir.value.id) || []
 })
+const collapsedBreadcrumbNodes = computed(() =>
+  breadcrumbNodes.value.length > 4 ? breadcrumbNodes.value.slice(0, -3) : [],
+)
+const visibleBreadcrumbNodes = computed(() =>
+  breadcrumbNodes.value.length > 4 ? breadcrumbNodes.value.slice(-3) : breadcrumbNodes.value,
+)
+const handleCollapsedBreadcrumbCommand = (nodeId: string) => {
+  const target = collapsedBreadcrumbNodes.value.find((item) => item.id === nodeId)
+  if (target) {
+    handleBreadcrumbNavigate(target)
+  }
+}
 const createParent = computed<DirInfo | null>(() => {
   if (selectedDir.value) return selectedDir.value
   if (rootLoadFailed.value || !props.rootId) return null

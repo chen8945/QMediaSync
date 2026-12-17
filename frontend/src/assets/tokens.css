@@ -33,6 +33,7 @@
   --qms-bg-canvas: #f5f5f7;
   --qms-bg-sidebar: #efeff4;
   --qms-bg-surface: #ffffff;
+  --qms-bg-elevated: var(--qms-bg-surface);
   --qms-bg-grouped: #f5f5f7;
   --qms-bg-subtle: #fafafa;
   --qms-bg-track: rgba(118, 118, 128, 0.12);
@@ -172,6 +173,7 @@
   --qms-z-drawer-scrim: 1000;
   --qms-z-drawer: 1001;
   --qms-z-sidebar-popover: 1020;
+  --qms-z-quick-jump: 2100;
   --qms-z-safe-banner: 9999;
 
   /* 静态微层柔光阴影（禁止过渡 box-shadow） */
@@ -244,7 +246,7 @@ html[data-theme] {
 
   --el-bg-color: var(--qms-bg-surface);
   --el-bg-color-page: var(--qms-bg-canvas);
-  --el-bg-color-overlay: var(--qms-bg-surface);
+  --el-bg-color-overlay: var(--qms-bg-elevated, var(--qms-bg-surface));
   --el-mask-color: color-mix(in srgb, var(--qms-bg-surface) 82%, transparent);
   --el-mask-color-extra-light: color-mix(in srgb, var(--qms-bg-surface) 45%, transparent);
 
@@ -694,22 +696,22 @@ html[data-theme] {
   width: 20px;
   height: 20px;
   left: 2px;
+  transform: translate3d(0, 0, 0);
 }
 
 :root
   .el-switch.is-checked:not(.el-switch--small):not(.el-switch--large)
   .el-switch__core
   .el-switch__action {
-  left: calc(100% - 22px);
+  left: 2px;
+  transform: translate3d(18px, 0, 0);
 }
 
 :root .el-switch .el-switch__core .el-switch__action {
   box-shadow:
     0 1px 3px rgba(0, 0, 0, 0.22),
     0 0 1px rgba(0, 0, 0, 0.08);
-  transition:
-    left var(--qms-duration-base) var(--qms-ease-out),
-    transform var(--qms-duration-base) var(--qms-ease-out);
+  transition: transform var(--qms-duration-base) var(--qms-ease-out);
 }
 
 /* Apple 分段控件：凹槽轨道 + 浮起卡片滑块（全 4 主题选中/未选中均 >= 4.5:1） */
@@ -1140,11 +1142,11 @@ html[data-theme] {
 }
 
 :root .el-dialog {
-  --el-dialog-bg-color: var(--qms-bg-surface);
+  --el-dialog-bg-color: var(--qms-bg-elevated, var(--qms-bg-surface));
   --el-dialog-border-radius: var(--qms-radius-card, 18px);
   --el-dialog-padding-primary: 20px;
   --el-dialog-box-shadow: var(--qms-shadow-pop);
-  border: 1px solid var(--qms-border-subtle);
+  border: 0;
   border-radius: var(--el-dialog-border-radius);
 }
 
@@ -1166,6 +1168,7 @@ html[data-theme] {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--qms-text-primary);
+  text-wrap: balance;
 }
 
 :root .el-dialog__body {
@@ -1206,13 +1209,13 @@ html[data-theme] {
 }
 
 :root .el-popover.el-popper {
-  --el-popover-bg-color: var(--qms-bg-surface);
-  --el-popover-border-color: var(--qms-border-subtle);
+  --el-popover-bg-color: var(--qms-bg-elevated, var(--qms-bg-surface));
+  --el-popover-border-color: transparent;
   --el-popover-border-radius: var(--qms-radius-popover, 14px);
   --el-popover-padding: 14px;
   max-width: calc(100vw - 24px);
   border-radius: var(--el-popover-border-radius);
-  border: 1px solid var(--el-popover-border-color);
+  border: 0;
   background: var(--el-popover-bg-color);
   box-shadow: var(--qms-shadow-pop);
 }
@@ -1220,20 +1223,20 @@ html[data-theme] {
 /* 全局 Tooltip（.el-popper.is-dark）：全主题统一为 Apple HIG 浮层质感，保留 .is-light 菜单与下拉浮层 */
 :root .el-popper.is-dark {
   --el-popper-border-radius: var(--qms-radius-control, 10px);
-  --el-popper-bg-color-dark: var(--qms-bg-surface);
+  --el-popper-bg-color-dark: var(--qms-bg-elevated, var(--qms-bg-surface));
   padding: 5px 10px;
   border-radius: var(--qms-radius-control, 10px);
-  background: var(--qms-bg-surface);
+  background: var(--qms-bg-elevated, var(--qms-bg-surface));
   color: var(--qms-text-primary);
-  border: 1px solid var(--qms-border-default);
+  border: 0;
   box-shadow: var(--qms-shadow-pop);
   font-size: 12px;
   line-height: 1.4;
 }
 
 :root .el-popper.is-dark > .el-popper__arrow::before {
-  background: var(--qms-bg-surface);
-  border-color: var(--qms-border-default);
+  background: var(--qms-bg-elevated, var(--qms-bg-surface));
+  border-color: var(--qms-border-subtle);
 }
 
 /* 长文本/表格 Tooltip：在统一 Tooltip 浮层质感的基础上限制视口安全宽度与换行断行 */
@@ -2550,7 +2553,11 @@ html[data-theme] {
 }
 
 .el-switch:not(.is-disabled):active .el-switch__core .el-switch__action {
-  transform: scale(0.94);
+  transform: translate3d(0, 0, 0) scale(0.94);
+}
+
+.el-switch.is-checked:not(.is-disabled):active .el-switch__core .el-switch__action {
+  transform: translate3d(18px, 0, 0) scale(0.94);
 }
 
 .el-segmented__item:not(.is-disabled):active .el-segmented__item-label {
@@ -2563,11 +2570,30 @@ html[data-theme] {
 
 button,
 a,
+[role='button'],
 .el-segmented__item,
 .el-menu-item,
 .el-sub-menu__title,
 .qms-status-filter-pills__item {
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button,
+.el-button,
+.el-segmented__item,
+.el-menu-item,
+.el-sub-menu__title,
+.qms-status-filter-pills__item {
+  user-select: none;
+}
+
+/* 非 View Transitions 浏览器切主题单帧停过渡，防止各组件时长不一产生半明半暗错位帧 */
+html.qms-theme-switching,
+html.qms-theme-switching *,
+html.qms-theme-switching *::before,
+html.qms-theme-switching *::after {
+  transition: none !important;
 }
 
 :root
@@ -2605,14 +2631,6 @@ a,
 
   :root .el-segmented--small .el-segmented__item {
     min-height: 32px;
-  }
-
-  :root .el-segmented .el-segmented__item-selected.is-focus-visible::before {
-    outline: none;
-  }
-
-  :root .qms-status-filter-pills .qms-status-filter-pills__item:focus-visible {
-    outline: none;
   }
 }
 

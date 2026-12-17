@@ -29,7 +29,7 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
 
 <template>
   <section
-    v-loading="loading"
+    v-loading="loading && !$slots.skeleton"
     class="qms-dashboard-card"
     :class="[
       variant === 'sm' ? 'qms-card-sm' : 'qms-card',
@@ -37,6 +37,7 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
       { 'qms-dashboard-card--with-subtitle': Boolean(trimmedSubtitle || $slots.subtitle) },
     ]"
     :aria-label="ariaLabel || title"
+    :aria-busy="loading || undefined"
   >
     <header class="qms-dashboard-card__header">
       <div class="qms-dashboard-card__title-wrap">
@@ -55,7 +56,8 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
       </div>
       <slot name="header-extra" />
     </header>
-    <slot />
+    <slot v-if="loading && $slots.skeleton" name="skeleton" />
+    <slot v-else />
   </section>
 </template>
 
@@ -115,8 +117,8 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
 }
 
 :where(.qms-dashboard-card--tone-teal) :where(.qms-dashboard-card__icon) {
-  background: var(--qms-teal-soft, var(--el-color-primary-light-9));
-  color: var(--qms-teal, var(--el-color-primary));
+  background: var(--qms-teal-soft, var(--el-color-success-light-9));
+  color: var(--qms-teal, var(--el-color-success));
 }
 
 :where(.qms-dashboard-card--tone-neutral) :where(.qms-dashboard-card__icon) {
@@ -134,6 +136,7 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
   font-weight: 600;
   line-height: 1.3;
   color: var(--qms-text-primary, var(--el-text-color-primary));
+  text-wrap: balance;
 }
 
 :where(.qms-dashboard-card__subtitle),

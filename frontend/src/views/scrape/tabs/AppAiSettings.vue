@@ -8,7 +8,7 @@
       :rules="formRules"
       scroll-to-error
       class="ai-form"
-      @submit.prevent
+      @submit.prevent="saveSettings"
     >
       <SettingSection
         title="模型与接口配置"
@@ -74,6 +74,12 @@
         >
           <el-input
             v-model="formData.aiBaseUrl"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :placeholder="activeProtocolMeta.baseUrlPlaceholder"
             :disabled="loading"
             maxlength="255"
@@ -91,10 +97,14 @@
             v-model="formData.aiApiKey"
             :placeholder="apiKeyPlaceholder"
             type="password"
+            autocomplete="new-password"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :disabled="loading"
             show-password
             maxlength="255"
-            class="setting-text-input"
+            class="setting-text-input qms-mono"
           />
         </SettingRow>
 
@@ -106,10 +116,14 @@
         >
           <el-input
             v-model="formData.aiModelName"
+            autocomplete="off"
+            :spellcheck="false"
+            autocapitalize="off"
+            autocorrect="off"
             :placeholder="activeProtocolMeta.modelPlaceholder"
             :disabled="loading"
             maxlength="128"
-            class="setting-text-input"
+            class="setting-text-input qms-mono"
           />
         </SettingRow>
 
@@ -186,16 +200,6 @@
               测试连通性
             </el-button>
             <el-button
-              type="primary"
-              size="large"
-              :loading="loading"
-              :disabled="loading || testing || !settingsLoaded"
-              :icon="Check"
-              @click="saveSettings"
-            >
-              保存设置
-            </el-button>
-            <el-button
               v-if="!settingsLoaded"
               size="large"
               :loading="loading"
@@ -203,6 +207,17 @@
               @click="fetchAiSettings"
             >
               重试加载
+            </el-button>
+            <el-button
+              type="primary"
+              native-type="submit"
+              size="large"
+              :loading="loading"
+              :disabled="loading || testing || !settingsLoaded"
+              :icon="Check"
+              @click="saveSettings"
+            >
+              保存设置
             </el-button>
           </template>
         </ResponsiveActionBar>
@@ -218,7 +233,7 @@
 
     <div class="security-content">
       <div class="warning-section">
-        <el-alert title="使用提示" type="warning" :closable="false" show-icon>
+        <el-alert title="使用提示" type="info" :closable="false" show-icon>
           <template #default>
             支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages（Claude）与 Google
             Gemini 四种接口协议。<br />

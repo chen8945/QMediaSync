@@ -12,7 +12,7 @@ export interface FormatFileSizeOptions {
 }
 
 /**
- * 将字节大小格式化为 1024 进制单位（B / KiB / MiB / GiB / TiB / PiB）
+ * 将字节大小格式化为 1024 进制单位（B / KB / MB / GB / TB / PB）
  * @param bytes 字节大小
  * @param options 可选格式选项（小数位数）
  * @returns 格式化后的文件大小字符串
@@ -25,11 +25,11 @@ export function formatFileSize(bytes: number, options?: FormatFileSizeOptions): 
 
   if (bytes === 0) return '0 B'
 
-  const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
   const i = Math.floor(Math.log(bytes) / Math.log(BYTES_PER_KIB))
 
   // 确保索引在有效范围内
-  const index = Math.max(0, Math.min(i, sizes.length - 1))
+  let index = Math.max(0, Math.min(i, sizes.length - 1))
 
   const rawDecimals = options?.decimals
   const decimals =
@@ -37,7 +37,13 @@ export function formatFileSize(bytes: number, options?: FormatFileSizeOptions): 
       ? Math.max(0, Math.min(20, Math.trunc(rawDecimals)))
       : 2
 
-  return parseFloat((bytes / Math.pow(BYTES_PER_KIB, index)).toFixed(decimals)) + ' ' + sizes[index]
+  let scaled = Number((bytes / Math.pow(BYTES_PER_KIB, index)).toFixed(decimals))
+  if (scaled >= BYTES_PER_KIB && index < sizes.length - 1) {
+    index += 1
+    scaled = Number((scaled / BYTES_PER_KIB).toFixed(decimals))
+  }
+
+  return `${scaled} ${sizes[index]}`
 }
 
 /**

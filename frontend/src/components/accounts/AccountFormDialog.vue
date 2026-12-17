@@ -145,7 +145,7 @@
       <span class="dialog-footer">
         <el-button :disabled="loading" @click="handleCancel">取消</el-button>
         <el-button type="primary" :loading="loading" :disabled="loading" @click="handleSubmit">
-          确定
+          {{ mode === 'edit' ? '保存修改' : '添加账号' }}
         </el-button>
       </span>
     </template>
@@ -509,7 +509,7 @@ const handleSubmit = () => {
 
 .dialog-footer {
   display: flex;
-  justify-content: center;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 10px;
 }
 </style>

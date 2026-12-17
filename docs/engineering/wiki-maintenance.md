@@ -44,7 +44,7 @@
 | `Emby外网302.md`、`Emby-无法播放问题的排查步骤.md` | [播放与预加载](../architecture/playback-and-preload.md)、[上传与 STRM](../architecture/upload-and-strm-processing.md)、[配置](../operations/configuration.md)、[302 代理](../../backend/internal/proxy/emby302/)、[控制器](../../backend/internal/web/controllers/) | 三类地址、来源差异、代理与直链、预加载入口、客户端和网络排障 |
 | `飞牛影视反代.md` | [飞牛影视反代运维](../operations/fnos-proxy.md)、[飞牛影视反代 API](../reference/fnos-proxy-api.md)、[播放与预加载](../architecture/playback-and-preload.md)、[飞牛配置页面](../../frontend/src/components/media-library/FnosProxySettings.vue)、[反代实现](../../backend/internal/proxy/fnos/) | 「飞牛影视」入口、默认关闭、保存立即应用、根目录对应、容器端口映射、恢复重启边界、共用预加载开关及限制、客户端排障 |
 | `文件权限相关问题.md` | [部署](../operations/deployment.md)、[容器入口](../../docker/entrypoint.sh)、[安装脚本](../../scripts/install/)、[fnOS 模板](../../packaging/fnos/)、[目录选择器](../../frontend/src/components/files/DirectorySelector.vue) | 实际运行身份、目录读写、容器挂载、原生 fnOS 授权与 Docker 区别、密钥保护 |
-| `常见问题.md` | 本表对应专题权威资料与 Wiki 操作页、[前端开发约定](frontend-development.md)、[外观引擎](../../frontend/src/theme/appearance.ts) | 按现象排查步骤、外观主题与 `?safe_theme=1` 安全恢复；专题页保留操作清单 |
+| `常见问题.md` | 本表对应专题权威资料与 Wiki 操作页、[前端开发约定](frontend-development.md)、[前端 UI 与交互规范](ui-guidelines.md)、[外观引擎](../../frontend/src/theme/appearance.ts) | 按现象排查步骤、外观主题与 `?safe_theme=1` 安全恢复；专题页保留操作清单 |
 
 ## 编写规则与非必要不改原则
 

@@ -4,8 +4,8 @@
 
     <div class="restore-notices">
       <el-alert
-        title="警告：数据库恢复操作将覆盖当前业务数据，本实例的备份历史保留，请谨慎操作！"
-        description="提示：恢复结束后服务保持暂停，需重启应用服务后重新登录；支持的运行方式可在结果弹窗中点击“重启服务”。"
+        title="数据库恢复操作将覆盖当前业务数据（本实例备份历史保留），请谨慎操作"
+        description="恢复结束后服务保持暂停，需重启应用服务后重新登录；支持的运行方式可在结果弹窗中点击“重启服务”"
         type="error"
         show-icon
         :closable="false"
@@ -14,15 +14,15 @@
       <ul class="qms-grouped-list restore-tips-list">
         <li class="qms-grouped-row restore-tips-row">
           <span class="restore-tips-text">
-            重要提示：当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据；后续将持续完善。
+            当前备份与恢复功能仍在完善，建议同时使用外部方式备份重要数据
           </span>
         </li>
         <li class="qms-grouped-row restore-tips-row">
           <span class="restore-tips-text">
-            恢复说明：仅支持不超过 1 GiB 的
-            <code class="qms-mono">.zip</code> 备份。迁移时请一并保留原
+            恢复说明：仅支持不超过 1 GB 的
+            <code class="qms-mono">.zip</code> 备份；迁移时请一并保留原
             <code class="qms-mono">config/</code>（尤其是
-            <code class="qms-mono">encryption.key</code>），否则两步验证密钥将无法使用。
+            <code class="qms-mono">encryption.key</code>），否则两步验证密钥将无法使用
           </span>
         </li>
       </ul>
@@ -62,31 +62,9 @@
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">将备份文件拖到此处，或<em>点击选择文件</em></div>
         <template #tip>
-          <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GiB</div>
+          <div class="el-upload__tip">只支持 .zip 文件，且不超过 1 GB</div>
         </template>
       </el-upload>
-
-      <div class="action-buttons">
-        <el-button
-          type="warning"
-          :size="isMobile ? 'small' : 'default'"
-          :icon="CircleCheck"
-          :loading="restoreStarting"
-          :disabled="!selectedFile || backupStore.isRunning || backupStore.restartRequired"
-          @click="startRestore()"
-        >
-          开始恢复
-        </el-button>
-        <el-button
-          :size="isMobile ? 'small' : 'default'"
-          :disabled="
-            !selectedFile || restoreStarting || backupStore.isRunning || backupStore.restartRequired
-          "
-          @click="clearFile"
-        >
-          清除
-        </el-button>
-      </div>
 
       <div v-if="selectedFile" class="file-info qms-detail-card">
         <el-descriptions
@@ -106,6 +84,28 @@
             <span class="qms-tabular">{{ formatDateTime(selectedFile.lastModified) }}</span>
           </el-descriptions-item>
         </el-descriptions>
+      </div>
+
+      <div class="action-buttons">
+        <el-button
+          :size="isMobile ? 'small' : 'default'"
+          :disabled="
+            !selectedFile || restoreStarting || backupStore.isRunning || backupStore.restartRequired
+          "
+          @click="clearFile"
+        >
+          清除已选文件
+        </el-button>
+        <el-button
+          type="warning"
+          :size="isMobile ? 'small' : 'default'"
+          :icon="CircleCheck"
+          :loading="restoreStarting"
+          :disabled="!selectedFile || backupStore.isRunning || backupStore.restartRequired"
+          @click="startRestore()"
+        >
+          开始恢复
+        </el-button>
       </div>
     </section>
   </div>
@@ -151,12 +151,7 @@ onBeforeUnmount(() => {
   mounted = false
 })
 
-const handleFileChange = (uploadFile: UploadFile) => {
-  const file = uploadFile.raw
-  if (!file) {
-    return
-  }
-
+const validateAndSelectFile = (file: File) => {
   const isValidFormat = file.name.toLowerCase().endsWith('.zip')
 
   if (!isValidFormat) {
@@ -165,8 +160,14 @@ const handleFileChange = (uploadFile: UploadFile) => {
     return
   }
 
+  if (file.size <= 0) {
+    ElMessage.error('备份文件为空，请选择有效的 .zip 备份')
+    uploadRef.value?.clearFiles()
+    return
+  }
+
   if (file.size > BACKUP_MAX_UPLOAD_BYTES) {
-    ElMessage.error('文件大小不能超过 1 GiB')
+    ElMessage.error('文件大小不能超过 1 GB')
     uploadRef.value?.clearFiles()
     return
   }
@@ -175,10 +176,19 @@ const handleFileChange = (uploadFile: UploadFile) => {
   ElMessage.success('文件已选择')
 }
 
-const handleExceed = (files: File[]) => {
-  if (files.length > 0) {
-    ElMessage.warning('每次只能上传一个备份文件')
+const handleFileChange = (uploadFile: UploadFile) => {
+  const file = uploadFile.raw
+  if (!file) {
+    return
   }
+  validateAndSelectFile(file)
+}
+
+const handleExceed = (files: File[]) => {
+  const nextFile = files[0]
+  if (!nextFile) return
+  uploadRef.value?.clearFiles()
+  validateAndSelectFile(nextFile)
 }
 
 const resetSelectedFile = () => {
@@ -205,7 +215,7 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 
   try {
     await confirmDatabaseRestore({
-      title: '危险操作确认',
+      title: '恢复数据库',
       confirmButtonClass: 'el-button--danger',
     })
     if (!mounted) return
@@ -273,6 +283,7 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
 .action-buttons {
   margin-top: 18px;
   display: flex;
+  justify-content: flex-end;
   gap: 10px;
 }
 
@@ -301,6 +312,26 @@ const startRestore = async (serverFile?: backupAPI.BackupFile) => {
   border-radius: var(--qms-radius-inner);
   background: var(--qms-bg-grouped);
   border-color: var(--qms-border-default);
+  transition:
+    border-color var(--qms-duration-fast) var(--qms-ease-out),
+    background-color var(--qms-duration-fast) var(--qms-ease-out);
+}
+
+@media (hover: hover) {
+  :deep(.el-upload-dragger:hover) {
+    border-color: var(--qms-brand);
+  }
+}
+
+:deep(.el-upload-dragger.is-dragover) {
+  border-color: var(--qms-brand);
+  background: var(--qms-brand-soft);
+}
+
+:deep(.el-upload:focus-visible .el-upload-dragger),
+:deep(.el-upload-dragger:focus-visible) {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: 2px;
 }
 
 @media (max-width: 768px) {

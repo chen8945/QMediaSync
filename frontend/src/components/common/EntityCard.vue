@@ -52,11 +52,6 @@ defineSlots<{
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  transition: border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
-}
-
-.qms-entity-card:hover {
-  border-color: var(--qms-border-default, var(--el-border-color));
 }
 
 .qms-card-status-bar {
@@ -84,6 +79,7 @@ defineSlots<{
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   padding: 18px 20px 12px;
 }
 

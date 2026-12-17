@@ -15,7 +15,19 @@
         <div class="file-content">
           <!-- 未选择账号时的提示 -->
           <div v-if="!selectedAccountId" class="no-account-selected">
-            <el-empty description="选择一个网盘账号" :image-size="80" />
+            <el-empty
+              :description="accountList.length === 0 ? '暂无已授权的网盘账号' : '选择一个网盘账号'"
+              :image-size="80"
+            >
+              <el-button
+                v-if="accountList.length === 0 && router"
+                type="primary"
+                plain
+                @click="router.push('/accounts')"
+              >
+                前往添加账号
+              </el-button>
+            </el-empty>
           </div>
 
           <!-- 文件列表内容 -->
@@ -28,25 +40,59 @@
                 aria-label="当前目录位置"
               >
                 <el-breadcrumb-item>
+                  <span
+                    v-if="pathItems.length === 0"
+                    class="file-manager-breadcrumb-btn is-current"
+                    aria-current="page"
+                  >
+                    根目录
+                  </span>
                   <button
+                    v-else
                     type="button"
                     class="file-manager-breadcrumb-btn"
-                    :class="{ 'is-current': pathItems.length === 0 }"
-                    :aria-current="pathItems.length === 0 ? 'page' : undefined"
                     @click="navigateToPath(-1)"
                   >
                     根目录
                   </button>
                 </el-breadcrumb-item>
-                <el-breadcrumb-item v-for="(item, index) in pathItems" :key="item.id">
+                <el-breadcrumb-item v-if="collapsedPathEntries.length > 0">
+                  <el-dropdown trigger="click" @command="handleCollapsedPathCommand">
+                    <button
+                      type="button"
+                      class="file-manager-breadcrumb-btn"
+                      aria-label="展开折叠的上级目录"
+                    >
+                      …
+                    </button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item
+                          v-for="entry in collapsedPathEntries"
+                          :key="entry.item.id"
+                          :command="entry.index"
+                        >
+                          {{ entry.item.name }}
+                        </el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </el-breadcrumb-item>
+                <el-breadcrumb-item v-for="entry in visiblePathEntries" :key="entry.item.id">
+                  <span
+                    v-if="entry.index === pathItems.length - 1"
+                    class="file-manager-breadcrumb-btn is-current"
+                    aria-current="page"
+                  >
+                    {{ entry.item.name }}
+                  </span>
                   <button
+                    v-else
                     type="button"
                     class="file-manager-breadcrumb-btn"
-                    :class="{ 'is-current': index === pathItems.length - 1 }"
-                    :aria-current="index === pathItems.length - 1 ? 'page' : undefined"
-                    @click="navigateToPath(index)"
+                    @click="navigateToPath(entry.index)"
                   >
-                    {{ item.name }}
+                    {{ entry.item.name }}
                   </button>
                 </el-breadcrumb-item>
               </el-breadcrumb>
@@ -163,7 +209,16 @@
                 @selection-change="handleFileSelectionChange"
               >
                 <template #empty>
-                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
+                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80">
+                    <el-button
+                      size="small"
+                      :icon="FolderAdd"
+                      :disabled="!selectedAccountId"
+                      @click="openCreateDialog"
+                    >
+                      新建文件夹
+                    </el-button>
+                  </el-empty>
                 </template>
                 <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
                 <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
@@ -189,7 +244,7 @@
                       >
                         {{ row.name }}
                       </button>
-                      <span v-else class="file-item-name">{{ row.name }}</span>
+                      <MiddleTruncateText v-else class="file-item-name" :text="row.name" />
                     </div>
                   </template>
                 </el-table-column>
@@ -219,7 +274,9 @@
                       @click.stop="openRowOperationMenu(row, $event)"
                     >
                       操作
-                      <el-icon class="el-icon--right file-operation-trigger-arrow"
+                      <el-icon
+                        class="el-icon--right file-operation-trigger-arrow"
+                        aria-hidden="true"
                         ><ArrowDown
                       /></el-icon>
                     </el-button>
@@ -251,11 +308,20 @@
                 @selection-change="handleFileSelectionChange"
               >
                 <template #empty>
-                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80" />
+                  <el-empty v-if="!initialLoading" description="当前目录为空" :image-size="80">
+                    <el-button
+                      size="small"
+                      :icon="FolderAdd"
+                      :disabled="!selectedAccountId"
+                      @click="openCreateDialog"
+                    >
+                      新建文件夹
+                    </el-button>
+                  </el-empty>
                 </template>
                 <!-- 选择列常驻，避免插入列时重建整页单元格；0 会触发 Element Plus 默认宽度。 -->
                 <el-table-column type="selection" :width="batchMode ? 42 : 1" reserve-selection />
-                <el-table-column type="expand" width="30">
+                <el-table-column type="expand" width="42">
                   <template #default="{ row }">
                     <div class="qms-detail-card file-manager-mobile-detail">
                       <p class="file-manager-mobile-detail-row">
@@ -342,7 +408,7 @@
                       >
                         {{ row.name }}
                       </button>
-                      <span v-else class="file-item-name">{{ row.name }}</span>
+                      <MiddleTruncateText v-else class="file-item-name" :text="row.name" />
                     </div>
                   </template>
                 </el-table-column>
@@ -418,6 +484,7 @@
 import {
   ref,
   computed,
+  inject,
   onMounted,
   onActivated,
   onDeactivated,
@@ -426,8 +493,10 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
+import { routerKey } from 'vue-router'
 import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { ArrowDown, Back, FolderAdd, Refresh } from '@element-plus/icons-vue'
+import MiddleTruncateText from '@/components/common/MiddleTruncateText.vue'
 import type { CloudAccount } from '@/types/account'
 import type { FileSystemItem, FileOperationType, DirInfo } from '@/types/files'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
@@ -664,6 +733,7 @@ const showRefreshIndicator = useDelayedFlag(
 const { isMobile } = useDeviceType()
 
 const http = useHttpClient()
+const router = inject(routerKey, null)
 const accountList = ref<CloudAccount[]>([])
 function toBreadcrumbItems(items: FileSystemItem[]): FileManagerBreadcrumbItem[] {
   return items.map((item) => ({
@@ -743,6 +813,22 @@ function getPersistedSelectedAccountId(): number | null {
 
 const initialPathItems = parseStoredPathItems()
 const pathItems = ref<FileSystemItem[]>(initialPathItems)
+const collapsedPathEntries = computed(() =>
+  pathItems.value.length > 4
+    ? pathItems.value.slice(0, -3).map((item, index) => ({ item, index }))
+    : [],
+)
+const visiblePathEntries = computed(() =>
+  pathItems.value.length > 4
+    ? pathItems.value.slice(-3).map((item, offset) => ({
+        item,
+        index: pathItems.value.length - 3 + offset,
+      }))
+    : pathItems.value.map((item, index) => ({ item, index })),
+)
+const handleCollapsedPathCommand = (index: number) => {
+  navigateToPath(index)
+}
 const restoredPath = initialPathItems.map((item) => item.name).join('/')
 if (String(pageState.filters.currentPath ?? '') !== restoredPath) {
   pageStateStore.setFilter('file-manager', 'currentPath', restoredPath)
@@ -1196,7 +1282,6 @@ async function loadAccountList(): Promise<boolean> {
       publicMessages: accountPublicMessages,
       fallbackMessage: '加载账号列表失败',
     })
-    accountList.value = []
     return false
   }
 }
@@ -1446,12 +1531,13 @@ async function handleSingleOperation(operation: FileOperationType, item: FileSys
     }
 
     await ElMessageBox.confirm(
-      `确认对文件“${item.name}”执行 ${operationMap[operation]} 操作吗？`,
-      '确认操作',
+      `对文件“${item.name}”执行 ${operationMap[operation]} 操作？`,
+      operationMap[operation],
       {
-        confirmButtonText: '确定',
+        confirmButtonText: operationMap[operation],
         cancelButtonText: '取消',
         type: 'warning',
+        closeOnClickModal: false,
       },
     )
 
@@ -1476,12 +1562,13 @@ async function handleDeleteItem(item: FileSystemItem) {
 
   try {
     await ElMessageBox.confirm(
-      `确认删除“${item.name}”吗？${item.is_directory ? '文件夹内的所有内容也将被删除。' : ''}`,
-      '确认删除',
+      `删除“${item.name}”？${item.is_directory ? '文件夹内的所有内容也将一并删除' : ''}`,
+      item.is_directory ? '删除文件夹' : '删除文件',
       {
-        confirmButtonText: '确定',
+        confirmButtonText: '删除',
         cancelButtonText: '取消',
         type: 'warning',
+        closeOnClickModal: false,
       },
     )
 
@@ -1523,8 +1610,9 @@ async function handleRenameItem(item: FileSystemItem) {
 
   try {
     await ElMessageBox.prompt(`将“${item.name}”重命名为：`, '重命名', {
-      confirmButtonText: '确定',
+      confirmButtonText: '重命名',
       cancelButtonText: '取消',
+      closeOnClickModal: false,
       inputValue: item.name,
       inputPattern: /\S+/,
       inputErrorMessage: '请输入新名称',
@@ -1594,12 +1682,13 @@ async function handleBatchDelete() {
   try {
     batchDeleteConfirmationPending = true
     await ElMessageBox.confirm(
-      `确认删除选中的 ${items.length} 项吗？${folderCount > 0 ? '所选文件夹内的所有内容也将被删除。' : ''}`,
-      '确认批量删除',
+      `删除选中的 ${items.length} 项？${folderCount > 0 ? '所选文件夹内的所有内容也将一并删除' : ''}`,
+      '批量删除',
       {
-        confirmButtonText: '确定',
+        confirmButtonText: '删除',
         cancelButtonText: '取消',
         type: 'warning',
+        closeOnClickModal: false,
       },
     )
     const isCurrentConfirm = confirmToken === batchDeleteConfirmationToken
@@ -2074,14 +2163,20 @@ onUnmounted(deactivateFileManagerPage)
   word-break: break-word;
 }
 
-.file-directory-link:hover {
-  color: var(--qms-brand);
+@media (hover: hover) {
+  .file-directory-link:hover {
+    color: var(--qms-brand);
+  }
 }
 
 .file-directory-link:focus-visible {
   outline: 2px solid var(--qms-brand);
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline-offset: -2px;
+  border-radius: var(--qms-radius-xs, 4px);
+}
+
+.file-manager-batch-toggle {
+  min-width: 74px;
 }
 
 .file-manager-mobile-table :deep(.el-table__row) {

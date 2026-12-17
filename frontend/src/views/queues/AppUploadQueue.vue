@@ -272,8 +272,11 @@
             <div v-if="scope.$index >= 0" class="desktop-task-summary">
               <div
                 class="desktop-task-summary-text"
+                tabindex="0"
                 @mouseenter="showCellTooltip($event, getUploadTaskTooltipContent(scope.row))"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showCellTooltip($event, getUploadTaskTooltipContent(scope.row))"
+                @focusout="hideCellTooltip($event)"
               >
                 <span class="desktop-task-file-name">{{ getUploadTaskName(scope.row) }}</span>
                 <span class="desktop-task-meta">
@@ -295,10 +298,13 @@
               <el-tag
                 :type="getUploadStatusTagType(scope.row.status)"
                 :class="{ 'has-detail-tooltip': Boolean(getUploadStatusTooltip(scope.row)) }"
+                :tabindex="getUploadStatusTooltip(scope.row) ? 0 : undefined"
                 @mouseenter="showCellTooltip($event, getUploadStatusTooltip(scope.row))"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showCellTooltip($event, getUploadStatusTooltip(scope.row))"
+                @focusout="hideCellTooltip($event)"
               >
-                <el-icon v-if="scope.row.error" class="status-error-icon">
+                <el-icon v-if="scope.row.error" class="status-error-icon" aria-hidden="true">
                   <WarningFilled />
                 </el-icon>
                 {{ getUploadStatusText(scope.row.status) }}
@@ -307,8 +313,11 @@
                 v-if="getUploadIncrementalHint(scope.row)"
                 class="status-incremental-hint"
                 :class="`is-${getUploadStageResultTagType(scope.row)}`"
+                tabindex="0"
                 @mouseenter="showCellTooltip($event, getUploadHintTooltip(scope.row))"
                 @mouseleave="hideCellTooltip($event)"
+                @focusin="showCellTooltip($event, getUploadHintTooltip(scope.row))"
+                @focusout="hideCellTooltip($event)"
               >
                 {{ getUploadIncrementalHint(scope.row) }}
               </span>
@@ -321,6 +330,7 @@
               <div
                 class="queue-progress"
                 role="progressbar"
+                aria-label="上传进度"
                 :aria-valuenow="getUploadProgressPercent(scope.row)"
                 aria-valuemin="0"
                 aria-valuemax="100"
@@ -353,18 +363,25 @@
             <div
               v-if="scope.$index >= 0 && getUploadQueueLocationSummary(scope.row)"
               class="desktop-location-summary qms-mono"
+              tabindex="0"
               @mouseenter="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
               @mouseleave="hideCellTooltip($event)"
+              @focusin="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
+              @focusout="hideCellTooltip($event)"
             >
               <template v-if="hasUploadPathPair(scope.row)">
-                <span class="location-line location-source">{{ scope.row.local_full_path }}</span>
-                <span class="location-line location-target">
-                  <span class="location-arrow" aria-hidden="true">→</span>
-                  {{ getUploadTargetPath(scope.row) }}
+                <span class="location-line location-source qms-path-truncate"
+                  ><bdi dir="ltr">{{ scope.row.local_full_path }}</bdi></span
+                >
+                <span class="location-line location-target qms-path-truncate">
+                  <bdi dir="ltr"
+                    ><span class="location-arrow" aria-hidden="true">→ </span
+                    >{{ getUploadTargetPath(scope.row) }}</bdi
+                  >
                 </span>
               </template>
-              <span v-else class="location-line location-target">
-                {{ getUploadQueueLocationSummary(scope.row) }}
+              <span v-else class="location-line location-target qms-path-truncate">
+                <bdi dir="ltr">{{ getUploadQueueLocationSummary(scope.row) }}</bdi>
               </span>
             </div>
           </template>
@@ -380,8 +397,11 @@
             <div
               v-if="scope.$index >= 0"
               class="queue-time-summary qms-tabular"
+              tabindex="0"
               @mouseenter="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
               @mouseleave="hideCellTooltip($event)"
+              @focusin="showCellTooltip($event, getQueueTimeTooltip(scope.row))"
+              @focusout="hideCellTooltip($event)"
             >
               <span v-if="scope.row.start_time" class="queue-time-primary">
                 {{ formatRelativeTime(scope.row.start_time, relativeNowMs) }}

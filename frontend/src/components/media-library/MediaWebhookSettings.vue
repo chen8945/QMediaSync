@@ -32,6 +32,8 @@ const webhookUrl = computed(
       <el-input
         :model-value="webhookUrl"
         readonly
+        spellcheck="false"
+        :aria-label="`${productName} 通知链接`"
         :prefix-icon="Link"
         class="setting-url-input qms-mono"
       >
@@ -67,7 +69,7 @@ const webhookUrl = computed(
             只需开启“通知增强”，并加勾“媒体深度删除”（deep.delete）；请关闭插件自带的物理删除功能。
           </p>
         </template>
-        <p>删除源文件由“删除时联动删除网盘文件”控制，通知开关不影响同步、提取或联动删除。</p>
+        <p>删除源文件由“删除时联动删除网盘文件”控制，通知开关不影响同步、提取或联动删除</p>
         <p v-if="auth" class="warning-text">
           已开启鉴权，请通过 X-API-Key 请求头或 api_key 查询参数携带 QMediaSync API Key，例如：<code
             class="qms-mono"
@@ -94,7 +96,7 @@ const webhookUrl = computed(
     <SettingRow
       label="发送媒体通知"
       prop="enable_media_notification"
-      description="只控制本服务器的通知发送，渠道和事件规则在通知渠道中统一设置。"
+      description="只控制本服务器的通知发送，渠道和事件规则在通知渠道中统一设置"
     >
       <el-switch
         v-model="notification"
@@ -108,7 +110,7 @@ const webhookUrl = computed(
     <SettingRow
       label="播放通知显示剧情简介"
       prop="enable_playback_overview"
-      description="显示剧情简介，超过 100 字自动截断。"
+      description="显示剧情简介，超过 100 字自动截断"
     >
       <el-switch
         v-model="overview"
@@ -122,7 +124,7 @@ const webhookUrl = computed(
     <SettingRow
       label="播放通知显示播放进度"
       prop="enable_playback_progress"
-      description="显示播放进度与总时长。"
+      description="显示播放进度与总时长"
     >
       <el-switch
         v-model="progress"
