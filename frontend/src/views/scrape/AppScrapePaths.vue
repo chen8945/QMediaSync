@@ -313,8 +313,8 @@
                     </el-tooltip>
                     <InlineConfirmPopover
                       title="确定要删除该刮削目录吗？"
-                      :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件。`"
-                      confirm-text="确定删除"
+                      :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件`"
+                      confirm-text="删除目录"
                       confirm-type="danger"
                       placement="top-end"
                       :loading="deleting.isPending(row.id)"

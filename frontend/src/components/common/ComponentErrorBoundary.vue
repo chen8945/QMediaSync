@@ -6,7 +6,9 @@
     data-testid="component-error-boundary"
     role="alert"
   >
-    <h1 class="qms-error-boundary__title">页面渲染出现异常</h1>
+    <component :is="isMobile ? 'h2' : 'h1'" class="qms-error-boundary__title">
+      页面渲染出现异常
+    </component>
     <p class="qms-error-boundary__desc">当前视图渲染时发生意外错误，请尝试重试或返回首页继续使用</p>
     <div class="qms-error-boundary__actions">
       <el-button type="primary" @click="handleRetry">重试</el-button>
@@ -17,6 +19,9 @@
 
 <script setup lang="ts">
 import { onErrorCaptured, ref, watch } from 'vue'
+import { useDeviceType } from '@/composables/useDeviceType'
+
+const { isMobile } = useDeviceType()
 
 const props = withDefaults(
   defineProps<{

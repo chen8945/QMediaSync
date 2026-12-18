@@ -24,7 +24,6 @@
         >
           <el-input
             v-model="defaultsData.strm_base_url"
-            type="url"
             inputmode="url"
             autocomplete="off"
             :spellcheck="false"

@@ -418,6 +418,7 @@
             </div>
           </el-form-item>
         </template>
+        <button type="submit" class="qms-sr-only" tabindex="-1" aria-hidden="true" />
       </el-form>
 
       <div class="qms-form-footer">

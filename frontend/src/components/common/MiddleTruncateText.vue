@@ -14,24 +14,27 @@ const props = withDefaults(
 
 const splitParts = computed(() => {
   const value = props.text ?? ''
-  if (value.length <= props.tailChars + 6) {
+  const chars = Array.from(value)
+  if (chars.length <= props.tailChars + 6) {
     return { head: value, tail: '' }
   }
-  const lastDot = value.lastIndexOf('.')
+  const lastDot = chars.lastIndexOf('.')
   // 识别常见扩展名（1~8 字符，不含路径分隔符）
+  const extSlice = lastDot > 0 ? chars.slice(lastDot) : []
   const hasExt =
     lastDot > 0 &&
-    lastDot < value.length - 1 &&
-    value.length - lastDot <= 9 &&
-    !/[/\\]/.test(value.slice(lastDot))
-  const extLen = hasExt ? value.length - lastDot : 0
-  const keepTail = Math.min(value.length - 4, extLen + props.tailChars)
+    lastDot < chars.length - 1 &&
+    extSlice.length <= 9 &&
+    !extSlice.some((ch) => ch === '/' || ch === '\\')
+  const extLen = hasExt ? extSlice.length : 0
+  const keepTail = Math.min(chars.length - 4, extLen + props.tailChars)
   if (keepTail <= 0) {
     return { head: value, tail: '' }
   }
+  const cutIndex = chars.length - keepTail
   return {
-    head: value.slice(0, value.length - keepTail),
-    tail: value.slice(value.length - keepTail),
+    head: chars.slice(0, cutIndex).join(''),
+    tail: chars.slice(cutIndex).join(''),
   }
 })
 </script>
@@ -49,6 +52,7 @@ const splitParts = computed(() => {
   align-items: baseline;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
   vertical-align: bottom;
 }
 

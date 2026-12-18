@@ -165,13 +165,13 @@ const mountDirectories = async (
         await dialog.get(`input[value="${action}"]`).setValue(true)
         await flushPromises()
       }
-      const confirm = dialog.findAll('button').find((button) => button.text().trim() === '确定删除')
-      expect(confirm, '弹窗确定删除按钮').toBeDefined()
+      const confirm = dialog.findAll('button').find((button) => button.text().trim() === '删除目录')
+      expect(confirm, '弹窗删除目录按钮').toBeDefined()
       await confirm!.trigger('click')
       await flushPromises()
       return
     }
-    await confirmPopover('删除', '确定删除')
+    await confirmPopover('删除', '删除目录')
   }
   return { wrapper, reply, getReply, adapter, act, confirmStop, confirmDelete }
 }

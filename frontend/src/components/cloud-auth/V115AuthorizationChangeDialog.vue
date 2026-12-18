@@ -124,6 +124,13 @@ const submit = () => {
         <el-checkbox v-model="riskConfirmed">
           我已确认保留本地账号关联，并了解不同 115 用户可能导致旧路径或文件 ID 失效
         </el-checkbox>
+        <button
+          type="submit"
+          class="qms-sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+          :disabled="!account || !riskConfirmed || loading"
+        />
       </el-form>
     </template>
 
@@ -135,7 +142,7 @@ const submit = () => {
         :disabled="!account || !riskConfirmed || loading"
         @click="submit"
       >
-        确认更换授权
+        更换授权
       </el-button>
     </template>
   </el-dialog>

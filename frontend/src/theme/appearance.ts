@@ -62,6 +62,15 @@ export const getCustomCssByteLength = (value: string): number => {
   return value.length
 }
 
+/** 格式化自定义 CSS 字节大小；超出 128 KB 上限时对 KB 档位向上进位，避免出现「超出 128 KB（当前 128 KB）」。 */
+export const formatCustomCssByteSize = (bytes: number): string => {
+  if (bytes > MAX_CUSTOM_CSS_BYTES && bytes < 1024 * 1024) {
+    const kb = Math.ceil((bytes / 1024) * 10) / 10
+    return kb >= 1024 ? '1 MB' : `${kb} KB`
+  }
+  return formatFileSize(bytes, { decimals: 1 })
+}
+
 const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
   typeof value === 'object' &&
   value !== null &&
@@ -94,23 +103,40 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
   load(): AppearanceConfig | null {
     const storage = safeGetLocalStorage()
     if (!storage) return null
+    let raw: string | null = null
+    let rawCss: string | null = null
     try {
-      const raw = storage.getItem(APPEARANCE_STORAGE_KEY)
-      const rawCss = storage.getItem(CUSTOM_CSS_STORAGE_KEY)
-      if (!raw && rawCss === null) return null
-      const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-      return sanitizeConfig({
-        ...parsed,
-        customCss: rawCss ?? '',
-      })
+      raw = storage.getItem(APPEARANCE_STORAGE_KEY)
+      rawCss = storage.getItem(CUSTOM_CSS_STORAGE_KEY)
     } catch {
       return null
     }
+    if (!raw && rawCss === null) return null
+    let parsed: Record<string, unknown> = {}
+    if (raw) {
+      try {
+        const candidate = JSON.parse(raw) as unknown
+        if (typeof candidate === 'object' && candidate !== null) {
+          parsed = candidate as Record<string, unknown>
+        }
+      } catch {
+        // 主配置 JSON 损坏时保留独立 CSS 键，其余偏好回退默认。
+      }
+    }
+    return sanitizeConfig({
+      ...parsed,
+      customCss: rawCss ?? '',
+    })
   },
   save(config: AppearanceConfig): void {
     const storage = safeGetLocalStorage()
     if (!storage) return
     try {
+      if (config.customCss.length > 0) {
+        storage.setItem(CUSTOM_CSS_STORAGE_KEY, config.customCss)
+      } else {
+        storage.removeItem(CUSTOM_CSS_STORAGE_KEY)
+      }
       storage.setItem(
         APPEARANCE_STORAGE_KEY,
         JSON.stringify({
@@ -119,11 +145,6 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
           customCssEnabled: config.customCssEnabled,
         }),
       )
-      if (config.customCss.length > 0) {
-        storage.setItem(CUSTOM_CSS_STORAGE_KEY, config.customCss)
-      } else {
-        storage.removeItem(CUSTOM_CSS_STORAGE_KEY)
-      }
     } catch {
       // 隐私模式或存储配额已满时降级为仅内存态，不阻断交互。
     }
@@ -225,7 +246,7 @@ export function validateCustomCss(css: string): CustomCssValidationResult {
     return {
       ok: false,
       bytes,
-      error: `自定义样式体积超出 ${formatFileSize(MAX_CUSTOM_CSS_BYTES, { decimals: 0 })} 上限（当前 ${formatFileSize(bytes, { decimals: 1 })}），请精简后再应用`,
+      error: `自定义样式体积超出 ${formatFileSize(MAX_CUSTOM_CSS_BYTES, { decimals: 0 })} 上限（当前 ${formatCustomCssByteSize(bytes)}），请精简后再应用`,
       warnings: [],
     }
   }
@@ -503,7 +524,7 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
     return
   }
   const startViewTransition = document.startViewTransition
-  if (typeof startViewTransition !== 'function') {
+  if (!origin || typeof startViewTransition !== 'function') {
     applyThemeInstantWithoutFlicker()
     return
   }

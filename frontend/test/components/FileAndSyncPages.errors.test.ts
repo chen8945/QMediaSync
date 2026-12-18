@@ -255,7 +255,7 @@ describe('file manager HTTP feedback', () => {
     expect(wrapper.find('.qms-table').exists()).toBe(true)
     writeReply.mockResolvedValueOnce(envelope(null, 500, '创建目录失败：名称已存在'))
     await openCreate(wrapper)
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     expect(ElMessage.error).toHaveBeenCalledWith('创建目录失败：名称已存在')
     expect(ElMessage.success).not.toHaveBeenCalled()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
@@ -265,7 +265,7 @@ describe('file manager HTTP feedback', () => {
     expect(
       adapter.mock.calls.filter(([config]) => config.url?.endsWith('/path/files')),
     ).toHaveLength(1)
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     expect(ElMessage.success).toHaveBeenCalledWith('创建文件夹成功')
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
@@ -276,7 +276,7 @@ describe('file manager HTTP feedback', () => {
       new AxiosError('private', 'ETIMEDOUT', { method: 'post', url: '/x', headers: {} } as never),
     )
     await openCreate(wrapper)
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('操作结果尚未确认'))
     expect(writeReply).toHaveBeenCalledTimes(1)
   })

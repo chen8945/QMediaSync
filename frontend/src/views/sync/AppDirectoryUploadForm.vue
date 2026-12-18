@@ -454,6 +454,7 @@
             <p>删除源文件后会自动向上清理空子目录，不会删除监控根目录本身</p>
           </div>
         </el-form-item>
+        <button type="submit" class="qms-sr-only" tabindex="-1" aria-hidden="true" />
       </el-form>
 
       <div class="qms-form-footer">

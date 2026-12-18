@@ -135,6 +135,7 @@
       <Transition name="qms-pop">
         <div
           v-if="logoutConfirmOpen"
+          ref="logoutPopoverRef"
           class="qms-sidebar-logout-popover"
           role="alertdialog"
           aria-modal="false"
@@ -160,7 +161,7 @@
               :loading="loggingOut"
               @click="handleConfirmLogout"
             >
-              确认退出
+              退出登录
             </el-button>
           </div>
         </div>
@@ -231,6 +232,7 @@ const menuRef = useTemplateRef<MenuInstance>('menuRef')
 const asideRef = useTemplateRef<ComponentPublicInstance>('asideRef')
 const userAreaRef = useTemplateRef<HTMLElement>('userAreaRef')
 const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
+const logoutPopoverRef = useTemplateRef<HTMLElement>('logoutPopoverRef')
 const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const logoutConfirmOpen = ref(false)
 const animateMobileDrawer = ref(false)
@@ -403,6 +405,27 @@ const handleConfirmLogout = () => {
 }
 
 const handleEscapeKey = (event: KeyboardEvent) => {
+  if (event.key === 'Tab' && logoutConfirmOpen.value && logoutPopoverRef.value) {
+    const focusables = Array.from(
+      logoutPopoverRef.value.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    )
+    if (focusables.length === 0) return
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    const activeEl = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (!activeEl || activeEl === first || !logoutPopoverRef.value.contains(activeEl)) {
+        event.preventDefault()
+        last.focus({ preventScroll: true })
+      }
+    } else if (!activeEl || activeEl === last || !logoutPopoverRef.value.contains(activeEl)) {
+      event.preventDefault()
+      first.focus({ preventScroll: true })
+    }
+    return
+  }
   if (event.key !== 'Escape') return
   if (logoutConfirmOpen.value) {
     closeLogoutConfirm(true)

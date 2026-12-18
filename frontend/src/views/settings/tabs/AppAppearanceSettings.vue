@@ -15,7 +15,12 @@ import SettingsFeedbackAlert, {
 import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
-import { getCustomCssByteLength, MAX_CUSTOM_CSS_BYTES } from '@/theme/appearance'
+import {
+  formatCustomCssByteSize,
+  getCustomCssByteLength,
+  MAX_CUSTOM_CSS_BYTES,
+  type ThemeTransitionOrigin,
+} from '@/theme/appearance'
 import type { BuiltinThemeId } from '@/theme/registry'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { useTaskToastPrefs } from '@/utils/taskToastPrefs'
@@ -131,9 +136,22 @@ const getThemeCardBadge = (themeId: BuiltinThemeId, fallbackBadge: string): stri
   return followSystem.value ? '跟随系统' : '使用中'
 }
 
-const handleSelectTheme = (themeId: BuiltinThemeId) => {
+const resolveClickOrigin = (event?: MouseEvent): ThemeTransitionOrigin | undefined => {
+  if (!event) return undefined
+  if (event.clientX || event.clientY) {
+    return { x: event.clientX, y: event.clientY }
+  }
+  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  }
+  return undefined
+}
+
+const handleSelectTheme = (themeId: BuiltinThemeId, event?: MouseEvent) => {
   const wasFollowSystem = followSystem.value
-  setTheme(themeId)
+  setTheme(themeId, resolveClickOrigin(event))
   if (wasFollowSystem) {
     const label = themes.find((item) => item.id === themeId)?.label ?? themeId
     ElMessage.info(`已关闭跟随系统，固定为「${label}」`)
@@ -265,7 +283,7 @@ const handleExitSafeMode = () => {
             :class="{ 'is-selected': isThemeCardSelected(theme.id) }"
             :aria-pressed="isThemeCardSelected(theme.id)"
             :data-theme-option="theme.id"
-            @click="handleSelectTheme(theme.id)"
+            @click="handleSelectTheme(theme.id, $event)"
           >
             <div
               class="theme-preview"
@@ -373,7 +391,7 @@ const handleExitSafeMode = () => {
 
           <div class="editor-meta">
             <span class="editor-bytes qms-tabular" :class="{ 'is-over-limit': isOverSizeLimit }">
-              已用 {{ formatFileSize(draftBytes, { decimals: 1 }) }} / {{ maxCustomCssSizeLabel }}
+              已用 {{ formatCustomCssByteSize(draftBytes) }} / {{ maxCustomCssSizeLabel }}
             </span>
             <span v-if="hasUnsavedCss" class="editor-dirty">内容已修改，点击「应用样式」生效</span>
           </div>
@@ -387,8 +405,8 @@ const handleExitSafeMode = () => {
               <el-button type="primary" size="large" @click="handleApplyCss">应用样式</el-button>
               <InlineConfirmPopover
                 title="确认恢复默认样式吗？"
-                description="将清空当前自定义 CSS 并恢复默认外观，此操作无法撤销。"
-                confirm-text="确定恢复"
+                description="将清空当前自定义 CSS 并恢复默认外观，此操作无法撤销"
+                confirm-text="恢复默认"
                 confirm-type="danger"
                 placement="top"
                 @confirm="handleResetCss"

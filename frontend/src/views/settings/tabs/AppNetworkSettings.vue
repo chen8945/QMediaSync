@@ -24,7 +24,6 @@
         >
           <el-input
             v-model="networkData.outbound_proxy_url"
-            type="url"
             inputmode="url"
             autocomplete="off"
             :spellcheck="false"
@@ -78,7 +77,6 @@
         >
           <el-input
             v-model="networkData.github_mirror_url"
-            type="url"
             inputmode="url"
             autocomplete="off"
             :spellcheck="false"

@@ -186,4 +186,65 @@ describe('useSettingsDirty', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it('认证隔离路由（/login）直接放行，同路由多脏态实例离页仅弹一次确认框', async () => {
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm')
+    const draftA = ref('a')
+    const draftB = ref('b')
+
+    const MultiDirtyPage = defineComponent({
+      setup() {
+        const dirtyA = useSettingsDirty(draftA)
+        const dirtyB = useSettingsDirty(draftB)
+        dirtyA.markSaved()
+        dirtyB.markSaved()
+        return () => h('div', `${draftA.value}-${draftB.value}`)
+      },
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/settings', name: 'settings', component: MultiDirtyPage },
+        { path: '/other', name: 'other', component: { template: '<div>other</div>' } },
+        { path: '/login', name: 'login', component: { template: '<div>login</div>' } },
+      ],
+    })
+    await router.push('/settings')
+    await router.isReady()
+
+    const wrapper = mount({ template: '<router-view />' }, { global: { plugins: [router] } })
+    try {
+      draftA.value = 'a-changed'
+      draftB.value = 'b-changed'
+      await flushPromises()
+
+      // 同路由两个脏态实例同时存在时，点击取消仅弹一次确认框且停留在原页
+      confirmSpy.mockRejectedValueOnce('cancel')
+      await router.push('/other')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
+      expect(router.currentRoute.value.path).toBe('/settings')
+
+      // 点击确认时仅弹一次确认框并一次性放行两个守卫
+      confirmSpy.mockResolvedValueOnce('confirm' as never)
+      await router.push('/other')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(2)
+      expect(router.currentRoute.value.path).toBe('/other')
+
+      // 回到设置页再次变脏后，登出/401 跳转至 /login 直接放行不弹窗
+      await router.push('/settings')
+      await flushPromises()
+      draftA.value = 'a-again'
+      await flushPromises()
+      await router.replace('/login')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(2)
+      expect(router.currentRoute.value.path).toBe('/login')
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
 })

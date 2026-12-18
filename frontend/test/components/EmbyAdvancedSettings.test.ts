@@ -160,8 +160,9 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     expect(wrapper.find('input[aria-label="本地媒体根目录"]').exists()).toBe(false)
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(true)
 
-    // 添加外部链接 JS 资源
+    // 添加外部链接 JS 资源（内联编辑器非嵌套 <form>，回车仅确认草稿不触发整页保存）
     await click('添加自定义资源')
+    expect(wrapper.find('form .asset-editor').element.tagName).toBe('DIV')
     await wrapper.get('input[aria-label="自定义资源名称"]').setValue('外链增强脚本')
     await wrapper
       .findAll('.asset-editor .el-radio-button')
@@ -171,7 +172,9 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     await wrapper
       .get('input[aria-label="自定义资源内容"]')
       .setValue('https://cdn.example.com/emby-enhance.js')
-    await click('添加条目')
+    await wrapper.get('input[aria-label="自定义资源内容"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(savedPayloads).toHaveLength(0)
     expect(wrapper.text()).toContain('外链增强脚本')
 
     // 切换原资源启用开关并保存

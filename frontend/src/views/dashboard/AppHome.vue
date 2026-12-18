@@ -716,9 +716,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   width: 100%;
-  transition:
-    box-shadow var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
-    transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
+  transition: transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
 }
 
 .home-card-inner.is-editing {

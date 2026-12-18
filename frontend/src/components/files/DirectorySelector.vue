@@ -12,7 +12,7 @@
             <button
               type="button"
               class="breadcrumb-button breadcrumb-ellipsis-btn"
-              :disabled="loading || createLoading || submitting"
+              :disabled="loading || createLoading || interactionLocked"
               aria-label="展开折叠的上级目录"
             >
               …
@@ -43,7 +43,7 @@
             v-else
             type="button"
             class="breadcrumb-button"
-            :disabled="loading || createLoading || submitting"
+            :disabled="loading || createLoading || interactionLocked"
             :data-testid="`directory-breadcrumb-${node.id}`"
             @click="handleBreadcrumbNavigate(node)"
           >
@@ -56,7 +56,7 @@
           v-if="sortReady && sortCapabilities"
           :options="sortCapabilities"
           :model-value="sortSelection"
-          :disabled="createLoading || submitting"
+          :disabled="createLoading || interactionLocked"
           @change="handleSortChange"
         />
         <el-button
@@ -64,7 +64,7 @@
           size="small"
           :icon="Refresh"
           :loading="loading"
-          :disabled="createLoading || submitting"
+          :disabled="createLoading || interactionLocked"
           aria-label="刷新目录"
           @click="refreshDirectories"
         >
@@ -91,7 +91,7 @@
           <el-empty description="加载目录失败，请点击刷新重试" :image-size="60">
             <el-button
               size="small"
-              :disabled="loading || createLoading || submitting"
+              :disabled="loading || createLoading || interactionLocked"
               @click="refreshDirectories"
             >
               重新加载
@@ -110,7 +110,7 @@
             :focused-id="activeFocusedNodeId"
             :source-type="sourceType"
             :account-id="accountId"
-            :disabled="loading || createLoading || submitting"
+            :disabled="loading || createLoading || interactionLocked"
             @select="handleNodeSelect"
             @toggle="handleToggle"
             @retry="retryNode"
@@ -124,16 +124,18 @@
     <div class="footer-buttons">
       <el-button
         :icon="FolderAdd"
-        :disabled="!createParent || loading || createLoading || submitting"
+        :disabled="!createParent || loading || createLoading || interactionLocked"
         @click="openCreateDialog"
         >新建文件夹</el-button
       >
       <div class="footer-actions-right">
-        <el-button :disabled="createLoading || submitting" @click="handleCancel">取消</el-button>
+        <el-button :disabled="createLoading || interactionLocked" @click="handleCancel"
+          >取消</el-button
+        >
         <el-button
           type="primary"
           :loading="submitting"
-          :disabled="!selectedDir || loading || createLoading || submitting"
+          :disabled="!selectedDir || loading || createLoading || interactionLocked"
           @click="handleButtonSelect"
           >选择</el-button
         >
@@ -208,6 +210,8 @@ interface Props {
   accountId?: number
   resetOnSelect?: boolean
   submitting?: boolean
+  /** 仅锁定交互但不让“选择”按钮转圈（例如同弹窗其他提交按钮正在提交）。 */
+  disabled?: boolean
 }
 
 type DirectoryLoadState = 'unloaded' | 'loading' | 'loaded' | 'error'
@@ -239,7 +243,10 @@ const props = withDefaults(defineProps<Props>(), {
   accountId: 0,
   resetOnSelect: true,
   submitting: false,
+  disabled: false,
 })
+
+const interactionLocked = computed(() => props.submitting || props.disabled)
 
 const emit = defineEmits<{
   'update:modelValue': [value: DirInfo | null]
@@ -584,17 +591,18 @@ const reloadDirectories = async (preserveSelection = false, refresh = false): Pr
 
 const loadRootDirectories = () => reloadDirectories()
 const refreshDirectories = () => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
   return reloadDirectories(true, true)
 }
 const handleSortChange = (value: BrowseSortValue) => {
-  if (createLoading.value || props.submitting) return
+  if (createLoading.value || props.submitting || props.disabled) return
   chooseSort(value)
   void reloadDirectories(true)
 }
 
 const handleToggle = async (node: TreeNodeData) => {
-  if (loading.value || createLoading.value || props.submitting || node.isLeaf) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled || node.isLeaf)
+    return
 
   if (node.expanded) {
     node.expanded = false
@@ -615,12 +623,12 @@ const handleToggle = async (node: TreeNodeData) => {
 }
 
 const handleNodeFocus = (node: TreeNodeData) => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
   focusedNodeId.value = node.id
 }
 
 const handleTreeNavigate = ({ node, key }: { node: TreeNodeData; key: TreeNavigationKey }) => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
 
   const entries = visibleTreeEntries.value
   const index = entries.findIndex((entry) => entry.node.id === node.id)
@@ -676,12 +684,12 @@ const handleTreeNavigate = ({ node, key }: { node: TreeNodeData; key: TreeNaviga
 }
 
 const handleNodeSelect = (node: TreeNodeData) => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
   selectDirectory(node)
 }
 
 const handleBreadcrumbNavigate = (directory: DirInfo) => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
   const node = findNode(treeData.value, directory.id)
   if (!node) return
 
@@ -690,18 +698,25 @@ const handleBreadcrumbNavigate = (directory: DirInfo) => {
 }
 
 const retryNode = async (node: TreeNodeData) => {
-  if (loading.value || createLoading.value || props.submitting) return
+  if (loading.value || createLoading.value || props.submitting || props.disabled) return
   await loadNodeChildren(node, { force: true })
 }
 
 const handleCancel = () => {
-  if (createLoading.value || props.submitting) return
+  if (createLoading.value || props.submitting || props.disabled) return
   resetState({ reload: false })
   emit('cancel')
 }
 
 const handleButtonSelect = () => {
-  if (loading.value || createLoading.value || props.submitting || !selectedDir.value) return
+  if (
+    loading.value ||
+    createLoading.value ||
+    props.submitting ||
+    props.disabled ||
+    !selectedDir.value
+  )
+    return
 
   emit('select')
   if (props.resetOnSelect) resetState()
@@ -761,7 +776,14 @@ const handleCreateDialogClosed = () => {
 }
 
 const openCreateDialog = () => {
-  if (!createParent.value || loading.value || createLoading.value || props.submitting) return
+  if (
+    !createParent.value ||
+    loading.value ||
+    createLoading.value ||
+    props.submitting ||
+    props.disabled
+  )
+    return
 
   createForm.value.name = ''
   createFormRef.value?.clearValidate()
@@ -773,7 +795,14 @@ const openCreateDialog = () => {
 
 const handleCreateDirectory = async () => {
   const parent = createParent.value
-  if (!createFormRef.value || !parent || loading.value || createLoading.value || props.submitting)
+  if (
+    !createFormRef.value ||
+    !parent ||
+    loading.value ||
+    createLoading.value ||
+    props.submitting ||
+    props.disabled
+  )
     return
 
   let activeRootLoadId = latestRootLoadId

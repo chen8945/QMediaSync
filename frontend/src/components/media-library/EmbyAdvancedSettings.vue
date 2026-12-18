@@ -149,6 +149,13 @@ const saveAssetDraft = () => {
   closeEditor()
 }
 
+const handleEditorEnter = (event: Event) => {
+  const keyboardEvent = event as KeyboardEvent
+  if (keyboardEvent.isComposing || keyboardEvent.keyCode === 229) return
+  keyboardEvent.preventDefault()
+  saveAssetDraft()
+}
+
 const toggleAssetEnabled = (index: number, enabled: boolean) => {
   if (props.disabled) return
   const nextAssets = props.customAssets.map((item, currentIndex) =>
@@ -388,10 +395,11 @@ const canAddAsset = computed(
               {{ customAssetsError }}
             </p>
 
-            <form
+            <div
               v-if="editorOpen"
+              role="group"
+              :aria-label="editingIndex === null ? '新增自定义资源' : '编辑自定义资源'"
               class="asset-editor"
-              @submit.prevent="saveAssetDraft"
               @keydown.esc.stop="closeEditor"
             >
               <div class="asset-editor__title">
@@ -409,6 +417,7 @@ const canAddAsset = computed(
                     aria-label="自定义资源名称"
                     placeholder="例如：首页海报美化样式"
                     @input="editorError = ''"
+                    @keydown.enter="handleEditorEnter"
                   />
                 </div>
 
@@ -466,6 +475,7 @@ const canAddAsset = computed(
                     placeholder="例如：https://cdn.example.com/emby-theme.css"
                     class="qms-mono"
                     @input="editorError = ''"
+                    @keydown.enter="handleEditorEnter"
                   />
                   <el-input
                     v-else
@@ -496,15 +506,14 @@ const canAddAsset = computed(
                 <el-button
                   size="small"
                   type="primary"
-                  native-type="submit"
                   :icon="Check"
                   :disabled="disabled"
-                  @click.prevent="saveAssetDraft"
+                  @click="saveAssetDraft"
                 >
                   {{ editingIndex === null ? '添加条目' : '更新条目' }}
                 </el-button>
               </div>
-            </form>
+            </div>
 
             <div v-if="customAssets.length > 0" class="asset-list qms-grouped-list">
               <div

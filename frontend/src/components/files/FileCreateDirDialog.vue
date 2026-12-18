@@ -23,6 +23,10 @@
         <el-input
           :model-value="name"
           placeholder="请输入文件夹名称"
+          :spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
           clearable
           @update:model-value="emit('update:name', $event)"
         />
@@ -32,7 +36,7 @@
       <span class="dialog-footer">
         <el-button :disabled="loading" @click="handleCancel">取消</el-button>
         <el-button type="primary" :loading="loading" :disabled="loading" @click="handleConfirm"
-          >确定</el-button
+          >创建</el-button
         >
       </span>
     </template>

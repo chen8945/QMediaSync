@@ -68,8 +68,8 @@
           >全部恢复</el-button
         >
         <InlineConfirmPopover
-          title="确认重试所有失败任务？"
-          description="失败任务将重新加入队列执行。"
+          title="重试所有失败任务？"
+          description="失败任务将重新加入队列执行"
           confirm-text="重试"
           confirm-type="warning"
           :disabled="mutationPending"
@@ -92,8 +92,8 @@
           >清空等待</el-button
         >
         <InlineConfirmPopover
-          title="确认清空已完成和失败记录？"
-          description="仅清理历史记录，不影响等待中和处理中的任务。"
+          title="清空已完成和失败记录？"
+          description="仅清理历史记录，不影响等待中和处理中的任务"
           confirm-text="清空"
           confirm-type="danger"
           :disabled="mutationPending"

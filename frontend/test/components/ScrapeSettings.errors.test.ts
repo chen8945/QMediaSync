@@ -171,6 +171,27 @@ describe.each([
     expect(warningCall.message).toContain(warning)
   })
 
+  it('URL 输入不使用原生 type="url"，且连续触发点击与表单提交时仅发起一次保存请求', async () => {
+    const { wrapper, reply } = await mountSettings(component)
+    const urlInput = fieldInput(wrapper, urlLabel)
+    expect(urlInput.attributes('type')).not.toBe('url')
+    expect(urlInput.attributes('inputmode')).toBe('url')
+
+    const deferred = createDeferred<APIResponse<unknown>>()
+    reply.mockReturnValueOnce(deferred.promise)
+
+    const saveButton = wrapper.findAll('button').find((item) => item.text() === '保存设置')!
+    const clickPromise = saveButton.trigger('click')
+    const submitPromise = wrapper.get('form').trigger('submit')
+    await Promise.all([clickPromise, submitPromise])
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+
+    deferred.resolve({ status: 200, message: 'ok', data: null })
+    await flushPromises()
+    expect(reply).toHaveBeenCalledTimes(1)
+  })
+
   it('连通性测试保留服务端消息和警告，TMDB 仍使用布尔结果判断', async () => {
     const { reply, act } = await mountSettings(component)
     const message = '服务器确认测试连接结果'

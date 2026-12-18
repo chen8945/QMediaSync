@@ -125,23 +125,24 @@
             </span>
             <el-tag size="small" type="warning" effect="light">{{ status.member_level }}</el-tag>
           </div>
-          <div
-            class="qms-grouped-row qms-entity-card__info-row"
-            v-if="status.expire_time && status.expire_time !== '0001-01-01T00:00:00Z'"
-          >
+          <div class="qms-grouped-row qms-entity-card__info-row" v-if="hasValidExpireTime">
             <span class="qms-entity-card__info-label">
               <el-icon class="qms-entity-card__info-icon"><Calendar /></el-icon>
               <span>到期时间</span>
             </span>
             <span
-              class="qms-entity-card__info-value qms-tabular"
-              :class="{ 'expire-warning': isExpiringSoon(status.expire_time) }"
+              class="qms-entity-card__info-value qms-tabular expire-value"
+              :class="{ 'expire-warning': Boolean(expireStatus) }"
             >
-              {{ formatExpireTime(status.expire_time) }}
+              <span>{{ formatExpireTime(status.expire_time) }}</span>
+              <el-tag v-if="expireStatus" size="small" type="danger" effect="light">
+                {{ expireStatus === 'expired' ? '已过期' : '即将到期' }}
+              </el-tag>
             </span>
           </div>
         </div>
-        <div v-else-if="!statusLoading" class="no-status">暂无状态信息</div>
+        <div v-else-if="statusLoading" class="no-status" aria-live="polite">正在获取网盘状态…</div>
+        <div v-else class="no-status">暂无状态信息</div>
       </div>
 
       <div class="status-block">
@@ -238,8 +239,8 @@
           </el-tooltip>
           <InlineConfirmPopover
             :title="`确定删除账号“${account.name}”吗？`"
-            description="此操作不可恢复，删除后关联目录将无法继续使用该账号。"
-            confirm-text="确定删除"
+            description="此操作不可恢复，删除后关联目录将无法继续使用该账号"
+            confirm-text="删除账号"
             confirm-type="danger"
             placement="top-end"
             :loading="deleting"
@@ -364,17 +365,25 @@ const oauthConfirmDescription = computed(
   () => `即将跳转到${oauthProviderLabel.value}授权页面，请在新页面完成授权后返回本页面。`,
 )
 
-const formatExpireTime = (expireTime: string): string => {
-  if (
-    !expireTime ||
-    expireTime === '0001-01-01T00:00:00Z' ||
-    expireTime === '1970-01-01T00:00:00Z'
-  ) {
-    return '-'
-  }
+const isPlaceholderExpireTime = (expireTime?: string): boolean =>
+  !expireTime || expireTime === '0001-01-01T00:00:00Z' || expireTime === '1970-01-01T00:00:00Z'
+
+const parseExpireDate = (expireTime?: string): Date | null => {
+  if (isPlaceholderExpireTime(expireTime)) return null
   try {
-    const date = new Date(expireTime)
-    if (isNaN(date.getTime())) return '-'
+    const date = new Date(expireTime!)
+    return Number.isNaN(date.getTime()) ? null : date
+  } catch {
+    return null
+  }
+}
+
+const hasValidExpireTime = computed(() => parseExpireDate(props.status?.expire_time) !== null)
+
+const formatExpireTime = (expireTime?: string): string => {
+  const date = parseExpireDate(expireTime)
+  if (!date) return '-'
+  try {
     return date.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
   } catch {
     return '-'
@@ -394,18 +403,14 @@ const getSpaceColor = (used: number, total: number): string => {
   return 'var(--qms-danger)'
 }
 
-const isExpiringSoon = (expireTime: string): boolean => {
-  if (!expireTime) return false
-  try {
-    const date = new Date(expireTime)
-    if (isNaN(date.getTime())) return false
-    const now = new Date()
-    const diffDays = Math.ceil((date.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-    return diffDays <= 30
-  } catch {
-    return false
-  }
-}
+const expireStatus = computed<'expired' | 'soon' | null>(() => {
+  const date = parseExpireDate(props.status?.expire_time)
+  if (!date) return null
+  const diffMs = date.getTime() - Date.now()
+  if (diffMs <= 0) return 'expired'
+  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24))
+  return diffDays <= 30 ? 'soon' : null
+})
 </script>
 
 <style scoped>
@@ -470,6 +475,12 @@ const isExpiringSoon = (expireTime: string): boolean => {
 .space-text {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary);
+}
+
+.expire-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .expire-warning {

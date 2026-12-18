@@ -396,6 +396,7 @@
           <el-switch v-model="form.enable_fanart_tv" :active-value="true" :inactive-value="false" />
           <div class="form-tip">开启后会从 fanart.tv 下载高清图片，速度较慢，可能降低刮削效率</div>
         </el-form-item>
+        <button type="submit" class="qms-sr-only" tabindex="-1" aria-hidden="true" />
       </el-form>
 
       <div class="qms-form-footer">

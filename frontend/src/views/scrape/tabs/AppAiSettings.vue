@@ -74,7 +74,6 @@
         >
           <el-input
             v-model="formData.aiBaseUrl"
-            type="url"
             inputmode="url"
             autocomplete="off"
             :spellcheck="false"
@@ -191,6 +190,17 @@
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
           <template #actions>
             <el-button
+              type="primary"
+              native-type="submit"
+              size="large"
+              :loading="loading"
+              :disabled="loading || testing || !settingsLoaded"
+              :icon="Check"
+              @click.prevent="saveSettings"
+            >
+              保存设置
+            </el-button>
+            <el-button
               size="large"
               :loading="testing"
               :disabled="loading || testing"
@@ -207,17 +217,6 @@
               @click="fetchAiSettings"
             >
               重试加载
-            </el-button>
-            <el-button
-              type="primary"
-              native-type="submit"
-              size="large"
-              :loading="loading"
-              :disabled="loading || testing || !settingsLoaded"
-              :icon="Check"
-              @click="saveSettings"
-            >
-              保存设置
             </el-button>
           </template>
         </ResponsiveActionBar>
@@ -700,11 +699,14 @@ const validateForm = async (mode: 'save' | 'test'): Promise<boolean> => {
   }
 }
 
+let savePending = false
+
 // 保存 AI 设置
 async function saveSettings() {
-  if (!settingsLoaded.value || loading.value || testing.value) return
-  if (!(await validateForm('save')) || !isActive()) return
+  if (!settingsLoaded.value || loading.value || testing.value || savePending) return
+  savePending = true
   try {
+    if (!(await validateForm('save')) || !isActive()) return
     loading.value = true
     loadError.value = null
     close(saveScope)
@@ -741,6 +743,7 @@ async function saveSettings() {
     console.error('保存 AI 设置失败：', parsed.diagnostics)
     notify({ title: '保存失败', type: 'error', description: parsed.message }, { scope: saveScope })
   } finally {
+    savePending = false
     if (isMounted()) loading.value = false
   }
 }

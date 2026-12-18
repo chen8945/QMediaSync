@@ -2552,11 +2552,15 @@ html[data-theme] {
     background-color var(--qms-duration-base) var(--qms-ease-out);
 }
 
-.el-switch:not(.is-disabled):active .el-switch__core .el-switch__action {
+.el-switch:not(.is-disabled):not(.el-switch--small):not(.el-switch--large):active
+  .el-switch__core
+  .el-switch__action {
   transform: translate3d(0, 0, 0) scale(0.94);
 }
 
-.el-switch.is-checked:not(.is-disabled):active .el-switch__core .el-switch__action {
+.el-switch.is-checked:not(.is-disabled):not(.el-switch--small):not(.el-switch--large):active
+  .el-switch__core
+  .el-switch__action {
   transform: translate3d(18px, 0, 0) scale(0.94);
 }
 

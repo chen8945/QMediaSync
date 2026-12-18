@@ -333,7 +333,7 @@ describe('独立目录监控列表页 (AppDirectoryUploads)', () => {
     const deletePopover = findVisiblePopovers('.qms-inline-confirm[aria-label*="删除"]')[0]!
     await deletePopover
       .findAll('button')
-      .find((btn) => btn.text().trim() === '确定删除')!
+      .find((btn) => btn.text().trim() === '删除规则')!
       .trigger('click')
     await flushPromises()
     expect(

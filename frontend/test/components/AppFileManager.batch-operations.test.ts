@@ -1237,7 +1237,7 @@ describe('AppFileManager 批量操作', () => {
       .find((item) => item.props('title') === '新建文件夹')!
     expect(dialog.props('modelValue')).toBe(true)
 
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     expect(allWriteCalls(adapter, '/path/create')).toEqual([])
     await vi.waitFor(() => expect(dialog.text()).toContain('请输入文件夹名称'))
     expect(ElMessage.error).not.toHaveBeenCalled()
@@ -1413,13 +1413,13 @@ describe('AppFileManager 批量操作', () => {
     expect(submitEvent.defaultPrevented).toBe(true)
 
     expect(button(wrapper, '取消').attributes('disabled')).toBeDefined()
-    expect(button(wrapper, '确定').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, '创建').attributes('disabled')).toBeDefined()
     expect(dialogComp.props('showClose')).toBe(false)
     expect(dialogComp.props('closeOnPressEscape')).toBe(false)
     expect(dialog.find('.el-dialog__headerbtn').exists()).toBe(false)
 
     // 提交在途期间重复确认、点击取消、按 Esc 和直接触发 beforeClose 均不关闭弹窗或重发请求
-    await click(wrapper, '确定')
+    await click(wrapper, '创建')
     await click(wrapper, '取消')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     const done = vi.fn()

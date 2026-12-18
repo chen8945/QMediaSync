@@ -19,6 +19,10 @@
       v-if="selectedPreset === 'custom'"
       v-model="customCron"
       placeholder="请输入 Cron 表达式，如：0 2 * * *"
+      :spellcheck="false"
+      autocomplete="off"
+      autocapitalize="off"
+      autocorrect="off"
       @input="handleCustomCronChange"
       style="margin-top: 12px"
     >

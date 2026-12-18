@@ -340,7 +340,7 @@
                     <InlineConfirmPopover
                       title="确定要删除该目录监控规则吗？"
                       :description="`不会删除本地或网盘已存在的文件，仅删除监控规则“${rule.name?.trim() || rule.monitor_path}”。`"
-                      confirm-text="确定删除"
+                      confirm-text="删除规则"
                       confirm-type="danger"
                       placement="top-end"
                       :loading="deleting.isPending(rule.id)"
@@ -407,6 +407,7 @@
           v-else
           v-model="selectedBindSyncPathId"
           placeholder="请选择同步目录"
+          aria-label="选择要绑定的同步目录"
           class="bind-dialog-select"
           :disabled="bindSaving"
         >
@@ -838,6 +839,7 @@ onMounted(() => {
 }
 
 .card-name {
+  min-width: 0;
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);

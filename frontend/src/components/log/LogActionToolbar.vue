@@ -64,7 +64,6 @@ const emit = defineEmits<{
         :popper-options="TOOLTIP_POPPER_OPTIONS"
       >
         <el-button
-          type="danger"
           :icon="Close"
           aria-label="断开实时日志"
           size="small"

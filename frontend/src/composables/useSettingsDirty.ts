@@ -15,7 +15,17 @@ import {
   type MaybeRefOrGetter,
 } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { matchedRouteKey, onBeforeRouteLeave, routerKey } from 'vue-router'
+import {
+  matchedRouteKey,
+  onBeforeRouteLeave,
+  routerKey,
+  type RouteLocationNormalized,
+} from 'vue-router'
+import { isAuthIsolatedRoute } from '@/utils/documentTitle'
+
+/** 协调同一路由下多个脏态实例在单次离页导航中仅弹一次确认框，避免多 Tab / 多表单连环弹窗。 */
+const pendingLeaveDecisions = new WeakMap<RouteLocationNormalized, Promise<boolean>>()
+let activeLeavePromptPending = false
 
 export interface UseSettingsDirtyOptions<T> {
   /** 比较前归一化表单值，例如忽略只读字段或裁剪空白；返回值同样参与深比较。 */
@@ -141,7 +151,6 @@ export function useSettingsDirty<T>(
 
   if (options.guardLeave !== false && getCurrentInstance()) {
     const active = shallowRef(true)
-    let leavePromptPending = false
     let unloadBound = false
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -187,26 +196,44 @@ export function useSettingsDirty<T>(
       if (hasRouter) {
         const leaveMessage = options.leaveMessage ?? '当前页面有未保存的更改，离开后这些修改将丢失'
         onBeforeRouteLeave(async (to, from) => {
-          if (!active.value || !isDirty.value || to.path === from.path) {
+          if (
+            !active.value ||
+            !isDirty.value ||
+            to.path === from.path ||
+            isAuthIsolatedRoute(to.name) ||
+            to.path === '/login'
+          ) {
             return true
           }
-          if (leavePromptPending) {
+          const existingDecision = pendingLeaveDecisions.get(to)
+          if (existingDecision) {
+            return existingDecision
+          }
+          if (activeLeavePromptPending) {
             return false
           }
-          leavePromptPending = true
-          try {
-            await ElMessageBox.confirm(leaveMessage, '离开当前页面', {
-              confirmButtonText: '离开并放弃修改',
-              cancelButtonText: '继续编辑',
-              type: 'warning',
-              closeOnClickModal: false,
+          activeLeavePromptPending = true
+          const decision = Promise.resolve()
+            .then(() =>
+              ElMessageBox.confirm(leaveMessage, '离开当前页面', {
+                confirmButtonText: '离开并放弃修改',
+                cancelButtonText: '继续编辑',
+                type: 'warning',
+                closeOnClickModal: false,
+              }),
+            )
+            .then(
+              () => true,
+              () => {
+                pendingLeaveDecisions.delete(to)
+                return false
+              },
+            )
+            .finally(() => {
+              activeLeavePromptPending = false
             })
-            return true
-          } catch {
-            return false
-          } finally {
-            leavePromptPending = false
-          }
+          pendingLeaveDecisions.set(to, decision)
+          return decision
         })
       }
     } catch {

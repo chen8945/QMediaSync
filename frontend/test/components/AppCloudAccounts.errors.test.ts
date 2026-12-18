@@ -130,8 +130,8 @@ const confirmDelete = async (wrapper: VueWrapper) => {
   const confirm = wrapper
     .get('.qms-inline-confirm[aria-label*="删除账号"]')
     .findAll('button')
-    .find((item) => item.text() === '确定删除')
-  expect(confirm, '确定删除').toBeDefined()
+    .find((item) => item.text() === '删除账号')
+  expect(confirm, '删除账号').toBeDefined()
   await confirm!.trigger('click')
   await flushPromises()
 }

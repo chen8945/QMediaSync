@@ -392,8 +392,8 @@
                     <InlineConfirmPopover
                       v-else
                       title="确定要删除该同步目录吗？"
-                      :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”。`"
-                      confirm-text="确定删除"
+                      :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”`"
+                      confirm-text="删除目录"
                       confirm-type="danger"
                       placement="top-end"
                       :loading="isDeleting(row.id)"
@@ -501,7 +501,7 @@
               :disabled="isDeleting(deleteTarget.id)"
               @click="confirmDeleteWithAction"
             >
-              确定删除
+              删除目录
             </el-button>
           </div>
         </template>
@@ -1285,6 +1285,7 @@ onMounted(() => {
 }
 
 .card-path {
+  min-width: 0;
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   color: var(--qms-text-primary);

@@ -353,7 +353,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'app-http',
               tags: ['$initial'],
-              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:authInvalidation|envelope|errors)\.ts|api[\\/](?:auth|response)\.ts|stores[\\/]pageState\.ts|composables[\\/](?:realtimeSources|useBackupDialogSignal|useQuickJumpTrigger)\.ts)$/,
+              test: /[\\/]src[\\/](?:constants[\\/](?:http|layout)\.ts|http[\\/](?:authInvalidation|envelope|errors)\.ts|api[\\/](?:auth|response)\.ts|stores[\\/]pageState\.ts|utils[\\/](?:documentTitle|taskToastPrefs)\.ts|composables[\\/](?:realtimeSources|useBackupDialogSignal|useQuickJumpTrigger)\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 25,
             },

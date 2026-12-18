@@ -131,7 +131,7 @@ const confirmStop = async (wrapper: VueWrapper) => {
 
 const confirmDelete = async (wrapper: VueWrapper) => {
   await clickButton(wrapper, '删除刮削目录')
-  await confirmPopover('删除', '确定删除')
+  await confirmPopover('删除', '删除目录')
 }
 
 beforeEach(() => {

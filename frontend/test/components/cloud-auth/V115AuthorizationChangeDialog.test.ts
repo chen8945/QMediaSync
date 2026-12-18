@@ -167,7 +167,8 @@ describe('V115AuthorizationChangeDialog', () => {
 
     dialog.vm.$emit('update:modelValue', false)
     await wrapper.get('[data-test="risk-checkbox"]').setValue(true)
-    const [cancelBtn, confirmBtn] = wrapper.findAll('button')
+    const cancelBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '取消')
+    const confirmBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '更换授权')
     expect(cancelBtn!.attributes('disabled')).toBeDefined()
     expect(confirmBtn!.attributes('disabled')).toBeDefined()
 

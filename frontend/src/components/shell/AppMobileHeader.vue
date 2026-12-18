@@ -47,11 +47,12 @@
           </el-icon>
         </button>
         <Transition name="qms-pop">
-          <div v-if="userMenuOpen" class="user-menu-popover">
+          <div v-if="userMenuOpen" ref="userMenuPopoverRef" class="user-menu-popover">
             <div class="user-menu-identity">{{ username || '用户' }}</div>
             <div class="user-menu-divider" aria-hidden="true" />
             <div v-if="!confirmingLogout" role="menu" aria-label="用户菜单">
               <button
+                ref="userMenuFirstItemRef"
                 type="button"
                 class="user-menu-item user-menu-item--danger"
                 role="menuitem"
@@ -126,6 +127,8 @@ const injectedHeaderActionsTarget = inject(mobileHeaderActionsKey, null)
 const userMenuRef = useTemplateRef<HTMLElement>('userMenuRef')
 const menuToggleRef = useTemplateRef<HTMLButtonElement>('menuToggleRef')
 const userBtnRef = useTemplateRef<HTMLButtonElement>('userBtnRef')
+const userMenuPopoverRef = useTemplateRef<HTMLElement>('userMenuPopoverRef')
+const userMenuFirstItemRef = useTemplateRef<HTMLButtonElement>('userMenuFirstItemRef')
 const logoutCancelBtnRef = useTemplateRef<ButtonInstance>('logoutCancelBtnRef')
 const userMenuOpen = ref(false)
 const confirmingLogout = ref(false)
@@ -155,10 +158,13 @@ const closeUserMenu = (restoreFocus = false) => {
   }
 }
 
-const cancelLogoutConfirm = () => {
+const cancelLogoutConfirm = async () => {
   if (props.loggingOut) return
   confirmingLogout.value = false
-  userBtnRef.value?.focus()
+  await nextTick()
+  if (userMenuOpen.value && !confirmingLogout.value) {
+    userMenuFirstItemRef.value?.focus({ preventScroll: true })
+  }
 }
 
 const toggleUserMenu = () => {
@@ -177,6 +183,27 @@ const handleConfirmLogout = () => {
 const handleKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     closeUserMenu(true)
+    return
+  }
+  if (event.key === 'Tab' && userMenuOpen.value && userMenuPopoverRef.value) {
+    const focusables = Array.from(
+      userMenuPopoverRef.value.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    )
+    if (focusables.length === 0) return
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    const activeEl = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (!activeEl || activeEl === first || !userMenuPopoverRef.value.contains(activeEl)) {
+        event.preventDefault()
+        last.focus({ preventScroll: true })
+      }
+    } else if (!activeEl || activeEl === last || !userMenuPopoverRef.value.contains(activeEl)) {
+      event.preventDefault()
+      first.focus({ preventScroll: true })
+    }
   }
 }
 
@@ -186,10 +213,14 @@ const handlePointerDown = (event: PointerEvent) => {
   closeUserMenu()
 }
 
-watch(userMenuOpen, (open) => {
+watch(userMenuOpen, async (open) => {
   if (open) {
     document.addEventListener('keydown', handleKeydown)
     document.addEventListener('pointerdown', handlePointerDown, true)
+    await nextTick()
+    if (userMenuOpen.value && !confirmingLogout.value) {
+      userMenuFirstItemRef.value?.focus({ preventScroll: true })
+    }
   } else {
     confirmingLogout.value = false
     document.removeEventListener('keydown', handleKeydown)

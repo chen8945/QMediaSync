@@ -209,7 +209,8 @@ describe('外观与主题引擎 (appearance)', () => {
 
     const tooLargeAscii = applyCustomCss('a'.repeat(MAX_CUSTOM_CSS_BYTES + 1))
     expect(tooLargeAscii.ok).toBe(false)
-    expect(tooLargeAscii.error).toContain('128 KB')
+    expect(tooLargeAscii.error).toContain('超出 128 KB 上限')
+    expect(tooLargeAscii.error).toContain('当前 128.1 KB')
     expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()
 
     // 超大体积自动进位展示为 MB 而非上千 KB
@@ -540,7 +541,37 @@ describe('外观与主题引擎 (appearance)', () => {
     wrapper.unmount()
   })
 
-  it('setTheme 在支持 View Transitions 且未开启减弱动效时包裹过渡，减弱动效或系统切换时直写 DOM', async () => {
+  it('主配置 JSON 损坏时保留独立自定义 CSS 键，且 CSS 写入配额失败时不撕裂主配置标记', () => {
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, '{broken-json')
+    localStorage.setItem(CUSTOM_CSS_STORAGE_KEY, '.qms-card { padding: 8px; }')
+
+    initAppearance()
+    const { customCss, applyCustomCss } = useAppearance()
+    expect(customCss.value).toBe('.qms-card { padding: 8px; }')
+
+    // 模拟写入自定义 CSS 键抛 QuotaExceededError：主配置不应被提前写入 customCssEnabled: true
+    localStorage.clear()
+    resetAppearanceForTests()
+    initAppearance()
+    const originalSetItem = localStorage.setItem.bind(localStorage)
+    const setItemSpy = vi
+      .spyOn(localStorage, 'setItem')
+      .mockImplementation((key: string, value: string) => {
+        if (key === CUSTOM_CSS_STORAGE_KEY) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError')
+        }
+        return originalSetItem(key, value)
+      })
+    try {
+      applyCustomCss('.qms-card { color: red; }')
+      expect(localStorage.getItem(CUSTOM_CSS_STORAGE_KEY)).toBeNull()
+      expect(localStorage.getItem(APPEARANCE_STORAGE_KEY)).toBeNull()
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('setTheme 仅在传入点击坐标且未开启减弱动效时触发 View Transitions，无坐标或减弱动效直写 DOM', async () => {
     let reduceMotion = false
     const matchMediaMock = vi.fn((query: string) => ({
       matches: query.includes('prefers-reduced-motion') ? reduceMotion : false,
@@ -576,19 +607,24 @@ describe('外观与主题引擎 (appearance)', () => {
 
     try {
       initAppearance()
-      // 初始化不触发 startViewTransition
+      // 初始化与无坐标切换不触发空 startViewTransition 抓屏
       expect(startViewTransition).not.toHaveBeenCalled()
 
       const { setTheme } = useAppearance()
       setTheme('dark')
-      expect(startViewTransition).toHaveBeenCalledTimes(1)
+      expect(startViewTransition).not.toHaveBeenCalled()
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+
+      // 传入点击坐标时走 View Transitions
+      setTheme('starlight', { x: 120, y: 80 })
+      expect(startViewTransition).toHaveBeenCalledTimes(1)
+      expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
 
       // prefers-reduced-motion: reduce 时跳过 startViewTransition
       reduceMotion = true
-      setTheme('starlight')
+      setTheme('dark', { x: 120, y: 80 })
       expect(startViewTransition).toHaveBeenCalledTimes(1)
-      expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
 
       // ready / updateCallbackDone / finished 被浏览器中止拒绝时不产生未处理 Promise 拒绝
       reduceMotion = false
@@ -600,7 +636,7 @@ describe('外观与主题引擎 (appearance)', () => {
           finished: Promise.reject(new DOMException('Transition aborted', 'AbortError')),
         }
       })
-      setTheme('light')
+      setTheme('light', { x: 100, y: 100 })
       await flushPromises()
       expect(document.documentElement.getAttribute('data-theme')).toBe('light')
       expect(unhandledRejections).toHaveLength(0)
@@ -609,7 +645,7 @@ describe('外观与主题引擎 (appearance)', () => {
       startViewTransition.mockImplementationOnce(() => {
         throw new Error('unsupported')
       })
-      setTheme('midnight-titanium')
+      setTheme('midnight-titanium', { x: 100, y: 100 })
       expect(document.documentElement.getAttribute('data-theme')).toBe('midnight-titanium')
     } finally {
       process.off('unhandledRejection', onUnhandledRejection)
@@ -689,10 +725,33 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
       expect(wrapper.find('[data-theme-option="light"] .theme-card-check').exists()).toBe(true)
       expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(false)
 
-      // 切换至星光暖瓷
-      await wrapper.get('[data-theme-option="starlight"]').trigger('click')
-      expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
-      expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(true)
+      // 切换至星光暖瓷：传入点击坐标触发 View Transitions
+      const startViewTransition = vi.fn((cb: () => void) => {
+        cb()
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: Promise.resolve(),
+        }
+      })
+      Object.defineProperty(document, 'startViewTransition', {
+        configurable: true,
+        writable: true,
+        value: startViewTransition,
+      })
+      try {
+        await wrapper.get('[data-theme-option="starlight"]').trigger('click', {
+          clientX: 180,
+          clientY: 220,
+        })
+        expect(startViewTransition).toHaveBeenCalledTimes(1)
+        expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+        expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(
+          true,
+        )
+      } finally {
+        delete (document as unknown as Record<string, unknown>).startViewTransition
+      }
 
       // 初始草稿为空时复制样式按钮禁用，输入草稿后可用并出现未应用更改保护条
       const copyBtn = () =>
@@ -770,7 +829,7 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
       await vi.waitFor(() => expect(visiblePopovers()).toHaveLength(1))
       const confirmResetBtn = visiblePopovers()[0]!
         .findAll('button')
-        .find((btn) => btn.text().trim() === '确定恢复')!
+        .find((btn) => btn.text().trim() === '恢复默认')!
       await confirmResetBtn.trigger('click')
       await flushPromises()
       expect(document.getElementById(USER_CUSTOM_CSS_STYLE_ID)).toBeNull()

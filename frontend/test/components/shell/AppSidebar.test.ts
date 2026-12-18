@@ -316,7 +316,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     const confirmBtn = wrapper
       .get('.qms-sidebar-logout-popover')
       .findAll('button')
-      .find((button) => button.text().trim() === '确认退出')!
+      .find((button) => button.text().trim() === '退出登录')!
     await confirmBtn.trigger('click')
     await flushPromises()
 

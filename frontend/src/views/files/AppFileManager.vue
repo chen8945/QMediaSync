@@ -161,6 +161,7 @@
               <FileBatchBar
                 v-if="batchMode"
                 :selected-count="selectedFileItems.length"
+                :all-selected="fileList.length > 0 && selectedFileItems.length === fileList.length"
                 :loading="batchDeleteLoading || fileTargetLoading || isStaleListPending"
                 @toggle-select-all="toggleSelectAllFiles"
                 @move="openBatchTargetDialog('move')"

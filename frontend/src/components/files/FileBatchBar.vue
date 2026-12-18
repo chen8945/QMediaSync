@@ -1,6 +1,8 @@
 <template>
-  <div class="file-manager-batch-bar">
-    <span class="file-manager-batch-summary qms-tabular">已选 {{ selectedCount }} 项</span>
+  <div class="file-manager-batch-bar" role="toolbar" aria-label="批量文件操作">
+    <span class="file-manager-batch-summary qms-tabular" aria-live="polite"
+      >已选 {{ selectedCount }} 项</span
+    >
     <el-button
       v-if="isMobile"
       size="small"
@@ -11,8 +13,13 @@
       退出批量
     </el-button>
     <div class="file-manager-batch-actions">
-      <el-button size="small" :disabled="loading" @click="emit('toggle-select-all')">
-        全选
+      <el-button
+        size="small"
+        :disabled="loading"
+        :aria-pressed="allSelected"
+        @click="emit('toggle-select-all')"
+      >
+        {{ allSelected ? '取消全选' : '全选' }}
       </el-button>
       <el-button size="small" :disabled="selectedCount === 0 || loading" @click="emit('move')">
         移动
@@ -51,10 +58,16 @@
 <script setup lang="ts">
 import { useDeviceType } from '@/composables/useDeviceType'
 
-defineProps<{
-  selectedCount: number
-  loading: boolean
-}>()
+withDefaults(
+  defineProps<{
+    selectedCount: number
+    allSelected?: boolean
+    loading: boolean
+  }>(),
+  {
+    allSelected: false,
+  },
+)
 
 const emit = defineEmits<{
   'toggle-select-all': []

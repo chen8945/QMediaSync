@@ -200,7 +200,10 @@
                 @focusin="showCellTooltip($event, getDownloadTaskTooltipContent(scope.row))"
                 @focusout="hideCellTooltip($event)"
               >
-                <span class="desktop-task-file-name">{{ getDownloadTaskName(scope.row) }}</span>
+                <MiddleTruncateText
+                  class="desktop-task-file-name"
+                  :text="getDownloadTaskName(scope.row)"
+                />
                 <span class="desktop-task-meta">
                   <span class="desktop-task-id">#{{ scope.row.id }}</span>
                   <span class="task-meta-sep" aria-hidden="true">·</span>
@@ -328,6 +331,7 @@
 import { useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
 import { WarningFilled } from '@element-plus/icons-vue'
+import MiddleTruncateText from '@/components/common/MiddleTruncateText.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
 import QueueTaskExpandButton from '@/components/queue/QueueTaskExpandButton.vue'
@@ -527,14 +531,12 @@ const resumeAllTasks = () =>
 }
 
 .desktop-task-file-name {
-  display: -webkit-box;
-  overflow: hidden;
+  display: flex;
+  width: 100%;
+  min-width: 0;
   font-weight: 600;
   color: var(--qms-text-primary);
   line-height: 1.4;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 
 .desktop-task-meta,

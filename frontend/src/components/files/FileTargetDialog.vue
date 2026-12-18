@@ -15,9 +15,9 @@
       <p class="dialog-tip">{{ tip }}</p>
       <el-button
         class="root-target-button"
-        :loading="loading"
-        :disabled="rootActionDisabled"
-        @click="emit('confirm-root')"
+        :loading="loading && activeSubmitTarget === 'root'"
+        :disabled="rootActionDisabled || loading"
+        @click="handleConfirmRoot"
       >
         {{ operation === 'copy' ? '复制到根目录' : '移动到根目录' }}
       </el-button>
@@ -27,10 +27,11 @@
           :source-type="sourceType"
           :account-id="accountId"
           :reset-on-select="false"
-          :submitting="loading"
+          :submitting="loading && activeSubmitTarget === 'target'"
+          :disabled="loading"
           @update:model-value="emit('update:targetDir', $event)"
           @cancel="handleCancel"
-          @select="emit('select')"
+          @select="handleSelectTarget"
         />
       </div>
     </div>
@@ -38,6 +39,7 @@
 </template>
 
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import type { DirInfo } from '@/types/files'
 import { useDialogSubmitGuard } from '@/composables/useDialogSubmitGuard'
 import DirectorySelector from '@/components/files/DirectorySelector.vue'
@@ -62,6 +64,35 @@ const emit = defineEmits<{
   cancel: []
   closed: []
 }>()
+
+const activeSubmitTarget = ref<'root' | 'target' | null>(null)
+
+watch(
+  () => [props.loading, props.visible] as const,
+  ([isLoading, isVisible]) => {
+    if (!isLoading || !isVisible) {
+      activeSubmitTarget.value = null
+    }
+  },
+)
+
+function handleConfirmRoot() {
+  if (props.loading || props.rootActionDisabled) return
+  activeSubmitTarget.value = 'root'
+  emit('confirm-root')
+  void nextTick(() => {
+    if (!props.loading) activeSubmitTarget.value = null
+  })
+}
+
+function handleSelectTarget() {
+  if (props.loading) return
+  activeSubmitTarget.value = 'target'
+  emit('select')
+  void nextTick(() => {
+    if (!props.loading) activeSubmitTarget.value = null
+  })
+}
 
 const { handleBeforeClose: guardBeforeClose, createCancelHandler } = useDialogSubmitGuard(
   () => props.loading,
