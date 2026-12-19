@@ -110,9 +110,12 @@ const headerClasses = computed(() => [
           data-testid="page-header-quick-jump"
           @click="handleOpenQuickJump"
         >
-          <el-icon class="qms-page-header__quick-jump-icon" :size="14" aria-hidden="true">
-            <Search />
-          </el-icon>
+          <span class="qms-page-header__quick-jump-main" aria-hidden="true">
+            <el-icon class="qms-page-header__quick-jump-icon" :size="14">
+              <Search />
+            </el-icon>
+            <span class="qms-page-header__quick-jump-label">搜索</span>
+          </span>
           <kbd class="qms-page-header__quick-jump-kbd" aria-hidden="true">
             {{ quickJumpShortcutText }}
           </kbd>
@@ -220,10 +223,10 @@ const headerClasses = computed(() => [
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   min-width: 156px;
   height: var(--qms-control-height, 32px);
-  padding: 0 8px 0 12px;
+  padding: 0 6px 0 12px;
   border: 1px solid var(--qms-border-default, var(--el-border-color));
   border-radius: var(--qms-radius-pill, 999px);
   background: var(--qms-bg-surface, var(--el-bg-color));
@@ -234,6 +237,7 @@ const headerClasses = computed(() => [
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
+  box-sizing: border-box;
   transition:
     background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
     border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
@@ -241,7 +245,8 @@ const headerClasses = computed(() => [
     transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
 }
 
-.qms-page-header__quick-jump:hover {
+.qms-page-header__quick-jump:hover,
+.qms-page-header__quick-jump:focus-visible {
   border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
   background: var(--qms-brand-soft, var(--el-color-primary-light-9));
   color: var(--qms-brand, var(--el-color-primary));
@@ -251,17 +256,31 @@ const headerClasses = computed(() => [
   transform: scale(0.97);
 }
 
+.qms-page-header__quick-jump-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .qms-page-header__quick-jump-icon {
   flex-shrink: 0;
   color: inherit;
+}
+
+.qms-page-header__quick-jump-label {
+  color: inherit;
+  font-weight: 400;
+  line-height: 1;
 }
 
 .qms-page-header__quick-jump-kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   height: 20px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--qms-radius-pill, 999px);
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
@@ -277,7 +296,8 @@ const headerClasses = computed(() => [
     color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out);
 }
 
-.qms-page-header__quick-jump:hover .qms-page-header__quick-jump-kbd {
+.qms-page-header__quick-jump:hover .qms-page-header__quick-jump-kbd,
+.qms-page-header__quick-jump:focus-visible .qms-page-header__quick-jump-kbd {
   border-color: var(--qms-brand-border, var(--el-color-primary-light-7));
   background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--qms-brand, var(--el-color-primary));

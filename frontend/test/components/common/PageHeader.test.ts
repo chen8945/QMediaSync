@@ -193,6 +193,7 @@ describe('PageHeader', () => {
     // 无 #actions 插槽时，桌面端依然渲染 actions 容器与搜索触发按钮
     const trigger = wrapper.find('[data-testid="page-header-quick-jump"]')
     expect(trigger.exists()).toBe(true)
+    expect(trigger.find('.qms-page-header__quick-jump-label').text()).toBe('搜索')
     expect(trigger.text()).toMatch(/Ctrl K|⌘ K/)
 
     await trigger.trigger('click')

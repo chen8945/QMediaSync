@@ -231,7 +231,7 @@ const getRouteViewKey = (routeName: unknown, routePath: string) => {
 }
 
 const currentPageTitle = computed(() =>
-  typeof route.meta.title === 'string' && route.meta.title.trim() ? route.meta.title : '首页',
+  typeof route.meta.title === 'string' && route.meta.title.trim() ? route.meta.title : '仪表盘',
 )
 
 const toggleMenu = () => {

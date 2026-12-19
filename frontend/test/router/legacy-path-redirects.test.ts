@@ -154,14 +154,14 @@ describe('旧路径重定向与未知路径兜底', () => {
     ])
   })
 
-  it('未知路径命中兜底路由，已登录时回到首页而不是空白页', async () => {
+  it('未知路径命中兜底路由，已登录时回到仪表盘而不是空白页', async () => {
     signIn()
 
     await router.push('/settings/does-not-exist')
 
     expect(router.currentRoute.value.name).toBe('home')
     expect(router.currentRoute.value.matched.length).toBeGreaterThan(0)
-    expect(document.title).toBe('首页 - QMediaSync')
+    expect(document.title).toBe('仪表盘 - QMediaSync')
   })
 
   it('未登录访问未知路径时鉴权守卫仍然生效，不会绕过跳转到登录页', async () => {

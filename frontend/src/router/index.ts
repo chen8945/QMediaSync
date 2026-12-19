@@ -146,7 +146,7 @@ const routes: RouteRecordRaw[] = [
     name: 'home',
     component: AppHome,
     meta: {
-      title: '首页',
+      title: '仪表盘',
       page: {
         title: '仪表盘',
         description: '查看系统运行状态与 115 接口负载',

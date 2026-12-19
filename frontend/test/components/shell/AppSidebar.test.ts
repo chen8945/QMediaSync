@@ -460,18 +460,20 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(confirmBox.text()).toContain('退出当前登录？')
     expect(logoutSpy).not.toHaveBeenCalled()
 
-    // 取消按钮获得焦点；点击取消回到一步菜单并恢复焦点到用户按钮
+    // 取消按钮获得焦点；点击取消回到一步菜单并将焦点留在菜单首项（不跳出已打开的浮层）
     const cancelBtn = confirmBox
       .findAll('button')
       .find((button) => button.text().trim() === '取消')!
     expect(document.activeElement).toBe(cancelBtn.element)
     await cancelBtn.trigger('click')
+    await wrapper.vm.$nextTick()
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     const restoredMenu = wrapper.get('[role="menu"][aria-label="用户菜单"]')
-    expect(restoredMenu.text()).toContain('退出登录')
-    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+    const restoredFirstItem = restoredMenu.get('button[role="menuitem"]')
+    expect(restoredFirstItem.text().trim()).toBe('退出登录')
+    expect(document.activeElement).toBe(restoredFirstItem.element)
 
-    // Esc 关闭用户菜单时同样恢复焦点到用户按钮
+    // Esc 关闭用户菜单时恢复焦点到用户按钮
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.user-menu-popover').exists()).toBe(false)
