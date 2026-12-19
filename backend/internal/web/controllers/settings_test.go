@@ -1041,7 +1041,7 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		if testResp.Data.GitHubMirror == nil || testResp.Data.GitHubMirror.MirrorURL != mirrorServer.URL+"/fetch" {
 			t.Fatalf("mirror_url 未按展示规则脱敏：%+v", testResp.Data.GitHubMirror)
 		}
-		if got := github.CurrentCustomMirrorURL(); got != "" {
+		if got := github.GetManager().CustomMirrorURL(); got != "" {
 			t.Fatalf("network/test mutated github manager mirror: %q", got)
 		}
 
@@ -1080,8 +1080,8 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		if strings.Contains(saveRec.Body.String(), "topsecret") || strings.Contains(saveRec.Body.String(), "alice") {
 			t.Fatalf("POST /setting/network leaked credentials: %s", saveRec.Body)
 		}
-		if got := github.CurrentCustomMirrorURL(); got != mirrorServer.URL {
-			t.Fatalf("github.CurrentCustomMirrorURL() = %q, want %q", got, mirrorServer.URL)
+		if got := github.GetManager().CustomMirrorURL(); got != mirrorServer.URL {
+			t.Fatalf("github.GetManager().CustomMirrorURL() = %q, want %q", got, mirrorServer.URL)
 		}
 		if got := configruntime.Current().Advanced.GitHubMirrorURL; got != mirrorServer.URL {
 			t.Fatalf("configruntime Advanced.GitHubMirrorURL = %q, want %q", got, mirrorServer.URL)

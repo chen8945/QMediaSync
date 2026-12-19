@@ -412,8 +412,8 @@ func TestSaveThreadSettingsAppliesBaiduPanQPSAndNetworkPreservesMirror(t *testin
 	}); err != nil {
 		t.Fatalf("保存网络设置失败：%v", err)
 	}
-	if got := github.CurrentCustomMirrorURL(); got != "https://mirror.example.com" {
-		t.Fatalf("github.CurrentCustomMirrorURL() = %q，期望规范化后的镜像地址", got)
+	if got := github.GetManager().CustomMirrorURL(); got != "https://mirror.example.com" {
+		t.Fatalf("github.GetManager().CustomMirrorURL() = %q，期望规范化后的镜像地址", got)
 	}
 	if got := configruntime.Current().Advanced.GitHubMirrorURL; got != "https://mirror.example.com" {
 		t.Fatalf("configruntime Advanced.GitHubMirrorURL = %q", got)
@@ -423,7 +423,7 @@ func TestSaveThreadSettingsAppliesBaiduPanQPSAndNetworkPreservesMirror(t *testin
 	if _, err := SaveHTTPProxy(ctx, "http://127.0.0.1:7891", nil); err != nil {
 		t.Fatalf("SaveHTTPProxy 失败：%v", err)
 	}
-	if got := github.CurrentCustomMirrorURL(); got != "https://mirror.example.com" {
+	if got := github.GetManager().CustomMirrorURL(); got != "https://mirror.example.com" {
 		t.Fatalf("SaveHTTPProxy 意外清空了 GitHub 镜像：%q", got)
 	}
 	if got := GetGitHubMirrorURL(); got != "https://mirror.example.com" {

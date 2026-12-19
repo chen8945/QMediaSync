@@ -42,6 +42,10 @@ const (
 
 	// PublicFailureMessage 是对外更新进度快照使用的脱敏失败文案。
 	PublicFailureMessage = "更新失败，请查看日志后重试"
+	// CustomMirrorFailureMessage 是自定义 GitHub 镜像不可用时对外展示的安全文案。
+	CustomMirrorFailureMessage = "无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试"
+	// ProxyFailureMessage 是出站代理不可用时对外展示的安全文案。
+	ProxyFailureMessage = "无法通过出站代理连接 GitHub，请检查代理设置后重试"
 	// CancelledMessage 是用户主动取消更新时的状态文案。
 	CancelledMessage = "用户取消更新"
 )
@@ -1045,9 +1049,9 @@ func (s *Service) startUpdate(ctx context.Context, versionTag, channel string, b
 		msg := ErrSourceUnavailable.Error()
 		if mgr := s.githubManager(); mgr != nil {
 			if mgr.CustomMirrorURL() != "" {
-				msg = "无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试"
+				msg = CustomMirrorFailureMessage
 			} else if mgr.HTTPProxy() != "" {
-				msg = "无法通过出站代理连接 GitHub，请检查代理设置后重试"
+				msg = ProxyFailureMessage
 			}
 		}
 		return nil, &OperationError{
@@ -1134,6 +1138,8 @@ func (s *Service) startUpdate(ctx context.Context, versionTag, channel string, b
 		checksumURL:    checksumURL,
 		checksumSigURL: checksumSigURL,
 		downloadClient: downloadClient,
+		downloadType:   downloadAccess.Type,
+		isCustomMirror: downloadAccess.IsCustomMirror,
 		configDir:      s.configDir(),
 		rootDir:        s.rootDir(),
 		userAgent:      s.userAgent(),
@@ -1149,6 +1155,8 @@ type updateTaskParams struct {
 	checksumURL    string
 	checksumSigURL string
 	downloadClient *http.Client
+	downloadType   github.ConnectionType
+	isCustomMirror bool
 	configDir      string
 	rootDir        string
 	userAgent      string
@@ -1176,6 +1184,7 @@ func (s *Service) runUpdateTask(task *updateTask, cancel context.CancelFunc, par
 		if task.status != StatusCancelled {
 			task.status = StatusFailed
 			task.phase = PhaseFailed
+			task.publicErr = publicDownloadFailureMessage(err, params.downloadType, params.isCustomMirror)
 			task.internalErr = err.Error()
 			snap = publicSnapshotLocked(task)
 			changed = true
@@ -1539,7 +1548,7 @@ func publicSnapshotLocked(task *updateTask) UpdateProgress {
 		}
 	}
 	errMsg := task.publicErr
-	if task.status == StatusFailed && (task.internalErr != "" || errMsg != "") {
+	if task.status == StatusFailed && errMsg == "" && task.internalErr != "" {
 		errMsg = PublicFailureMessage
 	}
 	return UpdateProgress{
@@ -1553,6 +1562,28 @@ func publicSnapshotLocked(task *updateTask) UpdateProgress {
 		ErrorMessage: errMsg,
 		Phase:        task.phase,
 	}
+}
+
+func publicDownloadFailureMessage(err error, downloadType github.ConnectionType, isCustomMirror bool) string {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if errors.Is(err, github.ErrCustomMirrorUnavailable) {
+		return CustomMirrorFailureMessage
+	}
+	if errors.Is(err, github.ErrProxyUnavailable) {
+		return ProxyFailureMessage
+	}
+	if statusErr, ok := errors.AsType[httpStatusError](err); ok &&
+		(statusErr.code == http.StatusForbidden || statusErr.code == http.StatusProxyAuthRequired || statusErr.code >= http.StatusInternalServerError) {
+		if downloadType == github.ConnectionTypeGitHubProxy && isCustomMirror {
+			return CustomMirrorFailureMessage
+		}
+		if downloadType == github.ConnectionTypeProxy {
+			return ProxyFailureMessage
+		}
+	}
+	return ""
 }
 
 func cleanupDownloadPackage(updateFilename string) {

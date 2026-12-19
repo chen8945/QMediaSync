@@ -175,9 +175,9 @@ func (tm *ThrottleManager) markThrottledForAccount(accountID uint, retryAfter ti
 
 	if !quiet && helpers.V115Log != nil {
 		if accountID == 0 {
-			helpers.V115Log.Warnf("检测到限流，将在 %.0f 秒后恢复", step.Seconds())
+			helpers.V115Log.Warnf("检测到限流，将在 %s后恢复", helpers.FormatDuration(step))
 		} else {
-			helpers.V115Log.Warnf("检测到账号 %d 限流，将在 %.0f 秒后恢复", accountID, step.Seconds())
+			helpers.V115Log.Warnf("检测到账号 %d 限流，将在 %s后恢复", accountID, helpers.FormatDuration(step))
 		}
 	}
 

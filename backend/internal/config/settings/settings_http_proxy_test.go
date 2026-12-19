@@ -101,7 +101,7 @@ func setupHttpProxyTestDatabase(t *testing.T, dsn string) (*models.Settings, *se
 		_ = baidupan.SetHTTPProxy("")
 		_ = openlist.SetHTTPProxy("")
 		openlist.SetRateLimitConfig(0, openlist.DEFAULT_MAX_RETRIES, openlist.DEFAULT_RETRY_DELAY)
-		github.UpdateConfig("")
+		github.UpdateNetworkConfig("", "")
 		threadSettingsApply.Store(oldThreadHook)
 		db.Db, SettingsGlobal = oldDB, oldSettings
 		committedSettings.Store(oldSnapshot)
@@ -316,8 +316,8 @@ func TestSaveHTTPProxyExcludesCloudDrivesAndPropagatesToExternalServices(t *test
 	}
 
 	// 2. GitHub、通知渠道、AI 和 TMDB 仍正常消费 outbound_proxy_url。
-	if got := github.CurrentHTTPProxy(); got != proxyServer.URL {
-		t.Fatalf("github.CurrentHTTPProxy() = %q, want %q", got, proxyServer.URL)
+	if got := github.GetManager().HTTPProxy(); got != proxyServer.URL {
+		t.Fatalf("github.GetManager().HTTPProxy() = %q, want %q", got, proxyServer.URL)
 	}
 	notifProxyMu.Lock()
 	gotNotifProxy := notifProxyURL

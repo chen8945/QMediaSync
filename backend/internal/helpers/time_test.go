@@ -108,26 +108,53 @@ func TestFormatUnixMilliLogTime(t *testing.T) {
 	}
 }
 
+func TestFormatDuration(t *testing.T) {
+	tests := []struct {
+		name string
+		d    time.Duration
+		want string
+	}{
+		{name: "负数按零处理", d: -500 * time.Millisecond, want: "0 毫秒"},
+		{name: "零耗时", d: 0, want: "0 毫秒"},
+		{name: "正值不足 1 毫秒", d: 500 * time.Microsecond, want: "<1 毫秒"},
+		{name: "亚秒 1 毫秒", d: time.Millisecond, want: "1 毫秒"},
+		{name: "亚秒 450 毫秒", d: 450 * time.Millisecond, want: "450 毫秒"},
+		{name: "亚秒四舍五入边界内", d: 999*time.Millisecond + 400*time.Microsecond, want: "999 毫秒"},
+		{name: "亚秒四舍五入进位到秒", d: 999*time.Millisecond + 600*time.Microsecond, want: "1 秒"},
+		{name: "整秒下界", d: time.Second, want: "1 秒"},
+		{name: "非整秒去尾零", d: 1500 * time.Millisecond, want: "1.5 秒"},
+		{name: "非整秒保留两位小数", d: 1234 * time.Millisecond, want: "1.23 秒"},
+		{name: "非整秒四舍五入", d: 1235 * time.Millisecond, want: "1.24 秒"},
+		{name: "秒上界不进位", d: 59994 * time.Millisecond, want: "59.99 秒"},
+		{name: "秒上界进位到分钟", d: 59995 * time.Millisecond, want: "1 分钟"},
+		{name: "整分钟使用分钟", d: time.Minute, want: "1 分钟"},
+		{name: "十五分钟", d: 15 * time.Minute, want: "15 分钟"},
+		{name: "分钟带秒忽略亚秒", d: 61999 * time.Millisecond, want: "1 分 1 秒"},
+		{name: "分钟上界", d: 3599999 * time.Millisecond, want: "59 分 59 秒"},
+		{name: "整小时省略零段", d: time.Hour, want: "1 小时"},
+		{name: "小时带分省略零秒", d: time.Hour + 5*time.Minute, want: "1 小时 5 分"},
+		{name: "整天省略零段", d: 24 * time.Hour, want: "1 天"},
+		{name: "超过 24 小时进位到天", d: 25*time.Hour + time.Minute + time.Second + 500*time.Millisecond, want: "1 天 1 小时 1 分 1 秒"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := FormatDuration(tt.d); got != tt.want {
+				t.Fatalf("FormatDuration(%v) = %q, want %q", tt.d, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFormatDurationMs(t *testing.T) {
 	tests := []struct {
 		name string
 		ms   int64
 		want string
 	}{
-		{name: "负数按零处理", ms: -500, want: "0 毫秒"},
-		{name: "零毫秒", ms: 0, want: "0 毫秒"},
-		{name: "亚秒 1 毫秒", ms: 1, want: "1 毫秒"},
-		{name: "亚秒 450 毫秒", ms: 450, want: "450 毫秒"},
-		{name: "亚秒上界", ms: 999, want: "999 毫秒"},
-		{name: "整秒下界", ms: 1000, want: "1 秒"},
-		{name: "非整秒两位小数", ms: 1500, want: "1.50 秒"},
-		{name: "非整秒精度截断", ms: 1234, want: "1.23 秒"},
-		{name: "整秒上界", ms: 59000, want: "59 秒"},
-		{name: "分钟下界", ms: 60_000, want: "1 分 0 秒"},
-		{name: "分钟带秒忽略亚秒", ms: 61_999, want: "1 分 1 秒"},
-		{name: "分钟上界", ms: 3_599_999, want: "59 分 59 秒"},
-		{name: "小时下界", ms: 3_600_000, want: "1 小时 0 分 0 秒"},
-		{name: "多小时复合时长", ms: 90_061_500, want: "25 小时 1 分 1 秒"},
+		{name: "负数与零按零毫秒处理", ms: -500, want: "0 毫秒"},
+		{name: "常规毫秒透传 FormatDuration", ms: 1500, want: "1.5 秒"},
+		{name: "超出 time.Duration 范围时安全防溢出", ms: 10_000_000_000_000, want: "115740 天 17 小时 46 分 40 秒"},
 	}
 
 	for _, tt := range tests {

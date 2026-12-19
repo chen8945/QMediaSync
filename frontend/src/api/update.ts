@@ -73,6 +73,12 @@ export const updatePublicMessages: Readonly<Record<string, string>> = {
   'channel：不是允许的取值': '更新渠道无效',
 }
 
+// 后端下载阶段允许直接向用户透传的安全脱敏失败文案白名单，其余未知原因统一回退通用提示。
+export const allowedUpdateFailureMessages: ReadonlySet<string> = new Set([
+  '无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试',
+  '无法通过出站代理连接 GitHub，请检查代理设置后重试',
+])
+
 export function isValidUpdateStatusSummary(raw: unknown): raw is UpdateStatusSummary {
   if (!raw || typeof raw !== 'object') return false
   const record = raw as Record<string, unknown>

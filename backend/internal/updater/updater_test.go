@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/updater/github"
@@ -361,11 +362,10 @@ func TestGetReleaseDownloadURLFindsSigAndRejectsUnofficialAssetURL(t *testing.T)
 	t.Cleanup(func() {
 		http.DefaultTransport = oldTransport
 		helpers.AppLogger = oldLogger
-		github.UpdateConfig("")
+		github.UpdateNetworkConfig("", "")
 	})
 	helpers.AppLogger = nil
-	github.GetManager()
-	github.UpdateConfig("")
+	github.UpdateNetworkConfig("", "")
 
 	goarch := runtime.GOARCH
 	if goarch == "amd64" {
@@ -378,13 +378,8 @@ func TestGetReleaseDownloadURLFindsSigAndRejectsUnofficialAssetURL(t *testing.T)
 	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
 
 	t.Run("正常解析下载包与checksums.txt及checksums.txt.sig", func(t *testing.T) {
-		github.UpdateConfig("")
-		calls := 0
+		github.UpdateNetworkConfig("", "")
 		http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			calls++
-			if calls == 1 {
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
-			}
 			body := fmt.Sprintf(`[{
 				"tag_name": "v1.2.3",
 				"name": "v1.2.3",
@@ -419,13 +414,8 @@ func TestGetReleaseDownloadURLFindsSigAndRejectsUnofficialAssetURL(t *testing.T)
 	})
 
 	t.Run("拒绝非官方Release资产链接", func(t *testing.T) {
-		github.UpdateConfig("")
-		calls := 0
+		github.UpdateNetworkConfig("", "")
 		http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			calls++
-			if calls == 1 {
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
-			}
 			body := fmt.Sprintf(`[{
 				"tag_name": "v1.2.3",
 				"assets": [
@@ -642,8 +632,8 @@ func TestSplitAPIMetadataAndDownloadMirrorWithEd25519Verification(t *testing.T) 
 	if err := VerifyUpdatePackageWithDownloadClient(t.Context(), checksumURL, info.ChecksumSigURL, dst, ""); err != nil {
 		t.Fatalf("VerifyUpdatePackageWithDownloadClient 验签与校验失败：%v", err)
 	}
-	if mirrorDownloadHits < 4 {
-		t.Fatalf("探测+安装包+校验文件+签名文件均应经自定义镜像，实际命中 %d 次", mirrorDownloadHits)
+	if mirrorDownloadHits != 3 {
+		t.Fatalf("安装包+校验文件+签名文件均应经自定义镜像（零多余预探测），实际命中 %d 次", mirrorDownloadHits)
 	}
 
 	// 非官方地址必须被拒绝。
@@ -782,8 +772,8 @@ func TestVerifyUpdatePackageWithClientEnforcementAndPinnedChannel(t *testing.T) 
 		if err := VerifyUpdatePackageWithDownloadClient(t.Context(), testOfficialChecksumURL, testOfficialChecksumSigURL, pkg, ""); err != nil {
 			t.Fatalf("固定通道验签失败：%v", err)
 		}
-		if mirror1Probes != 1 || mirror1Assets != 2 || mirror2Hits != 0 {
-			t.Fatalf("校验与签名必须复用同一固定通道：mirror1Probes=%d mirror1Assets=%d mirror2Hits=%d", mirror1Probes, mirror1Assets, mirror2Hits)
+		if mirror1Probes != 0 || mirror1Assets != 2 || mirror2Hits != 0 {
+			t.Fatalf("校验与签名必须复用同一固定通道且零多余预探测：mirror1Probes=%d mirror1Assets=%d mirror2Hits=%d", mirror1Probes, mirror1Assets, mirror2Hits)
 		}
 	})
 }
@@ -817,19 +807,8 @@ func TestUpdaterReleaseJSONAndArchiveSizeCaps(t *testing.T) {
 			{name: "chunked_oversize_rejected", body: validPayload + " ", contentLength: -1, wantErr: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				github.GetManager()
 				github.UpdateNetworkConfig("", "")
-				calls := 0
 				http.DefaultTransport = updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-					calls++
-					if calls == 1 {
-						return &http.Response{
-							StatusCode: http.StatusOK,
-							Header:     make(http.Header),
-							Body:       io.NopCloser(strings.NewReader("[]")),
-							Request:    req,
-						}, nil
-					}
 					return &http.Response{
 						StatusCode:    http.StatusOK,
 						Header:        make(http.Header),
@@ -902,6 +881,81 @@ func TestUpdaterReleaseJSONAndArchiveSizeCaps(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+func TestDownloadReleaseAssetIdleTimeoutAndProgressReset(t *testing.T) {
+	const archiveURL = "https://github.com/chen8945/QMediaSync/releases/download/v1.0.0/QMediaSync_linux_x86_64.tar.gz"
+	oldIdle := downloadIdleTimeout
+	downloadIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { downloadIdleTimeout = oldIdle })
+
+	t.Run("响应体长期无字节进展时触发空闲超时并清理临时文件", func(t *testing.T) {
+		client := &http.Client{
+			Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				pr, pw := io.Pipe()
+				go func() {
+					defer pw.Close()
+					_, _ = pw.Write([]byte("head"))
+					<-req.Context().Done()
+					_ = pw.CloseWithError(req.Context().Err())
+				}()
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: -1,
+					Body:          pr,
+					Request:       req,
+				}, nil
+			}),
+		}
+
+		dst := filepath.Join(t.TempDir(), "QMediaSync_linux_x86_64.tar.gz")
+		err := DownloadReleaseAssetWithClient(t.Context(), client, archiveURL, dst, "", nil)
+		if err == nil || !strings.Contains(err.Error(), "下载更新包超时") {
+			t.Fatalf("停滞响应体应触发无进展超时，实际：%v", err)
+		}
+		if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+			t.Fatalf("超时失败后不应残留临时更新包文件，statErr=%v", statErr)
+		}
+	})
+
+	t.Run("慢速但持续收到数据时不断重置空闲计时器直至完成", func(t *testing.T) {
+		client := &http.Client{
+			Transport: updaterRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				pr, pw := io.Pipe()
+				go func() {
+					defer pw.Close()
+					for range 4 {
+						if _, err := pw.Write([]byte("chunk-")); err != nil {
+							return
+						}
+						select {
+						case <-req.Context().Done():
+							_ = pw.CloseWithError(req.Context().Err())
+							return
+						case <-time.After(35 * time.Millisecond):
+						}
+					}
+				}()
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        make(http.Header),
+					ContentLength: -1,
+					Body:          pr,
+					Request:       req,
+				}, nil
+			}),
+		}
+
+		dst := filepath.Join(t.TempDir(), "QMediaSync_linux_x86_64.tar.gz")
+		if err := DownloadReleaseAssetWithClient(t.Context(), client, archiveURL, dst, "", nil); err != nil {
+			t.Fatalf("持续收到数据的慢速下载不应被误杀：%v", err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "chunk-chunk-chunk-chunk-" {
+			t.Fatalf("下载内容 = %q, err=%v", got, err)
 		}
 	})
 }

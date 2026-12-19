@@ -165,12 +165,12 @@ func (m *EnhancedNotificationManager) sendToTarget(ctx context.Context, info *ch
 		}
 		return err
 	}
-	elapsed := time.Since(startedAt).Round(time.Millisecond)
+	elapsed := time.Since(startedAt)
 	if helpers.AppLogger != nil {
 		if elapsed > 3*time.Second {
-			helpers.AppLogger.Warnf("渠道 [%s] 发送耗时较长：%s", info.config.ChannelType, elapsed)
+			helpers.AppLogger.Warnf("渠道 [%s] 发送耗时较长：%s", info.config.ChannelType, helpers.FormatDuration(elapsed))
 		} else {
-			helpers.AppLogger.Debugf("渠道 [%s] 发送成功，耗时 %s", info.config.ChannelType, elapsed)
+			helpers.AppLogger.Debugf("渠道 [%s] 发送成功，耗时 %s", info.config.ChannelType, helpers.FormatDuration(elapsed))
 		}
 	}
 	return nil

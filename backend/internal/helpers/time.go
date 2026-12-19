@@ -3,6 +3,7 @@ package helpers
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -38,24 +39,80 @@ func FormatUnixMilliLogTime(tsMs int64) string {
 	return FormatTimestampMs(tsMs)
 }
 
+// FormatDuration 将耗时格式化为人类可读的中文时长描述。
+// 规则：<= 0 返回 "0 毫秒"；正值不足 1 毫秒返回 "<1 毫秒"；1 毫秒至不足 1 秒按四舍五入输出毫秒；
+// 1 秒至不足 1 分钟最多保留 2 位小数并去除无意义尾零（进位满 60 秒转分钟）；
+// 满 1 分钟按整秒拆分为 天 / 小时 / 分 / 秒，省略为 0 的段（单独整分钟输出 "N 分钟"）。
+func FormatDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0 毫秒"
+	}
+	if d < time.Millisecond {
+		return "<1 毫秒"
+	}
+	if d < time.Second {
+		ms := (d + time.Millisecond/2) / time.Millisecond
+		if ms < 1000 {
+			return fmt.Sprintf("%d 毫秒", ms)
+		}
+		return "1 秒"
+	}
+	if d < time.Minute {
+		centis := (d + 5*time.Millisecond) / (10 * time.Millisecond)
+		if centis >= 6000 {
+			return "1 分钟"
+		}
+		whole := centis / 100
+		frac := centis % 100
+		if frac == 0 {
+			return fmt.Sprintf("%d 秒", whole)
+		}
+		if frac%10 == 0 {
+			return fmt.Sprintf("%d.%d 秒", whole, frac/10)
+		}
+		return fmt.Sprintf("%d.%02d 秒", whole, frac)
+	}
+	return formatWholeSeconds(int64(d / time.Second))
+}
+
 // FormatDurationMs 将毫秒耗时格式化为人类可读的中文时长描述。
 func FormatDurationMs(ms int64) string {
-	if ms < 0 {
-		ms = 0
+	if ms <= 0 {
+		return "0 毫秒"
 	}
-	if ms < 1000 {
-		return fmt.Sprintf("%d 毫秒", ms)
+	if ms <= math.MaxInt64/int64(time.Millisecond) {
+		return FormatDuration(time.Duration(ms) * time.Millisecond)
 	}
-	if ms < 60_000 {
-		if ms%1000 == 0 {
-			return fmt.Sprintf("%d 秒", ms/1000)
-		}
-		return fmt.Sprintf("%.2f 秒", float64(ms)/1000)
+	return formatWholeSeconds(ms / 1000)
+}
+
+func formatWholeSeconds(totalSeconds int64) string {
+	if totalSeconds <= 0 {
+		return "0 秒"
 	}
-	if ms < 3_600_000 {
-		return fmt.Sprintf("%d 分 %d 秒", ms/60_000, (ms%60_000)/1000)
+	days := totalSeconds / 86400
+	hours := (totalSeconds % 86400) / 3600
+	minutes := (totalSeconds % 3600) / 60
+	seconds := totalSeconds % 60
+
+	if days == 0 && hours == 0 && minutes > 0 && seconds == 0 {
+		return fmt.Sprintf("%d 分钟", minutes)
 	}
-	return fmt.Sprintf("%d 小时 %d 分 %d 秒", ms/3_600_000, (ms%3_600_000)/60_000, (ms%60_000)/1000)
+
+	parts := make([]string, 0, 4)
+	if days > 0 {
+		parts = append(parts, fmt.Sprintf("%d 天", days))
+	}
+	if hours > 0 {
+		parts = append(parts, fmt.Sprintf("%d 小时", hours))
+	}
+	if minutes > 0 {
+		parts = append(parts, fmt.Sprintf("%d 分", minutes))
+	}
+	if seconds > 0 {
+		parts = append(parts, fmt.Sprintf("%d 秒", seconds))
+	}
+	return strings.Join(parts, " ")
 }
 
 func floorDiv1000(v int64) int64 {

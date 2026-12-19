@@ -46,7 +46,8 @@ const setup = async (
   platformError?: unknown,
   fnos = false,
   progressStatus = 'downloading',
-  channelStatus: UpdateChannelStatus = defaultChannelStatus,
+  channelStatus:
+    UpdateChannelStatus | ((running: boolean) => UpdateChannelStatus) = defaultChannelStatus,
   withRouter = false,
 ) => {
   const reply = vi
@@ -68,7 +69,10 @@ const setup = async (
       if (platformError) throw platformError
       data = { status: 200, data: fnos }
     } else if (config.url.endsWith('/update/channel')) {
-      data = { status: 200, data: channelStatus }
+      data = {
+        status: 200,
+        data: typeof channelStatus === 'function' ? channelStatus(running) : channelStatus,
+      }
     } else if (config.url.endsWith('/update/status')) {
       data = { status: 200, data: defaultStatusSummary }
     } else if (config.url.endsWith('/setting/update')) {
@@ -355,7 +359,7 @@ describe('更新页面请求反馈', () => {
       true,
     )
     expect(wrapper.find('.el-segmented').exists()).toBe(false)
-    const banner = wrapper.get('[aria-label="当前更新通道"]')
+    const banner = wrapper.get('[aria-label="当前下载通道"]')
     expect(banner.text()).toContain('自定义加速镜像')
     expect(banner.text()).toContain('https://mirror.example.com')
 
@@ -911,5 +915,30 @@ describe('更新页面请求反馈', () => {
     await retryBtn.trigger('click')
     await flushPromises()
     expect(saveBtn.attributes('disabled')).toBeUndefined()
+  })
+
+  it('下载首次收到数据时刷新一次通道标签，后续进度轮询不重复请求', async () => {
+    const { wrapper, adapter, click } = await setup(undefined, false, 'downloading', (running) =>
+      running
+        ? {
+            mode: 'builtin_mirror',
+            label: '内置加速节点',
+            mirror_url: 'https://gh.llkk.cc',
+            proxy_configured: false,
+          }
+        : defaultChannelStatus,
+    )
+    const countChannelReads = () =>
+      adapter.mock.calls.filter(([cfg]) => cfg.url.endsWith('/update/channel')).length
+    expect(countChannelReads()).toBe(1)
+
+    await click('在线更新')
+    expect(countChannelReads()).toBe(2)
+    expect(wrapper.get('[aria-label="当前下载通道"]').text()).toContain('内置加速节点')
+
+    // 后续多次进度轮询不得重复刷新通道。
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(countChannelReads()).toBe(2)
   })
 })

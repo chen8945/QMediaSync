@@ -594,9 +594,9 @@ func GetQueueStats(c *gin.Context) {
 	throttledElapsedTime := ""
 	throttledRemainingTime := ""
 	if throttleStatus.IsThrottled {
-		throttleWaitTime = helpers.FormatDurationMs(throttleStatus.WaitTime.Milliseconds())
-		throttledElapsedTime = helpers.FormatDurationMs(throttleStatus.ElapsedTime.Milliseconds())
-		throttledRemainingTime = helpers.FormatDurationMs(throttleStatus.RemainingTime.Milliseconds())
+		throttleWaitTime = helpers.FormatDuration(throttleStatus.WaitTime)
+		throttledElapsedTime = helpers.FormatDuration(throttleStatus.ElapsedTime)
+		throttledRemainingTime = helpers.FormatDuration(throttleStatus.RemainingTime)
 	}
 
 	var lastThrottleTime *int64

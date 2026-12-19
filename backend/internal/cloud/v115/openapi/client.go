@@ -405,7 +405,7 @@ func (c *OpenClient) doRequest(rawURL string, req *openAPIRequest, options *Requ
 		// 瞬态网络/5xx/可重试错误继续重试
 		if attempt < options.MaxRetries && lastErr != nil {
 			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, rawURL, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, rawURL, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，%s后重试（第 %d 次尝试）", method, rawURL, helpers.FormatDuration(options.RetryDelay), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}
@@ -569,7 +569,7 @@ func (c *OpenClient) doAuthRequest(ctx context.Context, rawURL string, req *open
 		// 瞬态网络/5xx/响应解析错误继续重试
 		if attempt < options.MaxRetries && lastErr != nil {
 			helpers.V115Log.Warnf("%s %s 请求失败，错误类型=%T", method, rawURL, lastErr)
-			helpers.V115Log.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试）", method, rawURL, options.RetryDelay.Seconds(), attempt+1)
+			helpers.V115Log.Warnf("%s %s 请求失败，%s后重试（第 %d 次尝试）", method, rawURL, helpers.FormatDuration(options.RetryDelay), attempt+1)
 			if err := sleepWithTimer(ctx, options.RetryDelay); err != nil {
 				return nil, nil, err
 			}

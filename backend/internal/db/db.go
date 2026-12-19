@@ -125,7 +125,7 @@ func InitSqlite3(dbFile string) *gorm.DB {
 	if tx := sqliteDb.Exec("PRAGMA busy_timeout = 10000"); tx.Error != nil {
 		panic(fmt.Errorf("设置 busy_timeout 失败：%w", tx.Error))
 	} else {
-		helpers.AppLogger.Infof("设置 busy_timeout 成功：%d 毫秒", 10000)
+		helpers.AppLogger.Infof("设置 busy_timeout 成功：%s", helpers.FormatDurationMs(10000))
 	}
 
 	// 3. 启用 WAL 模式

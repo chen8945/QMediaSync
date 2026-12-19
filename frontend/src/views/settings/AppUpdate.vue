@@ -135,13 +135,13 @@ const channelTagType = computed<'success' | 'primary' | 'info'>(() => {
 const channelModeHint = computed(() => {
   switch (updateChannelStatus.value?.mode) {
     case 'custom_mirror':
-      return '当前通过自定义 GitHub 加速镜像获取版本信息与安装包'
+      return '当前通过自定义 GitHub 加速镜像下载安装包'
     case 'proxy':
-      return '当前通过系统出站代理访问 GitHub 发布版本'
+      return '当前通过系统出站代理访问 GitHub 并下载安装包'
     case 'builtin_mirror':
-      return '当前通过内置加速通道获取 GitHub 发布版本，可在网络代理中自定义镜像或代理'
+      return '当前通过内置加速通道下载安装包，可在网络代理中自定义镜像或代理'
     case 'direct':
-      return '当前直连 GitHub 获取发布版本，如访问较慢可在网络代理中配置代理或加速镜像'
+      return '当前直连 GitHub 下载安装包，如访问较慢可在网络代理中配置代理或加速镜像'
     default:
       return '在线更新仅通过 GitHub 发布渠道获取，可在网络代理中调整出站代理或加速镜像'
   }
@@ -456,9 +456,28 @@ const loadUpdateChannel = async () => {
 }
 
 const handleCheckUpdates = async () => {
-  await Promise.all([loadUpdateList(true), loadUpdateChannel()])
-  await loadUpdateStatus()
+  await loadUpdateList(true)
+  await Promise.all([loadUpdateChannel(), loadUpdateStatus()])
 }
+
+let refreshedChannelForCurrentDownload = false
+watch(
+  () => [updateProgress.value.status, updateProgress.value.downloaded] as const,
+  ([status, downloaded]) => {
+    if (status === 'downloading') {
+      if (!refreshedChannelForCurrentDownload && downloaded > 0) {
+        refreshedChannelForCurrentDownload = true
+        void loadUpdateChannel()
+      }
+      return
+    }
+    if (refreshedChannelForCurrentDownload) {
+      refreshedChannelForCurrentDownload = false
+    } else if (status === 'install' || status === 'completed') {
+      void loadUpdateChannel()
+    }
+  },
+)
 
 const goToNetworkSettings = () => {
   if (router) {
@@ -524,12 +543,12 @@ const formatUpdatePublishedAt = (update: { published_at?: number; date?: string 
       v-if="isFnOSChecked && !isFnOS"
       class="qms-card update-channel-banner"
       role="region"
-      aria-label="当前更新通道"
+      aria-label="当前下载通道"
     >
       <div class="update-channel-main">
         <div class="update-channel-head">
           <el-icon class="update-channel-icon" aria-hidden="true"><Connection /></el-icon>
-          <span class="update-channel-title">当前更新通道</span>
+          <span class="update-channel-title">当前下载通道</span>
           <el-tag
             v-if="updateChannelStatus"
             :type="channelTagType"

@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -430,7 +431,7 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 	t.Cleanup(func() {
 		helpers.IsFnOS, helpers.RootDir, helpers.AppLogger = oldFnOS, oldRoot, oldLogger
 		http.DefaultTransport = oldTransport
-		github.UpdateConfig(configsettings.GetHTTPProxy())
+		github.UpdateNetworkConfig(configsettings.GetHTTPProxy(), "")
 	})
 	helpers.IsFnOS = false
 	helpers.RootDir = t.TempDir()
@@ -454,26 +455,24 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			diagnostics.Reset()
 			svc := useTestUpdateService(t, updater.ServiceOptions{})
-			github.UpdateConfig("")
+			github.UpdateNetworkConfig("", "")
 			requests := 0
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests++
-				if req.URL.Host != "api.github.com" || req.URL.Path != "/repos/chen8945/QMediaSync/releases" {
+				isReleaseLookup := (req.URL.Host == "api.github.com" && req.URL.Path == "/repos/chen8945/QMediaSync/releases") ||
+					(req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases"))
+				if !isReleaseLookup {
 					t.Errorf("target refusal attempted a download: %s", req.URL)
 					return nil, errors.New("unexpected download")
 				}
-				status, body := http.StatusOK, "[]"
-				// The manager's connection probe succeeds; the real release query determines the result.
-				if requests > 1 {
-					if tc.lookupError != nil {
-						return nil, tc.lookupError
-					}
-					body = tc.releases
-					if tc.lookupStatus != 0 {
-						status = tc.lookupStatus
-					}
+				if tc.lookupError != nil {
+					return nil, tc.lookupError
 				}
-				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+				status := http.StatusOK
+				if tc.lookupStatus != 0 {
+					status = tc.lookupStatus
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.releases)), Request: req}, nil
 			})
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
@@ -495,8 +494,12 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 			if tc.lookupError != nil && !strings.Contains(diagnostics.String(), tc.lookupError.Error()) {
 				t.Error("lookup diagnostic lost the wrapped upstream cause")
 			}
-			if requests != 2 || svc.Snapshot() != nil {
-				t.Errorf("refusal must stop after probe/query without starting an update: requests=%d, task=%+v", requests, svc.Snapshot())
+			wantRequests := 1
+			if tc.lookupError != nil || tc.lookupStatus >= http.StatusInternalServerError {
+				wantRequests = 2
+			}
+			if requests != wantRequests || svc.Snapshot() != nil {
+				t.Errorf("refusal must stop after query without starting an update: requests=%d want=%d, task=%+v", requests, wantRequests, svc.Snapshot())
 			}
 			if entries, err := os.ReadDir(helpers.RootDir); err != nil || len(entries) != 0 {
 				t.Errorf("refusal created update files: %v, %v", entries, err)
@@ -824,7 +827,7 @@ func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 	t.Cleanup(func() {
 		helpers.IsFnOS, helpers.RootDir = oldFnOS, oldRoot
 		http.DefaultTransport = oldTransport
-		github.UpdateConfig(configsettings.GetHTTPProxy())
+		github.UpdateNetworkConfig(configsettings.GetHTTPProxy(), "")
 	})
 	useTestUpdateService(t, updater.ServiceOptions{})
 	helpers.IsFnOS = false
@@ -861,8 +864,7 @@ func TestGetLastReleaseAndUpdateToVersionRejectNonGitHubChannels(t *testing.T) {
 	}
 
 	t.Run("GetLastRelease 默认空渠道按 github 处理并保持 JSON 数组响应格式", func(t *testing.T) {
-		github.GetManager()
-		github.UpdateConfig("")
+		github.UpdateNetworkConfig("", "")
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
 		})
@@ -895,7 +897,7 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 		helpers.IsFnOS, helpers.RootDir, helpers.ConfigDir = oldFnOS, oldRoot, oldConfig
 		helpers.AppLogger, updater.ReleaseSigningPublicKeyHex = oldLogger, oldKey
 		http.DefaultTransport = oldTransport
-		github.UpdateConfig(configsettings.GetHTTPProxy())
+		github.UpdateNetworkConfig(configsettings.GetHTTPProxy(), "")
 	})
 
 	helpers.IsFnOS = false
@@ -958,8 +960,7 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := useTestUpdateService(t, updater.ServiceOptions{})
 			updater.ReleaseSigningPublicKeyHex = tc.pubKeyHex
-			github.GetManager()
-			github.UpdateConfig("")
+			github.UpdateNetworkConfig("", "")
 
 			releaseJSON := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":%s}]`, tc.assets)
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -1070,9 +1071,15 @@ func TestGetUpdateChannelStatusAllModes(t *testing.T) {
 			}
 			return nil, errors.New("unexpected host: " + req.URL.Host)
 		})
-		if _, err := github.GetManager().GetDownloadClient(t.Context()); err != nil {
-			t.Fatalf("GetDownloadClient 应回退内置节点：%v", err)
+		dlClient, err := github.GetManager().GetDownloadClient(t.Context())
+		if err != nil {
+			t.Fatalf("GetDownloadClient 失败：%v", err)
 		}
+		resp, err := dlClient.Get("https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt")
+		if err != nil {
+			t.Fatalf("下载请求应回退内置节点：%v", err)
+		}
+		resp.Body.Close()
 		body, _ := callHandler(t)
 		if body.Data.Mode != github.ChannelModeBuiltinMirror || body.Data.Label != "内置加速节点" || body.Data.MirrorURL != github.GithubProxyURL || body.Data.ProxyConfigured {
 			t.Fatalf("builtin_mirror status = %+v", body.Data)
@@ -1112,18 +1119,34 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 	assetName := fmt.Sprintf("QMediaSync_%s_%s%s", runtime.GOOS, goarch, ext)
 	releaseWithoutChecksums := fmt.Sprintf(`[{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"}]}]`, assetName, assetName)
 
-	t.Run("自定义镜像不可达时直接返回503且绝不静默回退", func(t *testing.T) {
-		svc := useTestUpdateService(t, updater.ServiceOptions{})
+	t.Run("自定义镜像不可达时在后台下载阶段明确报错且绝不静默回退", func(t *testing.T) {
+		_, pubHex := generateControllerTestSigningKey(t)
+		updater.ReleaseSigningPublicKeyHex = pubHex
+		done := make(chan updater.UpdateProgress, 1)
+		svc := useTestUpdateService(t, updater.ServiceOptions{
+			OnPhaseChange: func(phase updater.UpdatePhase, progress updater.UpdateProgress) {
+				if phase == updater.PhaseFailed {
+					select {
+					case done <- progress:
+					default:
+					}
+				}
+			},
+		})
 		brokenMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 		}))
 		defer brokenMirror.Close()
 
+		fullRelease := fmt.Sprintf(
+			`[{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/%s"},{"name":"checksums.txt","browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/checksums.txt"},{"name":"checksums.txt.sig","browser_download_url":"https://github.com/chen8945/QMediaSync/releases/download/v9.9.9/checksums.txt.sig"}]}]`,
+			assetName, assetName,
+		)
 		github.UpdateNetworkConfig("", brokenMirror.URL)
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.Host {
 			case "api.github.com":
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseWithoutChecksums)), Request: req}, nil
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fullRelease)), Request: req}, nil
 			case "github.com", "gh.llkk.cc":
 				t.Errorf("自定义镜像不可达时不应回退直连或内置镜像：%s", req.URL)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
@@ -1137,16 +1160,20 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/update/to-version", strings.NewReader(`{"version":"v9.9.9","channel":"github"}`))
 		c.Request.Header.Set("Content-Type", "application/json")
 		UpdateToVersion(c)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("响应 = %d %s，期望 202", rec.Code, rec.Body)
+		}
 
-		var body httpapi.APIResponse[any]
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.ErrorCode != "UPDATE_SOURCE_UNAVAILABLE" {
-			t.Fatalf("响应 = %d %s, err=%v", rec.Code, rec.Body, err)
+		select {
+		case failedSnap := <-done:
+			if failedSnap.ErrorMessage != updater.CustomMirrorFailureMessage {
+				t.Fatalf("ErrorMessage = %q，期望 %q", failedSnap.ErrorMessage, updater.CustomMirrorFailureMessage)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待自定义镜像下载失败超时")
 		}
-		if !strings.Contains(body.Message, "自定义 GitHub 镜像") {
-			t.Fatalf("期望提示检查自定义镜像设置，实际：%q", body.Message)
-		}
-		if svc.Snapshot() != nil {
-			t.Fatal("下载通道不可用时不应创建更新任务")
+		if snap := svc.Snapshot(); snap == nil || snap.Status != string(updater.StatusFailed) || snap.ErrorMessage != updater.CustomMirrorFailureMessage {
+			t.Fatalf("最终快照 = %+v", snap)
 		}
 	})
 

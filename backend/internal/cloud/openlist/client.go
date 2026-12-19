@@ -570,7 +570,7 @@ func (c *Client) doRequestWithState(path string, req *openlistRequest, options *
 				wait = override
 			}
 			if helpers.OpenListLog != nil {
-				helpers.OpenListLog.Warnf("%s %s 请求失败，%.0f 秒后重试（第 %d 次尝试），错误类型=%T", req.method, path, wait.Seconds(), attempt+1, lastErr)
+				helpers.OpenListLog.Warnf("%s %s 请求失败，%s后重试（第 %d 次尝试），错误类型=%T", req.method, path, helpers.FormatDuration(wait), attempt+1, lastErr)
 			}
 			if wait > 0 {
 				timer := time.NewTimer(wait)

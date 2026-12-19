@@ -233,10 +233,12 @@ describe('公共 HTTP 错误解析', () => {
   })
 
   it.each([{ 'Retry-After': '83' }, new AxiosHeaders({ 'Retry-After': '83' })])(
-    '从 Retry-After 读取等待秒数，不解析产品文案',
+    '从 Retry-After 读取等待秒数并输出人类可读提示，不解析产品文案',
     (headers) => {
       const error = new HttpResponseError({ status: 429, data: '<html>secret</html>', headers })
-      expect(parseHttpError(error).retryAfterSeconds).toBe(83)
+      const parsed = parseHttpError(error)
+      expect(parsed.retryAfterSeconds).toBe(83)
+      expect(parsed.message).toBe('请求过于频繁，请 1 分 23 秒后再试')
     },
   )
 

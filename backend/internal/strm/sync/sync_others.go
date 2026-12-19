@@ -8,10 +8,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	cloudtypes "qmediasync/internal/cloudkit/types"
-	"qmediasync/internal/models"
-
 	"golang.org/x/sync/errgroup"
+
+	cloudtypes "qmediasync/internal/cloudkit/types"
+	"qmediasync/internal/helpers"
+	"qmediasync/internal/models"
 )
 
 // 启动路径队列调度器
@@ -110,8 +111,9 @@ func (s *SyncStrm) StartOther() {
 					return s.recordOtherDirectoryFailure(ctx, pathItem, err)
 				} else {
 					retryCount++
-					s.Logger.Warnf("获取目录 %s 下的文件列表失败，等待 %d 秒后重试第 %d 次：错误类型=%T", pathItem.Path, s.threadSettings.OpenlistRetryDelaySeconds, retryCount, err)
-					if err := waitForScanRetry(ctx, time.Duration(s.threadSettings.OpenlistRetryDelaySeconds)*time.Second); err != nil {
+					retryDelay := time.Duration(s.threadSettings.OpenlistRetryDelaySeconds) * time.Second
+					s.Logger.Warnf("获取目录 %s 下的文件列表失败，等待 %s后重试第 %d 次：错误类型=%T", pathItem.Path, helpers.FormatDuration(retryDelay), retryCount, err)
+					if err := waitForScanRetry(ctx, retryDelay); err != nil {
 						return err
 					}
 					continue apiloop

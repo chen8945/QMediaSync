@@ -49,15 +49,13 @@
         <div class="time-item">
           <span class="label">已耗时：</span>
           <span class="value qms-tabular">{{
-            formatProgressDuration(backupStore.progress.elapsed_ms)
+            formatDurationMs(backupStore.progress.elapsed_ms)
           }}</span>
         </div>
         <div v-if="backupStore.progress.estimated_ms" class="time-item">
           <span class="label">预计剩余：</span>
           <span class="value qms-tabular">{{
-            formatProgressDuration(
-              backupStore.progress.estimated_ms - backupStore.progress.elapsed_ms,
-            )
+            formatDurationMs(backupStore.progress.estimated_ms - backupStore.progress.elapsed_ms)
           }}</span>
         </div>
       </div>
@@ -144,11 +142,6 @@ import { Loading } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
 import { formatDurationMs } from '@/utils/timeUtils'
-
-const formatProgressDuration = (milliseconds: number): string => {
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '0 ms'
-  return formatDurationMs(milliseconds)
-}
 
 const router = useRouter()
 const authStore = useAuthStore()

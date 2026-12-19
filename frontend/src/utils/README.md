@@ -410,8 +410,8 @@ STRM 正则输入的语法预检：
 - `formatRelativeTime(value, nowMs, maxDays)`：窗口内（默认 `7` 天）显示“刚刚 / N 分钟前 / N 小时前 / N 天前”，超窗或未来时间回退为完整本地日期时间。
 - `formatUpcomingTime(value, nowMs, maxDays)`：用于定时任务下次运行时间；窗口内（默认 `7` 天）显示“1 分钟内 / N 分钟后 / N 小时后 / N 天后”，刚到点短窗口显示“即将运行”，超窗回退为完整本地日期时间。
 - `formatDateTime(timestamp)`：UTC Unix 毫秒格式化为本地日期时间的规范出口。
-- `formatDuration(seconds)`
-- `formatDurationMs(milliseconds)`：毫秒耗时显示，不足 1 秒展示毫秒，满一分钟后使用整秒的时分秒。
+- `formatDuration(seconds)`：整秒时长格式化，按 `天 / 小时 / 分 / 秒` 省略零段（单独整分钟显示 `N 分钟`），`<= 0` 或非有限数返回 `0 秒`。
+- `formatDurationMs(milliseconds)`：毫秒耗时显示，与后端 `helpers.FormatDuration` 对齐：`<= 0` 或非有限数返回 `0 ms`，正值不足 1 ms 返回 `<1 ms`，亚秒四舍五入输出 `ms`，秒级四舍五入最多保留两位小数并去尾零（满 60 秒进位），满一分钟后按整秒展示 `天 / 小时 / 分 / 秒`（单独整分钟显示 `N 分钟`）。
 
 兼容规则：
 

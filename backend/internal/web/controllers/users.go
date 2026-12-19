@@ -54,7 +54,7 @@ func LoginAction(c *gin.Context) {
 	clientIP := httpapi.ClientIP(c)
 	if allowed, wait := defaultLoginRateLimiter.Allow(clientIP, username); !allowed {
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("登录限流：ip=%s username=%s wait=%s", clientIP, username, wait)
+			helpers.AppLogger.Warnf("登录限流：ip=%s username=%s wait=%s", clientIP, username, helpers.FormatDuration(wait))
 		}
 		writeLoginRateLimited(c, wait)
 		return
@@ -347,7 +347,7 @@ func buildSessionResponse(session *models.UserSession, currentSessionID string) 
 func checkRateLimitOrRespond(c *gin.Context, clientIP, username, action string) bool {
 	if allowed, wait := defaultLoginRateLimiter.Allow(clientIP, username); !allowed {
 		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("%s限流：ip=%s username=%s wait=%s", action, clientIP, username, wait)
+			helpers.AppLogger.Warnf("%s限流：ip=%s username=%s wait=%s", action, clientIP, username, helpers.FormatDuration(wait))
 		}
 		writeLoginRateLimited(c, wait)
 		return false

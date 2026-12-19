@@ -310,8 +310,13 @@ export function useUpdate(options: UseUpdateOptions = {}) {
         if (status === 'failed') {
           stopProgressPolling()
           resetUpdateState()
+          const rawReason =
+            typeof progressData.error_message === 'string' ? progressData.error_message.trim() : ''
+          const failureMessage = updateAPI.allowedUpdateFailureMessages.has(rawReason)
+            ? rawReason
+            : '更新失败，请稍后重试或手动下载最新版本'
           ElMessage.error({
-            message: '更新失败，请稍后重试或手动下载最新版本',
+            message: failureMessage,
             duration: 5000,
           })
           scheduleUpdateListRefresh(1000)

@@ -188,11 +188,6 @@ func initOthers() error {
 	if httpProxy == "" {
 		httpProxy = configsettings.GetHTTPProxy()
 	}
-	github.SetWarnPrintf(func(format string, args ...any) {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf(format, args...)
-		}
-	})
 	// 初始化 GitHub 访问管理器（115 / 百度网盘 / OpenList 始终直连，不绑定出站代理）
 	github.InitManagerWithMirror(httpProxy, snap.Advanced.GitHubMirrorURL)
 	baidupan.SetAPIRateLimit(snap.Transfer.BaiduPanAPIQPS)

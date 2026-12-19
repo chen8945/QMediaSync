@@ -13,7 +13,6 @@ import (
 
 	"qmediasync/internal/helpers"
 	emby302cfg "qmediasync/internal/proxy/emby302/config"
-	"qmediasync/internal/updater/github"
 )
 
 func saveAppRuntimeEnvState(t *testing.T) {
@@ -361,7 +360,6 @@ func TestRuntimeInitLoggerAppliesBootLogLevelOverride(t *testing.T) {
 	oldLoggers := []*helpers.QLogger{helpers.AppLogger, helpers.V115Log, helpers.OpenListLog, helpers.TMDBLog, helpers.BaiduPanLog}
 	oldLevel := helpers.ConfiguredLogLevel()
 	t.Cleanup(func() {
-		github.SetLogPrintf(nil)
 		helpers.CloseLogger()
 		helpers.AppLogger, helpers.V115Log, helpers.OpenListLog, helpers.TMDBLog, helpers.BaiduPanLog =
 			oldLoggers[0], oldLoggers[1], oldLoggers[2], oldLoggers[3], oldLoggers[4]

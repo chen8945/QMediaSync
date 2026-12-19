@@ -223,6 +223,7 @@ import {
 } from '@/constants/validation'
 import { useHttpClient } from '@/http/client'
 import { extractFieldErrors, parseHttpError, type ParsedHttpError } from '@/http/errors'
+import { formatDurationMs } from '@/utils/timeUtils'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
 
 const props = withDefaults(
@@ -506,7 +507,7 @@ const summarizeNetworkTestResult = (
     if (data.github_mirror.success) {
       const latencyText =
         typeof data.github_mirror.latency_ms === 'number' && data.github_mirror.latency_ms >= 0
-          ? `（耗时 ${data.github_mirror.latency_ms} ms）`
+          ? `（耗时 ${formatDurationMs(data.github_mirror.latency_ms)}）`
           : ''
       parts.push(`GitHub 更新镜像连接正常${latencyText}`)
     } else {

@@ -476,7 +476,7 @@ func TestNetworkSettings(c *gin.Context) {
 
 	if testMirror {
 		// 与运行期 Tier 1 资产下载通道保持一致，自定义 GitHub 镜像始终直连探测，不叠加出站代理。
-		latency, err := github.TestMirrorConnection(c.Request.Context(), mirrorURL, "")
+		latency, err := github.TestMirrorConnection(c.Request.Context(), mirrorURL)
 		mirrorResult := &NetworkMirrorTestResult{
 			Success:   err == nil,
 			MirrorURL: github.SanitizeMirrorURLForDisplay(mirrorURL),

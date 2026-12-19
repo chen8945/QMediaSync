@@ -1,5 +1,6 @@
 import { isAxiosError, isCancel } from 'axios'
 import type { APIFieldError } from '@/api/types'
+import { formatDuration } from '@/utils/timeUtils'
 import { isAPIResponse } from './envelope'
 
 export { isAxiosError }
@@ -222,7 +223,7 @@ export function parseHttpError(
   const retryAfterSeconds =
     kind === 'rate-limit' ? getRetryAfterSeconds(response?.headers) : undefined
   if (retryAfterSeconds !== undefined) {
-    message = `请求过于频繁，请 ${retryAfterSeconds} 秒后再试`
+    message = `请求过于频繁，请 ${formatDuration(retryAfterSeconds)}后再试`
   }
   const handled = record !== undefined && handledAuthErrors.has(record)
   const diagnostics: HttpErrorDiagnostics = {}

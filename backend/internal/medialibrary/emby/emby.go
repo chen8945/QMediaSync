@@ -286,7 +286,7 @@ func PerformMediaLibrarySyncContext(ctx context.Context, kind models.MediaServer
 			}
 		}
 		if completed && err == nil {
-			helpers.AppLogger.Infof("%s 媒体库全量同步完成，共处理 %d 个条目，耗时 %s，网盘查询 0 次", mediaServerName(kind), processed, time.Since(startedAt).Round(time.Millisecond))
+			helpers.AppLogger.Infof("%s 媒体库全量同步完成，共处理 %d 个条目，耗时 %s，网盘查询 0 次", mediaServerName(kind), processed, helpers.FormatDuration(time.Since(startedAt)))
 		}
 	}()
 
@@ -476,7 +476,7 @@ func PerformMediaLibraryIncrementalSyncContext(ctx context.Context, kind models.
 			}
 		}
 		if completed && err == nil {
-			helpers.AppLogger.Infof("%s 媒体库增量同步完成，共处理 %d 个条目，耗时 %s，网盘查询 0 次", mediaServerName(kind), processed, time.Since(startedAt).Round(time.Millisecond))
+			helpers.AppLogger.Infof("%s 媒体库增量同步完成，共处理 %d 个条目，耗时 %s，网盘查询 0 次", mediaServerName(kind), processed, helpers.FormatDuration(time.Since(startedAt)))
 		}
 	}()
 

@@ -230,31 +230,60 @@ export const formatDateTime = (timestamp: number): string => {
   return formatUnixDateTime(timestamp)
 }
 
+const formatWholeSeconds = (totalSeconds: number): string => {
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return '0 秒'
+
+  const wholeSeconds = Math.floor(totalSeconds)
+  if (wholeSeconds <= 0) return '0 秒'
+
+  const days = Math.floor(wholeSeconds / 86400)
+  const hours = Math.floor((wholeSeconds % 86400) / 3600)
+  const minutes = Math.floor((wholeSeconds % 3600) / 60)
+  const secs = wholeSeconds % 60
+
+  if (days === 0 && hours === 0 && minutes > 0 && secs === 0) {
+    return `${minutes} 分钟`
+  }
+
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0) parts.push(`${minutes} 分`)
+  if (secs > 0) parts.push(`${secs} 秒`)
+  return parts.join(' ')
+}
+
 /**
  * 格式化秒数为可读的时间段
  * @param seconds 秒数
  * @returns 格式化后的时间字符串
  */
 export const formatDuration = (seconds: number): string => {
-  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '0 秒'
-
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  const secs = Math.floor(seconds % 60)
-
-  const parts: string[] = []
-  if (hours > 0) parts.push(`${hours} 小时`)
-  if (minutes > 0) parts.push(`${minutes} 分`)
-  if (secs > 0 || parts.length === 0) parts.push(`${secs} 秒`)
-
-  return parts.join(' ')
+  return formatWholeSeconds(seconds)
 }
 
-/** 格式化毫秒耗时，不足 1 秒显示毫秒，满 1 分钟后显示整秒的时分秒。 */
+/**
+ * 格式化毫秒耗时，规则与后端 helpers.FormatDuration 保持一致：
+ * - <= 0 或非有限数返回 "0 ms"；正值不足 1 ms 返回 "<1 ms"；
+ * - 1 ms 至不足 1 秒按四舍五入输出 ms（满 1000 ms 进位到秒）；
+ * - 1 秒至不足 1 分钟四舍五入最多保留 2 位小数并去尾零（满 60 秒进位到分钟）；
+ * - 满 1 分钟按整秒拆分为 天 / 小时 / 分 / 秒，省略为 0 的段（单独整分钟输出 "N 分钟"）。
+ */
 export const formatDurationMs = (milliseconds: number): string => {
-  if (!Number.isFinite(milliseconds) || milliseconds < 1) return '<1 ms'
-  const roundedMs = Math.round(milliseconds)
-  if (roundedMs < 1000) return `${roundedMs} ms`
-  if (roundedMs < 60000) return `${Math.floor(roundedMs / 10) / 100} 秒`
-  return formatDuration(roundedMs / 1000)
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '0 ms'
+  if (milliseconds < 1) return '<1 ms'
+  if (milliseconds < 1000) {
+    const roundedMs = Math.round(milliseconds)
+    return roundedMs < 1000 ? `${roundedMs} ms` : '1 秒'
+  }
+  if (milliseconds < 60000) {
+    const centis = Math.round(milliseconds / 10)
+    if (centis >= 6000) return '1 分钟'
+    const whole = Math.floor(centis / 100)
+    const frac = centis % 100
+    if (frac === 0) return `${whole} 秒`
+    if (frac % 10 === 0) return `${whole}.${frac / 10} 秒`
+    return `${whole}.${String(frac).padStart(2, '0')} 秒`
+  }
+  return formatWholeSeconds(milliseconds / 1000)
 }

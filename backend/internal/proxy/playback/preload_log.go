@@ -243,7 +243,7 @@ func (event preloadEvent) message() string {
 			}
 		}
 	}
-	message += fmt.Sprintf("，耗时=%dms", event.elapsed.Milliseconds())
+	message += fmt.Sprintf("，耗时=%s", helpers.FormatDuration(event.elapsed))
 	if event.level == helpers.LogLevelWarn {
 		if event.cooldown > 0 {
 			target := "账号"

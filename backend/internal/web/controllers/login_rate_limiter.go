@@ -258,5 +258,5 @@ func writeLoginRateLimited(c *gin.Context, wait time.Duration) {
 	seconds := max(1, int((wait+time.Second-1)/time.Second))
 	c.Header("Retry-After", strconv.Itoa(seconds))
 	c.Header("Cache-Control", "no-store, private")
-	httpapi.Failure(c, http.StatusTooManyRequests, httpapi.Error{Code: "RATE_LIMITED", Message: fmt.Sprintf("请求过于频繁，请 %d 秒后再试", seconds)})
+	httpapi.Failure(c, http.StatusTooManyRequests, httpapi.Error{Code: "RATE_LIMITED", Message: fmt.Sprintf("请求过于频繁，请 %s后再试", helpers.FormatDuration(time.Duration(seconds)*time.Second))})
 }

@@ -115,5 +115,5 @@ func WaitForProcessExit(pid int, timeout time.Duration) error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return fmt.Errorf("进程 %d 在 %s 内未退出", pid, timeout)
+	return fmt.Errorf("进程 %d 在 %s内未退出", pid, FormatDuration(timeout))
 }

@@ -468,11 +468,11 @@ func (c *Client) doRequestWithLogger(ctx context.Context, logger *helpers.QLogge
 
 		if logger != nil {
 			if err != nil {
-				logger.Warnf("%s %s 请求失败，%.2f 秒后重试（第 %d 次尝试），错误：%s",
-					method, path, delay.Seconds(), attempt+1, helpers.SafeLogError(err, c.apiKey, c.accessToken))
+				logger.Warnf("%s %s 请求失败，%s后重试（第 %d 次尝试），错误：%s",
+					method, path, helpers.FormatDuration(delay), attempt+1, helpers.SafeLogError(err, c.apiKey, c.accessToken))
 			} else {
-				logger.Warnf("%s %s 返回 HTTP %d，%.2f 秒后重试（第 %d 次尝试）",
-					method, path, resp.StatusCode, delay.Seconds(), attempt+1)
+				logger.Warnf("%s %s 返回 HTTP %d，%s后重试（第 %d 次尝试）",
+					method, path, resp.StatusCode, helpers.FormatDuration(delay), attempt+1)
 			}
 		}
 

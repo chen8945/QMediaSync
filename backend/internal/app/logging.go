@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"qmediasync/internal/helpers"
-	"qmediasync/internal/updater/github"
 )
 
 func initLogger() {
@@ -21,7 +20,6 @@ func initLogger() {
 	helpers.TMDBLog = helpers.NewLogger(logConfig.TMDB, false, true)
 	helpers.BaiduPanLog = helpers.NewLogger(logConfig.BaiduPan, false, true)
 	applyBootLogLevelOverrideWithWarn(helpers.AppLogger, logConfig.Level)
-	github.SetLogPrintf(func(format string, args ...any) { helpers.AppLogger.Infof(format, args...) })
 	helpers.WarnUnsafeSensitiveLogIfEnabled()
 }
 

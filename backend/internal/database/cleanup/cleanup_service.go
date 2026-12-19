@@ -246,7 +246,7 @@ func (s *CleanupService) execute(ctx context.Context, opts CleanupOptions, light
 	if helpers.AppLogger != nil {
 		helpers.AppLogger.Infof("[数据库清理] %s", result.Summary)
 		helpers.AppLogger.Debugf(
-			"[数据库清理] 明细：syncs=%d download_tasks=%d upload_tasks=%d upload_sessions=%d strm_generation_tasks=%d strm_webhook_requests=%d directory_upload_processed_files=%d webhook_records=%d webhook_targets=%d observed_evidence_indices=%d refresh_tasks=%d item_states=%d item_memberships=%d item_evidences=%d user_sessions=%d sync_path_idempotency_records=%d directory_operations=%d scrape_media_files=%d media=%d media_seasons=%d media_episodes=%d backup_records=%d compacted=%t lightweight_sqlite=%t elapsed=%s",
+			"[数据库清理] 明细：syncs=%d download_tasks=%d upload_tasks=%d upload_sessions=%d strm_generation_tasks=%d strm_webhook_requests=%d directory_upload_processed_files=%d webhook_records=%d webhook_targets=%d observed_evidence_indices=%d refresh_tasks=%d item_states=%d item_memberships=%d item_evidences=%d user_sessions=%d sync_path_idempotency_records=%d directory_operations=%d scrape_media_files=%d media=%d media_seasons=%d media_episodes=%d backup_records=%d compacted=%t lightweight_sqlite=%t elapsed_ms=%d",
 			details.syncs,
 			details.downloadTasks,
 			details.uploadTasks,
@@ -271,7 +271,7 @@ func (s *CleanupService) execute(ctx context.Context, opts CleanupOptions, light
 			details.backupRecords,
 			result.Compacted,
 			details.lightweightSQLiteMaintRan,
-			time.Since(startedAt).Round(time.Millisecond),
+			time.Since(startedAt).Milliseconds(),
 		)
 	}
 

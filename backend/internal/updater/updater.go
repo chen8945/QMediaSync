@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"qmediasync/internal/helpers"
@@ -22,14 +23,24 @@ import (
 // ErrReleaseUnavailable 表示已取得发布列表，但指定版本或当前系统的下载文件不存在。
 var ErrReleaseUnavailable = errors.New("release target unavailable")
 
+type httpStatusError struct {
+	code int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("HTTP 状态码：%d", e.code)
+}
+
 const (
 	defaultMaxReleaseJSONBytes    int64 = 16 * 1024 * 1024  // 16 MiB
 	defaultMaxReleaseArchiveBytes int64 = 512 * 1024 * 1024 // 512 MiB
+	defaultDownloadIdleTimeout          = 60 * time.Second  // 收到响应头后连续无字节进展的空闲读超时
 )
 
 var (
 	maxReleaseJSONBytes    = defaultMaxReleaseJSONBytes
 	maxReleaseArchiveBytes = defaultMaxReleaseArchiveBytes
+	downloadIdleTimeout    = defaultDownloadIdleTimeout
 )
 
 // 扩展 GitHubRelease 结构体
@@ -450,13 +461,16 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 		userAgent = defaultUpdaterUserAgent
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+
+	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return fmt.Errorf("创建下载请求失败：%w", err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	// 浅拷贝客户端并取消固定总超时，避免大体积发布包在慢链路下被 30 秒截断；生命周期由 ctx 控制。
+	// 浅拷贝客户端并取消固定总超时，避免大体积发布包在慢链路下被 30 秒截断；改由调用方 ctx 与下方无进展空闲超时控制生命周期。
 	streamClient := *client
 	streamClient.Timeout = 0
 
@@ -467,7 +481,7 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载发布资产失败，HTTP 状态码：%d", resp.StatusCode)
+		return fmt.Errorf("下载发布资产失败：%w", httpStatusError{code: resp.StatusCode})
 	}
 	if resp.ContentLength > maxReleaseArchiveBytes {
 		return fmt.Errorf("更新包大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxReleaseArchiveBytes))
@@ -494,6 +508,19 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 	buffer := make([]byte, 32*1024)
 	lastProgressUpdate := time.Now()
 
+	var (
+		idleTimedOut atomic.Bool
+		idleTimer    *time.Timer
+	)
+	idleTimeout := downloadIdleTimeout
+	if idleTimeout > 0 {
+		idleTimer = time.AfterFunc(idleTimeout, func() {
+			idleTimedOut.Store(true)
+			cancelRead()
+		})
+		defer idleTimer.Stop()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -503,6 +530,9 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 
 		n, rerr := limitedBody.Read(buffer)
 		if n > 0 {
+			if idleTimer != nil {
+				idleTimer.Reset(idleTimeout)
+			}
 			if bytesRead+int64(n) > maxReleaseArchiveBytes {
 				return fmt.Errorf("更新包大小超出限制（超过 %s）", helpers.FormatBytes(maxReleaseArchiveBytes))
 			}
@@ -519,6 +549,12 @@ func DownloadReleaseAssetWithClient(ctx context.Context, client *http.Client, do
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				break
+			}
+			if idleTimedOut.Load() && ctx.Err() == nil {
+				return fmt.Errorf("下载更新包超时（连续 %s 未收到数据）", helpers.FormatDuration(idleTimeout))
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			return fmt.Errorf("读取更新包数据失败：%w", rerr)
 		}
@@ -570,7 +606,7 @@ func fetchBoundedVerificationAssetWithClient(ctx context.Context, client *http.C
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP 状态码：%d", resp.StatusCode)
+		return nil, httpStatusError{code: resp.StatusCode}
 	}
 	if resp.ContentLength > maxBytes {
 		return nil, fmt.Errorf("校验文件大小超出限制（%s）", helpers.FormatBytesExceed(resp.ContentLength, maxBytes))

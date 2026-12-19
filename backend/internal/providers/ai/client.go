@@ -317,11 +317,11 @@ func (c *Client) doRequest(ctx context.Context, buildSpec func() cloudkit.Reques
 
 		if helpers.AppLogger != nil {
 			if err != nil {
-				helpers.AppLogger.Warnf("AI %s 请求失败，将在 %.2f 秒后重试（第 %d 次），原因：%s",
-					c.protocol, delay.Seconds(), attempt+1, helpers.SafeLogError(err, c.apiKey))
+				helpers.AppLogger.Warnf("AI %s 请求失败，将在 %s后重试（第 %d 次），原因：%s",
+					c.protocol, helpers.FormatDuration(delay), attempt+1, helpers.SafeLogError(err, c.apiKey))
 			} else {
-				helpers.AppLogger.Warnf("AI %s 返回 HTTP %d，将在 %.2f 秒后重试（第 %d 次）",
-					c.protocol, resp.StatusCode, delay.Seconds(), attempt+1)
+				helpers.AppLogger.Warnf("AI %s 返回 HTTP %d，将在 %s后重试（第 %d 次）",
+					c.protocol, resp.StatusCode, helpers.FormatDuration(delay), attempt+1)
 			}
 		}
 

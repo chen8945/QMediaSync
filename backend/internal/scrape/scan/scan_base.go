@@ -246,8 +246,8 @@ func (s *scanBaseImpl) shouldRetryPage(workerID int, pathID string, retryCount i
 		return false, false
 	}
 	delay := scanPageRetryBackoff << retryCount
-	helpers.AppLogger.Warnf("worker %d 处理目录 %s 失败，%v 后进行第 %d/%d 次重试：原因=%q，错误类型=%T",
-		workerID, pathID, delay, retryCount+1, scanPageMaxRetries, helpers.SafeLogError(err), err)
+	helpers.AppLogger.Warnf("worker %d 处理目录 %s 失败，%s后进行第 %d/%d 次重试：原因=%q，错误类型=%T",
+		workerID, pathID, helpers.FormatDuration(delay), retryCount+1, scanPageMaxRetries, helpers.SafeLogError(err), err)
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

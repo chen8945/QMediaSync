@@ -34,6 +34,7 @@
 - **日志与脱敏**：
   - 日志底层位于 `internal/logging`，业务沿用 `helpers.QLogger`（`AppLogger`、`V115Log`、`OpenListLog`、`BaiduPanLog`、`TMDBLog`）；可用级别为 `Infof`、`Warnf`、`Errorf`、`Debugf`、`Fatalf`、`RequiredWarnf`。
   - 业务侧容量与体积日志统一使用 `helpers.FormatBytes`（按 1024 进制展示 `B` 至 `PB`，最多保留两位小数并去除尾零）；真实大小双值比较使用 `helpers.FormatBytesExceed`（超限时舍入同值自动补超出差值）或 `helpers.FormatBytesBelow`（低于下限时舍入同值自动补差值），`LimitReader(r, limit+1)` 等截断超限提示只展示上限，避免出现相同数值的比较。`internal/logging`（L0）与 `internal/mediautil`（L1）不越界依赖 `helpers`，底层超限报错保持简洁文案，精确字节数仅在 `stderr` 或 `DEBUG` 日志中记录。
+  - 业务侧面向人工阅读的耗时、重试等待与限流提示统一使用 `helpers.FormatDuration`（毫秒值使用薄封装 `helpers.FormatDurationMs`，与前端 `formatDuration`/`formatDurationMs` 对齐）：`<= 0` 返回 `0 毫秒`，正值不足 1 毫秒返回 `<1 毫秒`，亚秒四舍五入输出毫秒，秒级四舍五入最多保留两位小数并去尾零（满 60 秒进位），满 1 分钟拆分为 `天 / 小时 / 分 / 秒` 并省略零段（单独整分钟输出 `N 分钟`）。带单位的结构化诊断字段（如 `耗时_ms=%d`、`queue_wait_ms=%d`）、协议头（`Retry-After`）、JSON/DB/SSE 数值字段、配置范围校验报错与媒体进度时间码保持原有固定单位。
   - 普通日志与错误投影必须经 `helpers.RedactSensitiveLog`、`helpers.SafeLogText`、`helpers.WithLogSecrets`、`helpers.SafeLogError` 清理已知密钥及 `token`/`cookie`/`authorization`/`password` 等字段，严禁在日志或错误中回显原始凭据与鉴权查询参数。
 
 ## HTTP 响应与请求契约

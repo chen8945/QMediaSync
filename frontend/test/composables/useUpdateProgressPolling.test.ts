@@ -424,6 +424,28 @@ describe('useUpdate 请求失败', () => {
     expect(getMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    '无法连接自定义 GitHub 镜像，请检查自定义 GitHub 镜像地址设置后重试',
+    '无法通过出站代理连接 GitHub，请检查代理设置后重试',
+  ])('失败终态对已知安全的通道原因透传展示：%s', async (safeReason) => {
+    const { update, wrapper } = await mountUpdate()
+    getMock.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        status: 200,
+        data: { status: 'failed', error_message: safeReason },
+      },
+    })
+    await update.updateToVersion('v-next')
+    await flushPromises()
+    expect(update.isUpdating.value).toBe(false)
+    expect(ElMessage.error).toHaveBeenCalledWith({
+      message: safeReason,
+      duration: 5000,
+    })
+    wrapper.unmount()
+  })
+
   it('业务失败后的延迟重置不覆盖新任务', async () => {
     const { update, wrapper } = await mountUpdate()
     getMock.mockResolvedValueOnce({
