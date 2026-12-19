@@ -2,6 +2,8 @@
 import {
   computed,
   defineAsyncComponent,
+  defineComponent,
+  h,
   inject,
   nextTick,
   onBeforeUnmount,
@@ -52,9 +54,32 @@ import {
   type HomeLayoutPrefs,
 } from '@/utils/homeLayoutPrefs'
 
-const HourlyStatsChart = defineAsyncComponent(
-  () => import('@/components/dashboard/HourlyStatsChart.vue'),
-)
+// 异步加载趋势图 chunk 期间渲染零依赖等高占位，避免注释节点被 Bento 误判为空槽位导致前序卡片瞬态换列。
+const HourlyStatsChartPlaceholder = defineComponent({
+  name: 'HourlyStatsChartPlaceholder',
+  setup() {
+    return () =>
+      h(
+        DashboardCard,
+        {
+          class: 'v115-chart-async-placeholder',
+          title: '24 小时请求趋势',
+          ariaLabel: '请求趋势',
+          iconTone: 'teal',
+          loading: true,
+        },
+        {
+          skeleton: () => h('div', { class: 'v115-chart-async-skeleton', 'aria-hidden': 'true' }),
+        },
+      )
+  },
+})
+
+const HourlyStatsChart = defineAsyncComponent({
+  loader: () => import('@/components/dashboard/HourlyStatsChart.vue'),
+  loadingComponent: HourlyStatsChartPlaceholder,
+  delay: 0,
+})
 const AppLogViewer = defineAsyncComponent(() => import('@/components/log/AppLogViewer.vue'))
 // 仅在进入自定义布局编辑态时按需加载编辑条，正常浏览零开销。
 const HomeLayoutEditorBar = defineAsyncComponent(
@@ -907,6 +932,13 @@ onBeforeUnmount(() => {
 .v115-expanded-note {
   font-size: var(--qms-font-size-micro, 12px);
   color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.v115-chart-async-placeholder :deep(.v115-chart-async-skeleton) {
+  width: 100%;
+  height: 216px;
+  border-radius: var(--qms-radius-control, 10px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
 }
 
 .notice-list {

@@ -29,6 +29,17 @@ export interface HomeBentoPlacement {
   rowSpan: number
 }
 
+interface MeasuredBentoCard extends HomeBentoCardSpec {
+  rowSpan: number
+  activeIndex: number
+}
+
+interface SkylineCandidate {
+  colStart: number
+  y: number
+  gapArea: number
+}
+
 const resolveHtmlElement = (
   target: Element | ComponentPublicInstance | null,
 ): HTMLElement | null => {
@@ -48,10 +59,140 @@ const readEntryBlockSize = (entry: ResizeObserverEntry): number | undefined => {
   return undefined
 }
 
+const collectCandidateStarts = (colHeights: readonly number[], span: HomeCardSpan): number[] => {
+  const maxStart = BENTO_GRID_COLUMNS - span
+  if (maxStart <= 0) return [0]
+
+  const candidates: number[] = [0]
+  for (let c = 1; c < maxStart; c += 1) {
+    if (colHeights[c - 1]! !== colHeights[c]!) {
+      candidates.push(c)
+    }
+  }
+  candidates.push(maxStart)
+  return candidates
+}
+
+const evaluateCandidate = (
+  colHeights: readonly number[],
+  span: HomeCardSpan,
+  colStart: number,
+): SkylineCandidate => {
+  let y = 0
+  for (let i = colStart; i < colStart + span; i += 1) {
+    const colHeight = colHeights[i]!
+    if (colHeight > y) y = colHeight
+  }
+  let gapArea = 0
+  for (let i = colStart; i < colStart + span; i += 1) {
+    gapArea += y - colHeights[i]!
+  }
+  return { colStart, y, gapArea }
+}
+
+const compareSkylineCandidates = (a: SkylineCandidate, b: SkylineCandidate): number => {
+  if (a.y !== b.y) return a.y - b.y
+  if (a.gapArea !== b.gapArea) return a.gapArea - b.gapArea
+  return a.colStart - b.colStart
+}
+
+/**
+ * 判断候选位置是否会把一个尚未被切碎的宽平台劈裂，导致后续宽卡无法整块承接。
+ * 仅依赖当前列高与后续卡片的静态列宽（不读取后续卡片高度），保证后序卡片异步增高永不反噬前序卡片。
+ */
+const isHarmfulPlatformSplit = (
+  colHeights: readonly number[],
+  span: HomeCardSpan,
+  candidate: SkylineCandidate,
+  activeSpecs: readonly HomeBentoCardSpec[],
+  activeIndex: number,
+): boolean => {
+  if (candidate.gapArea > 0) return false
+
+  let segStart = candidate.colStart
+  while (segStart > 0 && colHeights[segStart - 1] === candidate.y) {
+    segStart -= 1
+  }
+  let segEnd = candidate.colStart + span
+  while (segEnd < BENTO_GRID_COLUMNS && colHeights[segEnd] === candidate.y) {
+    segEnd += 1
+  }
+
+  const platformWidth = segEnd - segStart
+  if (platformWidth <= span || platformWidth >= BENTO_GRID_COLUMNS) {
+    return false
+  }
+
+  let leftRem = candidate.colStart - segStart
+  let rightRem = segEnd - (candidate.colStart + span)
+  const maxRem = Math.max(leftRem, rightRem)
+
+  for (let i = activeIndex + 1; i < activeSpecs.length; i += 1) {
+    const nextSpan = activeSpecs[i]!.span
+    if (nextSpan >= BENTO_GRID_COLUMNS) break
+
+    // 若原宽平台原本可整块承接该宽卡，而切分后的最大残片已放不下，则视为有害劈裂
+    if (nextSpan <= platformWidth && nextSpan > maxRem) {
+      return true
+    }
+
+    // 后续小卡若可恰好填满残余宽度（如两张 4 列卡拼满 8 列低谷），则不算有害劈裂
+    if (nextSpan <= leftRem) {
+      leftRem -= nextSpan
+    } else if (nextSpan <= rightRem) {
+      rightRem -= nextSpan
+    }
+    if (leftRem === 0 && rightRem === 0) {
+      return false
+    }
+  }
+
+  return false
+}
+
+const selectSkylineCandidate = (
+  colHeights: readonly number[],
+  current: MeasuredBentoCard,
+  activeSpecs: readonly HomeBentoCardSpec[],
+): SkylineCandidate => {
+  const candidates = collectCandidateStarts(colHeights, current.span)
+    .map((colStart) => evaluateCandidate(colHeights, current.span, colStart))
+    .sort(compareSkylineCandidates)
+
+  const primary = candidates[0]!
+  if (
+    candidates.length === 1 ||
+    !isHarmfulPlatformSplit(colHeights, current.span, primary, activeSpecs, current.activeIndex)
+  ) {
+    return primary
+  }
+
+  const nonSplitting = candidates.find(
+    (candidate) =>
+      candidate !== primary &&
+      candidate.gapArea <= primary.gapArea &&
+      !isHarmfulPlatformSplit(
+        colHeights,
+        current.span,
+        candidate,
+        activeSpecs,
+        current.activeIndex,
+      ),
+  )
+
+  // 仅当放进宽平台后会把平台顶得比非劈裂轨道更高（无法完整沉入凹槽）时，保留轨道不劈裂；
+  // 若非劈裂轨道高出整张卡片以上（primary.y + rowSpan <= nonSplitting.y），允许自然跨轨补位。
+  if (nonSplitting && primary.y + current.rowSpan > nonSplitting.y) {
+    return nonSplitting
+  }
+  return primary
+}
+
 /**
  * 计算 12 列 Skyline 选位：
- * 优先选可放置的最低行高 `y`；同等 `y` 下优先选与上方接缝落差面积（`gapArea`）最小的列，
- * 避免右列高卡展开时其下方宽卡被迫横跳至左侧跨缝占位，同时允许小卡自然补入左侧空位。
+ * 优先选最低行高 `y` 与最小接缝落差面积 `gapArea`；
+ * 当最低候选会把宽平台劈裂且后续存在依赖该宽度的宽卡、同时当前卡片无法完整沉入该凹槽时，
+ * 改选同级非劈裂轨道，兼顾轨道稳定与大高度差自然补位，且前序卡片位置严格不受后序卡片高度变化影响。
  */
 export function computeHomeBentoPlacements(
   specs: readonly HomeBentoCardSpec[],
@@ -59,62 +200,34 @@ export function computeHomeBentoPlacements(
   emptySlots: Readonly<Partial<Record<HomeCardId, boolean>>>,
 ): Partial<Record<HomeCardId, HomeBentoPlacement>> {
   const placements: Partial<Record<HomeCardId, HomeBentoPlacement>> = {}
-  const colHeights = new Array<number>(BENTO_GRID_COLUMNS).fill(0)
+  const activeSpecs: HomeBentoCardSpec[] = []
+  const measured: MeasuredBentoCard[] = []
   const unmeasured: HomeBentoCardSpec[] = []
 
   for (const spec of specs) {
-    const { id, span } = spec
+    const { id } = spec
     if (emptySlots[id]) continue
+    const activeIndex = activeSpecs.length
+    activeSpecs.push(spec)
     const rowSpan = rowSpans[id]
     if (!rowSpan || rowSpan <= 0) {
       unmeasured.push(spec)
       continue
     }
+    measured.push({ ...spec, rowSpan, activeIndex })
+  }
 
-    const maxStart = BENTO_GRID_COLUMNS - span
-    const candidates: number[] = [0]
-    for (let c = 1; c < maxStart; c++) {
-      if (colHeights[c - 1]! !== colHeights[c]!) {
-        candidates.push(c)
-      }
+  const colHeights = new Array<number>(BENTO_GRID_COLUMNS).fill(0)
+  for (const card of measured) {
+    const chosen = selectSkylineCandidate(colHeights, card, activeSpecs)
+    placements[card.id] = {
+      colStart: chosen.colStart,
+      span: card.span,
+      rowStart: chosen.y,
+      rowSpan: card.rowSpan,
     }
-    if (maxStart > 0) {
-      candidates.push(maxStart)
-    }
-
-    let bestCol = 0
-    let bestY = Number.POSITIVE_INFINITY
-    let bestGapArea = Number.POSITIVE_INFINITY
-
-    for (const c of candidates) {
-      let y = 0
-      for (let i = c; i < c + span; i++) {
-        const colHeight = colHeights[i]!
-        if (colHeight > y) y = colHeight
-      }
-      let gapArea = 0
-      for (let i = c; i < c + span; i++) {
-        gapArea += y - colHeights[i]!
-      }
-      if (
-        y < bestY ||
-        (y === bestY && gapArea < bestGapArea) ||
-        (y === bestY && gapArea === bestGapArea && c < bestCol)
-      ) {
-        bestCol = c
-        bestY = y
-        bestGapArea = gapArea
-      }
-    }
-
-    placements[id] = {
-      colStart: bestCol,
-      span,
-      rowStart: bestY,
-      rowSpan,
-    }
-    const nextBottom = bestY + rowSpan
-    for (let i = bestCol; i < bestCol + span; i++) {
+    const nextBottom = chosen.y + card.rowSpan
+    for (let i = chosen.colStart; i < chosen.colStart + card.span; i += 1) {
       colHeights[i] = nextBottom
     }
   }

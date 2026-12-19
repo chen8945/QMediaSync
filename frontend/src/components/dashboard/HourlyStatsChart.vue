@@ -338,10 +338,7 @@ onBeforeUnmount(() => {
       <div class="chart-skeleton" aria-hidden="true">
         <el-skeleton animated>
           <template #template>
-            <el-skeleton-item
-              variant="rect"
-              style="width: 100%; height: 180px; border-radius: 8px"
-            />
+            <el-skeleton-item variant="rect" class="chart-skeleton-rect" />
           </template>
         </el-skeleton>
       </div>
@@ -763,12 +760,15 @@ onBeforeUnmount(() => {
   height: 2.5px;
   border-radius: 2px;
 }
+.chart-card {
+  --chart-plot-height: 216px;
+}
 .chart-plot {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 216px;
+  min-height: var(--chart-plot-height);
   border-radius: var(--qms-radius-control, 10px);
 }
 .chart-plot:focus-visible,
@@ -780,7 +780,7 @@ onBeforeUnmount(() => {
 svg {
   display: block;
   width: 100%;
-  height: 216px;
+  height: var(--chart-plot-height);
   touch-action: pan-y;
   cursor: pointer;
 }
@@ -997,19 +997,31 @@ svg {
   }
 }
 .chart-skeleton {
-  padding: 4px 0;
+  padding: 0;
+}
+
+.chart-skeleton :deep(.chart-skeleton-rect) {
+  width: 100%;
+  height: var(--chart-plot-height);
+  border-radius: var(--qms-radius-control, 10px);
 }
 
 .chart-compact-empty {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 120px;
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
+  align-self: stretch;
+  width: 100%;
+  min-height: var(--chart-plot-height);
+  box-sizing: border-box;
+  padding: 20px 16px;
+  gap: 6px 8px;
+  text-align: center;
+  border-radius: var(--qms-radius-inner, 12px);
+  background: var(--qms-bg-grouped, var(--el-fill-color-light));
   font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .axis-labels {

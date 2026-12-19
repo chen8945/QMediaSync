@@ -179,10 +179,19 @@ describe('首页小时趋势', () => {
     expect(queuedFrames.size).toBe(0)
   })
 
-  it('空小时数据不生成图表或保留无效的键盘入口', async () => {
-    const { wrapper: empty } = await render(data([]))
-    expect(empty.find('svg[role="img"]').exists()).toBe(false)
-    expect(empty.find('[tabindex="0"]').exists()).toBe(false)
+  it('空小时数据展示空态并支持重新加载恢复，不生成无效键盘入口', async () => {
+    const { wrapper, get } = await render(data([]))
+    expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
+    expect(wrapper.find('[tabindex="0"]').exists()).toBe(false)
+    const empty = wrapper.get('.chart-compact-empty')
+    expect(empty.text()).toContain('暂无请求趋势数据')
+
+    get.mockResolvedValueOnce(response(data(hours)))
+    await empty.get('button').trigger('click')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.chart-compact-empty').exists()).toBe(false)
+    expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
   })
 
   it('单点、全零及无效指标生成有限坐标，不把零请求画成柱形', async () => {
