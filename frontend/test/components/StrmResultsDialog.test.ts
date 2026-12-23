@@ -753,4 +753,313 @@ describe('STRM 后处理结果', () => {
       wrapper.unmount()
     }
   })
+
+  it('查看子项与翻页失败时保持原范围和页码一致，重开抽屉时先清空旧总数', async () => {
+    let resolveReopen!: (value: unknown) => void
+    const reopenPending = new Promise((resolve) => {
+      resolveReopen = resolve
+    })
+    get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockRejectedValueOnce(new Error('children failed'))
+      .mockRejectedValueOnce(new Error('page 2 failed'))
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockReturnValueOnce(reopenPending)
+
+    const wrapper = mount(StrmResultsDialog, {
+      props: { modelValue: true, syncPathId: 8 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: { ElDrawer: { name: 'ElDrawer', template: '<div><slot /></div>' } },
+      },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('1')
+
+      // 查看子项失败不提前切换标题与范围
+      await wrapper
+        .get('.el-table__body-wrapper .strm-results-dialog__children-btn')
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.strm-results-dialog__scope').exists()).toBe(false)
+      expect(wrapper.get('.el-table__body-wrapper .strm-results-dialog__id').text()).toBe('#5')
+
+      // 翻页失败保持第 1 页高亮，刷新仍请求第 1 页
+      await wrapper
+        .findAll('.el-pager li')
+        .find((item) => item.text() === '2')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('1')
+
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === '刷新结果')!
+        .trigger('click')
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ page: 1, page_size: 20 }),
+      })
+
+      // 关闭并重开抽屉时，在首屏响应返回前清空旧总数，不保留旧的 80 条分页状态
+      await wrapper.setProps({ modelValue: false })
+      await wrapper.setProps({ modelValue: true })
+      await flushPromises()
+      expect(wrapper.getComponent(ResponsivePagination).props('total')).toBe(0)
+      expect(wrapper.get('.btn-next').attributes('disabled')).toBeDefined()
+
+      resolveReopen({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 5 } },
+      })
+      await flushPromises()
+      expect(wrapper.getComponent(ResponsivePagination).props('total')).toBe(5)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('切换每页条数失败或被翻页打断时回退下拉框，末页改条数仅发一次第 1 页请求', async () => {
+    let resolveStaleResize!: (value: unknown) => void
+    const staleResizePending = new Promise((resolve) => {
+      resolveStaleResize = resolve
+    })
+    get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockRejectedValueOnce(new Error('resize failed'))
+      .mockReturnValueOnce(staleResizePending)
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+
+    const wrapper = mount(StrmResultsDialog, {
+      props: { modelValue: true, syncPathId: 8 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: { ElDrawer: { name: 'ElDrawer', template: '<div><slot /></div>' } },
+      },
+    })
+    try {
+      await flushPromises()
+
+      // 1) 改条数失败后下拉框回退为 20
+      wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 50)
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(20)
+
+      // 2) 再次选 50 在途期间直接点第 2 页：按 20 条请求第 2 页且下拉框回退为 20
+      wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 50)
+      await wrapper
+        .findAll('.el-pager li')
+        .find((item) => item.text() === '2')!
+        .trigger('click')
+      await flushPromises()
+      expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ page: 2, page_size: 20 }),
+      })
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('2')
+      expect(wrapper.getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(20)
+      resolveStaleResize({ status: 200, data: { status: 200, data: { items: rows, total: 80 } } })
+      await flushPromises()
+
+      // 3) 切到第 4 页后改每页 50 条：仅发 1 次第 1 页请求并同步新条数
+      await wrapper
+        .findAll('.el-pager li')
+        .find((item) => item.text() === '4')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('4')
+
+      get.mockClear()
+      wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 50)
+      await flushPromises()
+      expect(get).toHaveBeenCalledTimes(1)
+      expect(get).toHaveBeenCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ page: 1, page_size: 50 }),
+      })
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('1')
+      expect(wrapper.getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(50)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('KeepAlive 停用打断在途改条数后，重激活重开抽屉时下拉框回退到实际条数', async () => {
+    const active = ref(true)
+    const visible = ref(true)
+    get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 80 } },
+      })
+
+    const Host = defineComponent({
+      setup: () => () =>
+        h(KeepAlive, () =>
+          active.value
+            ? h(StrmResultsDialog, {
+                modelValue: visible.value,
+                'onUpdate:modelValue': (value: boolean) => {
+                  visible.value = value
+                },
+                syncPathId: 8,
+              })
+            : h('div', 'idle'),
+        ),
+    })
+
+    const wrapper = mount(Host, {
+      global: {
+        plugins: [ElementPlus],
+        stubs: { ElDrawer: { name: 'ElDrawer', template: '<div><slot /></div>' } },
+      },
+    })
+    try {
+      await flushPromises()
+      wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', 50)
+      active.value = false
+      await flushPromises()
+
+      active.value = true
+      await flushPromises()
+      visible.value = true
+      await flushPromises()
+
+      expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ page: 1, page_size: 20 }),
+      })
+      expect(wrapper.getComponent({ name: 'ElSelect' }).props('modelValue')).toBe(20)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('取消任务完成时若已有在途翻页，自动刷新沿用目标页码而不回退到第 1 页', async () => {
+    let resolveCancel!: (value: unknown) => void
+    const cancelPending = new Promise((resolve) => {
+      resolveCancel = resolve
+    })
+    let resolvePage2!: (value: unknown) => void
+    const page2Pending = new Promise((resolve) => {
+      resolvePage2 = resolve
+    })
+    get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          status: 200,
+          data: {
+            items: [
+              {
+                id: 51,
+                task_type: 'file',
+                file_name: 'pending.mkv',
+                status: 'running',
+              },
+            ],
+            total: 40,
+          },
+        },
+      })
+      .mockReturnValueOnce(page2Pending)
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          status: 200,
+          data: {
+            items: [
+              {
+                id: 72,
+                task_type: 'file',
+                file_name: 'page2.mkv',
+                status: 'completed',
+              },
+            ],
+            total: 40,
+          },
+        },
+      })
+    post.mockReturnValueOnce(cancelPending)
+
+    const wrapper = mount(StrmResultsDialog, {
+      attachTo: document.body,
+      props: { modelValue: true, syncPathId: 9 },
+      global: {
+        plugins: [ElementPlus],
+        stubs: {
+          ElDrawer: {
+            name: 'ElDrawer',
+            template: '<div><slot /></div>',
+          },
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      await wrapper.get('.el-table__body-wrapper .strm-results-dialog__cancel-btn').trigger('click')
+      await flushPromises()
+      const popover = document.body.querySelector('.qms-inline-confirm[aria-label*="取消"]')!
+      Array.from(popover.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === '取消任务')!
+        .click()
+      await flushPromises()
+
+      const page2 = wrapper.findAll('.el-pager li').find((item) => item.text() === '2')!
+      await page2.trigger('click')
+      await flushPromises()
+
+      resolveCancel({
+        status: 200,
+        data: {
+          status: 200,
+          message: 'STRM 任务已取消',
+          data: {
+            task: { id: 51, status: 'cancelled' },
+            cancelled_task_ids: [51],
+            already_cancelled: false,
+          },
+        },
+      })
+      await flushPromises()
+
+      expect(get).toHaveBeenLastCalledWith('/api/strm/tasks', {
+        params: expect.objectContaining({ page: 2, page_size: 20 }),
+      })
+      expect(wrapper.get('.el-pager li.is-active').text()).toBe('2')
+      expect(wrapper.get('.el-table__body-wrapper .strm-results-dialog__id').text()).toBe('#72')
+
+      resolvePage2({
+        status: 200,
+        data: { status: 200, data: { items: rows, total: 40 } },
+      })
+      await flushPromises()
+      expect(wrapper.get('.el-table__body-wrapper .strm-results-dialog__id').text()).toBe('#72')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

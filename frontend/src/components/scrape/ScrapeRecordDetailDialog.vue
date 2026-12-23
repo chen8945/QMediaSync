@@ -194,13 +194,6 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
-.detail-content {
-  height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-}
-
 .scrape-detail-card {
   min-width: 0;
 }
@@ -242,13 +235,5 @@ const emit = defineEmits<{
   max-height: 140px;
   overflow: auto;
   overscroll-behavior: contain;
-}
-
-@media (max-width: 768px) {
-  .detail-content {
-    max-height: min(62vh, calc(100vh - 180px));
-    max-height: min(62dvh, calc(100dvh - 180px));
-    overflow-y: auto;
-  }
 }
 </style>

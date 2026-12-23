@@ -177,7 +177,7 @@ defineExpose({
         align="center"
         :selectable="selectable"
       />
-      <el-table-column v-if="hasDetails" type="expand" :width="isMobile ? 42 : 42">
+      <el-table-column v-if="hasDetails" type="expand" :width="42">
         <template #default="{ row, $index }">
           <div v-if="$index >= 0" class="record-table-expand-body">
             <slot name="expand" :row="row">
@@ -323,10 +323,6 @@ defineExpose({
 
 .record-table--mobile :deep(.el-table-column--selection > .cell) {
   padding: 0 2px;
-}
-
-.record-table--mobile :deep(.el-table__expand-column > .cell) {
-  padding: 0;
 }
 
 .record-table--mobile :deep(.record-mobile-summary-column > .cell) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onDeactivated, ref, watch } from 'vue'
+import { computed, onDeactivated, ref, useTemplateRef, watch } from 'vue'
 import {
   cancelStrmTask,
   fetchStrmResults,
@@ -31,8 +31,26 @@ const items = ref<StrmResult[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+const paginationResetKey = ref(0)
 const parent = ref<StrmResult | undefined>(undefined)
+const tableRef = useTemplateRef<{ setScrollTop?: (top?: number) => void }>('tableRef')
 const loading = ref(false)
+let pendingQuery:
+  | {
+      page: number
+      pageSize: number
+      parent: StrmResult | undefined
+      scrollTop?: boolean
+    }
+  | undefined
+
+function clearPendingQuery(resetPageSizeUi = false) {
+  const hasPendingResize = Boolean(pendingQuery && pendingQuery.pageSize !== pageSize.value)
+  pendingQuery = undefined
+  if (resetPageSizeUi && hasPendingResize) {
+    paginationResetKey.value += 1
+  }
+}
 const cancellingIds = ref<Set<number>>(new Set())
 const hasActiveCancel = computed(() => cancellingIds.value.size > 0)
 const showInitialLoading = useDelayedFlag(() => loading.value && items.value.length === 0)
@@ -115,28 +133,59 @@ function formatChangeSummary(row: StrmResult): string {
   return parts.join('，')
 }
 
-async function load() {
+async function load(options?: {
+  page?: number
+  pageSize?: number
+  parent?: StrmResult | undefined
+  scrollTop?: boolean
+}) {
+  const targetPage = options?.page ?? page.value
+  const targetPageSize = options?.pageSize ?? pageSize.value
+  const targetParent = options && 'parent' in options ? options.parent : parent.value
+  if (
+    pendingQuery &&
+    pendingQuery.pageSize !== pageSize.value &&
+    targetPageSize === pageSize.value
+  ) {
+    paginationResetKey.value += 1
+  }
   const requestId = requestGate.next()
+  pendingQuery = {
+    page: targetPage,
+    pageSize: targetPageSize,
+    parent: targetParent,
+    scrollTop: options?.scrollTop,
+  }
   loading.value = true
   try {
     const result = await fetchStrmResults(http, {
-      page: page.value,
-      page_size: pageSize.value,
+      page: targetPage,
+      page_size: targetPageSize,
       upload_task_id: props.uploadTaskId,
       sync_path_id: props.syncPathId,
       directory_upload_rule_id: props.directoryUploadRuleId,
-      parent_task_id: parent.value?.id,
+      parent_task_id: targetParent?.id,
     })
     if (requestGate.isCurrent(requestId)) {
+      page.value = targetPage
+      pageSize.value = targetPageSize
+      parent.value = targetParent
       items.value = result.items
       total.value = result.total
+      if (options?.scrollTop) {
+        tableRef.value?.setScrollTop?.(0)
+      }
     }
   } catch (error) {
     if (requestGate.isCurrent(requestId)) {
+      if (options?.pageSize !== undefined && options.pageSize !== pageSize.value) {
+        paginationResetKey.value += 1
+      }
       notifyHttpError(error, '读取 STRM 结果失败')
     }
   } finally {
     if (requestGate.isCurrent(requestId)) {
+      pendingQuery = undefined
       loading.value = false
     }
   }
@@ -150,7 +199,7 @@ async function handleCancelTask(row: StrmResult) {
     if (!requestGate.isActive()) return
     const fallback = result.data.already_cancelled ? '该 STRM 任务已取消' : 'STRM 任务已取消'
     showOperationResult(result, fallback, { includeFallbackWithWarnings: false })
-    void load()
+    void load(pendingQuery)
   } catch (error) {
     if (!requestGate.isActive()) return
     notifyHttpError(error, '取消 STRM 任务失败')
@@ -159,18 +208,20 @@ async function handleCancelTask(row: StrmResult) {
   }
 }
 
-function resizePage() {
-  page.value = 1
-  void load()
+function handlePageChange(nextPage: number) {
+  void load({ page: nextPage, scrollTop: true })
+}
+
+function resizePage(nextPageSize: number) {
+  void load({ page: 1, pageSize: nextPageSize, scrollTop: true })
 }
 
 function showChildren(item?: StrmResult) {
-  parent.value = item
-  page.value = 1
-  void load()
+  void load({ parent: item, page: 1, scrollTop: true })
 }
 
 onDeactivated(() => {
+  clearPendingQuery(true)
   visible.value = false
   loading.value = false
 })
@@ -179,6 +230,7 @@ watch(
   () => [visible.value, props.uploadTaskId, props.syncPathId, props.directoryUploadRuleId],
   () => {
     requestGate.invalidate()
+    clearPendingQuery(true)
     if (!visible.value) {
       loading.value = false
       return
@@ -186,6 +238,7 @@ watch(
     parent.value = undefined
     page.value = 1
     items.value = []
+    total.value = 0
     void load()
   },
   { immediate: true },
@@ -197,7 +250,7 @@ watch(
     v-model="visible"
     title="STRM 后处理结果"
     direction="rtl"
-    size="min(920px, 100vw)"
+    size="min(1040px, 100vw)"
     class="strm-results-drawer"
     :close-on-click-modal="!hasActiveCancel"
     :close-on-press-escape="!hasActiveCancel"
@@ -213,7 +266,7 @@ watch(
         <el-button v-if="parent" :size="isMobile ? 'small' : 'default'" @click="showChildren()">
           返回任务列表
         </el-button>
-        <el-button :size="isMobile ? 'small' : 'default'" :loading="loading" @click="load">
+        <el-button :size="isMobile ? 'small' : 'default'" :loading="loading" @click="load()">
           刷新结果
         </el-button>
         <p v-if="parent" class="strm-results-dialog__scope qms-tabular">
@@ -226,28 +279,30 @@ watch(
       >
         <div v-if="isListRefreshing" class="qms-refresh-bar" aria-hidden="true" />
         <el-table
+          ref="tableRef"
           :class="['qms-table', { 'qms-refresh-dimmed': isListRefreshing }]"
           :inert="isListRefreshing || undefined"
           :data="items"
           row-key="id"
           :show-header="!isMobile"
+          height="100%"
           style="width: 100%"
           v-loading="showInitialLoading"
         >
           <template #empty>
             <el-empty description="暂无 STRM 后处理记录" :image-size="56">
-              <el-button size="small" :loading="loading" @click="load">刷新结果</el-button>
+              <el-button size="small" :loading="loading" @click="load()">刷新结果</el-button>
             </el-empty>
           </template>
           <template v-if="!isMobile">
-            <el-table-column prop="id" label="任务 ID" width="90">
+            <el-table-column prop="id" label="任务 ID" width="76">
               <template #default="{ row, $index }">
                 <span v-if="$index >= 0" class="strm-results-dialog__id qms-mono qms-tabular"
                   >#{{ row.id }}</span
                 >
               </template>
             </el-table-column>
-            <el-table-column label="来源" width="104">
+            <el-table-column label="来源" width="94">
               <template #default="{ row, $index }">
                 <template v-if="$index >= 0">
                   <el-tag
@@ -262,14 +317,14 @@ watch(
                 </template>
               </template>
             </el-table-column>
-            <el-table-column label="文件或目录" min-width="180">
+            <el-table-column label="文件或目录" min-width="200">
               <template #default="{ row, $index }">
                 <span v-if="$index >= 0" class="strm-results-dialog__target qms-mono">
                   {{ row.file_name || row.directory_path || row.path || '批量文件' }}
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="124">
+            <el-table-column label="状态" width="118">
               <template #default="{ row, $index }">
                 <el-tag
                   v-if="$index >= 0"
@@ -281,7 +336,7 @@ watch(
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="媒体库刷新" width="120">
+            <el-table-column label="媒体库刷新" width="132">
               <template #default="{ row, $index }">
                 <template v-if="$index >= 0">
                   <el-tag
@@ -296,7 +351,7 @@ watch(
                 </template>
               </template>
             </el-table-column>
-            <el-table-column label="结果说明" min-width="160">
+            <el-table-column label="结果说明" min-width="110">
               <template #default="{ row, $index }">
                 <template v-if="$index >= 0">
                   <div v-if="row.error_message" class="strm-results-dialog__error-message">
@@ -316,7 +371,7 @@ watch(
                 </template>
               </template>
             </el-table-column>
-            <el-table-column label="处理统计与操作" min-width="230">
+            <el-table-column label="处理统计与操作" min-width="170">
               <template #default="{ row, $index }">
                 <template v-if="$index >= 0">
                   <div class="strm-results-dialog__stats-cell">
@@ -470,13 +525,17 @@ watch(
           </el-table-column>
         </el-table>
       </div>
+      <!-- 保留空 @update:* 监听：Vue defineModel 需显式监听才能保持受控态，防止翻页或改条数失败后高亮漂移及切条数重复请求 -->
       <ResponsivePagination
+        :key="paginationResetKey"
         class="strm-results-dialog__pagination"
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
+        :current-page="page"
+        :page-size="pageSize"
         :total="total"
         :is-mobile="isMobile"
-        @current-change="load"
+        @update:current-page="() => {}"
+        @update:page-size="() => {}"
+        @current-change="handlePageChange"
         @size-change="resizePage"
       />
     </div>
@@ -488,6 +547,8 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: 100%;
+  min-height: 0;
 }
 
 .strm-results-dialog__tip {
@@ -515,14 +576,12 @@ watch(
 }
 
 .strm-results-dialog__table-wrap {
+  position: relative;
   border: 1px solid var(--qms-border-subtle);
   border-radius: var(--qms-radius-inner);
-  overflow: auto;
+  overflow: hidden;
   flex: 1 1 auto;
-  max-height: min(68vh, 640px);
-  max-height: min(68dvh, 640px);
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+  min-height: 200px;
 }
 
 .strm-results-dialog__id {
@@ -641,13 +700,6 @@ watch(
 
 .strm-results-dialog__pagination {
   margin-top: 4px;
-}
-
-@media (max-width: 768px) {
-  .strm-results-dialog__table-wrap {
-    max-height: min(52vh, 420px);
-    max-height: min(52dvh, 420px);
-  }
 }
 
 @media (max-width: 360px) {
