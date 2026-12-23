@@ -15,12 +15,15 @@
           :is-mobile="isMobile"
           :is-menu-open="isMenuOpen"
           :is-dark="isDark"
+          :theme-panel-open="themePanelOpen"
           :username="authStore.user?.username || ''"
           :logging-out="authStore.isLoggingOut"
           :has-update="hasUpdateBadge"
           @toggle-menu="toggleMenu"
           @close-menu="closeMenu"
-          @toggle-dark="toggleDark"
+          @toggle-theme-panel="handleToggleThemePanel"
+          @close-theme-panel="closeThemePanel(false)"
+          @open-runtime-log="handleOpenRuntimeLog"
           @logout="handleLogout"
         />
 
@@ -35,6 +38,8 @@
             :is-menu-open="isMenuOpen"
             :logging-out="authStore.isLoggingOut"
             @toggle-menu="toggleMenu"
+            @open-theme-panel="handleOpenThemePanel"
+            @open-runtime-log="handleOpenRuntimeLog"
             @logout="handleLogout"
           />
           <el-main
@@ -67,7 +72,15 @@
       </el-container>
     </div>
 
+    <ThemeQuickPanel
+      v-if="themePanelMounted && route.name !== 'login'"
+      :open="themePanelOpen"
+      :is-mobile="isMobile"
+      :anchor-el="themePanelAnchor"
+      @close="closeThemePanel"
+    />
     <GlobalBackupProgressDialog v-if="backupDialogActive" />
+    <GlobalRuntimeLogDialog v-if="runtimeLogDialogMounted && canUseGlobalShortcuts" />
     <QuickJumpPalette v-if="quickJumpMounted" :open="quickJumpOpen" @close="closeQuickJump" />
   </el-config-provider>
 </template>
@@ -89,6 +102,13 @@ import { useGlobalTaskActivity } from '@/composables/useGlobalTaskActivity'
 import { provideMobileHeaderTarget } from '@/composables/useMobileHeaderTarget'
 import { useQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
 import { provideQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
+import {
+  closeRuntimeLogDialog,
+  openRuntimeLogDialog,
+  restoreRuntimeLogReturnFocus,
+  runtimeLogDialogMounted,
+  runtimeLogDialogOpen,
+} from '@/composables/useRuntimeLogDialog'
 import { useTaskResultToasts } from '@/composables/useTaskResultToasts'
 import { useUpdateBadge } from '@/composables/useUpdateBadge'
 import { http } from '@/http/client'
@@ -101,6 +121,10 @@ import { useSettingFocusOnRoute } from '@/utils/settingFocus'
 const GlobalBackupProgressDialog = defineAsyncComponent(
   () => import('@/components/backup/GlobalBackupProgressDialog.vue'),
 )
+const GlobalRuntimeLogDialog = defineAsyncComponent(
+  () => import('@/components/shell/GlobalRuntimeLogDialog.vue'),
+)
+const ThemeQuickPanel = defineAsyncComponent(() => import('@/components/shell/ThemeQuickPanel.vue'))
 const QuickJumpPalette = defineAsyncComponent(
   () => import('@/components/shell/QuickJumpPalette.vue'),
 )
@@ -109,9 +133,12 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const { isMobile } = useDeviceType()
-const { isDark, toggleDark } = useAppearance()
+const { isDark } = useAppearance()
 provideMobileHeaderTarget()
 const isMenuOpen = ref(false)
+const themePanelMounted = ref(false)
+const themePanelOpen = ref(false)
+const themePanelAnchor = ref<HTMLElement | null>(null)
 const quickJumpMounted = ref(false)
 const quickJumpOpen = ref(false)
 const sidebarRef = useTemplateRef<InstanceType<typeof AppSidebar>>('sidebarRef')
@@ -123,10 +150,55 @@ const canUseGlobalShortcuts = computed(
   () => authStore.isAuthenticated && !isAuthIsolatedRoute(route.name),
 )
 
+const closeThemePanel = (restoreFocus = false) => {
+  const anchor = themePanelAnchor.value
+  themePanelOpen.value = false
+  if (restoreFocus && anchor && anchor.isConnected && !anchor.closest('[inert]')) {
+    anchor.focus({ preventScroll: true })
+  }
+}
+
+const handleOpenThemePanel = (triggerEl: HTMLElement | null) => {
+  const effectiveAnchor =
+    isMobile.value && triggerEl && sidebarRef.value?.containsElement?.(triggerEl)
+      ? (mobileHeaderRef.value?.getMenuToggleElement?.() ?? null)
+      : triggerEl
+  themePanelAnchor.value = effectiveAnchor
+  themePanelMounted.value = true
+  themePanelOpen.value = true
+}
+
+const handleToggleThemePanel = (triggerEl: HTMLElement | null) => {
+  if (themePanelOpen.value) {
+    closeThemePanel(false)
+    return
+  }
+  handleOpenThemePanel(triggerEl)
+}
+
 const openQuickJump = () => {
   if (!canUseGlobalShortcuts.value) return
+  if (themePanelOpen.value) {
+    closeThemePanel(true)
+  }
+  if (runtimeLogDialogOpen.value) {
+    restoreRuntimeLogReturnFocus()
+    closeRuntimeLogDialog({ restoreFocus: false })
+  }
+  sidebarRef.value?.closeLogoutIfOpen?.()
   quickJumpMounted.value = true
   quickJumpOpen.value = true
+}
+
+const handleOpenRuntimeLog = (triggerEl?: HTMLElement | null) => {
+  if (!canUseGlobalShortcuts.value) return
+  closeThemePanel(false)
+  sidebarRef.value?.closeLogoutIfOpen?.()
+  const fallbackTarget =
+    triggerEl === null && isMobile.value
+      ? (mobileHeaderRef.value?.getMenuToggleElement?.() ?? null)
+      : triggerEl
+  openRuntimeLogDialog(fallbackTarget)
 }
 
 provideQuickJumpTrigger(openQuickJump, canUseGlobalShortcuts)
@@ -137,8 +209,11 @@ const { hasUpdateBadge } = useUpdateBadge()
 useQuickJumpShortcut({
   enabled: canUseGlobalShortcuts,
   onTrigger: () => {
-    quickJumpMounted.value = true
-    quickJumpOpen.value = !quickJumpOpen.value
+    if (quickJumpOpen.value) {
+      quickJumpOpen.value = false
+      return
+    }
+    openQuickJump()
   },
 })
 
@@ -149,6 +224,14 @@ const closeQuickJump = () => {
 watch(canUseGlobalShortcuts, (enabled) => {
   if (!enabled) {
     quickJumpOpen.value = false
+    themePanelOpen.value = false
+    closeRuntimeLogDialog({ restoreFocus: false })
+  }
+})
+
+watch(runtimeLogDialogOpen, (isOpen) => {
+  if (isOpen) {
+    themePanelOpen.value = false
   }
 })
 
@@ -164,6 +247,7 @@ watch(
   () => route.fullPath,
   () => {
     isMenuOpen.value = false
+    themePanelOpen.value = false
   },
 )
 

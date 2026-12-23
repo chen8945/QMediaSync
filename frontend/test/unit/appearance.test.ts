@@ -20,7 +20,7 @@ import {
   type AppearanceConfig,
   type AppearanceStorageAdapter,
 } from '@/theme/appearance'
-import { BUILTIN_THEMES } from '@/theme/registry'
+import { BUILTIN_ACCENTS, BUILTIN_THEMES, resolveContrastingInk } from '@/theme/registry'
 import { reloadTaskToastPrefs } from '@/utils/taskToastPrefs'
 import AppAppearanceSettings from '@/views/settings/tabs/AppAppearanceSettings.vue'
 
@@ -88,70 +88,212 @@ describe('外观与主题引擎 (appearance)', () => {
     vi.restoreAllMocks()
   })
 
-  it('支持 4 套内置主题切换并正确同步 data-theme、html.dark 与 colorScheme', () => {
+  it('支持 6 套内置主题、日夜配对记忆、独立强调色及 data-theme/data-accent/colorScheme 同步', () => {
     initAppearance()
-    const { setTheme, toggleDark, resolvedTheme, isDark } = useAppearance()
+    const {
+      setTheme,
+      setAccent,
+      toggleDark,
+      resolvedTheme,
+      isDark,
+      lightThemeId,
+      darkThemeId,
+      accentPreference,
+    } = useAppearance()
 
     expect(BUILTIN_THEMES.map((item) => item.id)).toEqual([
       'light',
       'dark',
       'starlight',
-      'midnight-titanium',
+      'obsidian-emerald',
+      'studio-paper',
+      'cinema-amber',
     ])
-    expect(BUILTIN_THEMES.map((item) => item.preview.brand)).toEqual([
-      '#005ec2',
-      '#52a6ff',
-      '#0f685c',
-      '#38bdf8',
+    expect(BUILTIN_ACCENTS.map((item) => item.id)).toEqual([
+      'theme',
+      'blue',
+      'emerald',
+      'amber',
+      'rose',
+      'graphite',
     ])
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.hasAttribute('data-accent')).toBe(false)
     expect(document.documentElement.classList.contains('dark')).toBe(false)
     expect(document.documentElement.style.colorScheme).toBe('light')
 
+    // 分别选中特色浅色与深色后，日夜配对记忆生效
     setTheme('starlight')
     expect(resolvedTheme.value.id).toBe('starlight')
+    expect(lightThemeId.value).toBe('starlight')
     expect(isDark.value).toBe(false)
+
+    setTheme('cinema-amber')
+    expect(resolvedTheme.value.id).toBe('cinema-amber')
+    expect(darkThemeId.value).toBe('cinema-amber')
+    expect(isDark.value).toBe(true)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('cinema-amber')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    // toggleDark 在记忆的日夜配对（星光暖瓷 <-> 暗房琥珀）间切换
+    toggleDark()
     expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
     expect(document.documentElement.classList.contains('dark')).toBe(false)
-    expect(document.documentElement.style.colorScheme).toBe('light')
-
-    setTheme('midnight-titanium')
-    expect(resolvedTheme.value.id).toBe('midnight-titanium')
-    expect(isDark.value).toBe(true)
-    expect(document.documentElement.getAttribute('data-theme')).toBe('midnight-titanium')
-    expect(document.documentElement.classList.contains('dark')).toBe(true)
-    expect(document.documentElement.style.colorScheme).toBe('dark')
-
-    // 深色系下 toggleDark 切回晴空浅色，再切回午夜深邃
-    toggleDark()
-    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
-    expect(document.documentElement.classList.contains('dark')).toBe(false)
 
     toggleDark()
-    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('cinema-amber')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    // 独立强调色与跟随主题切换
+    setAccent('emerald')
+    expect(accentPreference.value).toBe('emerald')
+    expect(document.documentElement.getAttribute('data-accent')).toBe('emerald')
+
+    setAccent('theme')
+    expect(document.documentElement.hasAttribute('data-accent')).toBe(false)
 
     const persisted = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) || '{}')
-    expect(persisted.theme).toBe('dark')
+    expect(persisted.theme).toBe('cinema-amber')
+    expect(persisted.lightTheme).toBe('starlight')
+    expect(persisted.darkTheme).toBe('cinema-amber')
+    expect(persisted.accent).toBe('theme')
   })
 
-  it('支持 system 跟随系统深浅色并在系统偏好变更时自动切换', () => {
+  it('支持 system 跟随系统深浅色并在系统偏好变更时自动切换至记忆的日夜配对主题', () => {
     const media = installMatchMedia(true)
     initAppearance()
     const { setTheme, themePreference, resolvedTheme, isDark } = useAppearance()
 
+    setTheme('studio-paper')
+    setTheme('obsidian-emerald')
     setTheme('system')
     expect(themePreference.value).toBe('system')
-    expect(resolvedTheme.value.id).toBe('dark')
+    expect(resolvedTheme.value.id).toBe('obsidian-emerald')
     expect(isDark.value).toBe(true)
-    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('obsidian-emerald')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
 
     media.setMatches(false)
-    expect(resolvedTheme.value.id).toBe('light')
+    expect(resolvedTheme.value.id).toBe('studio-paper')
     expect(isDark.value).toBe(false)
-    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('studio-paper')
     expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
+  it('全部 6 套内置主题与 6 档强调色组合均满足 WCAG AA 正文、实心按钮、焦点环与勾选图标对比度契约', () => {
+    const readVars = (filePath: string, blockSelector?: RegExp): Record<string, string> => {
+      const css = readFileSync(resolve(process.cwd(), filePath), 'utf8')
+      const source = blockSelector ? (css.match(blockSelector)?.[1] ?? '') : css
+      const vars: Record<string, string> = {}
+      for (const match of source.matchAll(/(--qms-[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+        vars[match[1]!] = match[2]!.trim()
+      }
+      return vars
+    }
+
+    const resolveVar = (vars: Record<string, string>, name: string): string => {
+      let current = vars[name] ?? ''
+      let guard = 0
+      while (current.startsWith('var(') && guard < 5) {
+        const inner = current.match(/^var\((--[a-z0-9-]+)/i)?.[1]
+        if (!inner || !vars[inner]) break
+        current = vars[inner]!
+        guard += 1
+      }
+      return current
+    }
+
+    const hexToLuminance = (hex: string): number => {
+      const clean = hex.trim().replace('#', '')
+      const r = parseInt(clean.slice(0, 2), 16) / 255
+      const g = parseInt(clean.slice(2, 4), 16) / 255
+      const b = parseInt(clean.slice(4, 6), 16) / 255
+      const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+    }
+
+    const contrastRatio = (fg: string, bg: string): number => {
+      const l1 = hexToLuminance(fg)
+      const l2 = hexToLuminance(bg)
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+
+    const baseVars = readVars('src/assets/tokens.css', /:root\s*\{([\s\S]*?)\n\}/)
+    const accentsCss = readFileSync(resolve(process.cwd(), 'src/assets/themes/accents.css'), 'utf8')
+
+    for (const theme of BUILTIN_THEMES) {
+      const themeVars =
+        theme.id === 'light'
+          ? { ...baseVars }
+          : { ...baseVars, ...readVars(`src/assets/themes/${theme.id}.css`) }
+      const surface = resolveVar(themeVars, '--qms-bg-surface')
+      const canvas = resolveVar(themeVars, '--qms-bg-canvas')
+      const elevated = resolveVar(themeVars, '--qms-bg-elevated')
+
+      for (const textToken of [
+        '--qms-text-primary',
+        '--qms-text-regular',
+        '--qms-text-secondary',
+      ]) {
+        const fg = resolveVar(themeVars, textToken)
+        expect(
+          contrastRatio(fg, surface),
+          `${theme.id} ${textToken} on surface`,
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrastRatio(fg, canvas),
+          `${theme.id} ${textToken} on canvas`,
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+
+      for (const accent of BUILTIN_ACCENTS) {
+        const merged = { ...themeVars }
+        if (accent.id !== 'theme') {
+          const schemeRe =
+            theme.colorScheme === 'dark'
+              ? new RegExp(
+                  `html\\[data-accent='${accent.id}'\\]:where\\(\\.dark\\)\\s*\\{([\\s\\S]*?)\\}`,
+                )
+              : new RegExp(
+                  `html\\[data-accent='${accent.id}'\\]:where\\(:not\\(\\.dark\\)\\)\\s*\\{([\\s\\S]*?)\\}`,
+                )
+          const block = accentsCss.match(schemeRe)?.[1] ?? ''
+          for (const match of block.matchAll(/(--qms-[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+            merged[match[1]!] = match[2]!.trim()
+          }
+          expect(block, `${theme.id} + ${accent.id} icon-bg`).toContain('--qms-icon-bg:')
+          expect(block, `${theme.id} + ${accent.id} logo-q-b`).toContain('--qms-logo-q-b:')
+        }
+
+        const brand = resolveVar(merged, '--qms-brand')
+        const brandSolid = resolveVar(merged, '--qms-brand-solid')
+        const onBrand = resolveVar(merged, '--qms-on-brand')
+        expect(
+          contrastRatio(brand, surface),
+          `${theme.id} + ${accent.id} brand on surface`,
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrastRatio(brand, elevated),
+          `${theme.id} + ${accent.id} focus ring on elevated`,
+        ).toBeGreaterThanOrEqual(3)
+        expect(
+          contrastRatio(onBrand, brandSolid),
+          `${theme.id} + ${accent.id} on-brand on brand-solid`,
+        ).toBeGreaterThanOrEqual(4.5)
+
+        const swatchHex =
+          accent.id === 'theme'
+            ? theme.preview.brand
+            : theme.colorScheme === 'dark'
+              ? accent.darkColor
+              : accent.lightColor
+        const checkInk = resolveContrastingInk(swatchHex)
+        expect(
+          contrastRatio(checkInk, swatchHex),
+          `${theme.id} + ${accent.id} check ink on swatch`,
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 
   it('支持自定义 AppearanceStorageAdapter 异步加载与保存', async () => {
@@ -160,6 +302,9 @@ describe('外观与主题引擎 (appearance)', () => {
       load: async () => ({
         version: 1,
         theme: 'starlight',
+        accent: 'amber',
+        lightTheme: 'starlight',
+        darkTheme: 'cinema-amber',
         customCss: '.qms-card { border-radius: 14px; }',
         customCssEnabled: true,
       }),
@@ -347,7 +492,7 @@ describe('外观与主题引擎 (appearance)', () => {
       APPEARANCE_STORAGE_KEY,
       JSON.stringify({
         version: 1,
-        theme: 'midnight-titanium',
+        theme: 'cinema-amber',
         customCssEnabled: true,
       }),
     )
@@ -444,6 +589,47 @@ describe('外观与主题引擎 (appearance)', () => {
 
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
     expect(document.documentElement.getAttribute('data-safe-theme')).toBe('1')
+
+    // 场景 3：正常保存的 system 配对与独立强调色在首绘前同步写入 DOM
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'system',
+        accent: 'amber',
+        lightTheme: 'studio-paper',
+        darkTheme: 'cinema-amber',
+      }),
+    )
+    setLocationUrl('/')
+    installMatchMedia(true)
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.removeAttribute('data-accent')
+
+    new Function(inlineScript!)()
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('cinema-amber')
+    expect(document.documentElement.getAttribute('data-accent')).toBe('amber')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+
+    // 场景 4：原型链键名（如 toString）不会被首绘脚本误判为有效主题或强调色
+    localStorage.setItem(
+      APPEARANCE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        theme: 'toString',
+        accent: 'toString',
+      }),
+    )
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.removeAttribute('data-accent')
+    document.documentElement.classList.remove('dark')
+
+    new Function(inlineScript!)()
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.hasAttribute('data-accent')).toBe(false)
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
   })
 
   it('独立开关可在不丢失文本的前提下启停自定义样式', () => {
@@ -585,12 +771,14 @@ describe('外观与主题引擎 (appearance)', () => {
     }))
     vi.stubGlobal('matchMedia', matchMediaMock)
 
+    const skipTransition = vi.fn()
     const startViewTransition = vi.fn((cb: () => void) => {
       cb()
       return {
         ready: Promise.resolve(),
         updateCallbackDone: Promise.resolve(),
         finished: Promise.resolve(),
+        skipTransition,
       }
     })
     Object.defineProperty(document, 'startViewTransition', {
@@ -634,6 +822,7 @@ describe('外观与主题引擎 (appearance)', () => {
           ready: Promise.reject(new DOMException('Transition skipped', 'AbortError')),
           updateCallbackDone: Promise.reject(new DOMException('Callback aborted', 'AbortError')),
           finished: Promise.reject(new DOMException('Transition aborted', 'AbortError')),
+          skipTransition,
         }
       })
       setTheme('light', { x: 100, y: 100 })
@@ -641,12 +830,18 @@ describe('外观与主题引擎 (appearance)', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('light')
       expect(unhandledRejections).toHaveLength(0)
 
+      // 连续快速触发主题切换时跳过前一次未完成的 ViewTransition 避免竞态
+      setTheme('studio-paper', { x: 80, y: 60 })
+      setTheme('obsidian-emerald', { x: 100, y: 100 })
+      expect(skipTransition).toHaveBeenCalled()
+      expect(document.documentElement.getAttribute('data-theme')).toBe('obsidian-emerald')
+
       // startViewTransition 抛错时安全回退直写 DOM
       startViewTransition.mockImplementationOnce(() => {
         throw new Error('unsupported')
       })
-      setTheme('midnight-titanium', { x: 100, y: 100 })
-      expect(document.documentElement.getAttribute('data-theme')).toBe('midnight-titanium')
+      setTheme('cinema-amber', { x: 100, y: 100 })
+      expect(document.documentElement.getAttribute('data-theme')).toBe('cinema-amber')
     } finally {
       process.off('unhandledRejection', onUnhandledRejection)
       delete (document as unknown as Record<string, unknown>).startViewTransition
@@ -721,9 +916,15 @@ describe('BrandLogoMark 与 AppAppearanceSettings 组件', () => {
     try {
       expect(wrapper.text()).not.toContain('仅保存在当前浏览器')
       expect(wrapper.text()).toContain('启用或暂停已应用的自定义样式，方便随时对比效果')
-      expect(wrapper.findAll('[data-theme-option]')).toHaveLength(4)
+      expect(wrapper.findAll('[data-theme-option]')).toHaveLength(6)
+      expect(wrapper.findAll('[data-accent-option]')).toHaveLength(6)
       expect(wrapper.find('[data-theme-option="light"] .theme-card-check').exists()).toBe(true)
       expect(wrapper.find('[data-theme-option="starlight"] .theme-card-check').exists()).toBe(false)
+
+      await wrapper.get('[data-accent-option="amber"]').trigger('click')
+      expect(document.documentElement.getAttribute('data-accent')).toBe('amber')
+      await wrapper.get('[data-accent-option="theme"]').trigger('click')
+      expect(document.documentElement.hasAttribute('data-accent')).toBe(false)
 
       // 切换至星光暖瓷：传入点击坐标触发 View Transitions
       const startViewTransition = vi.fn((cb: () => void) => {

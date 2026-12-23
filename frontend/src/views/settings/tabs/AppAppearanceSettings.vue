@@ -21,7 +21,14 @@ import {
   MAX_CUSTOM_CSS_BYTES,
   type ThemeTransitionOrigin,
 } from '@/theme/appearance'
-import type { BuiltinThemeId } from '@/theme/registry'
+import {
+  resolveContrastingInk,
+  resolvePreviewBrandColor,
+  type AccentDefinition,
+  type AccentPreference,
+  type BuiltinThemeId,
+  type ThemeDefinition,
+} from '@/theme/registry'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import { useTaskToastPrefs } from '@/utils/taskToastPrefs'
 
@@ -38,11 +45,17 @@ const { isMobile: checkIsMobile } = useDeviceType()
 
 const {
   themes,
+  accents,
   themePreference,
+  accentPreference,
+  preferredLightTheme,
+  preferredDarkTheme,
   resolvedTheme,
+  isDark,
   customCss,
   customCssEnabled,
   setTheme,
+  setAccent,
   applyCustomCss,
   setCustomCssEnabled,
   resetCustomCss,
@@ -62,6 +75,7 @@ const draftCss = ref(customCss.value)
 const feedbackError = ref('')
 const feedbackWarnings = ref<string[]>([])
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
+const accentButtonsRef = useTemplateRef<HTMLButtonElement[]>('accentButtonsRef')
 const {
   isDirty: hasUnsavedCss,
   markSaved: markCssSaved,
@@ -82,6 +96,11 @@ const followSystem = computed({
     setTheme(enabled ? 'system' : resolvedTheme.value.id)
   },
 })
+
+const followSystemDescription = computed(
+  () =>
+    `自动随设备浅色或深色模式切换（浅色：${preferredLightTheme.value.label} · 深色：${preferredDarkTheme.value.label}）`,
+)
 
 const customCssSwitch = computed({
   get: () => customCssEnabled.value,
@@ -134,6 +153,43 @@ const isThemeCardSelected = (themeId: BuiltinThemeId): boolean => resolvedTheme.
 const getThemeCardBadge = (themeId: BuiltinThemeId, fallbackBadge: string): string => {
   if (!isThemeCardSelected(themeId)) return fallbackBadge
   return followSystem.value ? '跟随系统' : '使用中'
+}
+
+const getThemePreviewBrand = (theme: ThemeDefinition): string =>
+  resolvePreviewBrandColor(theme, accentPreference.value)
+
+const getAccentSwatchColor = (accent: AccentDefinition): string => {
+  if (accent.id === 'theme') {
+    return resolvedTheme.value.preview.brand
+  }
+  return isDark.value ? accent.darkColor : accent.lightColor
+}
+
+const getAccentCheckColor = (accent: AccentDefinition): string =>
+  resolveContrastingInk(getAccentSwatchColor(accent))
+
+const handleSelectAccent = (accentId: AccentPreference) => {
+  setAccent(accentId)
+}
+
+const handleAccentKeydown = (event: KeyboardEvent, index: number) => {
+  const total = accents.length
+  let nextIndex = -1
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIndex = (index + 1) % total
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIndex = (index - 1 + total) % total
+  } else if (event.key === 'Home') {
+    nextIndex = 0
+  } else if (event.key === 'End') {
+    nextIndex = total - 1
+  }
+  if (nextIndex < 0) return
+  event.preventDefault()
+  const targetAccent = accents[nextIndex]
+  if (!targetAccent) return
+  setAccent(targetAccent.id)
+  accentButtonsRef.value?.[nextIndex]?.focus()
 }
 
 const resolveClickOrigin = (event?: MouseEvent): ThemeTransitionOrigin | undefined => {
@@ -287,28 +343,52 @@ const handleExitSafeMode = () => {
           >
             <div
               class="theme-preview"
-              :style="{ background: theme.preview.canvas }"
+              :style="{ background: theme.preview.canvas, borderColor: theme.preview.border }"
               aria-hidden="true"
             >
               <span v-if="isThemeCardSelected(theme.id)" class="theme-card-check">
                 <el-icon :size="12"><Check /></el-icon>
               </span>
-              <div class="theme-preview-sidebar" :style="{ background: theme.preview.sidebar }">
-                <span class="preview-bar is-accent" :style="{ background: theme.preview.brand }" />
+              <div
+                class="theme-preview-sidebar"
+                :style="{
+                  background: theme.preview.sidebar,
+                  borderRightColor: theme.preview.border,
+                }"
+              >
+                <span
+                  class="preview-bar is-accent"
+                  :style="{ background: getThemePreviewBrand(theme) }"
+                />
                 <span class="preview-bar is-line" :style="{ background: theme.preview.ink }" />
                 <span class="preview-bar is-short" :style="{ background: theme.preview.ink }" />
               </div>
               <div class="theme-preview-main">
-                <div class="preview-mini-card" :style="{ background: theme.preview.surface }">
+                <div
+                  class="preview-mini-card"
+                  :style="{
+                    background: theme.preview.surface,
+                    borderColor: theme.preview.border,
+                  }"
+                >
                   <span
                     class="preview-bar is-brand-line"
-                    :style="{ background: theme.preview.brand }"
+                    :style="{ background: getThemePreviewBrand(theme) }"
                   />
                   <span class="preview-bar is-muted" :style="{ background: theme.preview.ink }" />
                 </div>
-                <div class="preview-mini-card" :style="{ background: theme.preview.surface }">
+                <div
+                  class="preview-mini-card is-elevated"
+                  :style="{
+                    background: theme.preview.elevated,
+                    borderColor: theme.preview.border,
+                  }"
+                >
                   <span class="preview-bar is-mid" :style="{ background: theme.preview.ink }" />
-                  <span class="preview-bar is-muted" :style="{ background: theme.preview.ink }" />
+                  <span
+                    class="preview-mini-chip"
+                    :style="{ background: getThemePreviewBrand(theme) }"
+                  />
                 </div>
               </div>
             </div>
@@ -330,10 +410,47 @@ const handleExitSafeMode = () => {
         </div>
 
         <div class="qms-card follow-system-card">
-          <SettingRow
-            label="跟随系统外观"
-            :description="`自动随设备浅色或深色模式切换（当前匹配：${resolvedTheme.label}）`"
-          >
+          <SettingRow label="强调色" description="独立调整主按钮与导航激活色，也可跟随当前主题原配">
+            <div class="accent-picker" role="radiogroup" aria-label="强调色">
+              <button
+                v-for="(accent, index) in accents"
+                :key="accent.id"
+                ref="accentButtonsRef"
+                type="button"
+                role="radio"
+                class="accent-option"
+                :class="{
+                  'is-selected': accentPreference === accent.id,
+                  'is-theme-auto': accent.id === 'theme',
+                }"
+                :aria-checked="accentPreference === accent.id"
+                :aria-label="accent.label"
+                :title="accent.label"
+                :tabindex="accentPreference === accent.id ? 0 : -1"
+                :data-accent-option="accent.id"
+                @click="handleSelectAccent(accent.id)"
+                @keydown="handleAccentKeydown($event, index)"
+              >
+                <span
+                  class="accent-swatch"
+                  :style="{ background: getAccentSwatchColor(accent) }"
+                  aria-hidden="true"
+                >
+                  <el-icon
+                    v-if="accentPreference === accent.id"
+                    :size="11"
+                    :style="{ color: getAccentCheckColor(accent) }"
+                  >
+                    <Check />
+                  </el-icon>
+                </span>
+                <span v-if="accent.id === 'theme'" class="accent-option__text">
+                  {{ accent.label }}
+                </span>
+              </button>
+            </div>
+          </SettingRow>
+          <SettingRow label="跟随系统外观" :description="followSystemDescription">
             <el-switch v-model="followSystem" aria-label="跟随系统外观" />
           </SettingRow>
         </div>
@@ -384,7 +501,7 @@ const handleExitSafeMode = () => {
             autocomplete="off"
             aria-label="自定义 CSS 样式内容"
             placeholder="html[data-theme] {
-  --qms-brand: #5856d6;
+  --qms-brand: #0f685c;
   --qms-radius-card: 14px;
 }"
           />
@@ -555,7 +672,7 @@ const handleExitSafeMode = () => {
 .theme-preview {
   position: relative;
   display: flex;
-  height: 76px;
+  height: 78px;
   border-radius: var(--qms-radius-inner);
   border: 1px solid var(--qms-border-subtle);
   overflow: hidden;
@@ -586,7 +703,7 @@ const handleExitSafeMode = () => {
 }
 
 .theme-preview-sidebar {
-  width: 54px;
+  width: 56px;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -606,10 +723,16 @@ const handleExitSafeMode = () => {
 .preview-mini-card {
   border-radius: 8px;
   padding: 7px;
+  border: 1px solid transparent;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 6px;
   box-shadow: var(--qms-shadow-sm);
+}
+
+.preview-mini-card.is-elevated {
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
 }
 
 .preview-bar {
@@ -626,31 +749,39 @@ const handleExitSafeMode = () => {
 .preview-bar.is-line {
   height: 5px;
   width: 32px;
-  opacity: 0.3;
+  opacity: 0.34;
 }
 
 .preview-bar.is-short {
   height: 5px;
   width: 22px;
-  opacity: 0.2;
+  opacity: 0.22;
 }
 
 .preview-bar.is-brand-line {
   height: 6px;
   width: 42px;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .preview-bar.is-mid {
   height: 6px;
   width: 34px;
-  opacity: 0.32;
+  opacity: 0.36;
 }
 
 .preview-bar.is-muted {
   height: 5px;
   width: 52px;
-  opacity: 0.2;
+  opacity: 0.22;
+}
+
+.preview-mini-chip {
+  display: block;
+  height: 10px;
+  width: 24px;
+  border-radius: var(--qms-radius-pill);
+  opacity: 0.88;
 }
 
 .theme-card-head {
@@ -679,6 +810,70 @@ const handleExitSafeMode = () => {
 
 .follow-system-card {
   overflow: hidden;
+}
+
+.accent-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.accent-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border-radius: var(--qms-radius-pill);
+  border: 1px solid var(--qms-border-subtle);
+  background: var(--qms-bg-grouped);
+  color: var(--qms-text-regular);
+  font: inherit;
+  font-size: var(--qms-font-size-control-sm, 12.5px);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
+    border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
+    color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease-out),
+    transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease-out);
+}
+
+.accent-option.is-theme-auto {
+  padding: 4px 10px 4px 6px;
+}
+
+@media (hover: hover) {
+  .accent-option:hover:not(.is-selected) {
+    border-color: var(--qms-border-strong);
+    color: var(--qms-text-primary);
+  }
+}
+
+.accent-option.is-selected {
+  border-color: var(--qms-brand);
+  background: var(--qms-brand-soft);
+  color: var(--qms-text-primary);
+}
+
+.accent-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.28);
+  flex-shrink: 0;
+}
+
+.accent-option__text {
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .custom-css-body {
@@ -779,7 +974,7 @@ const handleExitSafeMode = () => {
   }
 
   .theme-preview {
-    height: 54px;
+    height: 58px;
     margin-bottom: 8px;
   }
 
@@ -799,23 +994,13 @@ const handleExitSafeMode = () => {
     gap: 4px;
   }
 
-  .theme-card-head {
-    flex-wrap: wrap;
-    gap: 4px 6px;
+  .accent-option {
+    min-width: 38px;
+    min-height: 38px;
   }
 
-  .theme-card-label {
-    font-size: var(--qms-font-size-sub, 12.5px);
-  }
-
-  .theme-card-desc {
-    font-size: var(--qms-font-size-micro, 11.5px);
-    line-height: 1.4;
-  }
-
-  .custom-css-editor {
-    font-size: 12px;
-    padding: 10px 12px;
+  .accent-option.is-theme-auto {
+    padding: 6px 12px 6px 8px;
   }
 
   .token-hints .qms-grouped-row {
@@ -829,17 +1014,26 @@ const handleExitSafeMode = () => {
   }
 }
 
+@media (pointer: coarse) {
+  .accent-option {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 480px) {
-  .theme-grid {
-    grid-template-columns: 1fr;
+  .theme-card-head {
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
-  .custom-css-actions :deep(.responsive-action-bar__actions > .el-button--primary) {
-    flex: 1 1 100%;
+  .theme-card-label {
+    font-size: 13px;
   }
 
-  .custom-css-actions :deep(.responsive-action-bar__actions > *) {
-    flex: 1 1 calc(50% - 4px);
+  .theme-card-desc {
+    font-size: 11.5px;
+    line-height: 1.4;
   }
 }
 </style>

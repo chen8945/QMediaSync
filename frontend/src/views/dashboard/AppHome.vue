@@ -18,7 +18,6 @@ import {
   ArrowUp,
   Check,
   DataAnalysis,
-  Document,
   Hide,
   InfoFilled,
   Operation,
@@ -80,7 +79,6 @@ const HourlyStatsChart = defineAsyncComponent({
   loadingComponent: HourlyStatsChartPlaceholder,
   delay: 0,
 })
-const AppLogViewer = defineAsyncComponent(() => import('@/components/log/AppLogViewer.vue'))
 // 仅在进入自定义布局编辑态时按需加载编辑条，正常浏览零开销。
 const HomeLayoutEditorBar = defineAsyncComponent(
   () => import('@/components/dashboard/HomeLayoutEditorBar.vue'),
@@ -91,8 +89,6 @@ const { mobileHeaderTarget } = useMobileHeaderAction()
 
 const layout = reactive<HomeLayoutPrefs>(loadHomeLayoutPrefs())
 const isEditingLayout = ref(false)
-const showLogDialog = ref(false)
-const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
 const cardsHostRef = useTemplateRef<HTMLDivElement>('cardsHostRef')
 const manual115Expanded = ref(false)
 
@@ -268,10 +264,6 @@ const navigateTo = (path: string) => {
   void router?.push(path)
 }
 
-const handleLogDialogClose = () => {
-  logViewerRef.value?.disconnect?.()
-}
-
 onDeactivated(() => {
   isEditingLayout.value = false
 })
@@ -294,15 +286,6 @@ onBeforeUnmount(() => {
           >
             {{ isEditingLayout ? '完成布局' : '自定义布局' }}
           </el-button>
-          <el-button
-            type="primary"
-            plain
-            class="home-log-button"
-            :icon="Document"
-            @click="showLogDialog = true"
-          >
-            运行日志
-          </el-button>
         </div>
       </template>
     </PageHeader>
@@ -320,17 +303,6 @@ onBeforeUnmount(() => {
         <el-icon :size="15" aria-hidden="true">
           <Check v-if="isEditingLayout" />
           <Operation v-else />
-        </el-icon>
-      </button>
-      <button
-        type="button"
-        class="qms-mobile-header-action qms-mobile-header-action--icon-only"
-        aria-label="运行日志"
-        data-testid="mobile-home-log-btn"
-        @click="showLogDialog = true"
-      >
-        <el-icon :size="15" aria-hidden="true">
-          <Document />
         </el-icon>
       </button>
     </Teleport>
@@ -625,29 +597,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-
-    <!-- 日志查看弹窗 -->
-    <el-dialog
-      v-model="showLogDialog"
-      title="运行日志"
-      class="log-dialog"
-      :fullscreen="true"
-      :close-on-click-modal="true"
-      :close-on-press-escape="true"
-      :show-close="true"
-      :destroy-on-close="true"
-      @close="handleLogDialogClose"
-    >
-      <div class="log-dialog-content">
-        <AppLogViewer
-          v-if="showLogDialog"
-          ref="logViewerRef"
-          log-path="app.log"
-          :is-real-time="true"
-          fullscreen
-        />
-      </div>
-    </el-dialog>
   </div>
 </template>
 
@@ -673,11 +622,6 @@ onBeforeUnmount(() => {
 
 .home-header__actions :deep(.el-button + .el-button) {
   margin-left: 0;
-}
-
-.home-log-button {
-  min-width: 108px;
-  font-weight: 500;
 }
 
 .home-empty-layout {
@@ -999,42 +943,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.log-dialog-content {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-:global(.el-dialog.is-fullscreen.log-dialog) {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
-  max-height: 100dvh;
-  padding: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-}
-
-:global(.el-dialog.is-fullscreen.log-dialog .el-dialog__header) {
-  flex: 0 0 auto;
-  padding: 12px 20px;
-  margin: 0;
-  border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
-}
-
-:global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 12px 16px 16px;
-  overflow: hidden;
-}
-
 @container home-flow (min-width: 820px) {
   .home-cards-flow {
     grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -1086,10 +994,6 @@ onBeforeUnmount(() => {
 
   .v115-collapsed-notice {
     padding: 10px 16px;
-  }
-
-  :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
-    padding: 8px 10px 10px;
   }
 }
 

@@ -24,18 +24,22 @@
     @transitionend="handleDrawerTransitionEnd"
     @wheel.passive="handleMenuWheel"
   >
-    <!-- 品牌位与浅/暗一键切换 -->
+    <!-- 品牌位与外观速选入口 -->
     <div class="qms-sidebar-brand">
       <div class="qms-sidebar-brand__main">
         <BrandLogoMark :size="36" :radius="10" />
         <span class="qms-sidebar-brand__name">QMediaSync</span>
       </div>
       <button
+        ref="themeTriggerRef"
         type="button"
         class="qms-sidebar-theme-btn"
-        :title="isDark ? '切换为浅色模式' : '切换为深色模式'"
-        :aria-label="isDark ? '切换为浅色模式' : '切换为深色模式'"
-        @click="handleThemeToggleClick"
+        :class="{ 'is-open': themePanelOpen }"
+        title="切换主题与强调色"
+        aria-label="切换主题与强调色"
+        aria-haspopup="dialog"
+        :aria-expanded="themePanelOpen"
+        @click="handleThemeButtonClick"
       >
         <Transition name="qms-theme-icon" mode="out-in">
           <el-icon :key="isDark ? 'dark' : 'light'" :size="16" aria-hidden="true">
@@ -87,6 +91,18 @@
     </el-menu>
 
     <div class="qms-sidebar-help">
+      <button
+        ref="runtimeLogBtnRef"
+        type="button"
+        class="qms-sidebar-help-btn"
+        data-testid="sidebar-runtime-log-btn"
+        @click="handleOpenRuntimeLog"
+      >
+        <el-icon class="qms-sidebar-help-btn__icon" :size="16" aria-hidden="true">
+          <Document />
+        </el-icon>
+        <span>运行日志</span>
+      </button>
       <button type="button" class="qms-sidebar-help-btn" @click="openHelp">
         <el-icon class="qms-sidebar-help-btn__icon" :size="16" aria-hidden="true">
           <QuestionFilled />
@@ -184,22 +200,23 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ButtonInstance, MenuInstance } from 'element-plus'
-import { Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
+import { Document, Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import type { PageMeta } from '@/router/pageMeta'
-import type { ThemeTransitionOrigin } from '@/theme/appearance'
 
 const props = withDefaults(
   defineProps<{
     isMobile: boolean
     isMenuOpen: boolean
     isDark: boolean
+    themePanelOpen?: boolean
     username: string
     loggingOut?: boolean
     hasUpdate?: boolean
   }>(),
   {
+    themePanelOpen: false,
     loggingOut: false,
     hasUpdate: false,
   },
@@ -208,28 +225,18 @@ const props = withDefaults(
 const emit = defineEmits<{
   toggleMenu: []
   closeMenu: []
-  toggleDark: [origin?: ThemeTransitionOrigin]
+  toggleThemePanel: [triggerEl: HTMLElement | null]
+  closeThemePanel: []
+  openRuntimeLog: [triggerEl: HTMLElement | null]
   logout: []
 }>()
-
-const handleThemeToggleClick = (event: MouseEvent) => {
-  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  if (event.clientX || event.clientY) {
-    emit('toggleDark', { x: event.clientX, y: event.clientY })
-    return
-  }
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    emit('toggleDark', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
-    return
-  }
-  emit('toggleDark')
-}
 
 const route = useRoute()
 const router = useRouter()
 const menuRef = useTemplateRef<MenuInstance>('menuRef')
 const asideRef = useTemplateRef<ComponentPublicInstance>('asideRef')
+const themeTriggerRef = useTemplateRef<HTMLButtonElement>('themeTriggerRef')
+const runtimeLogBtnRef = useTemplateRef<HTMLButtonElement>('runtimeLogBtnRef')
 const userAreaRef = useTemplateRef<HTMLElement>('userAreaRef')
 const logoutTriggerRef = useTemplateRef<HTMLButtonElement>('logoutTriggerRef')
 const logoutPopoverRef = useTemplateRef<HTMLElement>('logoutPopoverRef')
@@ -238,9 +245,28 @@ const logoutConfirmOpen = ref(false)
 const animateMobileDrawer = ref(false)
 const isDrawerClosing = ref(false)
 let drawerCloseTimer: ReturnType<typeof setTimeout> | undefined
-const logoutUid = useId()
-const logoutTitleId = `qms-sidebar-logout-title-${logoutUid}`
-const logoutDescId = `qms-sidebar-logout-desc-${logoutUid}`
+const sidebarUid = useId()
+const logoutTitleId = `qms-sidebar-logout-title-${sidebarUid}`
+const logoutDescId = `qms-sidebar-logout-desc-${sidebarUid}`
+
+const handleThemeButtonClick = () => {
+  if (logoutConfirmOpen.value) {
+    logoutConfirmOpen.value = false
+  }
+  if (props.isMobile && props.isMenuOpen) {
+    emit('closeMenu')
+  }
+  emit('toggleThemePanel', themeTriggerRef.value)
+}
+
+const handleOpenRuntimeLog = () => {
+  if (props.isMobile && props.isMenuOpen) {
+    emit('closeMenu')
+    emit('openRuntimeLog', null)
+    return
+  }
+  emit('openRuntimeLog', runtimeLogBtnRef.value)
+}
 
 interface MenuItem {
   path: string
@@ -354,9 +380,6 @@ const handleMenuSelect = () => {
   }
 }
 
-// 当前页所属一级菜单的 index（即父级路由 path）。以 route.meta.parent 为准，
-// 因为存在 /settings/strm 归属 sync、/settings/scrape 归属 scrape 这类路径前缀与父菜单不一致的路由。
-// 只有真正渲染成 el-sub-menu 的一级菜单才可展开，因此要求父菜单存在子菜单。
 const activeParentMenuIndex = computed(() => {
   const parentName = route.meta.parent
   if (!parentName) return ''
@@ -365,15 +388,11 @@ const activeParentMenuIndex = computed(() => {
   return parentMenu.path
 })
 
-// el-menu 只在初始化时读取一次 default-openeds，之后不再监听该 prop，
-// 因此它只决定首屏（硬刷新、登录后首次进入）的展开状态。
 const defaultOpeneds = computed(() => {
   const index = activeParentMenuIndex.value
   return index ? [index] : []
 })
 
-// SPA 内跳转时，Element Plus 只能根据 default-active 命中的 el-menu-item 自行展开其祖先子菜单；
-// 详情页和表单页这类 showInMenu 为 false 的路由没有对应菜单项，必须由这里补上展开。
 watch(activeParentMenuIndex, (index) => {
   if (!index) return
   menuRef.value?.open(index)
@@ -396,7 +415,11 @@ const closeLogoutConfirm = (restoreFocus = false) => {
 
 const toggleLogoutConfirm = () => {
   if (props.loggingOut) return
-  logoutConfirmOpen.value = !logoutConfirmOpen.value
+  const nextOpen = !logoutConfirmOpen.value
+  if (nextOpen && props.themePanelOpen) {
+    emit('closeThemePanel')
+  }
+  logoutConfirmOpen.value = nextOpen
 }
 
 const handleConfirmLogout = () => {
@@ -453,6 +476,15 @@ watch(
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => props.themePanelOpen,
+  (open) => {
+    if (open && logoutConfirmOpen.value && !props.loggingOut) {
+      logoutConfirmOpen.value = false
+    }
+  },
 )
 
 watch(logoutConfirmOpen, async (open) => {
@@ -555,7 +587,13 @@ const containsElement = (element: Node | null): boolean => {
   )
 }
 
-defineExpose({ focusNavigation, containsElement })
+const closeLogoutIfOpen = () => {
+  if (!props.loggingOut) {
+    logoutConfirmOpen.value = false
+  }
+}
+
+defineExpose({ focusNavigation, containsElement, closeLogoutIfOpen })
 </script>
 
 <style>
@@ -575,6 +613,7 @@ defineExpose({ focusNavigation, containsElement })
 }
 
 .qms-sidebar-brand {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -602,6 +641,7 @@ defineExpose({ focusNavigation, containsElement })
 
 .qms-sidebar-theme-btn,
 .qms-sidebar-logout-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -618,6 +658,13 @@ defineExpose({ focusNavigation, containsElement })
     background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
     color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
     transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
+}
+
+.qms-sidebar-theme-btn::after,
+.qms-sidebar-logout-btn::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
 }
 
 .qms-theme-icon-enter-active,
@@ -637,9 +684,16 @@ defineExpose({ focusNavigation, containsElement })
   transform: rotate(30deg) scale(0.8);
 }
 
-.qms-sidebar-theme-btn:hover {
-  background: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
-  color: var(--qms-text-primary, var(--el-text-color-primary));
+@media (hover: hover) {
+  .qms-sidebar-theme-btn:hover {
+    background: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+    color: var(--qms-text-primary, var(--el-text-color-primary));
+  }
+}
+
+.qms-sidebar-theme-btn.is-open {
+  background: var(--qms-brand-soft, var(--el-color-primary-light-9));
+  color: var(--qms-brand, var(--el-color-primary));
 }
 
 .qms-sidebar-logout-btn:hover,
@@ -680,7 +734,7 @@ defineExpose({ focusNavigation, containsElement })
   padding: 14px;
   border-radius: var(--qms-radius-popover, 14px);
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
-  background: var(--qms-bg-surface, var(--el-bg-color));
+  background: var(--qms-bg-elevated, var(--qms-bg-surface));
   box-shadow: var(--qms-shadow-pop);
 }
 
@@ -815,7 +869,11 @@ defineExpose({ focusNavigation, containsElement })
 
 .qms-sidebar-help {
   flex: 0 0 auto;
-  padding: 0 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
 
 .qms-sidebar-help-btn {
@@ -838,8 +896,10 @@ defineExpose({ focusNavigation, containsElement })
     color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
 }
 
-.qms-sidebar-help-btn:hover {
-  background-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+@media (hover: hover) {
+  .qms-sidebar-help-btn:hover {
+    background-color: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+  }
 }
 
 .qms-sidebar-help-btn__icon {

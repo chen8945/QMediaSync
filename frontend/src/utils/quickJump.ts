@@ -1,7 +1,9 @@
 import type { RouteRecordNormalized } from 'vue-router'
 import type { QuickJumpSettingItem } from '@/utils/quickJumpSettings'
 
-export type QuickJumpCandidateKind = 'page' | 'setting'
+export type QuickJumpCandidateKind = 'page' | 'setting' | 'action'
+
+export type QuickJumpActionId = 'open-runtime-log'
 
 export interface QuickJumpCandidate {
   id: string
@@ -14,8 +16,24 @@ export interface QuickJumpCandidate {
   iconName?: string
   hash?: string
   settingLabel?: string
+  actionId?: QuickJumpActionId
   keywords?: readonly string[]
 }
+
+export const QUICK_JUMP_ACTIONS: readonly QuickJumpCandidate[] = [
+  {
+    id: 'action:runtime-log',
+    kind: 'action',
+    path: '',
+    name: 'runtime-log',
+    title: '运行日志',
+    parentTitle: '全局工具',
+    description: '打开实时系统运行日志弹窗',
+    iconName: 'Document',
+    actionId: 'open-runtime-log',
+    keywords: ['log', 'logs', 'app.log', '日志', '实时日志', '查看日志', '运行日志'],
+  },
+] as const
 
 export interface HighlightSegment {
   text: string

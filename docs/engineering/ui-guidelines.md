@@ -38,7 +38,7 @@
 
 ### 排版、截断、数据对齐与国际化
 
-- **明度层级、对比度与均衡折行**：文字收敛为 `--qms-text-primary`、`--qms-text-regular`、`--qms-text-secondary` 与 `--qms-text-muted` 四档语义明度，4 套主题下常规正文对比度须达到 `>= 4.5:1`，大字号标题、控件边框、图标与焦点环须达到 `>= 3:1`；大字号标题采用较小行高比与轻微负字距，正文保持舒适行高比；页面标题、卡片标题与弹窗标题启用 `text-wrap: balance`，长段说明与 `.qms-prose` 启用 `text-wrap: pretty` 且单行可读宽度控制在 `45–75ch`（约 `62ch`）；提示列表使用悬挂左槽对齐，大字号指标与小号单位同行混排使用 `align-items: baseline`。
+- **明度层级、对比度与均衡折行**：文字收敛为 `--qms-text-primary`、`--qms-text-regular`、`--qms-text-secondary` 与 `--qms-text-muted` 四档语义明度，6 套主题及全部独立强调色组合下常规正文对比度须达到 `>= 4.5:1`，大字号标题、控件边框、图标与焦点环须达到 `>= 3:1`；大字号标题采用较小行高比与轻微负字距，正文保持舒适行高比；页面标题、卡片标题与弹窗标题启用 `text-wrap: balance`，长段说明与 `.qms-prose` 启用 `text-wrap: pretty` 且单行可读宽度控制在 `45–75ch`（约 `62ch`）；提示列表使用悬挂左槽对齐，大字号指标与小号单位同行混排使用 `align-items: baseline`。
 - **等宽数字与本地化格式**：所有计数器、时间戳、相对时间、耗时、配额容量、百分比进度、端口号、分页总数与表格数字列强制启用 `font-variant-numeric: tabular-nums`（统一复用 `.qms-tabular`）；多值拼接、数字与日期格式化优先复用 `Intl.ListFormat` / `Intl.NumberFormat` / `Intl.DateTimeFormat`；文件路径、扩展名、Cron 表达式、代码标识符与品牌名标注 `translate="no"`，防止浏览器自动翻译破坏原文。
 - **截断策略按信息区分位选用**（Flex 与 Grid 子项截断必设 `min-width: 0; min-height: 0`）：
   - 自然语言标题、摘要、任务名：**尾部截断**（`text-overflow: ellipsis`）。
@@ -51,7 +51,7 @@
 - **亲密性、同心圆角与防布局偏移（CLS）**：容器内边距须大于内部子项间距，跨语义分组留白为组内间距的 2–3 倍；同级列表项优先通过间距或圆角柔底区分，减少多层套框与冗余分割线；嵌套圆角遵循同心原则（`内圆角 = max(0, 外圆角 - 容器内边距)`）；海报、封面、二维码与动态提示区必须预先声明固定尺寸或 `aspect-ratio`（防止加载/切换时触发误点与 CLS），媒体海报与二维码加 `1px` 中性低透明度内描边防融底。
 - **画布、滚动条与滚动链**：`html` 与 `body` 同步声明画布底色（`--qms-bg-canvas`）与对应 `color-scheme`（同步 `<meta name="theme-color">`，原生 `<select>` 显式声明背景/前景色以兼容 Windows 暗色），防止暗色模式橡皮筋回弹或短页底部露出白底；主滚动容器声明 `scrollbar-gutter: stable` 防止短/长页切换左右横跳；弹窗、抽屉、选择树与内部列表统一声明 `overscroll-behavior: contain` 切断滚动链穿透。
 - **层级标尺与层叠隔离**：全站所有悬浮、粘性、抽屉、弹层与逃生条严格引用 `tokens.css` 的 `--qms-z-*` 标尺，禁止散落硬编码魔法 `z-index`；带局部角标或定位徽标的卡片使用 `isolation: isolate` 隔离局部层叠；带 `transform` 或独立层叠上下文的卡片在内部弹出菜单时需抬升宿主层级，避免被相邻卡片遮挡。
-- **底色、细边框与阴影分工（含暗色抬阶）**：大块区域靠带微色调的中性灰画布/侧栏/表面底色区分，并排卡片与表单控件靠 `1px` 细边（`--qms-hairline` / `--qms-border-subtle`），阴影仅留给浮于内容之上的下拉菜单、Popover、Tooltip 与弹窗；浮层优先将 `1px` 细环合入 `box-shadow`（减少硬边叠加生硬接缝）。深色主题（`dark`、`midnight-titanium`）中浮层底色须较平铺卡片再高一档明度（`--qms-bg-elevated` / `--el-bg-color-overlay`）并配 `1px` 高透亮边与顶边微亮线，确保暗色下边界清晰不粘连。
+- **底色、细边框与阴影分工（含暗色抬阶）**：大块区域靠带微色调的中性灰画布/侧栏/表面底色区分，并排卡片与表单控件靠 `1px` 细边（`--qms-hairline` / `--qms-border-subtle`），阴影仅留给浮于内容之上的下拉菜单、Popover、Tooltip 与弹窗；浮层优先将 `1px` 细环合入 `box-shadow`（减少硬边叠加生硬接缝）。深色主题（`dark`、`obsidian-emerald`、`cinema-amber`）中浮层底色须较平铺卡片再高一档明度（`--qms-bg-elevated` / `--el-bg-color-overlay`）并配 `1px` 高透亮边与顶边微亮线，确保暗色下边界清晰不粘连。
 - **卡片容器自适应与树引导线**：可复用的卡片网格视情况优先采用 CSS `subgrid` 或容器查询（`container-type: inline-size` + `@container`）实现同行对齐与局部宽度适配；目录树每层缩进与引导线位置由图标宽度与图文间距变量统一推导。
 
 ### 无障碍、键盘、焦点与触控底线
@@ -105,7 +105,7 @@
 
 ## 主题与自定义 CSS 安全护栏
 
-- **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接，包含明暗/反色对比度 Token（`--qms-on-*`、`--qms-brand-solid*`、`--qms-*-disabled-text`、`--qms-bg-elevated`、`--qms-scrim`、`--qms-qr-fg/bg`）、字号与圆角 Token（含 `--qms-font-size-nav`、`--qms-radius-xs/sm/popover`）、5 档弹窗宽度（`--qms-dialog-width-{xs,sm,md,lg,xl}`）、动效时长与缓动（`--qms-duration-{instant,fast,base,slow}`、`--qms-ease-{out,in,in-out}`）、全局层级标尺（`--qms-z-{sticky,local-loading,header,header-popover,drawer-scrim,drawer,sidebar-popover,quick-jump,safe-banner}`）及布局限宽 `--qms-page-max-width`。`src/assets/themes/` 与 `src/theme/registry.ts` 提供 `light`（默认）、`dark`、`starlight`、`midnight-titanium` 4 套主题与 `system` 跟随系统外观；`frontend/index.html` 声明 `viewport-fit=cover`，并通过内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `.dark` 与 `colorScheme`（同步 `<meta name="theme-color">`），防止首屏 FOUC。
+- **Design Token 与内置主题**：`src/assets/tokens.css` 集中定义 `--qms-*` Token 与 Element Plus 变量桥接，包含明暗/反色对比度 Token（`--qms-on-*`、`--qms-brand-solid*`、`--qms-*-disabled-text`、`--qms-bg-elevated`、`--qms-scrim`、`--qms-qr-fg/bg`）、字号与圆角 Token（含 `--qms-font-size-nav`、`--qms-radius-xs/sm/popover`）、5 档弹窗宽度（`--qms-dialog-width-{xs,sm,md,lg,xl}`）、动效时长与缓动（`--qms-duration-{instant,fast,base,slow}`、`--qms-ease-{out,in,in-out}`）、全局层级标尺（`--qms-z-{sticky,local-loading,header,header-popover,drawer-scrim,drawer,sidebar-popover,quick-jump,safe-banner}`）及布局限宽 `--qms-page-max-width`。`src/assets/themes/` 与 `src/theme/registry.ts` 提供 6 套内置主题（3 浅：`light` 晴空浅色、`starlight` 星光暖瓷、`studio-paper` 素笺石墨；3 深：`dark` 午夜深邃、`obsidian-emerald` 墨玉森绿、`cinema-amber` 暗房琥珀）、6 档独立强调色（`theme` 跟随主题、`blue`、`emerald`、`amber`、`rose`、`graphite`，经 `data-accent` 与 `:where()` 等权覆写品牌色与品牌图标，不压制用户自定义 CSS）及 `system` 跟随系统外观与日夜偏好配对记忆（`lightTheme` / `darkTheme`）；`ThemeQuickPanel.vue` 通过 `Teleport` 脱离侧栏容器（桌面向右浮层展开、移动端底部弹层）提供快捷切换，并与 `QuickJumpPalette` 及运行日志弹窗保持互斥。`frontend/index.html` 声明 `viewport-fit=cover`，并通过内联同步脚本在首绘前读取 `localStorage['qms:appearance:v1']` 与 `?safe_theme=1` 写入 `<html data-theme>` / `data-accent` / `.dark` 与 `colorScheme`（同步 `<meta name="theme-color">`），防止首屏 FOUC。
 - **响应式断点与移动端适配**：全站媒体查询固定使用 `360px` / `480px` / `768px` / `1024px` 阶梯（保留 `min-width: 769px` 桌面态）；JS 侧统一消费 `src/constants/layout.ts` 导出的 `BREAKPOINTS` 与 `MOBILE_BREAKPOINT_PX`（仍经 `useDeviceType` 订阅）；满屏与可滚动首屏容器成对声明 `100vh` 与 `100svh`（避免地址栏收起引发整屏重排跳动），仅固定全屏/贴边浮层与弹窗使用 `100dvh`；移动端顶栏、主内容区、侧栏抽屉与吸底操作条统一适配 `env(safe-area-inset-*)` 与 `overscroll-behavior: contain`，移动端常规输入框维持 `>= 16px` 字体防止 iOS Safari 聚焦自动放大。
 - **自定义 CSS 6 道安全护栏（`src/theme/appearance.ts`）**：
   1. 仅通过 `styleEl.textContent` 纯文本注入 `<style id="qms-user-custom-css">`，免疫 HTML/脚本逃逸；
@@ -145,7 +145,7 @@
 9. **组件选型**：Tooltip 仅只读（非禁用触发且支持聚焦）、交互入 Popover；高频确认用 `InlineConfirmPopover`、高危用 `ElMessageBox`；2–5 项用 Segmented、超量换 Tabs/更多；Switch 与 Checkbox 生效时机不混淆；只读检查器优先贴边抽屉。
 10. **加载、状态与空态**：不渲染 `undefined`/`null`/`NaN` 与失败伪造 `0`；刷新失败不清空旧列表；结构已知首载用骨架（`<300ms` 防闪）；空态区分未加载/初态/筛选无结果并提供 CTA；可量化进度禁用假 90% 动画。
 11. **动效与低配机**：无热路径 `backdrop-filter`、无 `transition: all` / `box-shadow` / `border-radius` / 布局属性过渡及继承变量动画；可打断、非对称强 `ease-out` 退场（`100–150ms`），点击即切态且关弹层立置 `pointer-events: none`；`prefers-reduced-motion: reduce` 禁用大幅动效并保留加载旋转。
-12. **主题与自定义 CSS**：4 套内置主题对比度达 WCAG AA（正文 `>=4.5:1`，边框/图标 `>=3:1`），切换无错位闪屏；自定义 CSS 6 道安全护栏与 `?safe_theme=1` 正常工作；公共 `.qms-*` 地标类名与属性保持向后兼容。
+12. **主题与自定义 CSS**：6 套内置主题及全部独立强调色组合对比度达 WCAG AA（正文 `>=4.5:1`，边框/图标 `>=3:1`），切换无错位闪屏；自定义 CSS 6 道安全护栏与 `?safe_theme=1` 正常工作；公共 `.qms-*` 地标类名与属性保持向后兼容。
 13. **响应式**：在 `360px`、`480px`、`768px`、`1024px` 与 `1440px` 视口及 200% 字体缩放下无横向溢出、无双滚动条冲突，首屏用 `100svh`、弹窗贴合 `100dvh` 与安全区。
 
 ## 不变量
@@ -159,4 +159,4 @@
 ## 验证方式
 
 - 修改样式、主题、组件或交互行为后，按 [验证说明](verification.md) 运行前端检查：`pnpm lint`、`pnpm format:check`、对应范围的 Vitest 用例与 `pnpm run type-check`（涉及入口、分包或路由时追加 `pnpm run build && pnpm run check:build`）。
-- 手工视觉与交互核查：纯键盘 `Tab` / `Shift+Tab` / 方向键 / `Esc` 焦点流、删除后焦点恢复与中文输入法组合态回车；4 套内置主题（`light` / `dark` / `starlight` / `midnight-titanium`）+ `?safe_theme=1`；系统开启 `prefers-reduced-motion: reduce` 与 Slow 4G/无缓存 CLS 验证；`360px` / `768px` / `1440px` 视口、200% 缩放与触屏态下热区及滚动检查。
+- 手工视觉与交互核查：纯键盘 `Tab` / `Shift+Tab` / 方向键 / `Esc` 焦点流、删除后焦点恢复与中文输入法组合态回车；6 套内置主题（`light` / `dark` / `starlight` / `obsidian-emerald` / `studio-paper` / `cinema-amber`）、独立强调色、侧栏外观速选气泡 + `?safe_theme=1`；系统开启 `prefers-reduced-motion: reduce` 与 Slow 4G/无缓存 CLS 验证；`360px` / `768px` / `1440px` 视口、200% 缩放与触屏态下热区及滚动检查。

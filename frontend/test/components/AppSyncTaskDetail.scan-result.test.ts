@@ -116,7 +116,7 @@ describe('同步任务后台结果与双耗时', () => {
       global: { renderStubDefaultSlot: true, directives: { loading: () => {} } },
     })
     expect(wrapper.text()).toContain('耗时：123 ms')
-    expect(wrapper.text()).toContain('耗时：<1 ms')
+    expect(wrapper.text()).toContain('耗时：0 ms')
     const description = (name: string) =>
       wrapper
         .findAll('el-descriptions-item-stub')

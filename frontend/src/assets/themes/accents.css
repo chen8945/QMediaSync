@@ -1,0 +1,270 @@
+/* =========================================================================
+ * 独立强调色覆盖层（data-accent）
+ * 使用 :where() 维持与 html[data-theme='...'] 同等特异性（0,1,1），
+ * 位于基底主题之后导入以自然覆盖品牌色与品牌图标，且不压制置底的用户自定义 CSS。
+ * ========================================================================= */
+
+/* 海湾蓝 (blue) */
+html[data-accent='blue']:where(:not(.dark)) {
+  --qms-bg-active: rgba(0, 94, 194, 0.1);
+  --qms-brand: #005ec2;
+  --qms-brand-hover: #004da3;
+  --qms-brand-active: #003f87;
+  --qms-brand-muted: #66afff;
+  --qms-brand-disabled-text: var(--qms-brand-muted);
+  --qms-brand-soft: rgba(0, 94, 194, 0.09);
+  --qms-brand-border: rgba(0, 94, 194, 0.24);
+  --qms-brand-solid: #005ec2;
+  --qms-brand-solid-hover: #004da3;
+  --qms-brand-solid-active: #003f87;
+  --qms-brand-solid-muted: #66afff;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(150deg, #2e9bff 0%, #0070f3 56%, #0052b8 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 4px 12px -2px rgba(0, 112, 243, 0.36);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #d6ecff;
+  --qms-logo-q-c: #b9dcff;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.46);
+  --qms-logo-cloud-b: rgba(214, 236, 255, 0.22);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+}
+
+html[data-accent='blue']:where(.dark) {
+  --qms-bg-active: rgba(82, 166, 255, 0.15);
+  --qms-brand: #52a6ff;
+  --qms-brand-hover: #78baff;
+  --qms-brand-active: #3693f7;
+  --qms-brand-muted: #5c93cc;
+  --qms-brand-disabled-text: #3b6d9e;
+  --qms-brand-soft: rgba(82, 166, 255, 0.14);
+  --qms-brand-border: rgba(82, 166, 255, 0.32);
+  --qms-brand-solid: #0066d6;
+  --qms-brand-solid-hover: #0a6fe8;
+  --qms-brand-solid-active: #0055b3;
+  --qms-brand-solid-muted: #2c568a;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(155deg, #223044 0%, #111824 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(167, 214, 255, 0.2), 0 0 0 1px rgba(82, 166, 255, 0.26),
+    0 4px 14px rgba(0, 0, 0, 0.48);
+  --qms-logo-q-a: #8fd3ff;
+  --qms-logo-q-b: #52a6ff;
+  --qms-logo-q-c: #1a73e8;
+  --qms-logo-cloud-a: rgba(143, 211, 255, 0.4);
+  --qms-logo-cloud-b: rgba(82, 166, 255, 0.2);
+  --qms-logo-cloud-stroke: rgba(167, 214, 255, 0.68);
+}
+
+/* 翡翠绿 (emerald) */
+html[data-accent='emerald']:where(:not(.dark)) {
+  --qms-bg-active: rgba(19, 111, 71, 0.11);
+  --qms-brand: #136f47;
+  --qms-brand-hover: #0e5a39;
+  --qms-brand-active: #0a472c;
+  --qms-brand-muted: #6db594;
+  --qms-brand-disabled-text: var(--qms-brand-muted);
+  --qms-brand-soft: rgba(19, 111, 71, 0.095);
+  --qms-brand-border: rgba(19, 111, 71, 0.24);
+  --qms-brand-solid: #136f47;
+  --qms-brand-solid-hover: #0e5a39;
+  --qms-brand-solid-active: #0a472c;
+  --qms-brand-solid-muted: #6db594;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(150deg, #259f6b 0%, #136f47 58%, #0c4d31 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -2px rgba(19, 111, 71, 0.36);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #d6f5e6;
+  --qms-logo-q-c: #b5ebd1;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.44);
+  --qms-logo-cloud-b: rgba(214, 245, 230, 0.2);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+}
+
+html[data-accent='emerald']:where(.dark) {
+  --qms-bg-active: rgba(52, 211, 153, 0.15);
+  --qms-brand: #34d399;
+  --qms-brand-hover: #6ee7b7;
+  --qms-brand-active: #10b981;
+  --qms-brand-muted: #5da68b;
+  --qms-brand-disabled-text: #36735d;
+  --qms-brand-soft: rgba(52, 211, 153, 0.14);
+  --qms-brand-border: rgba(52, 211, 153, 0.3);
+  --qms-brand-solid: #34d399;
+  --qms-brand-solid-hover: #5ee0b0;
+  --qms-brand-solid-active: #1fc086;
+  --qms-brand-solid-muted: #2c7a5f;
+  --qms-on-brand: #061812;
+
+  --qms-icon-bg: linear-gradient(155deg, #1b382f 0%, #0d1f1a 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(167, 243, 208, 0.22), 0 0 0 1px rgba(52, 211, 153, 0.26),
+    0 4px 14px rgba(0, 0, 0, 0.5);
+  --qms-logo-q-a: #a7f3d0;
+  --qms-logo-q-b: #34d399;
+  --qms-logo-q-c: #10b981;
+  --qms-logo-cloud-a: rgba(167, 243, 208, 0.36);
+  --qms-logo-cloud-b: rgba(52, 211, 153, 0.18);
+  --qms-logo-cloud-stroke: rgba(167, 243, 208, 0.65);
+}
+
+/* 琥珀金 (amber) */
+html[data-accent='amber']:where(:not(.dark)) {
+  --qms-bg-active: rgba(154, 82, 0, 0.11);
+  --qms-brand: #9a5200;
+  --qms-brand-hover: #7f4300;
+  --qms-brand-active: #663500;
+  --qms-brand-muted: #d69c5c;
+  --qms-brand-disabled-text: var(--qms-brand-muted);
+  --qms-brand-soft: rgba(154, 82, 0, 0.1);
+  --qms-brand-border: rgba(154, 82, 0, 0.25);
+  --qms-brand-solid: #9a5200;
+  --qms-brand-solid-hover: #7f4300;
+  --qms-brand-solid-active: #663500;
+  --qms-brand-solid-muted: #d69c5c;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(150deg, #d9822b 0%, #a85c0b 58%, #7a4105 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -2px rgba(154, 82, 0, 0.36);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #fef3c7;
+  --qms-logo-q-c: #fde68a;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.44);
+  --qms-logo-cloud-b: rgba(254, 243, 199, 0.22);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+}
+
+html[data-accent='amber']:where(.dark) {
+  --qms-bg-active: rgba(240, 168, 62, 0.15);
+  --qms-brand: #f0a83e;
+  --qms-brand-hover: #f7bd65;
+  --qms-brand-active: #db9024;
+  --qms-brand-muted: #b88c4f;
+  --qms-brand-disabled-text: #8a6839;
+  --qms-brand-soft: rgba(240, 168, 62, 0.14);
+  --qms-brand-border: rgba(240, 168, 62, 0.32);
+  --qms-brand-solid: #f0a83e;
+  --qms-brand-solid-hover: #f7bd65;
+  --qms-brand-solid-active: #db9024;
+  --qms-brand-solid-muted: #966d34;
+  --qms-on-brand: #181108;
+
+  --qms-icon-bg: linear-gradient(155deg, #3a2a18 0%, #1d140c 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(255, 220, 175, 0.22), 0 0 0 1px rgba(240, 168, 62, 0.28),
+    0 4px 14px rgba(0, 0, 0, 0.52);
+  --qms-logo-q-a: #fde68a;
+  --qms-logo-q-b: #f0a83e;
+  --qms-logo-q-c: #d97706;
+  --qms-logo-cloud-a: rgba(253, 230, 138, 0.36);
+  --qms-logo-cloud-b: rgba(240, 168, 62, 0.18);
+  --qms-logo-cloud-stroke: rgba(253, 230, 138, 0.65);
+}
+
+/* 绛玫红 (rose) */
+html[data-accent='rose']:where(:not(.dark)) {
+  --qms-bg-active: rgba(166, 38, 85, 0.1);
+  --qms-brand: #a62655;
+  --qms-brand-hover: #8c1e47;
+  --qms-brand-active: #731739;
+  --qms-brand-muted: #d68aa5;
+  --qms-brand-disabled-text: var(--qms-brand-muted);
+  --qms-brand-soft: rgba(166, 38, 85, 0.09);
+  --qms-brand-border: rgba(166, 38, 85, 0.25);
+  --qms-brand-solid: #a62655;
+  --qms-brand-solid-hover: #8c1e47;
+  --qms-brand-solid-active: #731739;
+  --qms-brand-solid-muted: #d68aa5;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(150deg, #d6457a 0%, #a62655 58%, #7a183c 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -2px rgba(166, 38, 85, 0.36);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #fce7f3;
+  --qms-logo-q-c: #fbcfe8;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.44);
+  --qms-logo-cloud-b: rgba(252, 231, 243, 0.22);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.72);
+}
+
+html[data-accent='rose']:where(.dark) {
+  --qms-bg-active: rgba(244, 114, 182, 0.15);
+  --qms-brand: #f472b6;
+  --qms-brand-hover: #f9a8d4;
+  --qms-brand-active: #ec4899;
+  --qms-brand-muted: #c47aa0;
+  --qms-brand-disabled-text: #8c4d6e;
+  --qms-brand-soft: rgba(244, 114, 182, 0.14);
+  --qms-brand-border: rgba(244, 114, 182, 0.32);
+  --qms-brand-solid: #f472b6;
+  --qms-brand-solid-hover: #f9a8d4;
+  --qms-brand-solid-active: #ec4899;
+  --qms-brand-solid-muted: #9e4c78;
+  --qms-on-brand: #1b0711;
+
+  --qms-icon-bg: linear-gradient(155deg, #3c1e2e 0%, #1e0e17 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(251, 207, 232, 0.22), 0 0 0 1px rgba(244, 114, 182, 0.28),
+    0 4px 14px rgba(0, 0, 0, 0.52);
+  --qms-logo-q-a: #fbcfe8;
+  --qms-logo-q-b: #f472b6;
+  --qms-logo-q-c: #db2777;
+  --qms-logo-cloud-a: rgba(251, 207, 232, 0.36);
+  --qms-logo-cloud-b: rgba(244, 114, 182, 0.18);
+  --qms-logo-cloud-stroke: rgba(251, 207, 232, 0.65);
+}
+
+/* 石墨单色 (graphite) */
+html[data-accent='graphite']:where(:not(.dark)) {
+  --qms-bg-active: rgba(24, 24, 27, 0.085);
+  --qms-brand: #27272a;
+  --qms-brand-hover: #18181b;
+  --qms-brand-active: #09090b;
+  --qms-brand-muted: #71717a;
+  --qms-brand-disabled-text: var(--qms-brand-muted);
+  --qms-brand-soft: rgba(24, 24, 27, 0.075);
+  --qms-brand-border: rgba(24, 24, 27, 0.24);
+  --qms-brand-solid: #27272a;
+  --qms-brand-solid-hover: #18181b;
+  --qms-brand-solid-active: #09090b;
+  --qms-brand-solid-muted: #71717a;
+  --qms-on-brand: #ffffff;
+
+  --qms-icon-bg: linear-gradient(155deg, #3f3f46 0%, #27272a 58%, #18181b 100%);
+  --qms-icon-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 12px -2px rgba(24, 24, 27, 0.3);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #e4e4e7;
+  --qms-logo-q-c: #d4d4d8;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.4);
+  --qms-logo-cloud-b: rgba(228, 228, 231, 0.18);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.68);
+}
+
+html[data-accent='graphite']:where(.dark) {
+  --qms-bg-active: rgba(228, 228, 231, 0.13);
+  --qms-brand: #e4e4e7;
+  --qms-brand-hover: #f4f4f5;
+  --qms-brand-active: #d4d4d8;
+  --qms-brand-muted: #a1a1aa;
+  --qms-brand-disabled-text: #71717a;
+  --qms-brand-soft: rgba(228, 228, 231, 0.12);
+  --qms-brand-border: rgba(228, 228, 231, 0.28);
+  --qms-brand-solid: #e4e4e7;
+  --qms-brand-solid-hover: #f4f4f5;
+  --qms-brand-solid-active: #d4d4d8;
+  --qms-brand-solid-muted: #8a8a93;
+  --qms-on-brand: #111113;
+
+  --qms-icon-bg: linear-gradient(155deg, #2c2c30 0%, #151518 100%);
+  --qms-icon-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 0 1px rgba(228, 228, 231, 0.22),
+    0 4px 14px rgba(0, 0, 0, 0.5);
+  --qms-logo-q-a: #ffffff;
+  --qms-logo-q-b: #e4e4e7;
+  --qms-logo-q-c: #a1a1aa;
+  --qms-logo-cloud-a: rgba(255, 255, 255, 0.34);
+  --qms-logo-cloud-b: rgba(228, 228, 231, 0.16);
+  --qms-logo-cloud-stroke: rgba(255, 255, 255, 0.62);
+}

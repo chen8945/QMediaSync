@@ -1,5 +1,6 @@
 import { closeAllRealtimeSources } from '@/composables/realtimeSources'
 import { notifyBackupAuthCleared } from '@/composables/useBackupDialogSignal'
+import { closeRuntimeLogDialog } from '@/composables/useRuntimeLogDialog'
 import type { AxiosInstance } from 'axios'
 import {
   fetchSession,
@@ -94,6 +95,7 @@ export const useAuthStore = defineStore('auth', () => {
       usePageStateStore(activePinia).clearAllStates()
     }
     notifyBackupAuthCleared()
+    closeRuntimeLogDialog({ restoreFocus: false })
     clearActiveTaskTitleCount()
     notifyGlobalTaskAuthCleared()
   }

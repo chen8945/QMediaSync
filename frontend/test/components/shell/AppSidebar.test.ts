@@ -10,9 +10,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App.vue'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
+import {
+  resetRuntimeLogDialogForTests,
+  restoreRuntimeLogReturnFocus,
+  runtimeLogDialogOpen,
+} from '@/composables/useRuntimeLogDialog'
 import { httpKey } from '@/http/client'
 import routes from '@/router'
 import { useAuthStore } from '@/stores/auth'
+import { initAppearance, resetAppearanceForTests } from '@/theme/appearance'
 
 enableAutoUnmount(afterEach)
 
@@ -50,6 +56,9 @@ const mountApp = async (initialPath: string, attachTo?: HTMLElement | string) =>
 
 describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
   afterEach(() => {
+    resetRuntimeLogDialogForTests()
+    resetAppearanceForTests()
+    localStorage.clear()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -470,7 +479,7 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     const restoredMenu = wrapper.get('[role="menu"][aria-label="用户菜单"]')
     const restoredFirstItem = restoredMenu.get('button[role="menuitem"]')
-    expect(restoredFirstItem.text().trim()).toBe('退出登录')
+    expect(restoredFirstItem.text().trim()).toBe('运行日志')
     expect(document.activeElement).toBe(restoredFirstItem.element)
 
     // Esc 关闭用户菜单时恢复焦点到用户按钮
@@ -522,7 +531,9 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
       },
     })
 
-    const helpButton = wrapper.get('button.qms-sidebar-help-btn')
+    const helpButton = wrapper
+      .findAll('button.qms-sidebar-help-btn')
+      .find((btn) => btn.text().includes('使用帮助'))!
     expect(helpButton.attributes('type')).toBe('button')
     expect(helpButton.text()).toContain('使用帮助')
     expect(helpButton.element.closest('.el-menu')).toBeNull()
@@ -538,6 +549,164 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     expect(pushSpy).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/accounts')
     expect(wrapper.emitted('closeMenu')).toHaveLength(1)
+  })
+
+  it('脱离侧栏的外观面板支持切换主题、方向键切换强调色、与快速跳转互斥且按 Esc 归还焦点，底部常驻运行日志入口可用', async () => {
+    initAppearance()
+    vi.stubGlobal('innerWidth', 1280)
+    const router = await createTestRouter('/accounts')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    authStore.login({
+      user: { id: '1', username: 'admin' },
+      csrfToken: 'csrf-token',
+    })
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          RouterView: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const themeBtn = wrapper.get('.qms-sidebar-theme-btn')
+    await themeBtn.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    const panel = document.body.querySelector<HTMLElement>('.qms-theme-panel')
+    expect(panel).not.toBeNull()
+    expect(panel!.closest('.qms-sidebar')).toBeNull()
+
+    panel!.querySelector<HTMLButtonElement>('[data-quick-theme="cinema-amber"]')!.click()
+    await flushPromises()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('cinema-amber')
+
+    // Roving Tabindex：仅选中项 tabindex="0"，方向键组内切换强调色
+    const themeAutoRadio = panel!.querySelector<HTMLButtonElement>('[data-quick-accent="theme"]')!
+    const blueRadio = panel!.querySelector<HTMLButtonElement>('[data-quick-accent="blue"]')!
+    expect(themeAutoRadio.getAttribute('tabindex')).toBe('0')
+    expect(blueRadio.getAttribute('tabindex')).toBe('-1')
+    themeAutoRadio.focus()
+    themeAutoRadio.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushPromises()
+    expect(document.documentElement.getAttribute('data-accent')).toBe('blue')
+    expect(document.activeElement).toBe(blueRadio)
+
+    // 按 Ctrl+K 呼出快速跳转时自动关闭外观面板，再按 Esc 焦点归还给主题按钮（不掉回 body）
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel')).toBeNull()
+    expect(document.body.querySelector('.qms-quick-jump-panel')).not.toBeNull()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.qms-quick-jump-panel')).toBeNull()
+    expect(document.activeElement).toBe(themeBtn.element)
+
+    // 打开运行日志并将焦点移入弹窗内部关闭按钮后按 Ctrl+K：
+    // 日志互斥关闭且滞后退场不抢输入框焦点，按 Esc 关闭快速跳转后焦点仍回到侧栏「运行日志」按钮
+    const runtimeLogBtn = wrapper.get('[data-testid="sidebar-runtime-log-btn"]')
+    await runtimeLogBtn.trigger('click')
+    expect(runtimeLogDialogOpen.value).toBe(true)
+    const transientCloseBtn = document.createElement('button')
+    document.body.appendChild(transientCloseBtn)
+    transientCloseBtn.focus()
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+      await flushPromises()
+      transientCloseBtn.remove()
+      expect(runtimeLogDialogOpen.value).toBe(false)
+      const quickJumpInput = document.body.querySelector<HTMLInputElement>('.qms-quick-jump-input')!
+      expect(document.activeElement).toBe(quickJumpInput)
+      restoreRuntimeLogReturnFocus()
+      expect(document.activeElement).toBe(quickJumpInput)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(document.body.querySelector('.qms-quick-jump-panel')).toBeNull()
+      expect(document.activeElement).toBe(runtimeLogBtn.element)
+    } finally {
+      transientCloseBtn.remove()
+    }
+  })
+
+  it('移动端右上用户菜单提供运行日志与底抽屉外观入口，关闭日志归还用户按钮焦点且登出自动关闭', async () => {
+    initAppearance()
+    vi.stubGlobal('innerWidth', 375)
+    const router = await createTestRouter('/accounts')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    authStore.login({
+      user: { id: '1', username: 'admin' },
+      csrfToken: 'csrf-token',
+    })
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        provide: {
+          [httpKey]: {},
+        },
+        stubs: {
+          RouterView: { template: '<div />' },
+          ElDialog: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-menu-appearance"]').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel.is-mobile-sheet')).not.toBeNull()
+
+    // 移动端点击遮罩（pointerdown + click）关闭底抽屉并归还焦点到用户按钮
+    const scrim = document.body.querySelector<HTMLElement>('.qms-theme-panel-scrim')!
+    scrim.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    scrim.click()
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel')).toBeNull()
+    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+
+    // 移动端从左侧抽屉打开外观面板后关闭，焦点归还给顶栏菜单按钮（不落入 inert 侧栏或 body）
+    await wrapper.get('.menu-toggle').trigger('click')
+    await flushPromises()
+    await wrapper.get('.qms-sidebar-theme-btn').trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel.is-mobile-sheet')).not.toBeNull()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel')).toBeNull()
+    expect(document.activeElement).toBe(wrapper.get('.menu-toggle').element)
+
+    // 移动端用户菜单直接切换深浅外观后归焦至用户按钮
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-menu-toggle-dark"]').trigger('click')
+    await flushPromises()
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+
+    await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-menu-runtime-log"]').trigger('click')
+    expect(runtimeLogDialogOpen.value).toBe(true)
+
+    restoreRuntimeLogReturnFocus()
+    expect(document.activeElement).toBe(wrapper.get('.user-btn').element)
+
+    authStore.clearAuth()
+    await flushPromises()
+    expect(runtimeLogDialogOpen.value).toBe(false)
   })
 
   it('App 通过 ComponentErrorBoundary 捕获页面渲染异常并支持重试恢复', async () => {

@@ -205,7 +205,7 @@ const mountHome = (http = createMockHttp()) =>
     },
   })
 
-describe('首页总览、自定义布局与运行日志弹窗', () => {
+describe('首页总览与自定义布局', () => {
   beforeEach(() => {
     window.localStorage.clear()
     realtimeHandlers.clear()
@@ -225,47 +225,15 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
     vi.unstubAllGlobals()
   })
 
-  it('仅在打开弹窗时挂载日志查看器，关闭弹窗时断开实时日志连接并卸载', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    try {
-      const wrapper = mountHome()
-      await flushPromises()
+  it('首页页头不再重复渲染运行日志入口，仅保留自定义布局操作', async () => {
+    const wrapper = mountHome()
+    await flushPromises()
 
-      expect(logViewerMounts).not.toHaveBeenCalled()
-      expect(document.body.querySelector('.log-viewer-double')).toBeNull()
-
-      const openButton = wrapper.findAll('button').find((button) => button.text() === '运行日志')
-      expect(openButton).toBeTruthy()
-      await openButton?.trigger('click')
-      await flushPromises()
-
-      expect(logViewerMounts).toHaveBeenCalledExactlyOnceWith({
-        logPath: 'app.log',
-        isRealTime: true,
-        fullscreen: true,
-        height: '',
-        mobileHeight: '',
-      })
-      expect(document.body.querySelector('.log-viewer-double')).not.toBeNull()
-      expect(disconnect).not.toHaveBeenCalled()
-
-      const closeButton = document.body.querySelector<HTMLButtonElement>('.el-dialog__headerbtn')
-      expect(closeButton).not.toBeNull()
-      closeButton?.click()
-      await flushPromises()
-
-      expect(disconnect).toHaveBeenCalledTimes(1)
-
-      // 等待 ElDialog 退出过渡完成（afterLeave 同步 v-model=false），确认仅弹窗开启时挂载日志组件。
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      )
-      await flushPromises()
-      expect(document.body.querySelector('.log-viewer-double')).toBeNull()
-      expect(warnSpy).not.toHaveBeenCalled()
-    } finally {
-      warnSpy.mockRestore()
-    }
+    expect(wrapper.findAll('button').some((button) => button.text().includes('运行日志'))).toBe(
+      false,
+    )
+    expect(wrapper.find('.home-layout-button').exists()).toBe(true)
+    expect(logViewerMounts).not.toHaveBeenCalled()
   })
 
   it('使用提示卡片保留稳定 .qms-usage-tips 地标、默认展开且不再渲染收起或关闭按钮', async () => {
@@ -738,21 +706,15 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       const teleportedButtons = slotEl.querySelectorAll<HTMLButtonElement>(
         'button.qms-mobile-header-action',
       )
-      expect(teleportedButtons).toHaveLength(2)
+      expect(teleportedButtons).toHaveLength(1)
 
       const layoutBtn = teleportedButtons[0]!
-      const logBtn = teleportedButtons[1]!
       expect(layoutBtn.classList.contains('qms-mobile-header-action--icon-only')).toBe(true)
       expect(layoutBtn.classList.contains('is-active')).toBe(false)
       expect(layoutBtn.getAttribute('aria-label')).toBe('自定义布局')
       expect(layoutBtn.getAttribute('aria-pressed')).toBe('false')
       expect(layoutBtn.textContent?.trim()).toBe('')
       expect(layoutBtn.querySelector<HTMLElement>('.el-icon')?.style.fontSize).toBe('15px')
-
-      expect(logBtn.classList.contains('qms-mobile-header-action--icon-only')).toBe(true)
-      expect(logBtn.getAttribute('aria-label')).toBe('运行日志')
-      expect(logBtn.textContent?.trim()).toBe('')
-      expect(logBtn.querySelector<HTMLElement>('.el-icon')?.style.fontSize).toBe('15px')
 
       // 点击布局图标进入编辑态：高亮主色并切换为完成布局状态
       layoutBtn.click()
@@ -768,10 +730,6 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       expect(layoutBtn.classList.contains('is-active')).toBe(false)
       expect(layoutBtn.getAttribute('aria-label')).toBe('自定义布局')
       expect(wrapper.find('.home-layout-editor-bar').exists()).toBe(false)
-
-      logBtn.click()
-      await flushPromises()
-      expect(logViewerMounts).toHaveBeenCalledTimes(1)
 
       wrapper.unmount()
       await flushPromises()
@@ -853,7 +811,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       const rightButtons = wrapper
         .findAll('.right-section button')
         .map((btn) => btn.attributes('aria-label'))
-      expect(rightButtons).toEqual(['快速跳转与设置搜索', '自定义布局', '运行日志', '打开用户菜单'])
+      expect(rightButtons).toEqual(['快速跳转与设置搜索', '自定义布局', '打开用户菜单'])
 
       // KeepAlive 切走时清理顶栏传送按钮（仅保留搜索按钮），切回时自动恢复
       active.value = 'other'
@@ -868,7 +826,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       await flushPromises()
       expect(
         wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(3)
+      ).toHaveLength(2)
 
       // 切回桌面端（AppMobileHeader 卸载并清零 target）时回退至 PageHeader #actions
       vi.stubGlobal('innerWidth', 1280)
@@ -880,7 +838,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       const desktopHeader = wrapper.get('[data-testid="page-header"]')
       expect(desktopHeader.classes()).toContain('qms-page-header--with-aside')
       expect(desktopHeader.classes()).toContain('qms-page-header--with-actions')
-      expect(desktopHeader.find('.home-log-button').exists()).toBe(true)
+      expect(desktopHeader.find('.home-layout-button').exists()).toBe(true)
 
       // 再次缩窄到移动端，PageHeader 恢复隐藏 actions 类并重新传送到 AppMobileHeader
       vi.stubGlobal('innerWidth', 375)
@@ -894,7 +852,7 @@ describe('首页总览、自定义布局与运行日志弹窗', () => {
       )
       expect(
         wrapper.findAll('.mobile-header-actions button.qms-mobile-header-action'),
-      ).toHaveLength(3)
+      ).toHaveLength(2)
     } finally {
       vi.unstubAllGlobals()
     }

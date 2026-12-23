@@ -54,6 +54,40 @@
               <button
                 ref="userMenuFirstItemRef"
                 type="button"
+                class="user-menu-item"
+                role="menuitem"
+                data-testid="mobile-menu-runtime-log"
+                @click="handleOpenRuntimeLog"
+              >
+                <el-icon :size="15" aria-hidden="true"><Document /></el-icon>
+                <span>运行日志</span>
+              </button>
+              <button
+                type="button"
+                class="user-menu-item"
+                role="menuitem"
+                data-testid="mobile-menu-toggle-dark"
+                @click="handleToggleDark($event)"
+              >
+                <el-icon :size="15" aria-hidden="true">
+                  <Sunny v-if="isDark" />
+                  <Moon v-else />
+                </el-icon>
+                <span>{{ isDark ? '切换为浅色外观' : '切换为深色外观' }}</span>
+              </button>
+              <button
+                type="button"
+                class="user-menu-item"
+                role="menuitem"
+                data-testid="mobile-menu-appearance"
+                @click="handleOpenThemePanel"
+              >
+                <el-icon :size="15" aria-hidden="true"><Setting /></el-icon>
+                <span>外观与主题</span>
+              </button>
+              <div class="user-menu-divider" aria-hidden="true" />
+              <button
+                type="button"
                 class="user-menu-item user-menu-item--danger"
                 role="menuitem"
                 @click="confirmingLogout = true"
@@ -99,9 +133,11 @@
 import { inject, nextTick, onBeforeUnmount, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { ButtonInstance } from 'element-plus'
-import { Menu, Search, User } from '@element-plus/icons-vue'
+import { Document, Menu, Moon, Search, Setting, Sunny, User } from '@element-plus/icons-vue'
+import { useAppearance } from '@/composables/useAppearance'
 import { mobileHeaderActionsKey } from '@/composables/useMobileHeaderTarget'
 import { useQuickJumpTrigger } from '@/composables/useQuickJumpTrigger'
+import type { ThemeTransitionOrigin } from '@/theme/appearance'
 
 const props = withDefaults(
   defineProps<{
@@ -117,10 +153,13 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   toggleMenu: []
+  openRuntimeLog: [triggerEl: HTMLElement | null]
+  openThemePanel: [triggerEl: HTMLElement | null]
   logout: []
 }>()
 
 const route = useRoute()
+const { isDark, toggleDark } = useAppearance()
 const { canOpenQuickJump, openQuickJump } = useQuickJumpTrigger()
 const actionsSlotRef = useTemplateRef<HTMLElement>('actionsSlotRef')
 const injectedHeaderActionsTarget = inject(mobileHeaderActionsKey, null)
@@ -178,6 +217,23 @@ const toggleUserMenu = () => {
 const handleConfirmLogout = () => {
   if (props.loggingOut) return
   emit('logout')
+}
+
+const handleOpenRuntimeLog = () => {
+  closeUserMenu(false)
+  emit('openRuntimeLog', userBtnRef.value)
+}
+
+const handleToggleDark = (event: MouseEvent) => {
+  const origin: ThemeTransitionOrigin | undefined =
+    event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined
+  toggleDark(origin)
+  closeUserMenu(true)
+}
+
+const handleOpenThemePanel = () => {
+  closeUserMenu(false)
+  emit('openThemePanel', userBtnRef.value)
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
@@ -288,7 +344,9 @@ const focusMenuToggle = () => {
   el.focus({ preventScroll: true })
 }
 
-defineExpose({ focusMenuToggle })
+const getMenuToggleElement = (): HTMLElement | null => menuToggleRef.value
+
+defineExpose({ focusMenuToggle, getMenuToggleElement })
 </script>
 
 <style scoped>
@@ -541,12 +599,12 @@ defineExpose({ focusMenuToggle })
   top: calc(100% + 6px);
   right: 0;
   z-index: var(--qms-z-header-popover);
-  min-width: 176px;
+  min-width: 188px;
   max-width: calc(100vw - 24px);
   padding: 6px;
   border-radius: var(--qms-radius-popover, 14px);
   border: 1px solid var(--qms-border-subtle, var(--el-border-color-lighter));
-  background: var(--qms-bg-surface, var(--el-bg-color));
+  background: var(--qms-bg-elevated, var(--qms-bg-surface));
   box-shadow: var(--qms-shadow-pop);
 }
 
@@ -570,7 +628,8 @@ defineExpose({ focusMenuToggle })
   display: flex;
   width: 100%;
   align-items: center;
-  min-height: 36px;
+  gap: 8px;
+  min-height: 44px;
   padding: 8px 10px;
   border: 0;
   border-radius: var(--qms-radius-control, 10px);
@@ -584,6 +643,12 @@ defineExpose({ focusMenuToggle })
   transition:
     background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
     color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
+}
+
+@media (hover: hover) {
+  .user-menu-item:hover:not(.user-menu-item--danger) {
+    background: var(--qms-bg-hover, rgba(0, 0, 0, 0.042));
+  }
 }
 
 .user-menu-item--danger {

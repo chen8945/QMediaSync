@@ -204,10 +204,31 @@ export const QUICK_JUMP_SETTINGS: readonly QuickJumpSettingItem[] = [
 
   // 系统运维 · 外观主题 (/settings/operations#appearance)
   {
+    id: 'setting:ops-accent-color',
+    title: '强调色',
+    group: '系统运维 · 外观主题',
+    keywords: ['accent', 'color', 'theme', '强调色', '主题色', '按钮颜色', '配色', '外观'],
+    routePath: '/settings/operations',
+    hash: 'appearance',
+    settingLabel: '强调色',
+  },
+  {
     id: 'setting:ops-follow-system',
     title: '跟随系统外观',
     group: '系统运维 · 外观主题',
-    keywords: ['theme', 'dark', 'light', '主题外观', '深色模式', '浅色模式', '配色'],
+    keywords: [
+      'theme',
+      'dark',
+      'light',
+      '主题外观',
+      '深色模式',
+      '浅色模式',
+      '配色',
+      '星光暖瓷',
+      '墨玉森绿',
+      '素笺石墨',
+      '暗房琥珀',
+    ],
     routePath: '/settings/operations',
     hash: 'appearance',
     settingLabel: '跟随系统外观',

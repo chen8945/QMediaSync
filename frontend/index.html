@@ -17,14 +17,25 @@
           } catch {
             // 忽略受限存储环境或损坏配置，继续应用默认主题与安全模式标记
           }
-          const pref = saved && typeof saved.theme === 'string' ? saved.theme : 'light'
-          const darkThemes = { dark: true, 'midnight-titanium': true }
-          const validThemes = {
-            light: true,
-            dark: true,
-            starlight: true,
-            'midnight-titanium': true,
+          const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+          const lightThemes = { light: true, starlight: true, 'studio-paper': true }
+          const darkThemes = { dark: true, 'obsidian-emerald': true, 'cinema-amber': true }
+          const validAccents = {
+            blue: true,
+            emerald: true,
+            amber: true,
+            rose: true,
+            graphite: true,
           }
+          const pref = saved && typeof saved.theme === 'string' ? saved.theme : 'light'
+          const savedLight =
+            saved && typeof saved.lightTheme === 'string' && has(lightThemes, saved.lightTheme)
+              ? saved.lightTheme
+              : 'light'
+          const savedDark =
+            saved && typeof saved.darkTheme === 'string' && has(darkThemes, saved.darkTheme)
+              ? saved.darkTheme
+              : 'dark'
           const prefersDark =
             typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
           const hasSafe = (query) => {
@@ -42,24 +53,32 @@
           const theme =
             pref === 'system'
               ? prefersDark
-                ? 'dark'
-                : 'light'
-              : validThemes[pref]
+                ? savedDark
+                : savedLight
+              : has(lightThemes, pref) || has(darkThemes, pref)
                 ? pref
                 : 'light'
           const themeColors = {
             light: '#f5f5f7',
             dark: '#0f0f11',
-            starlight: '#f5f3ee',
-            'midnight-titanium': '#0b111b',
+            starlight: '#f4efe6',
+            'obsidian-emerald': '#0a110f',
+            'studio-paper': '#f3f2f0',
+            'cinema-amber': '#0e0c0a',
           }
-          const isDark = Boolean(darkThemes[theme])
+          const isDark = has(darkThemes, theme)
           const root = document.documentElement
           root.setAttribute('data-theme', theme)
+          const accent = saved && typeof saved.accent === 'string' ? saved.accent : 'theme'
+          if (has(validAccents, accent)) {
+            root.setAttribute('data-accent', accent)
+          } else {
+            root.removeAttribute('data-accent')
+          }
           root.classList.toggle('dark', isDark)
           root.style.colorScheme = isDark ? 'dark' : 'light'
           const metaThemeColor = document.querySelector('meta[name="theme-color"]')
-          if (metaThemeColor && themeColors[theme]) {
+          if (metaThemeColor && has(themeColors, theme)) {
             metaThemeColor.setAttribute('content', themeColors[theme])
           }
           if (safe) root.setAttribute('data-safe-theme', '1')

@@ -5,6 +5,11 @@ import { defineComponent, h, ref } from 'vue'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import {
+  resetRuntimeLogDialogForTests,
+  restoreRuntimeLogReturnFocus,
+  runtimeLogDialogOpen,
+} from '@/composables/useRuntimeLogDialog'
 import QuickJumpPalette from '@/components/shell/QuickJumpPalette.vue'
 import { isEditableTarget, useQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
 import appRouter from '@/router'
@@ -308,6 +313,30 @@ describe('QuickJumpPalette 与 Ctrl+K / Cmd+K 快速跳转', () => {
     expect(router.currentRoute.value.path).toBe('/settings/account-security')
     expect(router.currentRoute.value.hash).toBe('#sessions')
     expect(router.currentRoute.value.query.setting).toBeUndefined()
+
+    // 搜索「运行日志」并按回车直接唤起全局日志弹窗，同时交接原触发焦点
+    resetRuntimeLogDialogForTests()
+    const opener = document.createElement('button')
+    opener.textContent = '触发源'
+    document.body.appendChild(opener)
+    opener.focus()
+    try {
+      await wrapper.setProps({ open: true })
+      await flushPromises()
+      const logInput = document.body.querySelector<HTMLInputElement>('.qms-quick-jump-input')!
+      logInput.value = '运行日志'
+      logInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      logInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await flushPromises()
+
+      expect(runtimeLogDialogOpen.value).toBe(true)
+      restoreRuntimeLogReturnFocus()
+      expect(document.activeElement).toBe(opener)
+    } finally {
+      resetRuntimeLogDialogForTests()
+      opener.remove()
+    }
 
     wrapper.unmount()
   })

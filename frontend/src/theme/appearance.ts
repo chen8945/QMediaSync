@@ -1,12 +1,22 @@
 import { computed, ref } from 'vue'
 import { formatFileSize } from '@/utils/fileSizeUtils'
 import {
+  BUILTIN_ACCENTS,
   BUILTIN_THEMES,
+  DEFAULT_ACCENT_PREFERENCE,
   DEFAULT_DARK_THEME_ID,
   DEFAULT_LIGHT_THEME_ID,
   DEFAULT_THEME_PREFERENCE,
+  getThemeDefinition,
+  isBuiltinThemeId,
+  isDarkThemeId,
+  isLightThemeId,
+  isValidAccentPreference,
   isValidThemePreference,
   resolveThemeDefinition,
+  type AccentPreference,
+  type DarkThemeId,
+  type LightThemeId,
   type ThemeDefinition,
   type ThemePreference,
 } from './registry'
@@ -19,6 +29,9 @@ export const MAX_CUSTOM_CSS_BYTES = 131072
 export interface AppearanceConfig {
   version: 1
   theme: ThemePreference
+  accent: AccentPreference
+  lightTheme: LightThemeId
+  darkTheme: DarkThemeId
   customCss: string
   customCssEnabled: boolean
 }
@@ -49,6 +62,9 @@ const WILDCARD_TRANSITION_RE = /\*\s*\{[^}]*\btransition(?:-property|-duration)?
 const createDefaultConfig = (): AppearanceConfig => ({
   version: 1,
   theme: DEFAULT_THEME_PREFERENCE,
+  accent: DEFAULT_ACCENT_PREFERENCE,
+  lightTheme: DEFAULT_LIGHT_THEME_ID,
+  darkTheme: DEFAULT_DARK_THEME_ID,
   customCss: '',
   customCssEnabled: false,
 })
@@ -82,9 +98,25 @@ const sanitizeConfig = (raw: unknown): AppearanceConfig => {
     return createDefaultConfig()
   }
   const record = raw as Record<string, unknown>
+  const theme = isValidThemePreference(record.theme) ? record.theme : DEFAULT_THEME_PREFERENCE
+  const accent = isValidAccentPreference(record.accent) ? record.accent : DEFAULT_ACCENT_PREFERENCE
+  let lightTheme: LightThemeId = isLightThemeId(record.lightTheme)
+    ? record.lightTheme
+    : DEFAULT_LIGHT_THEME_ID
+  let darkTheme: DarkThemeId = isDarkThemeId(record.darkTheme)
+    ? record.darkTheme
+    : DEFAULT_DARK_THEME_ID
+  if (isLightThemeId(theme)) {
+    lightTheme = theme
+  } else if (isDarkThemeId(theme)) {
+    darkTheme = theme
+  }
   return {
     version: 1,
-    theme: isValidThemePreference(record.theme) ? record.theme : DEFAULT_THEME_PREFERENCE,
+    theme,
+    accent,
+    lightTheme,
+    darkTheme,
     customCss: typeof record.customCss === 'string' ? record.customCss : '',
     customCssEnabled: Boolean(record.customCssEnabled),
   }
@@ -142,6 +174,9 @@ const localStorageAppearanceAdapter: AppearanceStorageAdapter = {
         JSON.stringify({
           version: 1,
           theme: config.theme,
+          accent: config.accent,
+          lightTheme: config.lightTheme,
+          darkTheme: config.darkTheme,
           customCssEnabled: config.customCssEnabled,
         }),
       )
@@ -283,6 +318,9 @@ export function validateCustomCss(css: string): CustomCssValidationResult {
 }
 
 const themePreference = ref<ThemePreference>(DEFAULT_THEME_PREFERENCE)
+const accentPreference = ref<AccentPreference>(DEFAULT_ACCENT_PREFERENCE)
+const lightThemeId = ref<LightThemeId>(DEFAULT_LIGHT_THEME_ID)
+const darkThemeId = ref<DarkThemeId>(DEFAULT_DARK_THEME_ID)
 const systemPrefersDark = ref(false)
 const customCss = ref('')
 const customCssEnabled = ref(false)
@@ -290,15 +328,24 @@ const safeModeActive = ref(false)
 const routeIsolated = ref(false)
 
 const resolvedTheme = computed<ThemeDefinition>(() =>
-  resolveThemeDefinition(themePreference.value, systemPrefersDark.value),
+  resolveThemeDefinition(
+    themePreference.value,
+    systemPrefersDark.value,
+    lightThemeId.value,
+    darkThemeId.value,
+  ),
 )
 const isDark = computed(() => resolvedTheme.value.colorScheme === 'dark')
+const preferredLightTheme = computed<ThemeDefinition>(() => getThemeDefinition(lightThemeId.value))
+const preferredDarkTheme = computed<ThemeDefinition>(() => getThemeDefinition(darkThemeId.value))
 
 let storageAdapter: AppearanceStorageAdapter = localStorageAppearanceAdapter
 let mediaQueryList: MediaQueryList | null = null
 let mediaQueryListener: ((event: MediaQueryListEvent) => void) | null = null
 let hashChangeListener: (() => void) | null = null
 let themeSwitchRafId: number | null = null
+let activeViewTransition: { skipTransition?: () => void } | null = null
+let viewTransitionEpoch = 0
 let initEpoch = 0
 
 const cancelPendingThemeSwitchFrame = (): void => {
@@ -311,9 +358,24 @@ const cancelPendingThemeSwitchFrame = (): void => {
   }
 }
 
+const cancelActiveViewTransition = (): void => {
+  viewTransitionEpoch += 1
+  if (activeViewTransition) {
+    try {
+      activeViewTransition.skipTransition?.()
+    } catch {
+      // 忽略已结束或不可跳过的 ViewTransition。
+    }
+    activeViewTransition = null
+  }
+}
+
 const getCurrentConfig = (): AppearanceConfig => ({
   version: 1,
   theme: themePreference.value,
+  accent: accentPreference.value,
+  lightTheme: lightThemeId.value,
+  darkTheme: darkThemeId.value,
   customCss: customCss.value,
   customCssEnabled: customCssEnabled.value,
 })
@@ -334,6 +396,11 @@ const applyThemeToDom = (): void => {
   const root = document.documentElement
   const current = resolvedTheme.value
   root.setAttribute('data-theme', current.id)
+  if (accentPreference.value === 'theme') {
+    root.removeAttribute('data-accent')
+  } else {
+    root.setAttribute('data-accent', accentPreference.value)
+  }
   root.classList.toggle('dark', current.colorScheme === 'dark')
   root.style.colorScheme = current.colorScheme
   const metaThemeColor = document.querySelector('meta[name="theme-color"]')
@@ -406,6 +473,9 @@ const detachListeners = (): void => {
 const applyHydratedConfig = (config: AppearanceConfig | null): void => {
   const normalized = sanitizeConfig(config)
   themePreference.value = normalized.theme
+  accentPreference.value = normalized.accent
+  lightThemeId.value = normalized.lightTheme
+  darkThemeId.value = normalized.darkTheme
   customCss.value = normalized.customCss
   customCssEnabled.value = normalized.customCssEnabled
   syncDom()
@@ -413,6 +483,7 @@ const applyHydratedConfig = (config: AppearanceConfig | null): void => {
 
 export function initAppearance(adapter?: AppearanceStorageAdapter): void {
   detachListeners()
+  cancelActiveViewTransition()
   initEpoch += 1
   const currentEpoch = initEpoch
   storageAdapter = adapter ?? localStorageAppearanceAdapter
@@ -423,7 +494,7 @@ export function initAppearance(adapter?: AppearanceStorageAdapter): void {
     mediaQueryListener = (event: MediaQueryListEvent) => {
       systemPrefersDark.value = Boolean(event.matches)
       if (themePreference.value === 'system') {
-        applyThemeToDom()
+        applyThemeInstantWithoutFlicker()
       }
     }
     if (typeof mediaQueryList.addEventListener === 'function') {
@@ -520,23 +591,29 @@ export interface ThemeTransitionOrigin {
 
 const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
   if (typeof document === 'undefined' || prefersReducedMotion()) {
+    cancelActiveViewTransition()
     applyThemeToDom()
     return
   }
   const startViewTransition = document.startViewTransition
   if (!origin || typeof startViewTransition !== 'function') {
+    cancelActiveViewTransition()
     applyThemeInstantWithoutFlicker()
     return
   }
+  cancelActiveViewTransition()
+  const currentTransitionEpoch = viewTransitionEpoch
   try {
     const transition = startViewTransition.call(document, () => {
       applyThemeToDom()
     })
     if (transition) {
+      activeViewTransition = transition as { skipTransition?: () => void }
       if (isPromiseLike(transition.ready)) {
         void Promise.resolve(transition.ready)
           .then(() => {
             if (
+              currentTransitionEpoch !== viewTransitionEpoch ||
               !origin ||
               typeof window === 'undefined' ||
               typeof document.documentElement.animate !== 'function'
@@ -569,23 +646,47 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
         void Promise.resolve(transition.updateCallbackDone).catch(() => undefined)
       }
       if (isPromiseLike(transition.finished)) {
-        void Promise.resolve(transition.finished).catch(() => undefined)
+        void Promise.resolve(transition.finished)
+          .catch(() => undefined)
+          .finally(() => {
+            if (currentTransitionEpoch === viewTransitionEpoch) {
+              activeViewTransition = null
+            }
+          })
       }
     }
   } catch {
+    activeViewTransition = null
     applyThemeInstantWithoutFlicker()
   }
 }
 
 export function setTheme(preference: ThemePreference, origin?: ThemeTransitionOrigin): void {
   initEpoch += 1
-  themePreference.value = isValidThemePreference(preference) ? preference : DEFAULT_THEME_PREFERENCE
+  const nextPref = isValidThemePreference(preference) ? preference : DEFAULT_THEME_PREFERENCE
+  if (isBuiltinThemeId(nextPref)) {
+    if (isLightThemeId(nextPref)) {
+      lightThemeId.value = nextPref
+    } else if (isDarkThemeId(nextPref)) {
+      darkThemeId.value = nextPref
+    }
+  }
+  themePreference.value = nextPref
   persistConfig()
   applyThemeWithTransition(origin)
 }
 
+export function setAccent(preference: AccentPreference): void {
+  initEpoch += 1
+  accentPreference.value = isValidAccentPreference(preference)
+    ? preference
+    : DEFAULT_ACCENT_PREFERENCE
+  persistConfig()
+  applyThemeInstantWithoutFlicker()
+}
+
 export function toggleDark(origin?: ThemeTransitionOrigin): void {
-  setTheme(isDark.value ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID, origin)
+  setTheme(isDark.value ? lightThemeId.value : darkThemeId.value, origin)
 }
 
 export function applyCustomCss(
@@ -661,10 +762,14 @@ export function importCustomCss(css: string): CustomCssValidationResult {
 
 export function resetAppearanceForTests(): void {
   detachListeners()
+  cancelActiveViewTransition()
   cancelPendingThemeSwitchFrame()
   initEpoch += 1
   storageAdapter = localStorageAppearanceAdapter
   themePreference.value = DEFAULT_THEME_PREFERENCE
+  accentPreference.value = DEFAULT_ACCENT_PREFERENCE
+  lightThemeId.value = DEFAULT_LIGHT_THEME_ID
+  darkThemeId.value = DEFAULT_DARK_THEME_ID
   systemPrefersDark.value = false
   customCss.value = ''
   customCssEnabled.value = false
@@ -674,6 +779,7 @@ export function resetAppearanceForTests(): void {
   if (typeof document !== 'undefined') {
     const root = document.documentElement
     root.removeAttribute('data-theme')
+    root.removeAttribute('data-accent')
     root.removeAttribute('data-safe-theme')
     root.classList.remove('dark')
     root.style.colorScheme = ''
@@ -683,7 +789,13 @@ export function resetAppearanceForTests(): void {
 export function getAppearanceState() {
   return {
     themes: BUILTIN_THEMES,
+    accents: BUILTIN_ACCENTS,
     themePreference,
+    accentPreference,
+    lightThemeId,
+    darkThemeId,
+    preferredLightTheme,
+    preferredDarkTheme,
     resolvedTheme,
     isDark,
     safeModeActive,

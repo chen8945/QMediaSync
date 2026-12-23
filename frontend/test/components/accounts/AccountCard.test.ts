@@ -128,49 +128,60 @@ describe('AccountCard', () => {
       return row ? row.get('.qms-entity-card__info-value') : null
     }
 
-    it.each(['', '0001-01-01T00:00:00Z'])(
-      '空值或 Go 零值哨兵 %s 时隐藏到期时间行',
+    it.each(['', '0001-01-01T00:00:00Z', '1970-01-01T00:00:00Z', 'not-a-valid-date'])(
+      '空值、零值哨兵或非法日期 %s 时隐藏到期时间行',
       (expireTime) => {
         const wrapper = mountCard({}, createStatus({ expire_time: expireTime }))
         expect(findExpireValue(wrapper)).toBeNull()
       },
     )
 
-    it('Unix 纪元哨兵 1970-01-01T00:00:00Z 显示占位符 -', () => {
-      const wrapper = mountCard({}, createStatus({ expire_time: '1970-01-01T00:00:00Z' }))
-      const value = findExpireValue(wrapper)
-      expect(value).not.toBeNull()
-      expect(value!.text()).toBe('-')
-    })
-
-    it('非法日期字符串显示占位符 - 且不触发临期警告', () => {
-      const wrapper = mountCard({}, createStatus({ expire_time: 'not-a-valid-date' }))
-      const value = findExpireValue(wrapper)
-      expect(value).not.toBeNull()
-      expect(value!.text()).toBe('-')
-      expect(value!.classes()).not.toContain('expire-warning')
-    })
-
     it.each([
-      { name: '已过期日期标红', expireTime: '2026-05-20T00:00:00Z', expectWarning: true },
-      { name: '剩余 15 天标红', expireTime: '2026-06-16T00:00:00Z', expectWarning: true },
-      { name: '正好剩余 30 天标红', expireTime: '2026-07-01T00:00:00Z', expectWarning: true },
-      { name: '剩余 31 天不标红', expireTime: '2026-07-02T00:00:00Z', expectWarning: false },
-    ])('30 天临期判断：$name', ({ expireTime, expectWarning }) => {
+      {
+        name: '已过期日期标红并显示「已过期」标签',
+        expireTime: '2026-05-20T00:00:00Z',
+        expectWarning: true,
+        expectedTag: '已过期',
+      },
+      {
+        name: '剩余 15 天标红并显示「即将到期」标签',
+        expireTime: '2026-06-16T00:00:00Z',
+        expectWarning: true,
+        expectedTag: '即将到期',
+      },
+      {
+        name: '正好剩余 30 天标红并显示「即将到期」标签',
+        expireTime: '2026-07-01T00:00:00Z',
+        expectWarning: true,
+        expectedTag: '即将到期',
+      },
+      {
+        name: '剩余 31 天不标红且无状态标签',
+        expireTime: '2026-07-02T00:00:00Z',
+        expectWarning: false,
+        expectedTag: null,
+      },
+    ])('30 天临期判断：$name', ({ expireTime, expectWarning, expectedTag }) => {
       vi.useFakeTimers()
       vi.setSystemTime(new Date('2026-06-01T00:00:00Z'))
 
       const wrapper = mountCard({}, createStatus({ expire_time: expireTime }))
       const value = findExpireValue(wrapper)
       expect(value).not.toBeNull()
-      expect(value!.text()).toBe(
-        new Date(expireTime).toLocaleDateString('zh-CN', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        }),
-      )
+      const expectedDate = new Date(expireTime).toLocaleDateString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+      expect(value!.get('span').text()).toBe(expectedDate)
       expect(value!.classes().includes('expire-warning')).toBe(expectWarning)
+      const tag = value!.find('.el-tag')
+      if (expectedTag) {
+        expect(tag.exists()).toBe(true)
+        expect(tag.text()).toBe(expectedTag)
+      } else {
+        expect(tag.exists()).toBe(false)
+      }
     })
   })
 

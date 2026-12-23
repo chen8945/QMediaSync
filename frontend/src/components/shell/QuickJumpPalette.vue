@@ -113,10 +113,12 @@ import { Search, Setting } from '@element-plus/icons-vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import { isQuickJumpShortcut } from '@/composables/useQuickJumpShortcut'
 import { isMacPlatform } from '@/composables/useQuickJumpTrigger'
+import { openRuntimeLogDialog } from '@/composables/useRuntimeLogDialog'
 import {
   buildQuickJumpCandidates,
   buildQuickJumpSettingCandidates,
   filterQuickJumpCandidates,
+  QUICK_JUMP_ACTIONS,
   splitHighlightSegments,
   type QuickJumpCandidate,
 } from '@/utils/quickJump'
@@ -145,7 +147,11 @@ let skipRestoreOnNextClose = false
 
 const pageCandidates = computed(() => buildQuickJumpCandidates(router.getRoutes()))
 const settingCandidates = buildQuickJumpSettingCandidates(QUICK_JUMP_SETTINGS)
-const allCandidates = computed(() => [...pageCandidates.value, ...settingCandidates])
+const allCandidates = computed(() => [
+  ...QUICK_JUMP_ACTIONS,
+  ...pageCandidates.value,
+  ...settingCandidates,
+])
 
 const filteredCandidates = computed(() => {
   if (!query.value.trim()) {
@@ -250,8 +256,15 @@ const handleDismiss = () => {
 }
 
 const selectCandidate = (item: QuickJumpCandidate) => {
+  const handoffFocus = previousFocus
   skipRestoreOnNextClose = true
   emit('close')
+  if (item.kind === 'action') {
+    if (item.actionId === 'open-runtime-log') {
+      openRuntimeLogDialog(handoffFocus)
+    }
+    return
+  }
   if (item.kind === 'setting') {
     void router.push({
       path: item.path,
