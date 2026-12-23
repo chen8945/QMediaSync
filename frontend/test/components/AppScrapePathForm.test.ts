@@ -98,8 +98,35 @@ const field = (wrapper: VueWrapper, label: string) =>
   wrapper
     .findAll('.el-form-item')
     .find((item) => item.find('.el-form-item__label').text() === label)!
+const OPTION_LABELS: Record<string, string> = {
+  '115': '115 网盘',
+  baidupan: '百度网盘',
+  openlist: 'OpenList',
+  local: '本地目录',
+  movie: '电影',
+  tvshow: '电视剧',
+  other: '其他',
+  only_scrape: '仅刮削',
+  scrape_and_rename: '刮削和整理',
+  only_rename: '仅整理',
+  move: '移动',
+  copy: '复制',
+  soft_symlink: '软链接',
+  hard_symlink: '硬链接',
+  '': '跟随全局',
+  off: '禁用',
+  assist: '辅助识别',
+  enforce: '强制使用',
+}
+const optionInput = (container: { findAll: VueWrapper['findAll'] }, value: string) => {
+  const label = OPTION_LABELS[value] ?? value
+  return container
+    .findAll('.el-segmented__item')
+    .find((item) => item.text().trim() === label)!
+    .get<HTMLInputElement>('input')
+}
 const choose = async (wrapper: VueWrapper, value: string) => {
-  await wrapper.get(`input[type="radio"][value="${value}"]`).setValue()
+  await optionInput(wrapper, value).setValue(true)
   await flushPromises()
 }
 const chooseAccount = async (wrapper: VueWrapper, id: number) => {
@@ -121,7 +148,7 @@ const fillDirectories = async (wrapper: VueWrapper, prefix = '') => {
   await chooseDirectory(wrapper, '目标路径', `${prefix}/dest`)
 }
 const selectedRenameType = (wrapper: VueWrapper) =>
-  field(wrapper, '整理方式').find('input:checked').attributes('value')
+  field(wrapper, '整理方式').getComponent({ name: 'ElSegmented' }).props('modelValue')
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -137,8 +164,8 @@ describe('刮削目录表单请求失败行为', () => {
   it('表单校验失败只展示字段错误，不提示保存失败', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const { wrapper, http, submit } = await mountForm(undefined, [])
-    await wrapper.get('input[value="local"]').setValue()
-    await wrapper.get('input[value="only_scrape"]').setValue()
+    await choose(wrapper, 'local')
+    await choose(wrapper, 'only_scrape')
     await submit()
     await vi.waitFor(() => expect(wrapper.text()).toContain('请选择来源目录'))
     expect(http.post).not.toHaveBeenCalled()
@@ -376,7 +403,7 @@ describe('刮削目录选项联动', () => {
       await choose(wrapper, renameType)
       await choose(wrapper, '115')
       expect(field(wrapper, '整理方式').find('input:checked').exists()).toBe(false)
-      expect(wrapper.get(`input[value="${renameType}"]`).attributes('disabled')).toBeDefined()
+      expect(optionInput(wrapper, renameType).attributes('disabled')).toBeDefined()
     },
   )
 
@@ -517,8 +544,8 @@ describe('刮削目录选项联动', () => {
       '{season_episode}',
     )
     await choose(wrapper, 'other')
-    expect(wrapper.get<HTMLInputElement>('input[value="only_rename"]').element.checked).toBe(true)
-    expect(wrapper.get('input[value="only_scrape"]').attributes('disabled')).toBeDefined()
+    expect(optionInput(wrapper, 'only_rename').element.checked).toBe(true)
+    expect(optionInput(wrapper, 'only_scrape').attributes('disabled')).toBeDefined()
     expect(field(wrapper, '文件重命名模板').get('input').element.value).toBe('{num}')
   })
 
@@ -682,11 +709,9 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
   it('AI 识别模式支持跟随全局/禁用/辅助/强制四种选项，保留空值继承并指向规范刮削设置锚点', async () => {
     const created = await mountForm(undefined, [])
     const aiField = field(created.wrapper, '启用 AI 识别')
-    const radioValues = aiField.findAll('input[type="radio"]').map((el) => el.attributes('value'))
-    expect(radioValues).toEqual(['', 'off', 'assist', 'enforce'])
-    expect(aiField.get<HTMLInputElement>('input[type="radio"][value=""]').element.checked).toBe(
-      true,
-    )
+    const aiLabels = aiField.findAll('.el-segmented__item').map((el) => el.text().trim())
+    expect(aiLabels).toEqual(['跟随全局', '禁用', '辅助识别', '强制使用'])
+    expect(optionInput(aiField, '').element.checked).toBe(true)
     expect(aiField.text()).toContain('跟随全局')
     expect(aiField.text()).toContain('优先使用常规规则解析，无法识别时再调用 AI')
     expect(aiField.text()).toContain('不再回退常规规则')
@@ -704,11 +729,7 @@ describe('刮削目录表单账号校验与加载失败锁定', () => {
 
     // 编辑已保存为跟随全局（enable_ai: ''）的目录时，不回退为 off，提交保留空值继承
     const inherited = await mountForm({ enable_ai: '' })
-    expect(
-      field(inherited.wrapper, '启用 AI 识别').get<HTMLInputElement>(
-        'input[type="radio"][value=""]',
-      ).element.checked,
-    ).toBe(true)
+    expect(optionInput(field(inherited.wrapper, '启用 AI 识别'), '').element.checked).toBe(true)
     await inherited.submit()
     expect(inherited.http.post).toHaveBeenCalledWith(
       '/api/scrape/paths',

@@ -106,10 +106,13 @@
           prop="tmdbLanguage"
           description="如果首选语言没有数据，则获取英文数据"
         >
-          <el-radio-group v-model="formData.tmdbLanguage" :disabled="loading">
-            <el-radio-button value="zh-CN">中文</el-radio-button>
-            <el-radio-button value="en-US">英文</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="formData.tmdbLanguage"
+            :options="TMDB_LANGUAGE_OPTIONS"
+            :disabled="loading"
+            class="qms-segmented--natural"
+            aria-label="首选元数据语言"
+          />
         </SettingRow>
 
         <SettingRow
@@ -117,10 +120,13 @@
           prop="tmdbImageLanguage"
           description="如果首选语言没有数据，则获取英文图片"
         >
-          <el-radio-group v-model="formData.tmdbImageLanguage" :disabled="loading">
-            <el-radio-button value="zh-CN">中文</el-radio-button>
-            <el-radio-button value="en-US">英文</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="formData.tmdbImageLanguage"
+            :options="TMDB_LANGUAGE_OPTIONS"
+            :disabled="loading"
+            class="qms-segmented--natural"
+            aria-label="首选图片语言"
+          />
         </SettingRow>
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
@@ -208,6 +214,11 @@ import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
+
+const TMDB_LANGUAGE_OPTIONS = [
+  { label: '中文', value: 'zh-CN' },
+  { label: '英文', value: 'en-US' },
+]
 
 const props = withDefaults(
   defineProps<{

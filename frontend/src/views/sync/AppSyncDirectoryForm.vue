@@ -319,13 +319,13 @@
           </el-form-item>
           <div class="qms-form-section-title">元数据与链接策略</div>
           <el-form-item label="下载元数据" prop="download_meta">
-            <el-radio-group v-model="form.download_meta" @change="handleDownloadMetaChange">
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[0]"
-                >使用 STRM 设置</el-radio-button
-              >
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[2]">是</el-radio-button>
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.downloadMeta[1]">否</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.download_meta"
+              :options="DOWNLOAD_META_OPTIONS"
+              class="qms-segmented--natural"
+              aria-label="下载元数据"
+              @change="handleDownloadMetaChange"
+            />
             <div class="form-help">
               <p>选择“是”时，同步会下载本地缺失且未被排除的元数据文件</p>
               <p>
@@ -336,26 +336,12 @@
             </div>
           </el-form-item>
           <el-form-item label="网盘不存在的元数据" prop="upload_meta">
-            <el-radio-group v-model="form.upload_meta">
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.uploadMeta[0]"
-                >使用 STRM 设置</el-radio-button
-              >
-              <el-radio-button
-                :value="STRM_CUSTOM_OPTIONS.uploadMeta[3]"
-                :disabled="
-                  formDisabled || form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]
-                "
-                >删除</el-radio-button
-              >
-              <el-radio-button
-                :value="STRM_CUSTOM_OPTIONS.uploadMeta[2]"
-                :disabled="
-                  formDisabled || form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]
-                "
-                >上传</el-radio-button
-              >
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.uploadMeta[1]">保留</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.upload_meta"
+              :options="uploadMetaOptions"
+              class="qms-segmented--natural"
+              aria-label="网盘不存在的元数据"
+            />
             <div class="form-help">
               <p>排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。</p>
               <p>删除：本地存在但网盘不存在时，删除本地文件</p>
@@ -375,13 +361,12 @@
             </div>
           </el-form-item>
           <el-form-item label="检查元数据修改时间" prop="check_meta_mtime">
-            <el-radio-group v-model="form.check_meta_mtime">
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.checkMetaMtime[0]"
-                >使用 STRM 设置</el-radio-button
-              >
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.checkMetaMtime[2]">是</el-radio-button>
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.checkMetaMtime[1]">否</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.check_meta_mtime"
+              :options="CHECK_META_MTIME_OPTIONS"
+              class="qms-segmented--natural"
+              aria-label="检查元数据修改时间"
+            />
             <div class="form-help">
               <p>选择“是”时会比较网盘和本地文件的修改时间：</p>
               <ol class="form-help-list">
@@ -391,26 +376,24 @@
             </div>
           </el-form-item>
           <el-form-item label="网盘不存在的空目录" prop="delete_dir">
-            <el-radio-group v-model="form.delete_dir">
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.deleteDir[0]"
-                >使用 STRM 设置</el-radio-button
-              >
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.deleteDir[2]">删除</el-radio-button>
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.deleteDir[1]">不删除</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.delete_dir"
+              :options="DELETE_DIR_OPTIONS"
+              class="qms-segmented--natural"
+              aria-label="网盘不存在的空目录"
+            />
             <div class="form-help">
               <p>同步完成后，删除本地存在但网盘不存在的空目录</p>
             </div>
           </el-form-item>
           <el-form-item label="给 STRM 链接添加路径" prop="add_path">
-            <el-radio-group v-model="form.add_path" @change="updateStrmExample">
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.addPath[0]"
-                >使用 STRM 设置</el-radio-button
-              >
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.addPath[1]">完整路径</el-radio-button>
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.addPath[2]">文件名</el-radio-button>
-              <el-radio-button :value="STRM_CUSTOM_OPTIONS.addPath[3]">不添加</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.add_path"
+              :options="ADD_PATH_OPTIONS"
+              class="qms-segmented--natural"
+              aria-label="给 STRM 链接添加路径"
+              @change="updateStrmExample"
+            />
             <div class="form-help">
               <p>
                 可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器
@@ -678,6 +661,41 @@ import {
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
+
+const DOWNLOAD_META_OPTIONS = [
+  { label: '使用 STRM 设置', value: STRM_CUSTOM_OPTIONS.downloadMeta[0] },
+  { label: '是', value: STRM_CUSTOM_OPTIONS.downloadMeta[2] },
+  { label: '否', value: STRM_CUSTOM_OPTIONS.downloadMeta[1] },
+]
+
+const CHECK_META_MTIME_OPTIONS = [
+  { label: '使用 STRM 设置', value: STRM_CUSTOM_OPTIONS.checkMetaMtime[0] },
+  { label: '是', value: STRM_CUSTOM_OPTIONS.checkMetaMtime[2] },
+  { label: '否', value: STRM_CUSTOM_OPTIONS.checkMetaMtime[1] },
+]
+
+const DELETE_DIR_OPTIONS = [
+  { label: '使用 STRM 设置', value: STRM_CUSTOM_OPTIONS.deleteDir[0] },
+  { label: '删除', value: STRM_CUSTOM_OPTIONS.deleteDir[2] },
+  { label: '不删除', value: STRM_CUSTOM_OPTIONS.deleteDir[1] },
+]
+
+const ADD_PATH_OPTIONS = [
+  { label: '使用 STRM 设置', value: STRM_CUSTOM_OPTIONS.addPath[0] },
+  { label: '完整路径', value: STRM_CUSTOM_OPTIONS.addPath[1] },
+  { label: '文件名', value: STRM_CUSTOM_OPTIONS.addPath[2] },
+  { label: '不添加', value: STRM_CUSTOM_OPTIONS.addPath[3] },
+]
+
+const uploadMetaOptions = computed(() => {
+  const disableUploadOrDelete = form.download_meta === STRM_CUSTOM_OPTIONS.downloadMeta[1]
+  return [
+    { label: '使用 STRM 设置', value: STRM_CUSTOM_OPTIONS.uploadMeta[0] },
+    { label: '删除', value: STRM_CUSTOM_OPTIONS.uploadMeta[3], disabled: disableUploadOrDelete },
+    { label: '上传', value: STRM_CUSTOM_OPTIONS.uploadMeta[2], disabled: disableUploadOrDelete },
+    { label: '保留', value: STRM_CUSTOM_OPTIONS.uploadMeta[1] },
+  ]
+})
 import {
   buildSaveSyncPathPayload as buildSyncDirectorySavePayload,
   calculateSyncDirectoryStrmPath,

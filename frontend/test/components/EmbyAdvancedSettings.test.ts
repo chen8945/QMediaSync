@@ -147,12 +147,12 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
 
     // 切换下载策略为 403、代理异常策略为 reject、点击缓存时间快捷预设 7d
     await wrapper
-      .findAll('.el-radio-button')
-      .find((item) => item.text().trim() === '禁止下载（403）')!
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '禁止下载')!
       .get('input')
       .setValue(true)
     await wrapper
-      .findAll('.el-radio-button')
+      .findAll('.el-segmented__item')
       .find((item) => item.text().trim() === '拒绝请求')!
       .get('input')
       .setValue(true)
@@ -165,7 +165,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     expect(wrapper.find('form .asset-editor').element.tagName).toBe('DIV')
     await wrapper.get('input[aria-label="自定义资源名称"]').setValue('外链增强脚本')
     await wrapper
-      .findAll('.asset-editor .el-radio-button')
+      .findAll('.asset-editor .el-segmented__item')
       .find((item) => item.text().trim() === '外部链接')!
       .get('input')
       .setValue(true)
@@ -222,7 +222,7 @@ describe('Emby 折叠高级设置（proxy_options 与 custom_assets）', () => {
     await click('添加自定义资源')
     await wrapper.get('input[aria-label="自定义资源名称"]').setValue('非法链接')
     await wrapper
-      .findAll('.asset-editor .el-radio-button')
+      .findAll('.asset-editor .el-segmented__item')
       .find((item) => item.text().trim() === '外部链接')!
       .get('input')
       .setValue(true)

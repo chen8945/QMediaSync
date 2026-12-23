@@ -43,6 +43,7 @@ const panelUid = useId()
 const titleId = `qms-theme-panel-title-${panelUid}`
 
 const isFollowSystem = computed(() => themePreference.value === 'system')
+const activeModeIndex = computed(() => (isFollowSystem.value ? 2 : isDark.value ? 1 : 0))
 const desktopPos = ref<{ top: number; left: number }>({ top: 56, left: 16 })
 
 const desktopPanelStyle = computed(() =>
@@ -248,7 +249,13 @@ onUnmounted(detachListeners)
           </button>
         </div>
 
-        <div class="qms-theme-panel__modes" role="group" aria-label="外观模式">
+        <div
+          class="qms-theme-panel__modes"
+          :style="{ '--qms-mode-index': String(activeModeIndex) }"
+          role="group"
+          aria-label="外观模式"
+        >
+          <span class="qms-theme-panel__modes-thumb" aria-hidden="true" />
           <button
             ref="firstFocusRef"
             type="button"
@@ -428,19 +435,36 @@ onUnmounted(detachListeners)
 }
 
 .qms-theme-panel__modes {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
   padding: 3px;
   border-radius: var(--qms-radius-control, 10px);
   background: var(--qms-bg-track);
 }
 
+.qms-theme-panel__modes-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 7.5px;
+  background: var(--qms-segmented-thumb, var(--qms-bg-surface));
+  box-shadow: var(--qms-segmented-thumb-shadow);
+  pointer-events: none;
+  transform: translateX(calc(var(--qms-mode-index, 0) * 100%));
+  transition: transform var(--qms-duration-base, 220ms)
+    var(--qms-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
 .qms-theme-mode-btn {
+  position: relative;
+  z-index: 1;
   min-height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 7.5px;
   background: transparent;
   color: var(--qms-text-regular);
   font: inherit;
@@ -449,16 +473,13 @@ onUnmounted(detachListeners)
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background-color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
     color var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease),
     transform var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease);
 }
 
 .qms-theme-mode-btn.is-active {
-  background: var(--qms-segmented-thumb, var(--qms-bg-surface));
   color: var(--qms-text-primary);
   font-weight: 600;
-  box-shadow: var(--qms-segmented-thumb-shadow);
 }
 
 .qms-theme-panel__grid {

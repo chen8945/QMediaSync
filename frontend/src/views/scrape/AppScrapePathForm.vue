@@ -28,15 +28,13 @@
       >
         <div class="qms-form-section-title qms-form-section-title--first">基础与路径</div>
         <el-form-item label="来源类型" prop="source_type" v-if="!isEditMode">
-          <el-radio-group v-model="form.source_type" @change="handleSourceTypeChange">
-            <el-radio-button
-              v-for="typeItem in sourceTypeOptions"
-              :key="typeItem.value"
-              :value="typeItem.value"
-            >
-              {{ typeItem.label }}
-            </el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="form.source_type"
+            :options="sourceTypeOptions"
+            class="qms-segmented--natural"
+            aria-label="来源类型"
+            @change="handleSourceTypeChange"
+          />
           <div class="form-tip">
             <div v-if="form.source_type === 'local'">本地目录路径</div>
             <div v-if="form.source_type === '115'">需要先添加用于刮削的 115 账号并授权</div>
@@ -65,31 +63,23 @@
           <div class="form-tip">选择用于刮削的网盘账号</div>
         </el-form-item>
         <el-form-item label="媒体类型" prop="media_type">
-          <el-radio-group
+          <el-segmented
             v-model="form.media_type"
+            :options="MEDIA_TYPE_OPTIONS"
             :disabled="formDisabled || isEditMode"
+            class="qms-segmented--natural"
+            aria-label="媒体类型"
             @change="handleMediaTypeChange"
-          >
-            <el-radio-button value="movie">电影</el-radio-button>
-            <el-radio-button value="tvshow">电视剧</el-radio-button>
-            <el-radio-button value="other">其他</el-radio-button>
-          </el-radio-group>
+          />
           <div class="form-tip">其他：只能整理不能刮削</div>
         </el-form-item>
         <el-form-item label="操作方式" prop="scrape_type">
-          <el-radio-group v-model="form.scrape_type">
-            <el-radio-button
-              value="only_scrape"
-              :disabled="formDisabled || form.media_type === 'other'"
-              >仅刮削</el-radio-button
-            >
-            <el-radio-button
-              value="scrape_and_rename"
-              :disabled="formDisabled || form.media_type === 'other'"
-              >刮削和整理</el-radio-button
-            >
-            <el-radio-button value="only_rename">仅整理</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="form.scrape_type"
+            :options="scrapeTypeOptions"
+            class="qms-segmented--natural"
+            aria-label="操作方式"
+          />
           <div class="form-tip">
             仅刮削：不移动、不重命名文件，只生成对应视频的 NFO、封面等元数据，不需要选择目标路径<br />
             刮削和整理：根据刮削结果移动并重命名文件，同时生成对应视频的
@@ -99,20 +89,12 @@
           </div>
         </el-form-item>
         <el-form-item label="整理方式" prop="rename_type" v-if="form.scrape_type !== 'only_scrape'">
-          <el-radio-group v-model="form.rename_type">
-            <el-radio-button value="move">移动</el-radio-button>
-            <el-radio-button value="copy">复制</el-radio-button>
-            <el-radio-button
-              value="soft_symlink"
-              :disabled="formDisabled || form.source_type !== 'local'"
-              >软链接</el-radio-button
-            >
-            <el-radio-button
-              value="hard_symlink"
-              :disabled="formDisabled || form.source_type !== 'local'"
-              >硬链接</el-radio-button
-            >
-          </el-radio-group>
+          <el-segmented
+            v-model="form.rename_type"
+            :options="renameTypeOptions"
+            class="qms-segmented--natural"
+            aria-label="整理方式"
+          />
           <div class="form-tip">
             移动：将视频文件移动到目标路径，元数据（NFO、字幕等）也会生成或移动到目标路径<br />
             复制：将文件复制到目标路径，元数据（NFO、字幕等）也会生成或复制到目标路径<br />
@@ -312,12 +294,12 @@
         </el-form-item>
         <div class="qms-form-section-title">AI 识别与定时任务</div>
         <el-form-item label="启用 AI 识别" prop="enable_ai">
-          <el-radio-group v-model="form.enable_ai">
-            <el-radio-button value="">跟随全局</el-radio-button>
-            <el-radio-button value="off">禁用</el-radio-button>
-            <el-radio-button value="assist">辅助识别</el-radio-button>
-            <el-radio-button value="enforce">强制使用</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="form.enable_ai"
+            :options="ENABLE_AI_OPTIONS"
+            class="qms-segmented--natural"
+            aria-label="启用 AI 识别"
+          />
           <div class="form-help">
             跟随全局：沿用
             <router-link to="/settings/scrape#ai">刮削设置 → AI 识别</router-link>
@@ -506,6 +488,32 @@ const loading = ref(false)
 const directoryLoaded = shallowRef(false)
 const directoryLoadError = shallowRef('')
 const formDisabled = computed(() => loading.value || (isEditMode.value && !directoryLoaded.value))
+
+const MEDIA_TYPE_OPTIONS = [
+  { label: '电影', value: 'movie' },
+  { label: '电视剧', value: 'tvshow' },
+  { label: '其他', value: 'other' },
+]
+
+const ENABLE_AI_OPTIONS = [
+  { label: '跟随全局', value: '' },
+  { label: '禁用', value: 'off' },
+  { label: '辅助识别', value: 'assist' },
+  { label: '强制使用', value: 'enforce' },
+]
+
+const scrapeTypeOptions = computed(() => [
+  { label: '仅刮削', value: 'only_scrape', disabled: form.media_type === 'other' },
+  { label: '刮削和整理', value: 'scrape_and_rename', disabled: form.media_type === 'other' },
+  { label: '仅整理', value: 'only_rename' },
+])
+
+const renameTypeOptions = computed(() => [
+  { label: '移动', value: 'move' },
+  { label: '复制', value: 'copy' },
+  { label: '软链接', value: 'soft_symlink', disabled: form.source_type !== 'local' },
+  { label: '硬链接', value: 'hard_symlink', disabled: form.source_type !== 'local' },
+])
 
 const formRef = useTemplateRef<FormInstance>('formRef')
 const form = reactive<

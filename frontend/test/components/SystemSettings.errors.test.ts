@@ -570,7 +570,7 @@ describe('日志生效配置', () => {
     expect((input.element as HTMLInputElement).value).toBe('25')
     expect((fieldInput(wrapper, '保留备份数').element as HTMLInputElement).value).toBe('8')
     expect((fieldInput(wrapper, '保留天数').element as HTMLInputElement).value).toBe('20')
-    expect(wrapper.get('.el-radio-button.is-active input').attributes('value')).toBe('warn')
+    expect(wrapper.get('.el-segmented__item.is-selected').text().trim()).toBe('Warn')
     expect(ElNotification.success).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '保存成功',

@@ -21,14 +21,14 @@
             <el-text class="original-file-name">{{ form.originalFileName }}</el-text>
           </el-form-item>
           <el-form-item label="搜索方式">
-            <el-radio-group
+            <el-segmented
               :model-value="searchMode"
+              :options="SEARCH_MODE_OPTIONS"
               :disabled="Boolean(reidentifying)"
+              class="qms-segmented--natural"
+              aria-label="搜索方式"
               @update:model-value="handleSearchModeUpdate"
-            >
-              <el-radio-button value="name">名称+年份</el-radio-button>
-              <el-radio-button value="tmdb">TMDB ID</el-radio-button>
-            </el-radio-group>
+            />
           </el-form-item>
           <div v-if="searchMode === 'name'" class="search-row">
             <el-form-item label="名称" class="name-input">
@@ -241,6 +241,11 @@ const updateFormField = <K extends keyof ReScrapeFormState>(
     [key]: value,
   })
 }
+
+const SEARCH_MODE_OPTIONS = [
+  { label: '名称+年份', value: 'name' },
+  { label: 'TMDB ID', value: 'tmdb' },
+]
 
 const handleSearchModeUpdate = (value: string | number | boolean | undefined) => {
   if (props.reidentifying) return

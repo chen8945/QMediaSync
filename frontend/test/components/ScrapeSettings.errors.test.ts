@@ -699,7 +699,11 @@ describe('AI 识别设置', () => {
     })
 
     // 1) 切换至强制使用模式，三项留空直接提示字段错误
-    await wrapper.get('input[type="radio"][value="enforce"]').setValue()
+    await wrapper
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '强制使用')!
+      .get('input')
+      .setValue(true)
     await flushPromises()
     await act('测试连通性')
     expect(reply).not.toHaveBeenCalled()
@@ -712,7 +716,11 @@ describe('AI 识别设置', () => {
     })
 
     // 2) 切回辅助识别并选择 anthropic_messages，留空凭据提示当前协议不支持内置默认配置
-    await wrapper.get('input[type="radio"][value="assist"]').setValue()
+    await wrapper
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '辅助识别')!
+      .get('input')
+      .setValue(true)
     formField(wrapper, '接口协议')
       .getComponent(ElSelect)
       .vm.$emit('update:modelValue', 'anthropic_messages')

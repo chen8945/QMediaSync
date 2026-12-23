@@ -79,6 +79,14 @@ const preloadItem = (wrapper: VueWrapper) =>
     .findAll('.el-form-item')
     .find((item) => item.find('.el-form-item__label').text() === '启用 STRM 预加载')!
 
+const toggleInput = (container: { findAll: VueWrapper['findAll'] }, value: 0 | 1) => {
+  const label = value === 1 ? '启用' : '关闭'
+  return container
+    .findAll('.el-segmented__item')
+    .find((item) => item.text().trim() === label)!
+    .get<HTMLInputElement>('input')
+}
+
 const saveDefaultsButton = (wrapper: VueWrapper) =>
   wrapper.findAll('button').find((button) => button.text() === '保存默认规则')!
 
@@ -478,11 +486,11 @@ describe('STRM 设置双卡片与 115 播放设置', () => {
 
       const multi = formItemByProp(wrapper, 'multi_playback_enabled')
       const proxy = formItemByProp(wrapper, 'local_proxy')
-      const enabled = multi.get<HTMLInputElement>('input[value="1"]')
+      const enabled = toggleInput(multi, 1)
       expect(enabled.element.checked).toBe(true)
       expect(enabled.element.disabled).toBe(initialProxy === 1)
 
-      await proxy.get('input[value="1"]').setValue(true)
+      await toggleInput(proxy, 1).setValue(true)
       expect(enabled.element.disabled).toBe(true)
       expect(enabled.element.checked).toBe(true)
       expect(multi.text()).toContain('115 不会感知多端，此开关自动失效并保留原设置')
@@ -493,10 +501,10 @@ describe('STRM 设置双卡片与 115 播放设置', () => {
         multi_playback_enabled: 1,
       })
 
-      await proxy.get('input[value="0"]').setValue(true)
+      await toggleInput(proxy, 0).setValue(true)
       expect(enabled.element.disabled).toBe(false)
       expect(enabled.element.checked).toBe(true)
-      await multi.get('input[value="0"]').setValue(true)
+      await toggleInput(multi, 0).setValue(true)
       await savePlayback()
       expect(playbackPayloads().at(-1)).toMatchObject({
         local_proxy: 0,
@@ -535,19 +543,13 @@ describe('STRM 预加载设置', () => {
       initialPlaybackRead: pending.promise,
     })
     await flushPromises()
-    expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="0"]').element.checked).toBe(
-      true,
-    )
-    expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.disabled).toBe(
-      true,
-    )
+    expect(toggleInput(preloadItem(wrapper), 0).element.checked).toBe(true)
+    expect(toggleInput(preloadItem(wrapper), 1).element.disabled).toBe(true)
     expect(savePlaybackButton(wrapper).attributes('disabled')).toBeDefined()
     expect(writePlayback).not.toHaveBeenCalled()
     pending.resolve({ status: 200, message: '', data: initial })
     await flushPromises()
-    expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.checked).toBe(
-      true,
-    )
+    expect(toggleInput(preloadItem(wrapper), 1).element.checked).toBe(true)
   })
 
   it.each([0, 1] as const)('已保存值为 %i 时可切换并通过播放接口保存', async (initial) => {
@@ -560,7 +562,7 @@ describe('STRM 预加载设置', () => {
     })
     await flushPromises()
     const target = initial === 0 ? 1 : 0
-    await preloadItem(wrapper).get(`input[value="${target}"]`).setValue(true)
+    await toggleInput(preloadItem(wrapper), target).setValue(true)
     await savePlayback()
     expect(playbackPayloads()).toEqual([{ ...basePlayback, strm_preload_enabled: target }])
     expect(ElNotification.success).toHaveBeenCalledWith(
@@ -573,9 +575,7 @@ describe('STRM 预加载设置', () => {
     expect(wrapper.find('.playback-status').exists()).toBe(false)
     expect(messageSuccess).not.toHaveBeenCalled()
     expect(messageError).not.toHaveBeenCalled()
-    expect(
-      preloadItem(wrapper).get<HTMLInputElement>(`input[value="${target}"]`).element.checked,
-    ).toBe(true)
+    expect(toggleInput(preloadItem(wrapper), target).element.checked).toBe(true)
   })
 
   it('播放设置保存失败本地化字段错误、保留选择且不自动重发', async () => {
@@ -589,7 +589,7 @@ describe('STRM 预加载设置', () => {
       error_code: 'TEST_REQUEST_FAILED',
       instance: '/request-errors/ComponentTestFailure0001',
     })
-    await preloadItem(wrapper).get('input[value="1"]').setValue(true)
+    await toggleInput(preloadItem(wrapper), 1).setValue(true)
     await savePlayback()
     expect(ElNotification.error).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -603,9 +603,7 @@ describe('STRM 预加载设置', () => {
     const errorNotice = vi.mocked(ElNotification.error).mock.calls[0]?.[0] as
       { message?: string } | undefined
     expect(errorNotice?.message).not.toContain('strm_preload_enabled')
-    expect(preloadItem(wrapper).get<HTMLInputElement>('input[value="1"]').element.checked).toBe(
-      true,
-    )
+    expect(toggleInput(preloadItem(wrapper), 1).element.checked).toBe(true)
     expect(writePlayback).toHaveBeenCalledTimes(1)
     expect(playbackPayloads()[0]?.strm_preload_enabled).toBe(1)
   })
@@ -644,8 +642,8 @@ describe('STRM 预加载设置', () => {
     const item = preloadItem(wrapper)
     expect(wrapper.get('form').classes()).toContain('el-form--label-top')
     const group = item.get('[role="radiogroup"]')
-    expect(group.attributes('aria-labelledby')).toBe(item.get('label').attributes('id'))
-    const selected = item.get<HTMLInputElement>('input[value="0"]')
+    expect(group.attributes('aria-label')).toBe('启用 STRM 预加载')
+    const selected = toggleInput(item, 0)
     expect(selected.element.tabIndex).toBe(0)
     selected.element.focus()
     expect(document.activeElement).toBe(selected.element)
@@ -653,8 +651,8 @@ describe('STRM 预加载设置', () => {
     expect(item.text()).toContain('默认关闭，会增加少量网盘请求')
     expect(item.text()).toContain('部分播放器可能无法使用预加载功能')
     expect(item.text()).not.toMatch(/generation|配额|SQL|UA|锁/)
-    await item.get('input[value="1"]').setValue(true)
-    expect(item.get<HTMLInputElement>('input[value="1"]').element.checked).toBe(true)
+    await toggleInput(item, 1).setValue(true)
+    expect(toggleInput(item, 1).element.checked).toBe(true)
   })
 })
 

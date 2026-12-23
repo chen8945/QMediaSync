@@ -45,10 +45,13 @@
         </el-form-item>
 
         <el-form-item label="运行模式">
-          <el-radio-group v-model="bindingMode" @change="handleBindingModeChange">
-            <el-radio-button value="bound">绑定已有同步目录</el-radio-button>
-            <el-radio-button value="unbound">不绑定（独立监控）</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="bindingMode"
+            :options="BINDING_MODE_OPTIONS"
+            class="qms-segmented--natural"
+            aria-label="运行模式"
+            @change="handleBindingModeChange"
+          />
           <div class="form-tip">
             <template v-if="bindingMode === 'bound'">
               绑定模式会自动沿用同步目录的网盘来源、账号与 STRM 输出目录，并限定上传目标在其目录下
@@ -267,12 +270,12 @@
             prop="strm_url_path_mode"
             :error="fieldErrors.strm_url_path_mode"
           >
-            <el-radio-group v-model="form.strm_url_path_mode">
-              <el-radio-button :value="-1">使用默认设置</el-radio-button>
-              <el-radio-button :value="1">完整路径</el-radio-button>
-              <el-radio-button :value="2">文件名</el-radio-button>
-              <el-radio-button :value="3">不添加</el-radio-button>
-            </el-radio-group>
+            <el-segmented
+              v-model="form.strm_url_path_mode"
+              :options="STRM_URL_PATH_MODE_OPTIONS"
+              class="qms-segmented--natural"
+              aria-label="给 STRM 链接添加路径"
+            />
           </el-form-item>
 
           <el-form-item label="自定义 STRM 过滤" prop="custom_strm_config">
@@ -395,11 +398,12 @@
           prop="overwrite_mode"
           :error="fieldErrors.overwrite_mode"
         >
-          <el-radio-group v-model="form.overwrite_mode">
-            <el-radio-button value="skip_same">跳过</el-radio-button>
-            <el-radio-button value="fail_conflict">停止</el-radio-button>
-            <el-radio-button value="replace_conflict">覆盖</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="form.overwrite_mode"
+            :options="OVERWRITE_MODE_OPTIONS"
+            class="qms-segmented--natural"
+            aria-label="遇到同名文件时"
+          />
           <div class="form-help">
             <p>跳过：同名文件一致时直接完成处理，不一致时跳过上传</p>
             <p>停止：遇到内容不一致的同名文件时停止处理并提示失败</p>
@@ -547,6 +551,24 @@ import {
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
 import { strmRegexListError } from '@/utils/strmRegex'
+
+const BINDING_MODE_OPTIONS = [
+  { label: '绑定已有同步目录', value: 'bound' },
+  { label: '不绑定（独立监控）', value: 'unbound' },
+]
+
+const STRM_URL_PATH_MODE_OPTIONS = [
+  { label: '使用默认设置', value: -1 },
+  { label: '完整路径', value: 1 },
+  { label: '文件名', value: 2 },
+  { label: '不添加', value: 3 },
+]
+
+const OVERWRITE_MODE_OPTIONS = [
+  { label: '跳过', value: 'skip_same' },
+  { label: '停止', value: 'fail_conflict' },
+  { label: '覆盖', value: 'replace_conflict' },
+]
 
 type DirTarget = 'monitor' | 'remote' | 'strmLocal'
 

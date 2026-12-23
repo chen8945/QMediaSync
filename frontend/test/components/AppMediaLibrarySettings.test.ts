@@ -117,8 +117,8 @@ const act = async (wrapper: VueWrapper, text: string) => {
 }
 const selectSyncMode = async (wrapper: VueWrapper, label: string) => {
   await wrapper
-    .findAll('.el-radio-button')
-    .find((radio) => radio.text() === label)!
+    .findAll('.el-segmented__item')
+    .find((item) => item.text().trim() === label)!
     .get('input')
     .setValue(true)
   await flushPromises()

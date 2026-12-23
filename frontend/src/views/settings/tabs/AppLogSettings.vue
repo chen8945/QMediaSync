@@ -29,6 +29,8 @@ import {
   systemSettingsPublicMessages,
 } from '@/api/systemSettings'
 
+const logLevelSegmentedOptions = [...LOG_LEVEL_OPTIONS]
+
 const props = withDefaults(
   defineProps<{
     embedded?: boolean
@@ -243,15 +245,13 @@ onMounted(() => {
           prop="level"
           description="控制主日志及各子系统的记录详略程度，排查问题时可临时切换为调试级别"
         >
-          <el-radio-group v-model="formData.level" aria-label="日志等级" :disabled="loading">
-            <el-radio-button
-              v-for="option in LOG_LEVEL_OPTIONS"
-              :key="option.value"
-              :value="option.value"
-            >
-              {{ option.label }}
-            </el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="formData.level"
+            :options="logLevelSegmentedOptions"
+            :disabled="loading"
+            class="qms-segmented--natural"
+            aria-label="日志等级"
+          />
         </SettingRow>
       </SettingSection>
 

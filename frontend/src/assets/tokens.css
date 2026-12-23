@@ -714,7 +714,7 @@ html[data-theme] {
   transition: transform var(--qms-duration-base) var(--qms-ease-out);
 }
 
-/* Apple 分段控件：凹槽轨道 + 浮起卡片滑块（全 4 主题选中/未选中均 >= 4.5:1） */
+/* Apple 分段控件：凹槽轨道 + 浮起卡片滑块（全 6 主题选中/未选中均 >= 4.5:1） */
 :root .el-segmented {
   --el-segmented-color: var(--qms-text-regular);
   --el-segmented-bg-color: var(--qms-bg-track);
@@ -734,6 +734,12 @@ html[data-theme] {
   font-size: var(--qms-font-size-control-sm);
 }
 
+:root .el-segmented.qms-segmented--natural {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
 :root .el-segmented.qms-segmented--natural .el-segmented__item {
   flex: 0 0 auto;
 }
@@ -746,8 +752,13 @@ html[data-theme] {
     width var(--qms-duration-base) var(--qms-ease-out);
 }
 
+:root .el-segmented .el-segmented__item-selected.is-disabled {
+  opacity: 0.6;
+  box-shadow: none;
+}
+
 :root .el-segmented .el-segmented__item-selected.is-focus-visible::before {
-  outline: 2px solid var(--qms-brand);
+  outline: none;
 }
 
 :root .el-segmented .el-segmented__item {
@@ -755,10 +766,19 @@ html[data-theme] {
   font-weight: 500;
 }
 
+:root .el-segmented .el-segmented__item:has(.el-segmented__item-input:focus-visible) {
+  outline: 2px solid var(--qms-brand);
+  outline-offset: -2px;
+}
+
 :root .el-segmented .el-segmented__item.is-selected,
 :root .el-segmented .el-segmented__item.is-selected.is-disabled {
   color: var(--el-segmented-item-selected-color);
   font-weight: 600;
+}
+
+:root .el-segmented .el-segmented__item.is-selected.is-disabled {
+  opacity: 0.6;
 }
 
 /* 状态胶囊：非 plain 标签统一无边框全圆角胶囊 */
@@ -884,124 +904,6 @@ html[data-theme] {
   .el-checkbox__input.is-indeterminate
   .el-checkbox__inner::before {
   top: 5px;
-}
-
-/* 全局 Apple 分段式单选按钮组：凹槽轨道 + 浮起滑块（4 主题 AA >= 4.5:1，窄屏自动换行，零阴影过渡） */
-:root .el-radio-group:has(> .el-radio-button) {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  padding: 3px;
-  background-color: var(--qms-bg-track);
-  border-radius: var(--qms-radius-control, 10px);
-  box-sizing: border-box;
-}
-
-:root .el-radio-group:has(> .el-radio-button) .el-radio-button {
-  --el-radio-button-checked-bg-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
-  --el-radio-button-checked-border-color: transparent;
-  --el-radio-button-checked-text-color: var(--qms-text-primary);
-  --el-radio-button-disabled-checked-fill: var(--qms-segmented-thumb, var(--qms-bg-surface));
-  display: inline-flex;
-}
-
-:root .el-radio-group:has(> .el-radio-button) .el-radio-button .el-radio-button__inner {
-  border: 0;
-  outline: none;
-  border-radius: 7.5px;
-  background-color: transparent;
-  color: var(--qms-text-regular);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.25;
-  padding: 6px 13px;
-  box-shadow: none;
-  transition:
-    background-color var(--qms-duration-fast) var(--qms-ease-out),
-    color var(--qms-duration-fast) var(--qms-ease-out);
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button.el-radio-button--small
-  .el-radio-button__inner {
-  border-radius: 7px;
-  font-size: 12px;
-  padding: 4px 10px;
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button.el-radio-button--large
-  .el-radio-button__inner {
-  border-radius: 7.5px;
-  font-size: 13.5px;
-  padding: 8px 16px;
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button:not(.is-active)
-  .el-radio-button__original-radio:not(:disabled)
-  + .el-radio-button__inner:hover {
-  background-color: var(--qms-bg-hover);
-  color: var(--qms-text-primary);
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button.is-active
-  .el-radio-button__original-radio:not(:disabled)
-  + .el-radio-button__inner,
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button
-  .el-radio-button__original-radio:checked:not(:disabled)
-  + .el-radio-button__inner {
-  border: 0;
-  background-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
-  color: var(--qms-text-primary);
-  font-weight: 600;
-  box-shadow: var(--qms-segmented-thumb-shadow) !important;
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button
-  .el-radio-button__original-radio:focus-visible
-  + .el-radio-button__inner {
-  border: 0;
-  outline: 2px solid var(--qms-brand);
-  outline-offset: 1px;
-  border-radius: 7.5px;
-  z-index: 2;
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button
-  .el-radio-button__original-radio:disabled
-  + .el-radio-button__inner {
-  border: 0;
-  background-color: transparent;
-  color: var(--qms-text-regular);
-  opacity: 0.45;
-  cursor: not-allowed;
-  box-shadow: none !important;
-}
-
-:root
-  .el-radio-group:has(> .el-radio-button)
-  .el-radio-button
-  .el-radio-button__original-radio:disabled:checked
-  + .el-radio-button__inner {
-  background-color: var(--qms-segmented-thumb, var(--qms-bg-surface));
-  color: var(--qms-text-primary);
-  font-weight: 600;
-  opacity: 0.58;
-  box-shadow: var(--qms-segmented-thumb-shadow) !important;
 }
 
 /* 数字步进器：同心圆角、--qms-hairline 分割线与等宽数字 */
@@ -2369,25 +2271,6 @@ html[data-theme] {
 
   :root .el-segmented--small .el-segmented__item {
     padding: 0 8px;
-  }
-
-  :root .el-radio-group:has(> .el-radio-button) .el-radio-button {
-    flex: 1 0 auto;
-  }
-
-  :root .el-radio-group:has(> .el-radio-button) .el-radio-button .el-radio-button__inner {
-    width: 100%;
-    text-align: center;
-    font-size: var(--qms-font-size-sub);
-    padding: 5px 9px;
-  }
-
-  :root
-    .el-radio-group:has(> .el-radio-button)
-    .el-radio-button.el-radio-button--small
-    .el-radio-button__inner {
-    font-size: var(--qms-font-size-control-sm);
-    padding: 4px 8px;
   }
 
   /* 仅 iOS Safari 对常规输入、多行文本与可搜索选择框保持 16px 防聚焦自动放大，排除 small 筛选 */

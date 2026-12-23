@@ -20,11 +20,13 @@
           :error="serverFieldErrors.enableAi"
           description="刮削目录选择“跟随全局”时生效。辅助识别优先按常规规则解析，失败时再调用 AI；强制使用始终仅用 AI 识别且不回退常规规则，必须配置自定义接口与密钥。"
         >
-          <el-radio-group v-model="formData.enableAi" :disabled="loading">
-            <el-radio-button value="off">禁用</el-radio-button>
-            <el-radio-button value="assist">辅助识别</el-radio-button>
-            <el-radio-button value="enforce">强制使用</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="formData.enableAi"
+            :options="AI_MODE_OPTIONS"
+            :disabled="loading"
+            class="qms-segmented--natural"
+            aria-label="默认识别模式"
+          />
         </SettingRow>
 
         <SettingRow
@@ -282,6 +284,12 @@ import SettingSection from '@/components/common/SettingSection.vue'
 import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert from '@/components/common/SettingsFeedbackAlert.vue'
 import { buildSettingsSaveFeedback, type SettingsFeedback } from '@/utils/settingsFeedback'
+
+const AI_MODE_OPTIONS = [
+  { label: '禁用', value: 'off' },
+  { label: '辅助识别', value: 'assist' },
+  { label: '强制使用', value: 'enforce' },
+]
 
 const props = withDefaults(
   defineProps<{

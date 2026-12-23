@@ -46,6 +46,17 @@ const editorOpen = shallowRef(false)
 const editingIndex = shallowRef<number | null>(null)
 const editorError = shallowRef('')
 
+const downloadStrategyOptions = [...EMBY_DOWNLOAD_STRATEGY_OPTIONS]
+const proxyErrorStrategyOptions = [...EMBY_PROXY_ERROR_STRATEGY_OPTIONS]
+const ASSET_TYPE_OPTIONS = [
+  { label: 'JS', value: 'js' },
+  { label: 'CSS', value: 'css' },
+]
+const ASSET_KIND_OPTIONS = [
+  { label: '内联代码', value: 'inline' },
+  { label: '外部链接', value: 'url' },
+]
+
 const assetDraft = reactive<CustomAssetItem>({
   name: '',
   kind: 'inline',
@@ -230,9 +241,11 @@ const canAddAsset = computed(
               label="下载请求策略"
               description="控制客户端发起文件下载时的处理方式，默认使用直链重定向（会校验 Emby 用户下载权限，本地或代理资源回源下载）"
             >
-              <el-radio-group
+              <el-segmented
                 :model-value="proxyOptions.download_strategy"
+                :options="downloadStrategyOptions"
                 :disabled="disabled"
+                class="qms-segmented--natural"
                 aria-label="下载请求策略"
                 @update:model-value="
                   updateProxyOption(
@@ -240,24 +253,18 @@ const canAddAsset = computed(
                     $event as EmbyProxyOptions['download_strategy'],
                   )
                 "
-              >
-                <el-radio-button
-                  v-for="option in EMBY_DOWNLOAD_STRATEGY_OPTIONS"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </el-radio-button>
-              </el-radio-group>
+              />
             </SettingRow>
 
             <SettingRow
               label="直链异常兜底策略"
               description="获取直链或重定向失败时的处理方式，默认回源 Emby 播放"
             >
-              <el-radio-group
+              <el-segmented
                 :model-value="proxyOptions.proxy_error_strategy"
+                :options="proxyErrorStrategyOptions"
                 :disabled="disabled"
+                class="qms-segmented--natural"
                 aria-label="直链异常兜底策略"
                 @update:model-value="
                   updateProxyOption(
@@ -265,15 +272,7 @@ const canAddAsset = computed(
                     $event as EmbyProxyOptions['proxy_error_strategy'],
                   )
                 "
-              >
-                <el-radio-button
-                  v-for="option in EMBY_PROXY_ERROR_STRATEGY_OPTIONS"
-                  :key="option.value"
-                  :value="option.value"
-                >
-                  {{ option.label }}
-                </el-radio-button>
-              </el-radio-group>
+              />
             </SettingRow>
 
             <SettingRow
@@ -424,28 +423,26 @@ const canAddAsset = computed(
                 <div class="asset-field-row">
                   <div class="asset-field">
                     <span class="asset-field__label">资源格式</span>
-                    <el-radio-group
+                    <el-segmented
                       v-model="assetDraft.asset_type"
+                      :options="ASSET_TYPE_OPTIONS"
                       :disabled="disabled"
+                      class="qms-segmented--natural"
                       aria-label="自定义资源格式"
                       @change="editorError = ''"
-                    >
-                      <el-radio-button value="js">JS</el-radio-button>
-                      <el-radio-button value="css">CSS</el-radio-button>
-                    </el-radio-group>
+                    />
                   </div>
 
                   <div class="asset-field">
                     <span class="asset-field__label">加载方式</span>
-                    <el-radio-group
+                    <el-segmented
                       v-model="assetDraft.kind"
+                      :options="ASSET_KIND_OPTIONS"
                       :disabled="disabled"
+                      class="qms-segmented--natural"
                       aria-label="自定义资源加载方式"
                       @change="editorError = ''"
-                    >
-                      <el-radio-button value="inline">内联代码</el-radio-button>
-                      <el-radio-button value="url">外部链接</el-radio-button>
-                    </el-radio-group>
+                    />
                   </div>
 
                   <div class="asset-field asset-field--switch">

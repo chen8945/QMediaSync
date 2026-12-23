@@ -151,14 +151,14 @@
               >。
             </p>
           </template>
-          <el-radio-group
+          <el-segmented
             v-model="defaultsData.download_meta"
+            :options="YES_NO_OPTIONS"
             :disabled="defaultsBusy"
+            class="qms-segmented--natural"
+            aria-label="下载元数据"
             @change="changeDownloadMeta"
-          >
-            <el-radio-button :value="1">是</el-radio-button>
-            <el-radio-button :value="0">否</el-radio-button>
-          </el-radio-group>
+          />
         </SettingRow>
 
         <SettingRow
@@ -166,15 +166,13 @@
           prop="upload_meta"
           description="排除规则优先：命中的文件或整个目录不生成 STRM、不下载、不上传、不清理本地文件。"
         >
-          <el-radio-group v-model="defaultsData.upload_meta" :disabled="defaultsBusy">
-            <el-radio-button :value="2" :disabled="defaultsData.download_meta === 0"
-              >删除</el-radio-button
-            >
-            <el-radio-button :value="1" :disabled="defaultsData.download_meta === 0"
-              >上传</el-radio-button
-            >
-            <el-radio-button :value="0">保留</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="defaultsData.upload_meta"
+            :options="uploadMetaOptions"
+            :disabled="defaultsBusy"
+            class="qms-segmented--natural"
+            aria-label="网盘不存在的元数据"
+          />
           <template #extra>
             <p>
               删除：本地存在但网盘不存在时，删除本地文件；保留：不处理本地文件，即使网盘中已经不存在。
@@ -201,10 +199,13 @@
             <p>1. 网盘文件修改时间比本地文件新，则下载网盘文件替换本地文件；</p>
             <p>2. 网盘文件修改时间比本地文件旧，则上传本地文件到网盘。</p>
           </template>
-          <el-radio-group v-model="defaultsData.check_meta_mtime" :disabled="defaultsBusy">
-            <el-radio-button :value="1">是</el-radio-button>
-            <el-radio-button :value="0">否</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="defaultsData.check_meta_mtime"
+            :options="YES_NO_OPTIONS"
+            :disabled="defaultsBusy"
+            class="qms-segmented--natural"
+            aria-label="检查元数据修改时间"
+          />
         </SettingRow>
 
         <SettingRow
@@ -212,10 +213,13 @@
           prop="delete_dir"
           description="同步完成后，删除本地存在但网盘不存在的空目录。"
         >
-          <el-radio-group v-model="defaultsData.delete_dir" :disabled="defaultsBusy">
-            <el-radio-button :value="1">删除</el-radio-button>
-            <el-radio-button :value="0">不删除</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="defaultsData.delete_dir"
+            :options="DELETE_DIR_OPTIONS"
+            :disabled="defaultsBusy"
+            class="qms-segmented--natural"
+            aria-label="网盘不存在的空目录"
+          />
         </SettingRow>
 
         <SettingRow
@@ -223,15 +227,14 @@
           prop="add_path"
           description="可在 STRM 链接中附加完整原始路径或仅附加文件名，便于排查问题，也可兼容部分播放器。"
         >
-          <el-radio-group
+          <el-segmented
             v-model="defaultsData.add_path"
+            :options="ADD_PATH_OPTIONS"
             :disabled="defaultsBusy"
+            class="qms-segmented--natural"
+            aria-label="给 STRM 链接添加路径"
             @change="updateStrmExample"
-          >
-            <el-radio-button :value="1">完整路径</el-radio-button>
-            <el-radio-button :value="2">文件名</el-radio-button>
-            <el-radio-button :value="3">不添加</el-radio-button>
-          </el-radio-group>
+          />
         </SettingRow>
 
         <ResponsiveActionBar :is-mobile="checkIsMobile" embedded>
@@ -288,10 +291,13 @@
             </p>
             <p>部分播放器可能无法使用预加载功能。</p>
           </template>
-          <el-radio-group v-model="playbackData.strm_preload_enabled" :disabled="playbackBusy">
-            <el-radio-button :value="1">启用</el-radio-button>
-            <el-radio-button :value="0">关闭</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="playbackData.strm_preload_enabled"
+            :options="ENABLE_DISABLE_OPTIONS"
+            :disabled="playbackBusy"
+            class="qms-segmented--natural"
+            aria-label="启用 STRM 预加载"
+          />
         </SettingRow>
 
         <SettingRow
@@ -299,13 +305,13 @@
           prop="multi_playback_enabled"
           description="实验性功能，目前只在部分播放器有效，最多支持两个设备；开启后同文件多 IP 播放仍可能触发 115 风控，请谨慎开启。"
         >
-          <el-radio-group
+          <el-segmented
             v-model="playbackData.multi_playback_enabled"
+            :options="ENABLE_DISABLE_OPTIONS"
             :disabled="playbackBusy || playbackData.local_proxy === 1"
-          >
-            <el-radio-button :value="1">启用</el-radio-button>
-            <el-radio-button :value="0">关闭</el-radio-button>
-          </el-radio-group>
+            class="qms-segmented--natural"
+            aria-label="启用 115 多端播放"
+          />
           <template #extra>
             <p>
               多台设备同时播放同一个 115 文件时，自动在网盘
@@ -325,10 +331,13 @@
           prop="local_proxy"
           description="使用 Emby 8096 端口播放时开启后流量经 QMediaSync 代理，可解决部分播放器 UA 不一致导致无法播放的问题。"
         >
-          <el-radio-group v-model="playbackData.local_proxy" :disabled="playbackBusy">
-            <el-radio-button :value="1">启用</el-radio-button>
-            <el-radio-button :value="0">关闭</el-radio-button>
-          </el-radio-group>
+          <el-segmented
+            v-model="playbackData.local_proxy"
+            :options="ENABLE_DISABLE_OPTIONS"
+            :disabled="playbackBusy"
+            class="qms-segmented--natural"
+            aria-label="启用本地代理播放"
+          />
           <template #extra>
             <p>
               如果使用本项目的 Emby 代理 8095
@@ -463,6 +472,33 @@ import {
   type PlaybackSettings,
   type SaveStrmDefaultsPayload,
 } from '@/api/systemSettings'
+
+const YES_NO_OPTIONS = [
+  { label: '是', value: 1 },
+  { label: '否', value: 0 },
+]
+
+const DELETE_DIR_OPTIONS = [
+  { label: '删除', value: 1 },
+  { label: '不删除', value: 0 },
+]
+
+const ADD_PATH_OPTIONS = [
+  { label: '完整路径', value: 1 },
+  { label: '文件名', value: 2 },
+  { label: '不添加', value: 3 },
+]
+
+const ENABLE_DISABLE_OPTIONS = [
+  { label: '启用', value: 1 },
+  { label: '关闭', value: 0 },
+]
+
+const uploadMetaOptions = computed(() => [
+  { label: '删除', value: 2, disabled: defaultsData.download_meta === 0 },
+  { label: '上传', value: 1, disabled: defaultsData.download_meta === 0 },
+  { label: '保留', value: 0 },
+])
 
 type StrmDefaultsFormModel = Omit<
   SaveStrmDefaultsPayload,

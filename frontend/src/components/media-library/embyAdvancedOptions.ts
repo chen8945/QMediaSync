@@ -30,7 +30,7 @@ export const EMBY_DOWNLOAD_STRATEGY_OPTIONS: ReadonlyArray<{
 }> = [
   { value: 'direct', label: '直链重定向' },
   { value: 'origin', label: '回源 Emby' },
-  { value: '403', label: '禁止下载（403）' },
+  { value: '403', label: '禁止下载' },
 ]
 
 export const EMBY_PROXY_ERROR_STRATEGY_OPTIONS: ReadonlyArray<{

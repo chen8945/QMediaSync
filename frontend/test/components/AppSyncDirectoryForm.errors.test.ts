@@ -848,14 +848,16 @@ describe('同步目录表单错误行为', () => {
     })
 
     // 切换 download_meta 为 0（否）后，upload_meta 从 2（删除）重置为 0（保留）
-    const downloadRadioGroup = field(wrapper, '下载元数据').findComponent({ name: 'ElRadioGroup' })
-    downloadRadioGroup.vm.$emit('update:modelValue', 0)
-    downloadRadioGroup.vm.$emit('change', 0)
+    await field(wrapper, '下载元数据')
+      .findAll('.el-segmented__item')
+      .find((item) => item.text().trim() === '否')!
+      .get('input')
+      .setValue(true)
     await nextTick()
-    const uploadRadioGroup = field(wrapper, '网盘不存在的元数据').findComponent({
-      name: 'ElRadioGroup',
+    const uploadSegmented = field(wrapper, '网盘不存在的元数据').findComponent({
+      name: 'ElSegmented',
     })
-    expect(uploadRadioGroup.props('modelValue')).toBe(0)
+    expect(uploadSegmented.props('modelValue')).toBe(0)
 
     // 服务端字段错误在重新选择目标目录后立即清除
     saveReply.mockResolvedValueOnce({

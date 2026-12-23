@@ -370,6 +370,10 @@ const handleSyncEnabledChange = (value: string | number | boolean) => {
   libraryGate.invalidate()
   if (value === 1 && form.sync_all_libraries === 0) void loadLibraries()
 }
+const SYNC_MODE_OPTIONS = [
+  { label: '全部媒体库', value: 1 },
+  { label: '指定媒体库', value: 0 },
+]
 const handleSyncModeChange = (value: number) => {
   libraryGate.invalidate()
   if (value === 0 && form.sync_enabled === 1) void loadLibraries()
@@ -617,14 +621,13 @@ onMounted(loadSettings)
             label="同步模式"
             description="选择“全部媒体库”会同步所有媒体库中的条目（包括未来新增的媒体库）；选择“指定媒体库”可手动选择需要同步条目的媒体库"
           >
-            <el-radio-group
+            <el-segmented
               v-model="form.sync_all_libraries"
+              :options="SYNC_MODE_OPTIONS"
+              class="qms-segmented--natural"
               aria-label="同步模式"
-              @change="handleSyncModeChange"
-            >
-              <el-radio-button :value="1">全部媒体库</el-radio-button>
-              <el-radio-button :value="0">指定媒体库</el-radio-button>
-            </el-radio-group>
+              @change="handleSyncModeChange(Number($event))"
+            />
           </SettingRow>
 
           <SettingRow
