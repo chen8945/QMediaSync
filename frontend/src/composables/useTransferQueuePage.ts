@@ -74,6 +74,16 @@ export interface UseTransferQueuePageOptions<
   shouldRefreshAfterInFlightPatch?: (data: Record<string, unknown>) => boolean
 }
 
+export interface QueueTooltipSection {
+  label: string
+  value: string
+}
+
+interface QueueCellTooltipPayload {
+  content: string
+  sections?: QueueTooltipSection[]
+}
+
 export function useTransferQueuePage<
   TTask extends TransferQueueTaskBase,
   TListResponse extends TransferQueueListResponse<TTask>,
@@ -145,26 +155,32 @@ export function useTransferQueuePage<
     isCurrent: isQueueMutationContextCurrent,
     finish: finishQueueMutationContext,
   } = useOperationContext({ isActive: () => isPageActive })
+
   const {
     active: virtualCellTooltip,
     show: showVirtualTooltip,
     hide: hideCellTooltip,
     clear: clearCellTooltip,
-  } = useVirtualTooltip<string>({
+  } = useVirtualTooltip<QueueCellTooltipPayload>({
     clearOn: [isMobileView, currentPage, pageSize, statusFilter],
     pruneOn: queueData,
   })
 
-  const activeCellTooltip = computed<{ trigger: HTMLElement; content: string } | null>(() =>
+  const activeCellTooltip = computed<{
+    trigger: HTMLElement
+    content: string
+    sections?: QueueTooltipSection[]
+  } | null>(() =>
     virtualCellTooltip.value
       ? {
           trigger: virtualCellTooltip.value.trigger,
-          content: virtualCellTooltip.value.data,
+          content: virtualCellTooltip.value.data.content,
+          sections: virtualCellTooltip.value.data.sections,
         }
       : null,
   )
 
-  const showCellTooltip = (event: Event, content: string) => {
+  const showCellTooltip = (event: Event, content: string, sections?: QueueTooltipSection[]) => {
     if (isQueryRefreshing.value) {
       clearCellTooltip()
       return
@@ -174,7 +190,10 @@ export function useTransferQueuePage<
       clearCellTooltip()
       return
     }
-    showVirtualTooltip(event, normalized)
+    showVirtualTooltip(event, {
+      content: normalized,
+      sections: sections && sections.length > 0 ? sections : undefined,
+    })
   }
 
   const getDetailRegionId = (task: TTask): string =>

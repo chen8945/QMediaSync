@@ -85,6 +85,20 @@ const hasPositiveNumber = (value: unknown): value is number => hasNumber(value) 
 export const getQueueRemotePathSummary = (remoteFullPath: string | undefined): string =>
   hasText(remoteFullPath) ? remoteFullPath : '远端路径未知（历史记录未保存）'
 
+// getQueuePathDirectory 从完整文件路径提取所在目录用于表格摘要展示，保留根目录、Windows 盘符与非路径提示文案。
+export const getQueuePathDirectory = (fullPath: string | undefined): string => {
+  if (!hasText(fullPath)) return ''
+  const trimmed = fullPath.trim()
+  if (/[\\/]$/.test(trimmed)) {
+    return trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed) ? trimmed.slice(0, -1) : trimmed
+  }
+  const sepIndex = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (sepIndex < 0) return trimmed
+  if (sepIndex === 0) return trimmed[0] ?? '/'
+  const dir = trimmed.slice(0, sepIndex)
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}${trimmed[sepIndex]}` : dir
+}
+
 interface DownloadQueueLocationSummaryInput {
   source_type?: string
   remote_full_path?: string
@@ -112,12 +126,64 @@ interface UploadQueueLocationSummaryInput {
   local_full_path?: string
 }
 
+export interface QueueLocationTooltipSection {
+  label: string
+  value: string
+}
+
+export const getDownloadQueueLocationTooltipSections = (
+  task: DownloadQueueLocationSummaryInput,
+): QueueLocationTooltipSection[] => {
+  const targetPath = hasText(task.local_full_path) ? task.local_full_path : ''
+  if (task.source_type === 'local') {
+    return targetPath ? [{ label: '下载至', value: targetPath }] : []
+  }
+  if (task.source_type === 'emby_media' || task.source_type === 'jellyfin_media') {
+    return []
+  }
+
+  const sections: QueueLocationTooltipSection[] = [
+    { label: '远端路径', value: getQueueRemotePathSummary(task.remote_full_path) },
+  ]
+  if (targetPath) {
+    sections.push({ label: '下载至', value: targetPath })
+  }
+  return sections
+}
+
+export const getUploadQueueLocationTooltipSections = (
+  task: UploadQueueLocationSummaryInput,
+): QueueLocationTooltipSection[] => {
+  const sourcePath = hasText(task.local_full_path) ? task.local_full_path : ''
+  if (task.source_type === 'local') {
+    const targetPath = hasText(task.remote_full_path) ? task.remote_full_path : ''
+    const sections: QueueLocationTooltipSection[] = []
+    if (sourcePath) {
+      sections.push({ label: '本地路径', value: sourcePath })
+    }
+    if (targetPath) {
+      sections.push({ label: '复制至', value: targetPath })
+    }
+    return sections
+  }
+  if (task.source_type === 'emby_media' || task.source_type === 'jellyfin_media') {
+    return []
+  }
+
+  const sections: QueueLocationTooltipSection[] = []
+  if (sourcePath) {
+    sections.push({ label: '本地路径', value: sourcePath })
+  }
+  sections.push({ label: '上传至', value: getQueueRemotePathSummary(task.remote_full_path) })
+  return sections
+}
+
 export const getUploadQueueLocationSummary = (task: UploadQueueLocationSummaryInput): string => {
   const sourcePath = hasText(task.local_full_path) ? task.local_full_path : ''
   if (task.source_type === 'local') {
     const targetPath = hasText(task.remote_full_path) ? task.remote_full_path : ''
     if (sourcePath && targetPath) {
-      return `${sourcePath}\n复制到 ${targetPath}`
+      return `${sourcePath}\n复制至 ${targetPath}`
     }
     return sourcePath || targetPath
   }

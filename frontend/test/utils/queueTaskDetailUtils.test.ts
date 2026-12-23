@@ -4,6 +4,7 @@ import {
   buildDownloadTaskDetailGroups,
   buildUploadTaskDetailGroups,
   getDownloadQueueLocationSummary,
+  getQueuePathDirectory,
   getQueueRemotePathSummary,
   getUploadIncrementalHint,
   getUploadQueueLocationSummary,
@@ -84,10 +85,18 @@ describe('queueTaskDetailUtils', () => {
   })
 
   // This test protects the queue summary contract shared by the upload and download pages.
-  it('只以远端完整路径生成队列摘要，历史记录明确显示未知路径', () => {
+  it('只以远端完整路径生成队列摘要，历史记录明确显示未知路径，并正确提取展示目录', () => {
     expect(getQueueRemotePathSummary('/remote/movie.mkv')).toBe('/remote/movie.mkv')
     expect(getQueueRemotePathSummary('')).toBe('远端路径未知（历史记录未保存）')
     expect(getQueueRemotePathSummary(undefined)).toBe('远端路径未知（历史记录未保存）')
+    expect(getQueuePathDirectory('/data/anime/Show/ep01.nfo')).toBe('/data/anime/Show')
+    expect(getQueuePathDirectory('/ep01.nfo')).toBe('/')
+    expect(getQueuePathDirectory('D:\\Media\\Anime\\ep01.nfo')).toBe('D:\\Media\\Anime')
+    expect(getQueuePathDirectory('D:\\ep01.nfo')).toBe('D:\\')
+    expect(getQueuePathDirectory('/data/anime/')).toBe('/data/anime')
+    expect(getQueuePathDirectory('远端路径未知（历史记录未保存）')).toBe(
+      '远端路径未知（历史记录未保存）',
+    )
   })
 
   it('本地复制下载仅显示本地目标，远端任务保留完整路径或历史未知提示', () => {
@@ -119,7 +128,7 @@ describe('queueTaskDetailUtils', () => {
         local_full_path: '/source/movie.nfo',
         remote_full_path: '/target/movie.nfo',
       }),
-    ).toBe('/source/movie.nfo\n复制到 /target/movie.nfo')
+    ).toBe('/source/movie.nfo\n复制至 /target/movie.nfo')
     expect(
       getUploadQueueLocationSummary({
         source_type: '115',

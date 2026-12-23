@@ -266,9 +266,9 @@
                 :type="getScrapeStatusTagType(row.status)"
                 class="scrape-status-tag"
                 tabindex="0"
-                @mouseenter="showStatusTooltip($event, row.status)"
+                @mouseenter="showStatusTooltip($event, row)"
                 @mouseleave="hideCellTooltip($event)"
-                @focusin="showStatusTooltip($event, row.status)"
+                @focusin="showStatusTooltip($event, row)"
                 @focusout="hideCellTooltip($event)"
               >
                 {{ getScrapeStatusLabel(row.status) }}
@@ -314,7 +314,20 @@
           :virtual-ref="activeCellTooltip?.trigger"
           :content="activeCellTooltipContent"
           :append-to="pageContainerRef ?? undefined"
-        />
+        >
+          <template v-if="activePathTooltipSections.length" #content>
+            <div class="qms-tooltip-sections">
+              <div
+                v-for="section in activePathTooltipSections"
+                :key="section.label"
+                class="qms-tooltip-section"
+              >
+                <span class="qms-tooltip-section__label">{{ section.label }}</span>
+                <span class="qms-tooltip-section__value qms-mono">{{ section.value }}</span>
+              </div>
+            </div>
+          </template>
+        </VirtualCellTooltip>
 
         <ResponsivePagination
           v-show="total > 0"
@@ -517,12 +530,24 @@ const activeCellTooltipContent = computed(() => {
   return tip.data.kind === 'status' ? tip.data.content : getPathTooltip(tip.data.row)
 })
 
-const showStatusTooltip = (event: Event, status: string) => {
+const activePathTooltipSections = computed(() => {
+  const tip = activeCellTooltip.value
+  if (!tip || tip.data.kind !== 'path') return []
+  return [
+    { label: '源路径', value: tip.data.row.source_full_path || '-' },
+    { label: '目标路径', value: tip.data.row.dest_full_path || '-' },
+  ]
+})
+
+const showStatusTooltip = (event: Event, row: ScrapeRecord) => {
   if (isQueryRefreshing.value) {
     clearCellTooltips()
     return
   }
-  showVirtualTooltip(event, { kind: 'status', content: getStatusTooltip(status) })
+  const baseTip = getStatusTooltip(row.status)
+  const failedReason = row.failed_reason?.trim()
+  const content = failedReason ? `${baseTip}\n失败原因：${failedReason}` : baseTip
+  showVirtualTooltip(event, { kind: 'status', content })
 }
 
 const showPathTooltip = (event: Event, row: ScrapeRecord) => {

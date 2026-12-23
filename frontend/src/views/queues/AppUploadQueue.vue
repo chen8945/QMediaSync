@@ -147,9 +147,6 @@
                   </span>
                 </span>
                 <el-tag size="small" :type="getUploadStatusTagType(scope.row.status)">
-                  <el-icon v-if="scope.row.error" class="status-error-icon">
-                    <WarningFilled />
-                  </el-icon>
                   {{ getUploadStatusText(scope.row.status) }}
                 </el-tag>
               </div>
@@ -307,9 +304,6 @@
                 @focusin="showCellTooltip($event, getUploadStatusTooltip(scope.row))"
                 @focusout="hideCellTooltip($event)"
               >
-                <el-icon v-if="scope.row.error" class="status-error-icon" aria-hidden="true">
-                  <WarningFilled />
-                </el-icon>
                 {{ getUploadStatusText(scope.row.status) }}
               </el-tag>
               <span
@@ -327,7 +321,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="progress_percent" label="进度" width="210">
+        <el-table-column prop="progress_percent" label="进度" width="180">
           <template #default="scope">
             <div v-if="scope.$index >= 0" class="progress-cell">
               <div
@@ -348,9 +342,20 @@
                     :style="{ transform: `scaleX(${getUploadProgressScale(scope.row)})` }"
                   />
                 </div>
+                <span class="progress-percent qms-tabular">
+                  {{ getUploadProgressPercent(scope.row) }}%
+                </span>
               </div>
-              <div class="progress-meta qms-tabular">
-                <span class="progress-size">{{ getUploadProgressSizeText(scope.row) }}</span>
+              <div
+                v-if="
+                  getUploadedSizeLabel(scope.row) !== '-' ||
+                  (scope.row.status === 1 && scope.row.upload_speed_bytes)
+                "
+                class="progress-meta qms-tabular"
+              >
+                <span v-if="getUploadedSizeLabel(scope.row) !== '-'" class="progress-size">
+                  {{ getUploadedSizeLabel(scope.row) }}
+                </span>
                 <span
                   v-if="scope.row.status === 1 && scope.row.upload_speed_bytes"
                   class="progress-speed"
@@ -367,32 +372,62 @@
               v-if="scope.$index >= 0 && getUploadQueueLocationSummary(scope.row)"
               class="desktop-location-summary qms-mono"
               tabindex="0"
-              @mouseenter="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
+              @mouseenter="
+                showCellTooltip(
+                  $event,
+                  getUploadQueueLocationSummary(scope.row),
+                  getUploadQueueLocationTooltipSections(scope.row),
+                )
+              "
               @mouseleave="hideCellTooltip($event)"
-              @focusin="showCellTooltip($event, getUploadQueueLocationSummary(scope.row))"
+              @focusin="
+                showCellTooltip(
+                  $event,
+                  getUploadQueueLocationSummary(scope.row),
+                  getUploadQueueLocationTooltipSections(scope.row),
+                )
+              "
               @focusout="hideCellTooltip($event)"
             >
               <template v-if="hasUploadPathPair(scope.row)">
-                <span class="location-line location-source qms-path-truncate"
-                  ><bdi dir="ltr">{{ scope.row.local_full_path }}</bdi></span
-                >
-                <span class="location-line location-target qms-path-truncate">
-                  <bdi dir="ltr"
-                    ><span class="location-arrow" aria-hidden="true">→ </span
-                    >{{ getUploadTargetPath(scope.row) }}</bdi
-                  >
+                <MiddleTruncateText
+                  class="location-line location-source"
+                  :text="getQueuePathDirectory(scope.row.local_full_path)"
+                  mode="balanced"
+                />
+                <span class="location-line location-target location-target-row">
+                  <span class="location-arrow" aria-hidden="true">→</span>
+                  <MiddleTruncateText
+                    class="location-path-text"
+                    :text="getQueuePathDirectory(getUploadTargetPath(scope.row))"
+                    mode="balanced"
+                  />
                 </span>
               </template>
-              <span v-else class="location-line location-target qms-path-truncate">
-                <bdi dir="ltr">{{ getUploadQueueLocationSummary(scope.row) }}</bdi>
+              <span
+                v-else-if="scope.row.source_type !== 'local' || scope.row.remote_full_path"
+                class="location-line location-target location-target-row"
+              >
+                <span class="location-arrow" aria-hidden="true">→</span>
+                <MiddleTruncateText
+                  class="location-path-text"
+                  :text="getQueuePathDirectory(getUploadTargetPath(scope.row))"
+                  mode="balanced"
+                />
               </span>
+              <MiddleTruncateText
+                v-else
+                class="location-line location-source"
+                :text="getQueuePathDirectory(scope.row.local_full_path)"
+                mode="balanced"
+              />
             </div>
           </template>
         </el-table-column>
         <el-table-column
           prop="start_time"
           label="时间"
-          width="168"
+          width="150"
           class-name="queue-time-column"
           label-class-name="queue-time-column"
         >
@@ -425,7 +460,20 @@
       :visible="Boolean(activeCellTooltip)"
       :virtual-ref="activeCellTooltip?.trigger"
       :content="activeCellTooltip?.content ?? ''"
-    />
+    >
+      <template v-if="activeCellTooltip?.sections?.length" #content>
+        <div class="qms-tooltip-sections">
+          <div
+            v-for="section in activeCellTooltip.sections"
+            :key="section.label"
+            class="qms-tooltip-section"
+          >
+            <span class="qms-tooltip-section__label">{{ section.label }}</span>
+            <span class="qms-tooltip-section__value qms-mono">{{ section.value }}</span>
+          </div>
+        </div>
+      </template>
+    </VirtualCellTooltip>
     <ResponsivePagination
       v-if="total > 0"
       v-model:current-page="currentPage"
@@ -446,7 +494,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onDeactivated, ref, useTemplateRef } from 'vue'
 import type { TableInstance } from 'element-plus'
-import { List, WarningFilled } from '@element-plus/icons-vue'
+import { List } from '@element-plus/icons-vue'
 import MiddleTruncateText from '@/components/common/MiddleTruncateText.vue'
 import ResponsivePagination from '@/components/common/ResponsivePagination.vue'
 import VirtualCellTooltip from '@/components/common/VirtualCellTooltip.vue'
@@ -472,6 +520,7 @@ import { getTaskSourceTypeName, getUploadSourceName } from '@/utils/taskSourceUt
 import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
 import {
   buildUploadTaskDetailGroups,
+  getQueuePathDirectory,
   getQueueRemotePathSummary,
   getUploadIncrementalHint,
   getUploadStageResultTagType,
@@ -479,6 +528,7 @@ import {
   getUploadStatusTagType,
   getUploadStatusText,
   getUploadQueueLocationSummary,
+  getUploadQueueLocationTooltipSections,
   getUploadTransportDetailSummary,
 } from '@/utils/queueTaskDetailUtils'
 import {
@@ -809,9 +859,8 @@ const resumeAllTasks = () =>
   cursor: help;
 }
 
-.status-error-icon {
-  margin-right: 2px;
-  vertical-align: -2px;
+.status-cell .status-incremental-hint {
+  padding-left: 10.5px;
 }
 
 .status-incremental-hint {
@@ -847,10 +896,8 @@ const resumeAllTasks = () =>
 }
 
 .location-line {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .location-source {
@@ -861,8 +908,21 @@ const resumeAllTasks = () =>
   color: var(--qms-text-primary);
 }
 
+.location-target-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.location-path-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .location-arrow {
-  margin-right: 4px;
+  flex: 0 0 auto;
+  font-family: var(--qms-font-sans);
   color: var(--qms-text-muted);
 }
 
@@ -895,7 +955,16 @@ const resumeAllTasks = () =>
 .queue-progress {
   display: flex;
   align-items: center;
+  gap: 8px;
   width: 100%;
+}
+
+.progress-percent {
+  flex-shrink: 0;
+  font-size: var(--qms-font-size-micro, 12px);
+  line-height: 1.2;
+  color: var(--qms-text-regular);
+  font-weight: 500;
 }
 
 .queue-progress-track {
@@ -932,9 +1001,10 @@ const resumeAllTasks = () =>
 
 .progress-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
   font-size: var(--qms-font-size-micro, 12px);
   line-height: 1.35;
   color: var(--qms-text-secondary);
