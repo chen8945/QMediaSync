@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="backend/assets/logo-圆角-256.png" alt="QMediaSync 应用图标" width="112" height="112">
+  <img src="backend/assets/icon.svg" alt="QMediaSync 应用图标" width="112" height="112">
 </p>
 
 <h1 align="center">QMediaSync</h1>
