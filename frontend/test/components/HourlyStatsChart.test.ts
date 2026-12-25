@@ -389,4 +389,371 @@ describe('首页小时趋势', () => {
     expect(wrapper.get('time').text()).toBe('2026-12-01')
     expect(wrapper.get('[aria-live="polite"]').findAll('dd')[0]?.text()).toBe('2,000 次')
   })
+
+  it('骨架屏加载结束及首次切换 7 天重建 plot 后重新绑定 ResizeObserver 并更新 viewBox 宽度', async () => {
+    const observeSpy = vi.fn()
+    const disconnectSpy = vi.fn()
+    let latestResize: ResizeObserverCallback | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          latestResize = callback
+        }
+        observe(target: Element) {
+          observeSpy(target)
+        }
+        disconnect() {
+          disconnectSpy()
+        }
+      },
+    )
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList?.contains('chart-plot')) {
+        return { left: 0, width: 960 } as DOMRect
+      }
+      return origGetRect.call(this)
+    })
+
+    let resolveHourly!: (value: ReturnType<typeof response>) => void
+    let resolveDaily!: (value: unknown) => void
+    const get = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReturnType<typeof response>>((resolve) => {
+            resolveHourly = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDaily = resolve
+          }),
+      )
+
+    const wrapper = mount(HourlyStatsChart, {
+      global: {
+        provide: { [httpKey]: { get } },
+        directives: { loading: () => undefined },
+      },
+    })
+    await nextTick()
+    expect(wrapper.find('.chart-plot').exists()).toBe(false)
+    expect(observeSpy).not.toHaveBeenCalled()
+
+    // 首载完成后新挂载的 plot 立即同步真实宽度并绑定 ResizeObserver
+    resolveHourly(response(data(hours)))
+    await flushPromises()
+
+    const firstPlot = wrapper.get('.chart-plot[role="group"]').element
+    expect(observeSpy).toHaveBeenCalledTimes(1)
+    expect(observeSpy).toHaveBeenLastCalledWith(firstPlot)
+    expect(wrapper.get('svg[role="img"]').attributes('viewBox')).toBe('0 0 960 216')
+
+    latestResize!([{ contentRect: { width: 820 } } as ResizeObserverEntry], {} as ResizeObserver)
+    await nextTick()
+    expect(wrapper.get('svg[role="img"]').attributes('viewBox')).toBe('0 0 820 216')
+
+    // 首次切换 7 天进入骨架屏销毁旧 plot 时断开旧观察器，数据就绪后重新绑定新 plot
+    const sevenDaysTab = wrapper
+      .findAll('.chart-range-switch button[aria-pressed]')
+      .find((button) => button.text().trim() === '7 天')!
+    await sevenDaysTab.trigger('click')
+    await nextTick()
+    expect(wrapper.find('.chart-plot').exists()).toBe(false)
+    expect(disconnectSpy).toHaveBeenCalled()
+
+    resolveDaily({
+      status: 200,
+      data: {
+        status: 200,
+        data: {
+          start_date: '2026-11-25',
+          end_date: '2026-12-01',
+          total_requests: 3500,
+          total_throttled: 12,
+          daily_stats: [
+            { date: '2026-11-30', total_requests: 1500, throttled_requests: 5, avg_duration: 110 },
+            { date: '2026-12-01', total_requests: 2000, throttled_requests: 7, avg_duration: 95 },
+          ],
+          query_time_range_days: 6,
+        },
+      },
+    })
+    await flushPromises()
+
+    const secondPlot = wrapper.get('.chart-plot[role="group"]').element
+    expect(secondPlot).not.toBe(firstPlot)
+    expect(observeSpy).toHaveBeenCalledTimes(2)
+    expect(observeSpy).toHaveBeenLastCalledWith(secondPlot)
+
+    latestResize!([{ contentRect: { width: 480 } } as ResizeObserverEntry], {} as ResizeObserver)
+    await nextTick()
+    expect(wrapper.get('svg[role="img"]').attributes('viewBox')).toBe('0 0 480 216')
+  })
+
+  it('触屏与手写笔点按不阻断默认事件且紧随聚焦时立即失焦并保留锁定，键盘直接聚焦保持焦点与导航', async () => {
+    const get = vi.fn().mockResolvedValue(response(data(hours)))
+    const wrapper = mount(HourlyStatsChart, {
+      attachTo: document.body,
+      global: {
+        provide: { [httpKey]: { get } },
+        directives: { loading: () => undefined },
+      },
+    })
+    await flushPromises()
+    await resizeTo(300)
+
+    const plot = wrapper.get('.chart-plot[role="group"]')
+    const plotEl = plot.element as HTMLElement
+    vi.spyOn(plotEl, 'getBoundingClientRect').mockReturnValue({
+      left: 10,
+      width: 300,
+    } as DOMRect)
+
+    const svg = wrapper.get('svg[role="img"]')
+
+    // 触屏点按：不阻断默认兼容鼠标事件，紧随发生 focus 时立即失焦，且保留锁定明细
+    const touchLock = new PointerEvent('pointerdown', {
+      clientX: 80,
+      pointerType: 'touch',
+      bubbles: true,
+      cancelable: true,
+    })
+    svg.element.dispatchEvent(touchLock)
+    plotEl.focus()
+    await nextTick()
+    expect(touchLock.defaultPrevented).toBe(false)
+    expect(document.activeElement).not.toBe(plotEl)
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
+
+    // 再次触屏点按同一柱条：仍不阻断默认事件、立即失焦并解除锁定
+    const touchUnlock = new PointerEvent('pointerdown', {
+      clientX: 80,
+      pointerType: 'touch',
+      bubbles: true,
+      cancelable: true,
+    })
+    svg.element.dispatchEvent(touchUnlock)
+    plotEl.focus()
+    await nextTick()
+    expect(touchUnlock.defaultPrevented).toBe(false)
+    expect(document.activeElement).not.toBe(plotEl)
+    expect(wrapper.find('time').exists()).toBe(false)
+
+    // 手写笔点按同样不阻断默认事件，聚焦后立即失焦并保留锁定
+    const penLock = new PointerEvent('pointerdown', {
+      clientX: 240,
+      pointerType: 'pen',
+      bubbles: true,
+      cancelable: true,
+    })
+    svg.element.dispatchEvent(penLock)
+    plotEl.focus()
+    await nextTick()
+    expect(penLock.defaultPrevented).toBe(false)
+    expect(document.activeElement).not.toBe(plotEl)
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
+
+    // 触屏点按未触发 focus 后结束点击，不污染后续键盘 Tab 直接聚焦与方向键导航
+    const touchNoFocus = new PointerEvent('pointerdown', {
+      clientX: 240,
+      pointerType: 'touch',
+      bubbles: true,
+      cancelable: true,
+    })
+    svg.element.dispatchEvent(touchNoFocus)
+    await svg.trigger('click')
+    expect(wrapper.find('time').exists()).toBe(false)
+
+    plotEl.focus()
+    await nextTick()
+    expect(document.activeElement).toBe(plotEl)
+    await plot.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    plotEl.blur()
+    await nextTick()
+
+    // 鼠标点击不阻断默认事件，聚焦后保持焦点并正常锁定
+    const mouseLock = new PointerEvent('pointerdown', {
+      clientX: 240,
+      pointerType: 'mouse',
+      bubbles: true,
+      cancelable: true,
+    })
+    svg.element.dispatchEvent(mouseLock)
+    plotEl.focus()
+    await nextTick()
+    expect(mouseLock.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(plotEl)
+    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+  })
+
+  it('非鼠标指针在 pointercancel、无 click 的 pointerup 与 pointerleave 后不吞掉后续键盘焦点', async () => {
+    vi.useFakeTimers()
+    try {
+      const get = vi.fn().mockResolvedValue(response(data(hours)))
+      const wrapper = mount(HourlyStatsChart, {
+        attachTo: document.body,
+        global: {
+          provide: { [httpKey]: { get } },
+          directives: { loading: () => undefined },
+        },
+      })
+      await flushPromises()
+      await resizeTo(300)
+
+      const plot = wrapper.get('.chart-plot[role="group"]')
+      const plotEl = plot.element as HTMLElement
+      vi.spyOn(plotEl, 'getBoundingClientRect').mockReturnValue({
+        left: 10,
+        width: 300,
+      } as DOMRect)
+      const svg = wrapper.get('svg[role="img"]')
+
+      // 1. pointerdown(touch) -> pointercancel -> focus 保持焦点
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 80,
+          pointerType: 'touch',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      svg.element.dispatchEvent(
+        new PointerEvent('pointercancel', {
+          pointerType: 'touch',
+          bubbles: true,
+        }),
+      )
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).toBe(plotEl)
+      plotEl.blur()
+      await nextTick()
+
+      // 2. pointerdown(touch) -> pointerup（无 click）后键盘 Tab 触发 window 捕获期清理，focus 保持焦点
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 240,
+          pointerType: 'touch',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerup', {
+          clientX: 240,
+          pointerType: 'touch',
+          bubbles: true,
+        }),
+      )
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).toBe(plotEl)
+      plotEl.blur()
+      await nextTick()
+
+      // 3. pointerdown(touch) -> pointerup（无 click）兜底计时窗口内仍可吸收延迟兼容 focus，到期后自动自洁保持焦点
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 80,
+          pointerType: 'touch',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerup', {
+          clientX: 80,
+          pointerType: 'touch',
+          bubbles: true,
+        }),
+      )
+      await vi.advanceTimersByTimeAsync(100)
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).not.toBe(plotEl)
+
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 240,
+          pointerType: 'touch',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerup', {
+          clientX: 240,
+          pointerType: 'touch',
+          bubbles: true,
+        }),
+      )
+      await vi.advanceTimersByTimeAsync(400)
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).toBe(plotEl)
+      plotEl.blur()
+      await nextTick()
+
+      // 4. pointerdown(pen) -> pointerleave 保留明细，兜底定时到期自动自洁且保持焦点
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 80,
+          pointerType: 'pen',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerleave', {
+          pointerType: 'pen',
+          bubbles: true,
+        }),
+      )
+      await nextTick()
+      expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+      await vi.advanceTimersByTimeAsync(400)
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).toBe(plotEl)
+      plotEl.blur()
+      await nextTick()
+
+      // 5. pointerdown(touch) 后尚未收到 pointerup/click，刷新变空卸载 <svg> 应立即清理抑制标志
+      svg.element.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          clientX: 80,
+          pointerType: 'touch',
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      get.mockResolvedValueOnce(response(data([])))
+      await wrapper.get('button[aria-label="刷新请求趋势"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
+      get.mockResolvedValueOnce(response(data(hours)))
+      await wrapper.get('.chart-compact-empty button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
+      // 不推进 400ms 定时器也直接保持焦点，证明由 watch(points) 立即完成清理
+      plotEl.focus()
+      await nextTick()
+      expect(document.activeElement).toBe(plotEl)
+      plotEl.blur()
+      await nextTick()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

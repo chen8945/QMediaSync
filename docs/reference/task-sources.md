@@ -22,7 +22,7 @@
 |`download_tasks.source`|`emby_media`|`Emby 媒体信息提取`|Emby 媒体信息提取（复用下载队列与同端同 `media_server_id` 当前连接）|
 |`download_tasks.source`|`jellyfin_media`|`Jellyfin 媒体信息提取`|Jellyfin 媒体信息提取（复用下载队列与同端同 `media_server_id` 当前连接）|
 
-> 内部事件 `DownloadTaskStatusChangedPayload.source` 使用上述机器值；刷新阻塞与提取规则见 [媒体库同步](../architecture/emby-library-sync.md)。
+> 下载队列事件 `QueueChangedPayload.source` 使用上述机器值；刷新阻塞与提取规则见 [媒体库同步](../architecture/emby-library-sync.md)。
 
 ## 上传任务
 

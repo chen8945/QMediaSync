@@ -1074,7 +1074,27 @@ func (qe *QueueExecutor) EnqueueRequest(req *QueuedRequest) {
 
 // GetStats 获取统计数据
 func (qe *QueueExecutor) GetStats(duration time.Duration) *StatsSnapshot {
-	return qe.stats.GetStats(duration)
+	if qe == nil {
+		return &StatsSnapshot{}
+	}
+	qe.RLock()
+	stats := qe.stats
+	qe.RUnlock()
+	if stats == nil {
+		return &StatsSnapshot{}
+	}
+	return stats.GetStats(duration)
+}
+
+// GetQPSLimit 返回当前配置的每秒请求上限（QPS）。
+func (qe *QueueExecutor) GetQPSLimit() int {
+	if qe == nil {
+		return 1
+	}
+	qe.RLock()
+	qps := qe.qpsConfig
+	qe.RUnlock()
+	return max(1, qps)
 }
 
 // GetThrottleStatus 获取限流状态

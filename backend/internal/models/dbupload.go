@@ -1258,20 +1258,83 @@ func deleteOrphanUploadSessionsWithDB(tx *gorm.DB) (int64, error) {
 
 // 查询上传队列任务列表
 func GetUploadTaskList(ctx context.Context, status UploadStatus, page, pageSize int) ([]*DbUploadTask, int64, error) {
-	var tasks []*DbUploadTask
-	var total int64
-	tx := db.Db.WithContext(ctx).Model(&DbUploadTask{})
 	if status >= 0 {
-		tx.Where("status = ?", status)
+		var total int64
+		if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+			Where("status = ?", status).
+			Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
+		offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
+		if !ok {
+			return []*DbUploadTask{}, total, nil
+		}
+		tasks := make([]*DbUploadTask, 0, prealloc)
+		if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+			Where("status = ?", status).
+			Order("id DESC").
+			Limit(pageSize).
+			Offset(int(offset64)).
+			Find(&tasks).Error; err != nil {
+			return nil, 0, err
+		}
+		hydrateUploadTaskQueueFields(tasks)
+		return tasks, total, nil
 	}
-	err := tx.Count(&total).
-		Limit(pageSize).
-		Offset((page - 1) * pageSize).
-		Order("id DESC").
-		Find(&tasks).Error
-	if err != nil {
+
+	var total int64
+	if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
+	if !ok {
+		return []*DbUploadTask{}, total, nil
+	}
+
+	activeStatuses := []UploadStatus{UploadStatusUploading, UploadStatusRemoteCompletedFinalizing}
+	var activeTotal int64
+	if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+		Where("status IN ?", activeStatuses).
+		Count(&activeTotal).Error; err != nil {
+		return nil, 0, err
+	}
+
+	tasks := make([]*DbUploadTask, 0, prealloc)
+	var activeIDs []uint
+	if offset64 < activeTotal {
+		var activeTasks []*DbUploadTask
+		if err := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+			Where("status IN ?", activeStatuses).
+			Order("id DESC").
+			Limit(pageSize).
+			Offset(int(offset64)).
+			Find(&activeTasks).Error; err != nil {
+			return nil, 0, err
+		}
+		tasks = append(tasks, activeTasks...)
+		if len(activeTasks) > 0 && len(tasks) < pageSize {
+			activeIDs = make([]uint, 0, len(activeTasks))
+			for _, task := range activeTasks {
+				activeIDs = append(activeIDs, task.ID)
+			}
+		}
+	}
+
+	if len(tasks) < pageSize {
+		need := pageSize - len(tasks)
+		restOffset := int(max(int64(0), offset64-activeTotal))
+		restQuery := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
+			Where("status NOT IN ?", activeStatuses)
+		if len(activeIDs) > 0 {
+			restQuery = restQuery.Where("id NOT IN ?", activeIDs)
+		}
+		var restTasks []*DbUploadTask
+		if err := restQuery.Order("id DESC").Limit(need).Offset(restOffset).Find(&restTasks).Error; err != nil {
+			return nil, 0, err
+		}
+		tasks = append(tasks, restTasks...)
+	}
+
 	hydrateUploadTaskQueueFields(tasks)
 	return tasks, total, nil
 }

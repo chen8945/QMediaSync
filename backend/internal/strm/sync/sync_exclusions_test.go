@@ -66,12 +66,12 @@ func TestSyncExclusionsAtStartPersistSkippedFiles(t *testing.T) {
 				}
 				waitBackgroundTest(t, s.backgroundService)
 				saved := readBackgroundTestSync(t, s.Sync.ID)
-				if saved.Status != models.SyncStatusCompleted || saved.ScanResult == nil {
-					t.Fatalf("排除入口未保存完成结果：status=%d result=%+v", saved.Status, saved.ScanResult)
+				if saved.Status != models.SyncStatusCompleted || saved.ScanSummary == nil {
+					t.Fatalf("排除入口未保存完成结果：status=%d summary=%+v", saved.Status, saved.ScanSummary)
 				}
-				if result := saved.ScanResult; result.SucceededFiles != 0 || result.FailedFiles != 0 ||
-					result.SkippedFiles != tt.wantSkipped || len(result.Failures) != 0 {
-					t.Errorf("持久化排除结果=%+v，期望跳过 %d 个文件", result, tt.wantSkipped)
+				if result := saved.ScanSummary; result.SucceededFiles != 0 || result.FailedFiles != 0 ||
+					result.SkippedFiles != tt.wantSkipped || saved.ScanFailures != nil {
+					t.Errorf("持久化排除结果=%+v failures=%+v，期望跳过 %d 个文件", result, saved.ScanFailures, tt.wantSkipped)
 				}
 				if saved.NewStrm != 0 || saved.NewMeta != 0 || saved.NewUpload != 0 {
 					t.Errorf("排除入口产生新任务：strm=%d meta=%d upload=%d", saved.NewStrm, saved.NewMeta, saved.NewUpload)

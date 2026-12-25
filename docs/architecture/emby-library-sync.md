@@ -81,7 +81,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 聚合阈值固定为 `10` 个同一 `library_id` 滚动防抖窗口（`group_refresh_after_at = max(组内 pending item.refresh_after_at)`）内的唯一 pending item：
 
 - **事务内优先级**：先取消过期任务；已有精确 `pending` `library:<id>` 任务则吸收同库 item（无论数量）；无库级任务且未过防抖窗时同步组级最大 `refresh_after_at`；防抖到期后 `< 10` 个保留逐 item 刷新，`>= 10` 个创建／更新库级任务并将被覆盖 item 标为 `cancelled`（保留审计原因，仅在即将吸收／转换前复用本地索引复核 hint，不发 HTTP；`refreshing` 期间不吸收新 item）。
-- **并发策略**：PostgreSQL 在事务内按固定顺序锁行并用原子 `UPDATE ... WHERE` 条件更新（防止旧检查覆盖新事件）；SQLite 使用进程级刷新写锁配合短事务，该写锁以单进程写入同一 SQLite 文件为前提，多进程部署必须迁移 PostgreSQL。
+- **并发策略**：PostgreSQL 在刷新任务控制面短事务入口统一获取事务级咨询锁 `pg_advisory_xact_lock`（事务结束自动释放），配合原子 `UPDATE ... WHERE` 条件更新消除跨任务死锁（并防止旧检查覆盖新事件）；SQLite 仍使用进程级刷新写锁配合短事务，该写锁以单进程写入同一 SQLite 文件为前提，多进程部署必须迁移 PostgreSQL。
 
 | 典型输入 | 聚合结果 |
 | --- | --- |
@@ -95,7 +95,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 #### 协调器等待和调度
 
 - **就绪条件**：`status == 'pending'`、超过 `10s` 防抖窗口、等待范围（任务自身 `sync_path_ids` + 解析后关联到同媒体库的其他同步目录）内无排队／运行中的 STRM 同步任务，且无 `pending`/`downloading`/可自动重试的失败下载任务。具备明确 `item_ids` 或 `library_id` 的未绑定刷新任务（`sync_path_id == 0`）允许入队并参与就绪判定，但不会绕过同端同库关联的已绑定同步目录（`media_server_library_sync_paths`）的同步及活跃下载等待，仅当该媒体库无关联活跃同步／下载时才直接就绪（既无 `sync_path_ids` 又无明确 `item_ids`/`library_id` 的空任务仍拒绝）。
-- **下载联动与边界**：下载任务状态变化每 `5s` 批量刷新相关任务时间，下载队列清空归零时主动唤醒协调器；用户清空待下载任务时同步取消受影响目录的 `pending` 刷新任务（暂停／重试不取消）。超 `6h` `deadline_at` 自动标 `cancelled`（关闭总开关不暂停绝对截止时间）；服务重启时遗留 `refreshing` 任务恢复为 `pending` 重入 10 秒防抖；停机时各分支在处理下一条前退出，在途请求按原规则收尾。
+- **下载联动与边界**：下载任务终结时同步记录真实完成时间戳 `eventAt` 进入 `5s` 内存合批队列（单一路径无异步回灌），合批冲刷时按 `eventAt` 单调推进受影响待刷新任务的 `last_event_at` 与 `refresh_after_at = eventAt + 10s`（不覆盖更晚事件，避免因 5s 合批额外多推防抖）；下载队列清空归零时主动唤醒协调器立即冲刷合批；用户清空待下载任务时同步取消受影响目录的 `pending` 刷新任务（暂停／重试不取消）。超 `6h` `deadline_at` 自动标 `cancelled`（关闭总开关不暂停绝对截止时间）；服务重启时遗留 `refreshing` 任务恢复为 `pending` 重入 10 秒防抖；停机时各分支在处理下一条前退出，在途请求按原规则收尾。
 
 #### 执行和失败回退
 

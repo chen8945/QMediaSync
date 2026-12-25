@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -18,24 +18,6 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/realtime"
 )
-
-// DownloadTaskStatusChangedHandler 在下载任务进入终态时接收状态变更通知。
-type DownloadTaskStatusChangedHandler func(payload DownloadTaskStatusChangedPayload)
-
-type downloadTaskStatusChangedHandlerBox struct {
-	fn DownloadTaskStatusChangedHandler
-}
-
-var downloadTaskStatusChangedHandler atomic.Pointer[downloadTaskStatusChangedHandlerBox]
-
-// SetOnDownloadTaskStatusChangedHook 注册下载任务状态变更回调；传 nil 清除回调。
-func SetOnDownloadTaskStatusChangedHook(fn DownloadTaskStatusChangedHandler) {
-	if fn == nil {
-		downloadTaskStatusChangedHandler.Store(nil)
-		return
-	}
-	downloadTaskStatusChangedHandler.Store(&downloadTaskStatusChangedHandlerBox{fn: fn})
-}
 
 type DownloadSource string
 
@@ -244,25 +226,11 @@ func publishDownloadTaskStatusChanged(task *DbDownloadTask) {
 	if task == nil {
 		return
 	}
-	enqueueEmbyRefreshDownloadTaskChanged(task.SyncPathId, task.SyncFileId)
-	if box := downloadTaskStatusChangedHandler.Load(); box != nil && box.fn != nil {
-		payload := DownloadTaskStatusChangedPayload{
-			TaskId:     task.ID,
-			SyncFileId: task.SyncFileId,
-			SyncPathId: task.SyncPathId,
-			Status:     task.Status,
-			Source:     task.Source,
-		}
-		fn := box.fn
-		go func() {
-			defer func() {
-				if r := recover(); r != nil && helpers.AppLogger != nil {
-					helpers.AppLogger.Errorf("下载任务状态变更回调执行时发生 panic：%v", r)
-				}
-			}()
-			fn(payload)
-		}()
+	eventAt := task.EndTime
+	if eventAt <= 0 {
+		eventAt = helpers.NowUnixMilli()
 	}
+	enqueueEmbyRefreshDownloadTaskChanged(task.SyncPathId, task.SyncFileId, eventAt)
 	publishDownloadQueueChanged(task, "status_changed")
 }
 
@@ -811,22 +779,95 @@ func retryFailedDownloadTasksExcluding(ctx context.Context, maxRetry int, exclus
 	return nil
 }
 
+// normalizeQueuePagination 校验队列分页参数，防止偏移乘法溢出、超尾页无效查询与无界切片预分配。
+func normalizeQueuePagination(page, pageSize int, total int64) (offset64 int64, prealloc int, ok bool) {
+	if pageSize <= 0 || total <= 0 {
+		return 0, 0, false
+	}
+	offset64, mulOK := helpers.SafeMultiplyInt64(int64(max(1, page)-1), int64(pageSize))
+	if !mulOK || offset64 > int64(math.MaxInt) || offset64 >= total {
+		return 0, 0, false
+	}
+	return offset64, int(min(int64(pageSize), total-offset64)), true
+}
+
 // 查询下载队列任务列表
 func GetDownloadTaskList(ctx context.Context, status DownloadStatus, page, pageSize int) ([]*DbDownloadTask, int64, error) {
-	var tasks []*DbDownloadTask
-	var total int64
-	tx := db.Db.WithContext(ctx).Model(&DbDownloadTask{})
 	if status >= 0 {
-		tx.Where("status = ?", status)
+		var total int64
+		tx := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("status = ?", status)
+		if err := tx.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
+		offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
+		if !ok {
+			return []*DbDownloadTask{}, total, nil
+		}
+		tasks := make([]*DbDownloadTask, 0, prealloc)
+		if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
+			Where("status = ?", status).
+			Order("id DESC").
+			Limit(pageSize).
+			Offset(int(offset64)).
+			Find(&tasks).Error; err != nil {
+			return nil, 0, err
+		}
+		return tasks, total, nil
 	}
-	err := tx.Count(&total).
-		Limit(pageSize).
-		Offset((page - 1) * pageSize).
-		Order("id DESC").
-		Find(&tasks).Error
-	if err != nil {
+
+	var total int64
+	if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
+	if !ok {
+		return []*DbDownloadTask{}, total, nil
+	}
+
+	activeStatuses := []DownloadStatus{DownloadStatusDownloading}
+	var activeTotal int64
+	if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
+		Where("status IN ?", activeStatuses).
+		Count(&activeTotal).Error; err != nil {
+		return nil, 0, err
+	}
+
+	tasks := make([]*DbDownloadTask, 0, prealloc)
+	var activeIDs []uint
+	if offset64 < activeTotal {
+		var activeTasks []*DbDownloadTask
+		if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
+			Where("status IN ?", activeStatuses).
+			Order("id DESC").
+			Limit(pageSize).
+			Offset(int(offset64)).
+			Find(&activeTasks).Error; err != nil {
+			return nil, 0, err
+		}
+		tasks = append(tasks, activeTasks...)
+		if len(activeTasks) > 0 && len(tasks) < pageSize {
+			activeIDs = make([]uint, 0, len(activeTasks))
+			for _, task := range activeTasks {
+				activeIDs = append(activeIDs, task.ID)
+			}
+		}
+	}
+
+	if len(tasks) < pageSize {
+		need := pageSize - len(tasks)
+		restOffset := int(max(int64(0), offset64-activeTotal))
+		restQuery := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
+			Where("status NOT IN ?", activeStatuses)
+		if len(activeIDs) > 0 {
+			restQuery = restQuery.Where("id NOT IN ?", activeIDs)
+		}
+		var restTasks []*DbDownloadTask
+		if err := restQuery.Order("id DESC").Limit(need).Offset(restOffset).Find(&restTasks).Error; err != nil {
+			return nil, 0, err
+		}
+		tasks = append(tasks, restTasks...)
+	}
+
 	return tasks, total, nil
 }
 
@@ -858,28 +899,26 @@ func getPendingDownloadTaskSyncPathIds() ([]uint, error) {
 }
 
 func ClearDownloadPendingTasks() error {
-	err := withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			syncPathIds, err := getPendingDownloadTaskSyncPathIdsWithDB(tx)
-			if err != nil {
-				helpers.AppLogger.Errorf("查询待清空下载任务关联同步目录失败：%v", err)
-				return err
-			}
+	err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		syncPathIds, err := getPendingDownloadTaskSyncPathIdsWithDB(tx)
+		if err != nil {
+			helpers.AppLogger.Errorf("查询待清空下载任务关联同步目录失败：%v", err)
+			return err
+		}
 
-			if err := tx.Model(&DbDownloadTask{}).
-				Where("status = ?", DownloadStatusPending).
-				Delete(&DbDownloadTask{}).Error; err != nil {
-				helpers.AppLogger.Errorf("清除待下载任务失败：%v", err)
-				return err
-			}
+		if err := tx.Model(&DbDownloadTask{}).
+			Where("status = ?", DownloadStatusPending).
+			Delete(&DbDownloadTask{}).Error; err != nil {
+			helpers.AppLogger.Errorf("清除待下载任务失败：%v", err)
+			return err
+		}
 
-			if err := cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx, syncPathIds, "用户清空等待下载任务，取消同步后的媒体库刷新"); err != nil {
-				helpers.AppLogger.Errorf("取消待刷新媒体库任务失败：%v", err)
-				return err
-			}
+		if err := cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx, syncPathIds, "用户清空等待下载任务，取消同步后的媒体库刷新"); err != nil {
+			helpers.AppLogger.Errorf("取消待刷新媒体库任务失败：%v", err)
+			return err
+		}
 
-			return nil
-		})
+		return nil
 	})
 	if err != nil {
 		return err

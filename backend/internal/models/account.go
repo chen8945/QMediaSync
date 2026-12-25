@@ -656,7 +656,7 @@ func GetAllAccount() ([]Account, error) {
 // ReadAccounts 读取账号列表并返回原始错误，由调用方记录诊断。
 func ReadAccounts(ctx context.Context) ([]Account, error) {
 	var accounts []Account
-	err := db.Db.WithContext(ctx).Order("id desc").Find(&accounts).Error
+	err := db.Db.WithContext(ctx).Order("id ASC").Find(&accounts).Error
 	if err != nil {
 		return nil, err
 	}

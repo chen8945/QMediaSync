@@ -1,8 +1,10 @@
 package models
 
 import (
+	"context"
 	"io"
 	"log"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -230,5 +232,73 @@ func TestScrapePathSaveStrmPathChunksLargeBatches(t *testing.T) {
 	}
 	if count != total {
 		t.Fatalf("persisted link count = %d, want %d", count, total)
+	}
+}
+
+func TestReadCategoriesOrderByIDAsc(t *testing.T) {
+	conn := setupScrapePathModelTestDB(t, &MovieCategory{}, &TvShowCategory{})
+	for _, cat := range []*MovieCategory{
+		{BaseModel: BaseModel{ID: 30}, Name: "movie-30"},
+		{BaseModel: BaseModel{ID: 10}, Name: "movie-10"},
+		{BaseModel: BaseModel{ID: 20}, Name: "movie-20"},
+	} {
+		if err := conn.Create(cat).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Model(&MovieCategory{}).Where("id = ?", 10).Update("name", "movie-10-updated").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, cat := range []*TvShowCategory{
+		{BaseModel: BaseModel{ID: 30}, Name: "tv-30"},
+		{BaseModel: BaseModel{ID: 10}, Name: "tv-10"},
+		{BaseModel: BaseModel{ID: 20}, Name: "tv-20"},
+	} {
+		if err := conn.Create(cat).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Model(&TvShowCategory{}).Where("id = ?", 10).Update("name", "tv-10-updated").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var movieOrderAsc, tvOrderAsc bool
+	const cb = "test:category_order_asc"
+	if err := conn.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+		sql := strings.ToLower(tx.Statement.SQL.String())
+		if !strings.Contains(sql, "order by id asc") {
+			return
+		}
+		switch tx.Statement.Table {
+		case "movie_categories":
+			movieOrderAsc = true
+		case "tv_show_categories":
+			tvOrderAsc = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Callback().Query().Remove(cb) })
+
+	movies, err := ReadMovieCategories(context.Background())
+	if err != nil {
+		t.Fatalf("ReadMovieCategories error = %v", err)
+	}
+	if len(movies) != 3 || movies[0].ID != 10 || movies[1].ID != 20 || movies[2].ID != 30 {
+		t.Fatalf("电影分类列表未按 id ASC 返回：%+v", movies)
+	}
+	if !movieOrderAsc {
+		t.Fatal("ReadMovieCategories 未生成 ORDER BY id ASC 子句")
+	}
+
+	tvs, err := ReadTVShowCategories(context.Background())
+	if err != nil {
+		t.Fatalf("ReadTVShowCategories error = %v", err)
+	}
+	if len(tvs) != 3 || tvs[0].ID != 10 || tvs[1].ID != 20 || tvs[2].ID != 30 {
+		t.Fatalf("剧集分类列表未按 id ASC 返回：%+v", tvs)
+	}
+	if !tvOrderAsc {
+		t.Fatal("ReadTVShowCategories 未生成 ORDER BY id ASC 子句")
 	}
 }

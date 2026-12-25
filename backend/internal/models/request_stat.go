@@ -5,8 +5,14 @@ import (
 	"slices"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
 )
+
+func isPostgresDB(conn *gorm.DB) bool {
+	return conn != nil && conn.Dialector != nil && conn.Dialector.Name() == "postgres"
+}
 
 // RequestStat 请求统计记录
 type RequestStat struct {
@@ -76,47 +82,52 @@ func GetRequestStatsWindow(nowMs int64, timeWindowSeconds int) (RequestStatsWind
 	}
 
 	windowStart := nowMs - int64(timeWindowSeconds)*1000
+	scanStart := min(windowStart, nowMs-3_600_000)
 	stats := RequestStatsWindow{}
 
-	countBetween := func(startMs, endMs int64, count *int64) error {
-		return db.Db.Model(&RequestStat{}).
-			Where("requested_at >= ? AND requested_at < ?", startMs, endMs).
-			Count(count).Error
+	avgExpr := "AVG(CASE WHEN requested_at >= ? THEN duration_ms END) AS avg_duration"
+	if isPostgresDB(db.Db) {
+		avgExpr = "CAST(AVG(CASE WHEN requested_at >= ? THEN duration_ms END) AS DOUBLE PRECISION) AS avg_duration"
 	}
-
-	if err := countBetween(windowStart, nowMs, &stats.TotalRequests); err != nil {
+	aggQuery := `
+		SELECT
+			COALESCE(SUM(CASE WHEN requested_at >= ? THEN 1 ELSE 0 END), 0) AS total_requests,
+			COALESCE(SUM(CASE WHEN requested_at >= ? THEN 1 ELSE 0 END), 0) AS qps_count,
+			COALESCE(SUM(CASE WHEN requested_at >= ? THEN 1 ELSE 0 END), 0) AS qpm_count,
+			COALESCE(SUM(CASE WHEN requested_at >= ? THEN 1 ELSE 0 END), 0) AS qph_count,
+			COALESCE(SUM(CASE WHEN requested_at >= ? AND is_throttled THEN 1 ELSE 0 END), 0) AS throttled_count,
+			` + avgExpr + `
+		FROM request_stats
+		WHERE requested_at >= ? AND requested_at < ?
+	`
+	var agg struct {
+		TotalRequests  int64           `gorm:"column:total_requests"`
+		QPSCount       int64           `gorm:"column:qps_count"`
+		QPMCount       int64           `gorm:"column:qpm_count"`
+		QPHCount       int64           `gorm:"column:qph_count"`
+		ThrottledCount int64           `gorm:"column:throttled_count"`
+		AvgDuration    sql.NullFloat64 `gorm:"column:avg_duration"`
+	}
+	if err := db.Db.Raw(
+		aggQuery,
+		windowStart,
+		nowMs-1000,
+		nowMs-60_000,
+		nowMs-3_600_000,
+		windowStart,
+		windowStart,
+		scanStart,
+		nowMs,
+	).Scan(&agg).Error; err != nil {
 		return stats, err
 	}
-	if err := countBetween(nowMs-1000, nowMs, &stats.QPSCount); err != nil {
-		return stats, err
-	}
-	if err := countBetween(nowMs-60_000, nowMs, &stats.QPMCount); err != nil {
-		return stats, err
-	}
-	if err := countBetween(nowMs-3_600_000, nowMs, &stats.QPHCount); err != nil {
-		return stats, err
-	}
-	if err := db.Db.Model(&RequestStat{}).
-		Where("requested_at >= ? AND requested_at < ? AND is_throttled = ?", windowStart, nowMs, true).
-		Count(&stats.ThrottledCount).Error; err != nil {
-		return stats, err
-	}
-
-	var avgResult struct {
-		AvgDuration sql.NullFloat64 `gorm:"column:avg_duration"`
-	}
-	avgExpr := "AVG(duration_ms) AS avg_duration"
-	if db.IsPostgres() {
-		avgExpr = "CAST(AVG(duration_ms) AS DOUBLE PRECISION) AS avg_duration"
-	}
-	if err := db.Db.Model(&RequestStat{}).
-		Select(avgExpr).
-		Where("requested_at >= ? AND requested_at < ?", windowStart, nowMs).
-		Scan(&avgResult).Error; err != nil {
-		return stats, err
-	}
-	if avgResult.AvgDuration.Valid {
-		stats.AvgResponseTimeMS = avgResult.AvgDuration.Float64
+	stats.TotalRequests = agg.TotalRequests
+	stats.QPSCount = agg.QPSCount
+	stats.QPMCount = agg.QPMCount
+	stats.QPHCount = agg.QPHCount
+	stats.ThrottledCount = agg.ThrottledCount
+	if agg.AvgDuration.Valid {
+		stats.AvgResponseTimeMS = agg.AvgDuration.Float64
 	}
 
 	var lastThrottleResult struct {
@@ -148,7 +159,7 @@ func GetHourlyRequestStats(startMs, endMs int64) ([]map[string]any, error) {
 	var rows []hourlyRequestStatRow
 
 	var query string
-	if db.IsPostgres() {
+	if isPostgresDB(db.Db) {
 		query = `
 			SELECT
 				((requested_at / 3600000) * 3600000) AS hour_ts,
@@ -212,7 +223,7 @@ func GetDailyRequestStats(startMs, endMs int64, loc ...*time.Location) ([]map[st
 
 	var rows []quarterHourRequestStatRow
 	var query string
-	if db.IsPostgres() {
+	if isPostgresDB(db.Db) {
 		query = `
 			SELECT
 				((requested_at / 900000) * 900000) AS bucket_ts,

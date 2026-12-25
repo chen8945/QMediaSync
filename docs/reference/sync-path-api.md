@@ -16,8 +16,8 @@
 
 |动作|方法与路径|说明|
 |---|---|---|
-|同步目录列表|`GET /api/sync/path-list`|分页返回同步目录配置与运行态；启用定时的目录按当前时间现场计算 `next_run_at`（UTC Unix 毫秒，空自定义表达式继承全局 STRM Cron；禁用或无效表达式为 `0`）|
-|刮削目录列表|`GET /api/scrape/paths`|返回刮削目录列表与运行态；启用定时时现场计算 `next_run_at` 并同步刷新 `next_cron_run_at`（UTC Unix 毫秒；禁用或无效为 `0`），同时经单次 `GROUP BY scrape_path_id` 聚合附带 `last_scrape_at`（UTC Unix 毫秒，从未刮削为 `0`）、`scrape_success_count` 与 `scrape_failed_count`|
+|同步目录列表|`GET /api/sync/path-list`|按 `id ASC` 分页返回同步目录配置与运行态；启用定时的目录按当前时间现场计算 `next_run_at`（UTC Unix 毫秒，空自定义表达式继承全局 STRM Cron；禁用或无效表达式为 `0`）|
+|刮削目录列表|`GET /api/scrape/paths`|按 `id ASC` 返回刮削目录列表与运行态；启用定时时现场计算 `next_run_at` 并同步刷新 `next_cron_run_at`（UTC Unix 毫秒；禁用或无效为 `0`），同时经单次 `GROUP BY scrape_path_id` 聚合附带 `last_scrape_at`（UTC Unix 毫秒，从未刮削为 `0`）、`scrape_success_count` 与 `scrape_failed_count`|
 |首页聚合总览|`GET /api/dashboard/summary`|只读聚合 `accounts`、`sync`、`queues`、`scrape`、`media_library`（含 `emby_sync_enabled`/`jellyfin_sync_enabled` 与总开关过滤）、`backup`（仅开启自动备份时计算 `is_overdue`）、`recent_activities`、`upcoming_tasks`（调度器已启用业务定时与每日 0 点/4 点维护下次运行时间升序快照）、`onboarding` 9 个子块；支持可选逗号分隔查询参数 `?sections=` 按需仅查询指定子块（省略或空值返回全部 9 块，未请求子块不查库并保持 `available: false`，含非法子域名或无有效子域返回 `400 / INVALID_REQUEST`）；全走索引/`COUNT`/`LIMIT` 且零凭据/宿主机路径泄露，单子域查询异常仅标记该块 `available: false`；所有时间字段均为 UTC Unix 毫秒|
 |创建同步目录|`POST /api/sync/paths`|创建同步目录（可选携带兼容 `directory_upload` 规则集合）|
 |更新同步目录|`PUT /api/sync/paths/:id`|更新既有同步目录（路径 `id` 须正整数）|

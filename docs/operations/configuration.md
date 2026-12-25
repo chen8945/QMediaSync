@@ -88,7 +88,7 @@
 
 ## 115 运行参数
 
-- **接口监控统计**：首页统计来自 `request_stats` 表；115 请求完成后经容量 `2048` 内存有界队列由固定 worker 每 `256` 条或 `500ms` 批量落库（不返回 `RETURNING id`；PG 在单短事务内设 `SET LOCAL synchronous_commit = off` 并经 `unnest(...)` 批量写入，SQLite 执行多行 `VALUES` 插入；超负荷仅丢非关键统计并记录丢弃数，不阻塞主链路），关闭前尽量刷盘。
+- **接口监控统计**：`GET /api/115/queue/stats` 的实时 `qps_count` 直接读取进程内 100ms 环形时间桶、`qps_limit` 取自当前 `QueueExecutor` 配置，QPM/QPH 与长窗口统计及趋势图仍来自 `request_stats` 表；115 请求完成后经容量 `2048` 内存有界队列由固定 worker 每 `256` 条或 `500ms` 批量落库（不返回 `RETURNING id`；PG 在单短事务内设 `SET LOCAL synchronous_commit = off` 并经 `unnest(...)` 批量写入，SQLite 执行多行 `VALUES` 插入；超负荷仅丢非关键统计并记录丢弃数，不阻塞主链路），关闭前尽量刷盘。
 - **进程内限流与秒传策略**：保存 `file_detail_threads` 即时更新进程内 115 队列 QPS/QPM/QPH 并立即唤醒限流等待者（多并发请求经 FIFO 单队首闸门串行检查三层令牌桶，避免并发回滚浪费令牌）；触发限流后暂停 `1 分钟`（重启复位）。秒传等待由 `upload_rapid_wait_{enabled,interval_seconds,timeout_seconds,min_size,force_size,skip_upload}` 控制（`timeout_seconds` 为总上限）。
 - **115 直链有效性检查**：在 `GET/POST /api/setting/playback` 管理 `url_validity_check_enabled`（默认开启）与 `url_validity_check_timeout_seconds`（`1–9s`，默认 `3s`），仅对命中的 115 缓存 URL 发起 HEAD 检查。
 

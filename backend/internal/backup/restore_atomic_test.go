@@ -565,19 +565,34 @@ func testRestoreLegacySchema66JSONSerializer(t *testing.T, conn *gorm.DB) {
 	if err := conn.AutoMigrate(models.AllTables...); err != nil {
 		t.Fatal(err)
 	}
-	wantResult := &realtime.SyncScanResult{
+	wantWithFailures := &realtime.SyncScanResult{
 		SucceededFiles: 3, FailedFiles: 1, SkippedFiles: 2,
-		Failures: []realtime.SyncScanFailure{}, CleanupStatus: "skipped", CleanupReason: "扫描结果包含中文和 \"引号\"",
+		Failures:      []realtime.SyncScanFailure{{Kind: "file", Path: "/dir/bad.mkv", FileID: "fid-1", Reason: `写入 "失败"`}},
+		CleanupStatus: "skipped", CleanupReason: "扫描结果包含中文和 \"引号\"",
 	}
-	want := []models.Sync{
-		{BaseModel: models.BaseModel{ID: 1}, ScanResult: wantResult, Status: models.SyncStatusPartial},
-		{BaseModel: models.BaseModel{ID: 2}, ScanResult: nil, Status: models.SyncStatusCompleted},
-		{BaseModel: models.BaseModel{ID: 3}, ScanResult: &realtime.SyncScanResult{}},
-		{BaseModel: models.BaseModel{ID: 4}, ScanResult: nil},
+	wantZeroFailures := &realtime.SyncScanResult{
+		SucceededFiles: 5, FailedFiles: 0, SkippedFiles: 1,
+		Failures:      []realtime.SyncScanFailure{},
+		CleanupStatus: "completed", CleanupReason: "",
 	}
-	// 旧版本直接编码模型，因此 serializer 字段在文件中是对象或 null。
+	legacyRows := []v74Sync{
+		{BaseModel: models.BaseModel{ID: 1}, ScanResult: wantWithFailures, Status: models.SyncStatusPartial},
+		{BaseModel: models.BaseModel{ID: 2}, ScanResult: wantZeroFailures, Status: models.SyncStatusCompleted},
+		{BaseModel: models.BaseModel{ID: 3}, ScanResult: nil, Status: models.SyncStatusCompleted},
+	}
+	want := make([]models.Sync, 5)
+	want[0] = models.Sync{BaseModel: models.BaseModel{ID: 1}, Status: models.SyncStatusPartial}
+	want[0].SetScanResult(wantWithFailures)
+	want[1] = models.Sync{BaseModel: models.BaseModel{ID: 2}, Status: models.SyncStatusCompleted}
+	want[1].SetScanResult(wantZeroFailures)
+	want[2] = models.Sync{BaseModel: models.BaseModel{ID: 3}, Status: models.SyncStatusCompleted}
+	want[3] = models.Sync{BaseModel: models.BaseModel{ID: 4}}
+	want[3].SetScanResult(&realtime.SyncScanResult{})
+	want[4] = models.Sync{BaseModel: models.BaseModel{ID: 5}}
+
+	// 旧版本直接编码 v74 模型，因此 serializer 字段在文件中是对象或 null。
 	var lines strings.Builder
-	for _, row := range want[:2] {
+	for _, row := range legacyRows {
 		data, err := json.Marshal(row)
 		if err != nil {
 			t.Fatal(err)
@@ -586,7 +601,7 @@ func testRestoreLegacySchema66JSONSerializer(t *testing.T, conn *gorm.DB) {
 		lines.WriteByte('\n')
 	}
 	// 手写边界值，避免模型编码把空对象补齐字段或把省略值改成 null。
-	lines.WriteString("{\"id\":3,\"scan_result\":{}}\n{\"id\":4}\n")
+	lines.WriteString("{\"id\":4,\"scan_result\":{}}\n{\"id\":5}\n")
 	archive := writeBackupArchive(t, map[string]string{
 		"Migrator.json": "{\"id\":1,\"version_code\":66}\n",
 		"Sync.json":     lines.String(),
@@ -596,23 +611,38 @@ func testRestoreLegacySchema66JSONSerializer(t *testing.T, conn *gorm.DB) {
 	}
 	var restored []models.Sync
 	if err := conn.Order("id").Find(&restored).Error; err != nil || !reflect.DeepEqual(restored, want) {
-		t.Fatalf("旧扫描结果未完整恢复：%+v %v", restored, err)
+		t.Fatalf("旧扫描结果未完整拆列恢复：got=%+v want=%+v err=%v", restored, want, err)
 	}
 	for _, row := range want {
-		wantJSON, err := json.Marshal(row.ScanResult)
-		if err != nil {
+		var storedSummary, storedFailures sql.NullString
+		if err := conn.Raw("SELECT scan_summary_json, scan_failures_json FROM syncs WHERE id = ?", row.ID).Row().Scan(&storedSummary, &storedFailures); err != nil {
 			t.Fatal(err)
 		}
-		var stored sql.NullString
-		if err := conn.Raw("SELECT scan_result FROM syncs WHERE id = ?", row.ID).Row().Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		if row.ScanResult == nil {
-			if stored.Valid {
-				t.Fatalf("旧 null 扫描结果未保留 SQL NULL：%q", stored.String)
+		if row.ScanSummary == nil {
+			if storedSummary.Valid {
+				t.Fatalf("行 %d 旧 null 扫描摘要未保留 SQL NULL：%q", row.ID, storedSummary.String)
 			}
-		} else if !stored.Valid || stored.String != string(wantJSON) {
-			t.Fatalf("旧扫描结果必须只编码一层数据库 JSON 文本：%q", stored.String)
+		} else {
+			wantSummaryJSON, err := json.Marshal(row.ScanSummary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !storedSummary.Valid || storedSummary.String != string(wantSummaryJSON) {
+				t.Fatalf("行 %d 扫描摘要必须只编码一层数据库 JSON 文本：got=%q want=%q", row.ID, storedSummary.String, wantSummaryJSON)
+			}
+		}
+		if row.ScanFailures == nil {
+			if storedFailures.Valid {
+				t.Fatalf("行 %d 零失败/空记录未保留 SQL NULL：%q", row.ID, storedFailures.String)
+			}
+		} else {
+			wantFailuresJSON, err := json.Marshal(row.ScanFailures)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !storedFailures.Valid || storedFailures.String != string(wantFailuresJSON) {
+				t.Fatalf("行 %d 扫描失败明细必须只编码一层数据库 JSON 文本：got=%q want=%q", row.ID, storedFailures.String, wantFailuresJSON)
+			}
 		}
 	}
 }

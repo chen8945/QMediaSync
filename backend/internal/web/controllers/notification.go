@@ -57,7 +57,7 @@ func toNotificationChannelResponses(channels []models.NotificationChannel) []not
 // GetNotificationChannels 获取所有通知渠道。
 func GetNotificationChannels(c *gin.Context) {
 	var channels []models.NotificationChannel
-	if err := db.Db.WithContext(c.Request.Context()).Find(&channels).Error; err != nil {
+	if err := db.Db.WithContext(c.Request.Context()).Order("id ASC").Find(&channels).Error; err != nil {
 		writeNotificationError(c, err, "获取通知渠道失败")
 		return
 	}
@@ -320,7 +320,7 @@ func GetNotificationRules(c *gin.Context) {
 		query = query.Where("channel_id = ?", idReq.ID)
 	}
 	rules := make([]models.NotificationRule, 0)
-	if err := query.Find(&rules).Error; err != nil {
+	if err := query.Order("id ASC").Find(&rules).Error; err != nil {
 		writeNotificationError(c, err, "获取规则失败")
 		return
 	}

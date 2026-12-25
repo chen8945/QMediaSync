@@ -40,24 +40,40 @@ var errEmbyRefreshTasksChanged = errors.New("媒体库刷新任务已发生变�
 var IsStrmSyncTaskActiveFunc func(syncPathId uint) bool
 var embyRefreshTaskMutationMutex sync.Mutex
 
+// embyRefreshTaskPGAdvisoryLockKey 是 PostgreSQL 下串行化 media_server_refresh_tasks 控制面短事务的事务级咨询锁键（ASCII "QMS_ERT1"）。
+const embyRefreshTaskPGAdvisoryLockKey int64 = 0x514d535f45525431
+
 func shouldUseEmbyRefreshTaskProcessLock(tx *gorm.DB) bool {
 	return tx != nil && tx.Dialector != nil && tx.Dialector.Name() == "sqlite"
 }
 
-func withEmbyRefreshTaskMutationLock(tx *gorm.DB, fn func() error) error {
+// withEmbyRefreshTaskMutationTx 统一串行化 media_server_refresh_tasks 控制面短事务：
+// SQLite 使用进程级刷新写锁配合事务；PostgreSQL 在事务入口获取事务级咨询锁（事务结束自动释放），
+// 消除跨任务多行写事务的 AB-BA 死锁与 Collation 排序差异。
+func withEmbyRefreshTaskMutationTx(conn *gorm.DB, fn func(tx *gorm.DB) error) error {
 	if fn == nil {
 		return nil
 	}
-	if !shouldUseEmbyRefreshTaskProcessLock(tx) {
-		return fn()
+	if conn == nil {
+		return errors.New("数据库连接为空")
 	}
-	embyRefreshTaskMutationMutex.Lock()
-	defer embyRefreshTaskMutationMutex.Unlock()
-	return fn()
+	if shouldUseEmbyRefreshTaskProcessLock(conn) {
+		embyRefreshTaskMutationMutex.Lock()
+		defer embyRefreshTaskMutationMutex.Unlock()
+		return conn.Transaction(fn)
+	}
+	return conn.Transaction(func(tx *gorm.DB) error {
+		if isPostgresDB(tx) {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", embyRefreshTaskPGAdvisoryLockKey).Error; err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
 }
 
 func lockEmbyRefreshTaskQuery(tx *gorm.DB) *gorm.DB {
-	if tx == nil || tx.Dialector == nil || tx.Dialector.Name() != "postgres" {
+	if !isPostgresDB(tx) {
 		return tx
 	}
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"})
@@ -280,38 +296,41 @@ func ReconcilePendingEmbyRefreshTasks(now int64) error {
 
 func reconcilePendingEmbyRefreshTasks(now int64) error {
 	enabledKinds := enabledMediaLibraryRefreshTypes()
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		for range 2 {
-			regrouped := false
-			err := db.Db.Transaction(func(tx *gorm.DB) error {
-				var scopes []EmbyLibraryRefreshTask
-				if err := tx.Model(&EmbyLibraryRefreshTask{}).Select("media_server_type, server_id").Distinct().Where("status = ?", EmbyLibraryRefreshStatusPending).Find(&scopes).Error; err != nil {
-					return err
-				}
-				for _, task := range scopes {
-					if !slices.Contains(enabledKinds, task.MediaServerType) {
-						continue
-					}
-					if err := reconcilePendingEmbyRefreshTasksWithDB(tx, now, &regrouped, EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID}); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
-			if errors.Is(err, errEmbyRefreshTasksChanged) {
-				TriggerEmbyLibraryRefreshCheck()
-				return nil
-			}
-			if err != nil {
+	for range 2 {
+		regrouped := false
+		err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+			var scopes []EmbyLibraryRefreshTask
+			if err := tx.Model(&EmbyLibraryRefreshTask{}).
+				Select("media_server_type, server_id").
+				Distinct().
+				Where("status = ?", EmbyLibraryRefreshStatusPending).
+				Order("media_server_type ASC, server_id ASC").
+				Find(&scopes).Error; err != nil {
 				return err
 			}
-			if !regrouped {
-				return nil
+			for _, task := range scopes {
+				if !slices.Contains(enabledKinds, task.MediaServerType) {
+					continue
+				}
+				if err := reconcilePendingEmbyRefreshTasksWithDB(tx, now, &regrouped, EmbyRefreshTarget{MediaServerType: task.MediaServerType, ServerID: task.ServerID}); err != nil {
+					return err
+				}
 			}
+			return nil
+		})
+		if errors.Is(err, errEmbyRefreshTasksChanged) {
+			TriggerEmbyLibraryRefreshCheck()
+			return nil
 		}
-		TriggerEmbyLibraryRefreshCheck()
-		return nil
-	})
+		if err != nil {
+			return err
+		}
+		if !regrouped {
+			return nil
+		}
+	}
+	TriggerEmbyLibraryRefreshCheck()
+	return nil
 }
 
 func repairPendingEmbyGroupItemFallbackLibrariesWithDB(tx *gorm.DB, items []*EmbyLibraryRefreshTask) ([]*EmbyLibraryRefreshTask, bool, error) {
@@ -727,10 +746,8 @@ func UpsertEmbyLibraryRefreshTask(libraryId string, libraryName string, syncPath
 }
 
 func upsertEmbyLibraryRefreshTask(libraryId string, libraryName string, syncPathId uint, now int64, scopes ...EmbyRefreshTarget) error {
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			return upsertEmbyLibraryRefreshTaskWithDB(tx, libraryId, libraryName, syncPathId, now, scopes...)
-		})
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return upsertEmbyLibraryRefreshTaskWithDB(tx, libraryId, libraryName, syncPathId, now, scopes...)
 	})
 }
 
@@ -745,14 +762,16 @@ func upsertEmbyLibraryRefreshTaskWithDB(tx *gorm.DB, libraryId string, libraryNa
 	err := lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, scopes...)).Where("task_key = ?", taskKey).First(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		task = *newPendingEmbyLibraryRefreshTask(libraryId, libraryName, []uint{syncPathId}, now, scopes...)
-		created, err := createEmbyLibraryRefreshTaskIfAbsent(tx, &task)
+		var created bool
+		created, err = createEmbyLibraryRefreshTaskIfAbsent(tx, &task)
 		if err != nil {
 			return err
 		}
 		if created {
 			return nil
 		}
-		if err := lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, scopes...)).Where("task_key = ?", taskKey).First(&task).Error; err != nil {
+		err = lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, scopes...)).Where("task_key = ?", taskKey).First(&task).Error
+		if err != nil {
 			return err
 		}
 	}
@@ -819,10 +838,8 @@ func UpsertEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, now in
 }
 
 func upsertEmbyItemRefreshTask(target EmbyRefreshTarget, syncPathId uint, now int64) error {
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			return upsertEmbyItemRefreshTaskWithDB(tx, target, syncPathId, now)
-		})
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return upsertEmbyItemRefreshTaskWithDB(tx, target, syncPathId, now)
 	})
 }
 
@@ -838,14 +855,16 @@ func upsertEmbyItemRefreshTaskWithDB(tx *gorm.DB, target EmbyRefreshTarget, sync
 	err := lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, target)).Where("task_key = ?", key).First(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		task = *newPendingEmbyItemRefreshTask(target, syncPathId, now)
-		created, err := createEmbyLibraryRefreshTaskIfAbsent(tx, &task)
+		var created bool
+		created, err = createEmbyLibraryRefreshTaskIfAbsent(tx, &task)
 		if err != nil {
 			return err
 		}
 		if created {
 			return nil
 		}
-		if err := lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, target)).Where("task_key = ?", key).First(&task).Error; err != nil {
+		err = lockEmbyRefreshTaskQuery(refreshTaskScopeQuery(tx, target)).Where("task_key = ?", key).First(&task).Error
+		if err != nil {
 			return err
 		}
 	}
@@ -938,10 +957,8 @@ func cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx *gorm.DB, syncPa
 
 // CancelPendingEmbyLibraryRefreshTasksBySyncPathIds 按同步目录取消待执行的 媒体库刷新任务。
 func CancelPendingEmbyLibraryRefreshTasksBySyncPathIds(syncPathIds []uint, reason string) error {
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			return cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx, syncPathIds, reason)
-		})
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return cancelPendingEmbyLibraryRefreshTasksBySyncPathIdsWithDB(tx, syncPathIds, reason)
 	})
 }
 
@@ -959,14 +976,6 @@ func createEmbyLibraryRefreshTaskIfAbsent(tx *gorm.DB, task *EmbyLibraryRefreshT
 	return result.RowsAffected > 0, nil
 }
 
-type DownloadTaskStatusChangedPayload struct {
-	TaskId     uint           `json:"task_id"`
-	SyncFileId uint           `json:"sync_file_id"`
-	SyncPathId uint           `json:"sync_path_id"`
-	Status     DownloadStatus `json:"status"`
-	Source     DownloadSource `json:"source"`
-}
-
 // TriggerEmbyLibraryRefreshCheck 唤醒后台刷新调度扫描器（委托 internal/medialibrary/emby 执行）。
 func TriggerEmbyLibraryRefreshCheck() {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.TriggerRefreshCheck != nil {
@@ -981,9 +990,9 @@ func ScheduleNextEmbyLibraryRefreshCheck() {
 	}
 }
 
-func enqueueEmbyRefreshDownloadTaskChanged(syncPathId uint, syncFileId uint) {
+func enqueueEmbyRefreshDownloadTaskChanged(syncPathId uint, syncFileId uint, eventAt int64) {
 	if hooks := getEmbyOrchestrationHooks(); hooks != nil && hooks.EnqueueRefreshDownloadTaskChanged != nil {
-		hooks.EnqueueRefreshDownloadTaskChanged(syncPathId, syncFileId)
+		hooks.EnqueueRefreshDownloadTaskChanged(syncPathId, syncFileId, eventAt)
 	}
 }
 
@@ -1298,71 +1307,235 @@ func NotifyEmbyRefreshDownloadTasksChanged(syncFileIds []uint) error {
 	if len(syncFileIds) == 0 {
 		return nil
 	}
-
-	var syncFiles []SyncFile
-	if err := db.Db.Select("id", "sync_path_id").Where("id IN ?", syncFileIds).Find(&syncFiles).Error; err != nil {
-		return err
+	now := helpers.NowUnixMilli()
+	syncFileEventTimes := make(map[uint]int64, len(syncFileIds))
+	for _, syncFileID := range syncFileIds {
+		syncFileEventTimes[syncFileID] = now
 	}
-	syncPathIds := make([]uint, 0, len(syncFiles))
-	for _, syncFile := range syncFiles {
-		if syncFile.SyncPathId > 0 {
-			syncPathIds = append(syncPathIds, syncFile.SyncPathId)
-		}
-	}
-	syncPathIds = mergeSyncPathIds(syncPathIds, nil)
-	return NotifyEmbyRefreshDownloadTasksChangedBySyncPathIds(syncPathIds)
+	return NotifyEmbyRefreshDownloadTasksChangedWithTimes(nil, syncFileEventTimes)
 }
 
 func NotifyEmbyRefreshDownloadTasksChangedBySyncPathIds(syncPathIds []uint) error {
+	syncPathIds = mergeSyncPathIds(syncPathIds, nil)
+	if len(syncPathIds) == 0 {
+		return nil
+	}
+	now := helpers.NowUnixMilli()
+	syncPathEventTimes := make(map[uint]int64, len(syncPathIds))
+	for _, syncPathID := range syncPathIds {
+		syncPathEventTimes[syncPathID] = now
+	}
+	return NotifyEmbyRefreshDownloadTasksChangedBySyncPathTimes(syncPathEventTimes)
+}
+
+// NotifyEmbyRefreshDownloadTasksChangedWithTimes 按下载任务真实完成时间批量推进受影响待刷新任务的防抖窗口。
+func NotifyEmbyRefreshDownloadTasksChangedWithTimes(syncPathEventTimes map[uint]int64, syncFileEventTimes map[uint]int64) error {
+	if db.Db == nil || (len(syncPathEventTimes) == 0 && len(syncFileEventTimes) == 0) {
+		return nil
+	}
+	fallbackNow := helpers.NowUnixMilli()
+	merged := make(map[uint]int64, len(syncPathEventTimes)+len(syncFileEventTimes))
+	for syncPathID, eventAt := range syncPathEventTimes {
+		if syncPathID == 0 {
+			continue
+		}
+		if eventAt <= 0 {
+			eventAt = fallbackNow
+		}
+		if eventAt > merged[syncPathID] {
+			merged[syncPathID] = eventAt
+		}
+	}
+
+	if len(syncFileEventTimes) > 0 {
+		syncFileIDs := make([]uint, 0, len(syncFileEventTimes))
+		for syncFileID := range syncFileEventTimes {
+			if syncFileID > 0 {
+				syncFileIDs = append(syncFileIDs, syncFileID)
+			}
+		}
+		slices.Sort(syncFileIDs)
+		const batchSize = 500
+		for start := 0; start < len(syncFileIDs); start += batchSize {
+			end := min(start+batchSize, len(syncFileIDs))
+			var syncFiles []SyncFile
+			if err := db.Db.Select("id", "sync_path_id").Where("id IN ?", syncFileIDs[start:end]).Find(&syncFiles).Error; err != nil {
+				return err
+			}
+			for _, syncFile := range syncFiles {
+				if syncFile.SyncPathId == 0 {
+					continue
+				}
+				eventAt := syncFileEventTimes[syncFile.ID]
+				if eventAt <= 0 {
+					eventAt = fallbackNow
+				}
+				if eventAt > merged[syncFile.SyncPathId] {
+					merged[syncFile.SyncPathId] = eventAt
+				}
+			}
+		}
+	}
+
+	return NotifyEmbyRefreshDownloadTasksChangedBySyncPathTimes(merged)
+}
+
+// NotifyEmbyRefreshDownloadTasksChangedBySyncPathTimes 按各同步目录最大真实事件时间单调推进受影响待刷新任务的防抖窗口。
+func NotifyEmbyRefreshDownloadTasksChangedBySyncPathTimes(syncPathEventTimes map[uint]int64) error {
+	if db.Db == nil || len(syncPathEventTimes) == 0 {
+		return nil
+	}
 	var changed bool
-	err := withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			var err error
-			changed, err = notifyEmbyRefreshDownloadTasksChangedBySyncPathIdsWithDB(tx, syncPathIds)
-			return err
-		})
+	err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		var err error
+		changed, err = notifyEmbyRefreshDownloadTasksChangedBySyncPathTimesWithDB(tx, syncPathEventTimes)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 	if changed {
 		ScheduleNextEmbyLibraryRefreshCheck()
-		TriggerEmbyLibraryRefreshCheck()
 	}
 	return nil
 }
 
-func notifyEmbyRefreshDownloadTasksChangedBySyncPathIdsWithDB(tx *gorm.DB, syncPathIds []uint) (bool, error) {
+func normalizeSyncPathEventTimes(syncPathEventTimes map[uint]int64, fallbackNow int64) ([]uint, map[uint]int64) {
+	if len(syncPathEventTimes) == 0 {
+		return nil, nil
+	}
+	normalized := make(map[uint]int64, len(syncPathEventTimes))
+	ids := make([]uint, 0, len(syncPathEventTimes))
+	for syncPathID, eventAt := range syncPathEventTimes {
+		if syncPathID == 0 {
+			continue
+		}
+		if eventAt <= 0 {
+			eventAt = fallbackNow
+		}
+		if prev, exists := normalized[syncPathID]; !exists {
+			normalized[syncPathID] = eventAt
+			ids = append(ids, syncPathID)
+		} else if eventAt > prev {
+			normalized[syncPathID] = eventAt
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	slices.Sort(ids)
+	return ids, normalized
+}
+
+func notifyEmbyRefreshDownloadTasksChangedBySyncPathTimesWithDB(tx *gorm.DB, syncPathEventTimes map[uint]int64) (bool, error) {
 	if tx == nil {
 		return false, nil
 	}
-	syncPathIds = mergeSyncPathIds(syncPathIds, nil)
-	if len(syncPathIds) == 0 {
+	syncPathIDs, normalizedTimes := normalizeSyncPathEventTimes(syncPathEventTimes, helpers.NowUnixMilli())
+	if len(syncPathIDs) == 0 {
 		return false, nil
 	}
 
-	libraryIds, err := getEmbyLibraryIdsBySyncPathIdsWithDB(tx, syncPathIds)
-	if err != nil {
+	var tasks []EmbyLibraryRefreshTask
+	if err := tx.Where("status = ?", EmbyLibraryRefreshStatusPending).Order("id ASC").Find(&tasks).Error; err != nil {
 		return false, err
 	}
-	taskIds, err := getPendingEmbyRefreshTaskIdsByScopeWithDB(tx, syncPathIds, libraryIds)
-	if err != nil {
-		return false, err
-	}
-	if len(taskIds) == 0 {
+	if len(tasks) == 0 {
 		return false, nil
 	}
 
-	now := helpers.NowUnixMilli()
-	if err := tx.Model(&EmbyLibraryRefreshTask{}).
-		Where("id IN ? AND status = ?", taskIds, EmbyLibraryRefreshStatusPending).
-		Updates(map[string]any{
-			"last_event_at":    now,
-			"refresh_after_at": now + DefaultEmbyRefreshDebounceMs,
-		}).Error; err != nil {
-		return false, err
+	libMaxEventAt := make(map[MediaServerType]map[string]int64)
+	const batchSize = 500
+	for start := 0; start < len(syncPathIDs); start += batchSize {
+		end := min(start+batchSize, len(syncPathIDs))
+		var relations []EmbyLibrarySyncPath
+		if err := tx.Where("sync_path_id IN ?", syncPathIDs[start:end]).Find(&relations).Error; err != nil {
+			return false, err
+		}
+		for _, rel := range relations {
+			if rel.LibraryId == "" || rel.SyncPathId == 0 {
+				continue
+			}
+			serverType := refreshServerType(rel.MediaServerType)
+			eventAt := normalizedTimes[rel.SyncPathId]
+			byLibrary := libMaxEventAt[serverType]
+			if byLibrary == nil {
+				byLibrary = make(map[string]int64)
+				libMaxEventAt[serverType] = byLibrary
+			}
+			if eventAt > byLibrary[rel.LibraryId] {
+				byLibrary[rel.LibraryId] = eventAt
+			}
+		}
 	}
-	return true, nil
+
+	// 先完成全部只读计算，再按 id ASC 批量更新，避免持锁写库阶段穿插 SELECT。
+	type pendingRefreshUpdate struct {
+		id             uint
+		eventAt        int64
+		refreshAfterAt int64
+	}
+	updates := make([]pendingRefreshUpdate, 0, len(tasks))
+	for i := range tasks {
+		task := &tasks[i]
+		serverType := refreshServerType(task.MediaServerType)
+		maxEventAt := int64(0)
+		for _, syncPathID := range task.GetSyncPathIds() {
+			if eventAt := normalizedTimes[syncPathID]; eventAt > maxEventAt {
+				maxEventAt = eventAt
+			}
+		}
+		if byLibrary := libMaxEventAt[serverType]; len(byLibrary) > 0 {
+			taskLibraryIDs, err := getEmbyRefreshTaskLibraryIdsWithDB(tx, task)
+			if err != nil {
+				return false, err
+			}
+			for _, libraryID := range taskLibraryIDs {
+				if eventAt := byLibrary[libraryID]; eventAt > maxEventAt {
+					maxEventAt = eventAt
+				}
+			}
+		}
+		if maxEventAt <= 0 {
+			continue
+		}
+		refreshAfterAt := maxEventAt + DefaultEmbyRefreshDebounceMs
+		if maxEventAt <= task.LastEventAt && refreshAfterAt <= task.RefreshAfterAt {
+			continue
+		}
+		updates = append(updates, pendingRefreshUpdate{
+			id:             task.ID,
+			eventAt:        maxEventAt,
+			refreshAfterAt: refreshAfterAt,
+		})
+	}
+	if len(updates) == 0 {
+		return false, nil
+	}
+
+	changed := false
+	for _, u := range updates {
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
+			Where(
+				"id = ? AND status = ? AND (last_event_at < ? OR refresh_after_at < ?)",
+				u.id,
+				EmbyLibraryRefreshStatusPending,
+				u.eventAt,
+				u.refreshAfterAt,
+			).
+			Updates(map[string]any{
+				"last_event_at":    gorm.Expr("CASE WHEN last_event_at < ? THEN ? ELSE last_event_at END", u.eventAt, u.eventAt),
+				"refresh_after_at": gorm.Expr("CASE WHEN refresh_after_at < ? THEN ? ELSE refresh_after_at END", u.refreshAfterAt, u.refreshAfterAt),
+				"last_checked_at":  int64(0),
+			})
+		if result.Error != nil {
+			return false, result.Error
+		}
+		if result.RowsAffected > 0 {
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 // ResetRefreshingEmbyLibraryRefreshTasks 服务启动时将遗留的刷新中任务安全回退为待执行状态。
@@ -1372,14 +1545,16 @@ func ResetRefreshingEmbyLibraryRefreshTasks() {
 
 func resetRefreshingEmbyLibraryRefreshTasks() {
 	now := helpers.NowUnixMilli()
-	if err := db.Db.Model(&EmbyLibraryRefreshTask{}).
-		Where("status = ?", EmbyLibraryRefreshStatusRefreshing).
-		Updates(map[string]any{
-			"status":           EmbyLibraryRefreshStatusPending,
-			"last_event_at":    now,
-			"refresh_after_at": now + DefaultEmbyRefreshDebounceMs,
-			"error":            "服务重启后重置刷新中任务",
-		}).Error; err != nil {
+	if err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("status = ?", EmbyLibraryRefreshStatusRefreshing).
+			Updates(map[string]any{
+				"status":           EmbyLibraryRefreshStatusPending,
+				"last_event_at":    now,
+				"refresh_after_at": now + DefaultEmbyRefreshDebounceMs,
+				"error":            "服务重启后重置刷新中任务",
+			}).Error
+	}); err != nil {
 		helpers.AppLogger.Errorf("重置 媒体库刷新中任务失败：%v", err)
 	}
 }
@@ -1399,8 +1574,8 @@ func updatePendingEmbyRefreshTaskCheckResult(task *EmbyLibraryRefreshTask, now i
 	if checkErr != nil {
 		updates["error"] = checkErr.Error()
 	}
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		result := db.Db.Model(&EmbyLibraryRefreshTask{}).
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
 			Where(
 				"id = ? AND status = ? AND last_event_at = ? AND refresh_after_at = ? AND deadline_at = ?",
 				task.ID,
@@ -1425,77 +1600,84 @@ func claimEmbyRefreshTaskForExecution(task *EmbyLibraryRefreshTask, expectedConf
 	}
 	now := helpers.NowUnixMilli()
 	var claimed bool
-	err := withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		return db.Db.Transaction(func(tx *gorm.DB) error {
-			var current EmbyLibraryRefreshTask
-			if err := lockEmbyRefreshTaskQuery(tx).First(&current, task.ID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil
-				}
-				return err
-			}
-			if err := current.MediaServerType.Validate(); err != nil {
-				return err
-			}
-			var config struct {
-				Enabled               bool   `gorm:"column:enabled"`
-				RefreshLibraryEnabled bool   `gorm:"column:refresh_library_enabled"`
-				ServerURL             string `gorm:"column:server_url"`
-				APIKey                string `gorm:"column:api_key"`
-			}
-			configErr := tx.Model(&MediaServerConfig{}).
-				Select("enabled, refresh_library_enabled, server_url, api_key").
-				Where("media_server_type = ?", current.MediaServerType).
-				Take(&config).Error
-			if configErr != nil {
-				return configErr
-			}
-			if len(expectedConfigs) > 0 && (config.ServerURL != expectedConfigs[0].ServerURL || config.APIKey != expectedConfigs[0].APIKey) {
+	var claimedTask EmbyLibraryRefreshTask
+	err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		var current EmbyLibraryRefreshTask
+		if err := lockEmbyRefreshTaskQuery(tx).First(&current, task.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
-			if !config.Enabled || !config.RefreshLibraryEnabled || db.IsMaintenance(tx) {
-				return nil
-			}
-			if current.Status != EmbyLibraryRefreshStatusPending ||
-				current.RefreshAfterAt > now ||
-				(current.DeadlineAt > 0 && current.DeadlineAt <= now) {
-				return nil
-			}
-			result := tx.Model(&EmbyLibraryRefreshTask{}).
-				Where("id = ? AND status = ?", current.ID, EmbyLibraryRefreshStatusPending).
-				Updates(map[string]any{
-					"status":          EmbyLibraryRefreshStatusRefreshing,
-					"last_checked_at": now,
-				})
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return nil
-			}
-			current.Status = EmbyLibraryRefreshStatusRefreshing
-			current.LastCheckedAt = now
-			*task = current
-			claimed = true
+			return err
+		}
+		if err := current.MediaServerType.Validate(); err != nil {
+			return err
+		}
+		var config struct {
+			Enabled               bool   `gorm:"column:enabled"`
+			RefreshLibraryEnabled bool   `gorm:"column:refresh_library_enabled"`
+			ServerURL             string `gorm:"column:server_url"`
+			APIKey                string `gorm:"column:api_key"`
+		}
+		configErr := tx.Model(&MediaServerConfig{}).
+			Select("enabled, refresh_library_enabled, server_url, api_key").
+			Where("media_server_type = ?", current.MediaServerType).
+			Take(&config).Error
+		if configErr != nil {
+			return configErr
+		}
+		if len(expectedConfigs) > 0 && (config.ServerURL != expectedConfigs[0].ServerURL || config.APIKey != expectedConfigs[0].APIKey) {
 			return nil
-		})
+		}
+		if !config.Enabled || !config.RefreshLibraryEnabled || db.IsMaintenance(tx) {
+			return nil
+		}
+		if current.Status != EmbyLibraryRefreshStatusPending ||
+			current.RefreshAfterAt > now ||
+			(current.DeadlineAt > 0 && current.DeadlineAt <= now) {
+			return nil
+		}
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("id = ? AND status = ?", current.ID, EmbyLibraryRefreshStatusPending).
+			Updates(map[string]any{
+				"status":          EmbyLibraryRefreshStatusRefreshing,
+				"last_checked_at": now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		current.Status = EmbyLibraryRefreshStatusRefreshing
+		current.LastCheckedAt = now
+		claimedTask = current
+		claimed = true
+		return nil
 	})
-	return claimed, err
+	if err != nil || !claimed {
+		return false, err
+	}
+	*task = claimedTask
+	return true, nil
 }
 
 // RequeueRefreshingEmbyRefreshTask 在配置变更中断时将刷新中任务安全回退到 pending。
 func RequeueRefreshingEmbyRefreshTask(taskID uint, now int64) error {
-	return db.Db.Model(&EmbyLibraryRefreshTask{}).
-		Where("id = ? AND status = ?", taskID, EmbyLibraryRefreshStatusRefreshing).
-		Updates(map[string]any{"status": EmbyLibraryRefreshStatusPending, "last_checked_at": now, "error": ""}).Error
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("id = ? AND status = ?", taskID, EmbyLibraryRefreshStatusRefreshing).
+			Updates(map[string]any{"status": EmbyLibraryRefreshStatusPending, "last_checked_at": now, "error": ""}).Error
+	})
 }
 
 // UpdateEmbyRefreshTaskFallbackLibrary 持久化条目级任务回退解析出的媒体库归属。
 func UpdateEmbyRefreshTaskFallbackLibrary(taskID uint, libraryID, libraryName string) error {
-	return db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ?", taskID).Updates(map[string]any{
-		"fallback_library_id":   libraryID,
-		"fallback_library_name": libraryName,
-	}).Error
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return tx.Model(&EmbyLibraryRefreshTask{}).Where("id = ?", taskID).Updates(map[string]any{
+			"fallback_library_id":   libraryID,
+			"fallback_library_name": libraryName,
+		}).Error
+	})
 }
 
 // MarkEmbyRefreshTaskCompleted 将刷新中任务标记为已完成。
@@ -1508,18 +1690,25 @@ func markEmbyRefreshTaskCompleted(task *EmbyLibraryRefreshTask) error {
 		return nil
 	}
 	now := helpers.NowUnixMilli()
-	result := db.Db.Model(&EmbyLibraryRefreshTask{}).
-		Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).
-		Updates(map[string]any{
-			"status":          EmbyLibraryRefreshStatusCompleted,
-			"last_refresh_at": now,
-			"last_checked_at": now,
-			"error":           "",
-		})
-	if result.Error != nil {
-		return result.Error
+	var updated bool
+	if err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).
+			Updates(map[string]any{
+				"status":          EmbyLibraryRefreshStatusCompleted,
+				"last_refresh_at": now,
+				"last_checked_at": now,
+				"error":           "",
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		updated = result.RowsAffected > 0
+		return nil
+	}); err != nil {
+		return err
 	}
-	if result.RowsAffected == 0 {
+	if !updated {
 		return nil
 	}
 	task.Status = EmbyLibraryRefreshStatusCompleted
@@ -1538,16 +1727,23 @@ func markEmbyRefreshTaskFailed(task *EmbyLibraryRefreshTask, reason string) erro
 	if task == nil {
 		return nil
 	}
-	result := db.Db.Model(&EmbyLibraryRefreshTask{}).
-		Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).
-		Updates(map[string]any{
-			"status": EmbyLibraryRefreshStatusFailed,
-			"error":  reason,
-		})
-	if result.Error != nil {
-		return result.Error
+	var updated bool
+	if err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("id = ? AND status = ?", task.ID, EmbyLibraryRefreshStatusRefreshing).
+			Updates(map[string]any{
+				"status": EmbyLibraryRefreshStatusFailed,
+				"error":  reason,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		updated = result.RowsAffected > 0
+		return nil
+	}); err != nil {
+		return err
 	}
-	if result.RowsAffected > 0 {
+	if updated {
 		task.Status = EmbyLibraryRefreshStatusFailed
 		task.Error = reason
 	}
@@ -1564,8 +1760,9 @@ func markEmbyRefreshTaskCancelled(task *EmbyLibraryRefreshTask, reason string) e
 		return nil
 	}
 	now := helpers.NowUnixMilli()
-	return withEmbyRefreshTaskMutationLock(db.Db, func() error {
-		result := db.Db.Model(&EmbyLibraryRefreshTask{}).
+	var cancelled bool
+	if err := withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		result := tx.Model(&EmbyLibraryRefreshTask{}).
 			Where(
 				"id = ? AND status = ? AND deadline_at = ? AND deadline_at > ? AND deadline_at <= ?",
 				task.ID,
@@ -1582,13 +1779,17 @@ func markEmbyRefreshTaskCancelled(task *EmbyLibraryRefreshTask, reason string) e
 		if result.Error != nil {
 			return result.Error
 		}
-		if result.RowsAffected == 1 {
-			task.Status = EmbyLibraryRefreshStatusCancelled
-			task.LastCheckedAt = now
-			task.Error = reason
-		}
+		cancelled = result.RowsAffected == 1
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if cancelled {
+		task.Status = EmbyLibraryRefreshStatusCancelled
+		task.LastCheckedAt = now
+		task.Error = reason
+	}
+	return nil
 }
 
 func uniqueUintIds(ids []uint) []uint {
@@ -1601,5 +1802,16 @@ func CancelEmbyRefreshTaskForIdentity(task *EmbyLibraryRefreshTask, reason strin
 }
 
 func cancelEmbyRefreshTaskForIdentity(task *EmbyLibraryRefreshTask, reason string) error {
-	return db.Db.Model(&EmbyLibraryRefreshTask{}).Where("id = ? AND status = ? AND server_id = ? AND last_event_at = ?", task.ID, EmbyLibraryRefreshStatusPending, task.ServerID, task.LastEventAt).Updates(map[string]any{"status": EmbyLibraryRefreshStatusCancelled, "error": reason, "last_checked_at": helpers.NowUnixMilli()}).Error
+	if task == nil || task.ID == 0 {
+		return nil
+	}
+	return withEmbyRefreshTaskMutationTx(db.Db, func(tx *gorm.DB) error {
+		return tx.Model(&EmbyLibraryRefreshTask{}).
+			Where("id = ? AND status = ? AND server_id = ? AND last_event_at = ?", task.ID, EmbyLibraryRefreshStatusPending, task.ServerID, task.LastEventAt).
+			Updates(map[string]any{
+				"status":          EmbyLibraryRefreshStatusCancelled,
+				"error":           reason,
+				"last_checked_at": helpers.NowUnixMilli(),
+			}).Error
+	})
 }

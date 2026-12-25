@@ -565,6 +565,9 @@ func save115OAuthToken(c *gin.Context, account *models.Account, source v115auth.
 	return true
 }
 
+// queueStatsExecutor 返回 115 队列统计接口读取的执行器实例，便于测试注入独立执行器而不污染全局单例。
+var queueStatsExecutor = v115open.GetGlobalExecutor
+
 // GetQueueStats 获取 115 开放平台请求队列的统计数据。
 func GetQueueStats(c *gin.Context) {
 	var req requests.QueueStatsRequest
@@ -584,8 +587,19 @@ func GetQueueStats(c *gin.Context) {
 		return
 	}
 
-	// 获取全局队列执行器
-	executor := v115open.GetGlobalExecutor()
+	// 获取队列执行器
+	executor := queueStatsExecutor()
+	if executor == nil {
+		executor = v115open.GetGlobalExecutor()
+	}
+
+	// QPS 直接读取内存 100ms 环形时间桶的实时 1 秒滑窗计数，消除异步刷库延迟失真；
+	// QPM/QPH、总请求、限流次数、平均响应与上次限流时间继续来自数据库窗口以保留跨重启统计。
+	realtimeStats := executor.GetStats(time.Second)
+	var qpsCount int64
+	if realtimeStats != nil {
+		qpsCount = realtimeStats.QPSCount
+	}
 
 	// 获取限流状态
 	throttleStatus := executor.GetThrottleStatus()
@@ -608,7 +622,8 @@ func GetQueueStats(c *gin.Context) {
 	// 构建响应数据
 	responseData := gin.H{
 		"total_requests":           stats.TotalRequests,
-		"qps_count":                stats.QPSCount,
+		"qps_count":                qpsCount,
+		"qps_limit":                executor.GetQPSLimit(),
 		"qpm_count":                stats.QPMCount,
 		"qph_count":                stats.QPHCount,
 		"throttled_count":          stats.ThrottledCount,

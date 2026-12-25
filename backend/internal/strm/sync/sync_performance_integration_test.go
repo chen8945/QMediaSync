@@ -414,7 +414,7 @@ func runSTRMPerformanceScan(t *testing.T, root *models.SyncPath, wantNewSTRM int
 	if err := db.Db.First(&record, syncer.Sync.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if record.Status != models.SyncStatusCompleted || record.LedgerStatus == nil || *record.LedgerStatus != realtime.SyncLedgerCompleted || record.LedgerFinishedAt == nil || record.LedgerError != "" || record.NewStrm != wantNewSTRM || record.ScanResult == nil || record.ScanResult.SucceededFiles != strmPerformanceVideos || record.ScanResult.FailedFiles != 0 || len(record.ScanResult.Failures) != 0 {
+	if record.Status != models.SyncStatusCompleted || record.LedgerStatus == nil || *record.LedgerStatus != realtime.SyncLedgerCompleted || record.LedgerFinishedAt == nil || record.LedgerError != "" || record.NewStrm != wantNewSTRM || record.ScanSummary == nil || record.ScanSummary.SucceededFiles != strmPerformanceVideos || record.ScanSummary.FailedFiles != 0 || record.ScanFailures != nil {
 		t.Fatalf("normal STRM generation/background result is incomplete: %+v", record)
 	}
 	return startedAt, finishedAt

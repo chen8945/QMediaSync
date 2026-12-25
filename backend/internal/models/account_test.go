@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -419,5 +420,43 @@ func TestAccountTokenWritesDoNotLeakSecretsToGormLogger(t *testing.T) {
 		if strings.Contains(capturedApp, secret) {
 			t.Fatalf("AppLogger leaked plaintext token %q:\n%s", secret, capturedApp)
 		}
+	}
+}
+
+func TestReadAccountsOrdersByIDAsc(t *testing.T) {
+	setupOpenListAccountTest(t)
+	for _, acc := range []*Account{
+		{BaseModel: BaseModel{ID: 30}, Name: "acc-30", SourceType: SourceType115},
+		{BaseModel: BaseModel{ID: 10}, Name: "acc-10", SourceType: SourceType115},
+		{BaseModel: BaseModel{ID: 20}, Name: "acc-20", SourceType: SourceType115},
+	} {
+		if err := db.Db.Create(acc).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Db.Model(&Account{}).Where("id = ?", 10).Update("name", "acc-10-updated").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var sawOrderAsc bool
+	const cb = "test:account_order_asc"
+	if err := db.Db.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+		if tx.Statement.Table == "accounts" && strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "order by id asc") {
+			sawOrderAsc = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Db.Callback().Query().Remove(cb) })
+
+	got, err := ReadAccounts(context.Background())
+	if err != nil {
+		t.Fatalf("ReadAccounts error = %v", err)
+	}
+	if len(got) != 3 || got[0].ID != 10 || got[1].ID != 20 || got[2].ID != 30 {
+		t.Fatalf("账号列表未按 id ASC 返回：%+v", got)
+	}
+	if !sawOrderAsc {
+		t.Fatal("ReadAccounts 未生成 ORDER BY id ASC 子句")
 	}
 }

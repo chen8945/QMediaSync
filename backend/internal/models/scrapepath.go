@@ -698,7 +698,7 @@ func GetScrapePathCategoryById(id uint) *ScrapePathCategory {
 // ReadScrapePaths 查询刮削目录列表，并保留数据库与存储数据解码错误。
 func ReadScrapePaths(ctx context.Context, sourceType string) ([]*ScrapePath, error) {
 	var scrapePaths []*ScrapePath
-	query := db.Db.WithContext(ctx).Model(&ScrapePath{}).Order("id DESC")
+	query := db.Db.WithContext(ctx).Model(&ScrapePath{}).Order("id ASC")
 	if sourceType != "" {
 		query = query.Where("source_type = ?", sourceType)
 	}

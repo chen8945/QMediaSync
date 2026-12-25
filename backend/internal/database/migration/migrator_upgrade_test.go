@@ -1316,7 +1316,59 @@ func seedFullV74UpgradeFixture(t *testing.T, conn *gorm.DB) v74UpgradeExpectedKe
 	if err := conn.Create(&[]v74SyncPath{sp1, sp2}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Create(&v74Sync{V74BaseModel: V74BaseModel{ID: 1}, SyncPathId: 1, Total: 42, FinishAt: 1700000500, NewStrm: 10, NewMeta: 5, NewUpload: 2, NetFileStartAt: 100, NetFileFinishAt: 200, LocalFileStartAt: 200, LocalFileFinishAt: 300, BaseCid: "cid-1", FailReason: "none"}).Error; err != nil {
+	if err := conn.Create(&[]v74Sync{
+		{
+			V74BaseModel:      V74BaseModel{ID: 1},
+			SyncPathId:        1,
+			Status:            models.SyncStatusPartial,
+			Total:             42,
+			FinishAt:          1700000500,
+			NewStrm:           10,
+			NewMeta:           5,
+			NewUpload:         2,
+			NetFileStartAt:    100,
+			NetFileFinishAt:   200,
+			LocalFileStartAt:  200,
+			LocalFileFinishAt: 300,
+			BaseCid:           "cid-1",
+			FailReason:        "partial",
+			ScanResult: &realtime.SyncScanResult{
+				SucceededFiles: 30,
+				FailedFiles:    2,
+				SkippedFiles:   1,
+				Failures: []realtime.SyncScanFailure{
+					{Kind: "file", Path: "/movies/bad.mkv", FileID: "f-bad", Reason: "write failed"},
+					{Kind: "directory", Path: "/movies/broken", Reason: "timeout"},
+				},
+				CleanupStatus: "partial",
+				CleanupReason: "部分失败",
+			},
+		},
+		{
+			V74BaseModel: V74BaseModel{ID: 2},
+			SyncPathId:   1,
+			Status:       models.SyncStatusCompleted,
+			Total:        12,
+			FinishAt:     1700000600,
+			BaseCid:      "cid-1",
+			ScanResult: &realtime.SyncScanResult{
+				SucceededFiles: 12,
+				FailedFiles:    0,
+				SkippedFiles:   0,
+				Failures:       []realtime.SyncScanFailure{},
+				CleanupStatus:  "completed",
+			},
+		},
+		{
+			V74BaseModel: V74BaseModel{ID: 3},
+			SyncPathId:   1,
+			Status:       models.SyncStatusCompleted,
+			Total:        0,
+			FinishAt:     1700000700,
+			BaseCid:      "cid-1",
+			ScanResult:   nil,
+		},
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -1728,6 +1780,36 @@ func assertV74ToV75FullLossless(t *testing.T, conn *gorm.DB, expected v74Upgrade
 	}
 	if err := conn.First(&sp2Row, 2).Error; err != nil || sp2Row.MinVideoSizeBytes != 50*1024*1024 {
 		t.Fatalf("sync_paths 2 min_video_size_bytes 应换算为 50 MiB 字节：%+v err=%v", sp2Row, err)
+	}
+	if conn.Migrator().HasColumn("syncs", "scan_result") {
+		t.Fatal("syncs 旧列 scan_result 未被物理移除")
+	}
+	if !conn.Migrator().HasColumn("syncs", "scan_summary_json") || !conn.Migrator().HasColumn("syncs", "scan_failures_json") {
+		t.Fatal("syncs 缺少拆列后的 scan_summary_json / scan_failures_json 列")
+	}
+	var sync1, sync2, sync3 models.Sync
+	if err := conn.First(&sync1, 1).Error; err != nil ||
+		sync1.Total != 42 || sync1.FinishAt != 1700000500000 || sync1.BaseCid != "cid-1" || sync1.FailReason != "partial" ||
+		sync1.ScanSummary == nil || sync1.ScanSummary.SucceededFiles != 30 || sync1.ScanSummary.FailedFiles != 2 || sync1.ScanSummary.SkippedFiles != 1 ||
+		sync1.ScanSummary.CleanupStatus != "partial" || sync1.ScanSummary.CleanupReason != "部分失败" ||
+		len(sync1.ScanFailureSlice()) != 2 || sync1.ScanFailureSlice()[0].Path != "/movies/bad.mkv" || sync1.ScanFailureSlice()[1].Kind != "directory" {
+		t.Fatalf("syncs #1 拆列迁移异常：%+v err=%v", sync1, err)
+	}
+	if err := conn.First(&sync2, 2).Error; err != nil ||
+		sync2.ScanSummary == nil || sync2.ScanSummary.SucceededFiles != 12 || sync2.ScanSummary.FailedFiles != 0 || sync2.ScanSummary.CleanupStatus != "completed" ||
+		sync2.ScanFailures != nil {
+		t.Fatalf("syncs #2 零失败拆列迁移异常：%+v err=%v", sync2, err)
+	}
+	var rawSync2Failures sql.NullString
+	if err := conn.Raw("SELECT scan_failures_json FROM syncs WHERE id = 2").Row().Scan(&rawSync2Failures); err != nil || rawSync2Failures.Valid {
+		t.Fatalf("syncs #2 零失败任务 scan_failures_json 应为 SQL NULL：%+v err=%v", rawSync2Failures, err)
+	}
+	if err := conn.First(&sync3, 3).Error; err != nil || sync3.ScanSummary != nil || sync3.ScanFailures != nil {
+		t.Fatalf("syncs #3 NULL 记录拆列迁移异常：%+v err=%v", sync3, err)
+	}
+	var rawSync3Summary, rawSync3Failures sql.NullString
+	if err := conn.Raw("SELECT scan_summary_json, scan_failures_json FROM syncs WHERE id = 3").Row().Scan(&rawSync3Summary, &rawSync3Failures); err != nil || rawSync3Summary.Valid || rawSync3Failures.Valid {
+		t.Fatalf("syncs #3 两列均应保持 SQL NULL：summary=%+v failures=%+v err=%v", rawSync3Summary, rawSync3Failures, err)
 	}
 	if conn.Migrator().HasColumn("media_server_items", "emby_data") {
 		t.Fatal("media_server_items 历史退休列 emby_data 未被物理移除")

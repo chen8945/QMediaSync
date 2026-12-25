@@ -300,17 +300,31 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 			"meo_w_name": "legacy-meow", "emby_url": "http://old-emby", "emby_api_key": "old-key",
 			"http_proxy": "http://proxy.v74.invalid:7890",
 		}},
-		"syncs": {{
-			"id": int64(1), "sync_path_id": int64(1), "status": int64(models.SyncStatusCompleted),
-			"total": int64(88), "finish_at": int64(1700001000), "new_strm": int64(10),
-			"new_meta": int64(2), "new_upload": int64(3),
-			"net_file_start_at": int64(100), "net_file_finish_at": int64(200),
-			"local_file_start_at": int64(201), "local_file_finish_at": int64(250),
-			"base_cid": "root-115", "fail_reason": "partial-warn",
-			"ledger_status": nil, "ledger_finished_at": nil, "scan_result": nil,
-			"net_file_duration_ms": int64(500), "local_file_duration_ms": nil,
-			"generation_duration_ms": int64(120), "total_duration_ms": int64(620),
-		}},
+		"syncs": {
+			{
+				"id": int64(1), "sync_path_id": int64(1), "status": int64(models.SyncStatusPartial),
+				"total": int64(88), "finish_at": int64(1700001000), "new_strm": int64(10),
+				"new_meta": int64(2), "new_upload": int64(3),
+				"net_file_start_at": int64(100), "net_file_finish_at": int64(200),
+				"local_file_start_at": int64(201), "local_file_finish_at": int64(250),
+				"base_cid": "root-115", "fail_reason": "partial-warn",
+				"ledger_status": nil, "ledger_finished_at": nil,
+				"scan_result":          `{"succeeded_files":80,"failed_files":1,"skipped_files":7,"failures":[{"kind":"file","path":"/media/115/bad.mkv","file_id":"f-bad","reason":"write failed"}],"cleanup_status":"partial","cleanup_reason":"部分失败"}`,
+				"net_file_duration_ms": int64(500), "local_file_duration_ms": nil,
+				"generation_duration_ms": int64(120), "total_duration_ms": int64(620),
+			},
+			{
+				"id": int64(2), "sync_path_id": int64(1), "status": int64(models.SyncStatusCompleted),
+				"total": int64(10), "finish_at": int64(1700002000), "base_cid": "root-115",
+				"ledger_status": nil, "ledger_finished_at": nil,
+				"scan_result": `{"succeeded_files":10,"failed_files":0,"skipped_files":0,"failures":[],"cleanup_status":"completed","cleanup_reason":""}`,
+			},
+			{
+				"id": int64(3), "sync_path_id": int64(1), "status": int64(models.SyncStatusCompleted),
+				"total": int64(0), "finish_at": int64(1700003000), "base_cid": "root-115",
+				"ledger_status": nil, "ledger_finished_at": nil, "scan_result": nil,
+			},
+		},
 		"sync_paths": {
 			{
 				"id": int64(1), "account_id": int64(1), "source_type": "115", "base_cid": "root-115",
@@ -747,6 +761,32 @@ func testRestoreFullV74LogicalArchiveToV75(t *testing.T, setup func(*testing.T) 
 	}
 	if err := conn.First(&sp2, 2).Error; err != nil || sp2.MinVideoSizeBytes != -1 {
 		t.Fatalf("sync_paths 2 min_video_size_bytes mismatch: %+v err=%v", sp2, err)
+	}
+	if conn.Migrator().HasColumn(&models.Sync{}, "scan_result") {
+		t.Fatal("syncs 恢复后不应残留旧列 scan_result")
+	}
+	var sync1, sync2, sync3 models.Sync
+	if err := conn.First(&sync1, 1).Error; err != nil ||
+		sync1.ScanSummary == nil || sync1.ScanSummary.SucceededFiles != 80 || sync1.ScanSummary.FailedFiles != 1 ||
+		sync1.ScanSummary.SkippedFiles != 7 || sync1.ScanSummary.CleanupStatus != "partial" ||
+		len(sync1.ScanFailureSlice()) != 1 || sync1.ScanFailureSlice()[0].Path != "/media/115/bad.mkv" {
+		t.Fatalf("syncs #1 拆列恢复异常：%+v err=%v", sync1, err)
+	}
+	if err := conn.First(&sync2, 2).Error; err != nil ||
+		sync2.ScanSummary == nil || sync2.ScanSummary.SucceededFiles != 10 || sync2.ScanSummary.FailedFiles != 0 ||
+		sync2.ScanFailures != nil {
+		t.Fatalf("syncs #2 零失败拆列恢复异常：%+v err=%v", sync2, err)
+	}
+	var rawSync2Failures sql.NullString
+	if err := conn.Raw("SELECT scan_failures_json FROM syncs WHERE id = 2").Row().Scan(&rawSync2Failures); err != nil || rawSync2Failures.Valid {
+		t.Fatalf("syncs #2 零失败记录 scan_failures_json 应为 SQL NULL：%+v err=%v", rawSync2Failures, err)
+	}
+	if err := conn.First(&sync3, 3).Error; err != nil || sync3.ScanSummary != nil || sync3.ScanFailures != nil {
+		t.Fatalf("syncs #3 NULL 记录恢复异常：%+v err=%v", sync3, err)
+	}
+	var rawSync3Summary, rawSync3Failures sql.NullString
+	if err := conn.Raw("SELECT scan_summary_json, scan_failures_json FROM syncs WHERE id = 3").Row().Scan(&rawSync3Summary, &rawSync3Failures); err != nil || rawSync3Summary.Valid || rawSync3Failures.Valid {
+		t.Fatalf("syncs #3 两列均应保持 SQL NULL：summary=%+v failures=%+v err=%v", rawSync3Summary, rawSync3Failures, err)
 	}
 	var reqStat models.RequestStat
 	if err := conn.First(&reqStat, 1).Error; err != nil || reqStat.RequestTime != 1700009999000 || reqStat.Duration != 345 {
@@ -2273,6 +2313,12 @@ func testRestoreV74PreflightRejectsOverflowAndCorruptJSON(t *testing.T, setup fu
 			name: "scrape_paths_size_overflow",
 			rows: map[string][]map[string]any{
 				"scrape_paths": {{"id": int64(1), "min_video_file_size": overflowMiB}},
+			},
+		},
+		{
+			name: "corrupt_sync_scan_result_json",
+			rows: map[string][]map[string]any{
+				"syncs": {{"id": int64(1), "ledger_status": nil, "ledger_finished_at": nil, "scan_result": "{broken-scan-result"}},
 			},
 		},
 		{

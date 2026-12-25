@@ -1,5 +1,9 @@
 <template>
-  <EntityCard class="account-card" :status-tone="accountStatusTone">
+  <EntityCard
+    class="account-card"
+    :status-tone="accountStatusTone"
+    :footer-single-primary="!hasDualPrimaryActions"
+  >
     <template #header>
       <div class="qms-entity-card__title-wrapper">
         <el-tooltip :content="'账号 ID：' + account.id" placement="bottom">
@@ -171,98 +175,90 @@
     </div>
 
     <template #footer>
-      <div
-        class="qms-entity-card__footer"
-        :class="{
-          'qms-entity-card__footer--single-primary': !hasDualPrimaryActions,
-          'account-card__footer--no-primary': !hasPrimaryActions,
-        }"
-      >
-        <div v-if="hasPrimaryActions" class="qms-entity-card__footer-primary">
-          <template v-if="authorizable">
-            <InlineConfirmPopover
-              v-if="needsOAuthRedirectConfirm"
-              :title="oauthConfirmTitle"
-              :description="oauthConfirmDescription"
-              confirm-text="前往授权"
-              confirm-type="primary"
-              :disabled="authorizationFlowBusy"
-              @confirm="emit('authorize', account)"
-            >
-              <template #reference>
-                <el-button
-                  type="warning"
-                  size="small"
-                  plain
-                  :icon="Key"
-                  :disabled="authorizationFlowBusy"
-                >
-                  {{ account.authorized ? '重新授权' : '授权' }}
-                </el-button>
-              </template>
-            </InlineConfirmPopover>
-            <el-button
-              v-else
-              type="warning"
-              size="small"
-              plain
-              :icon="Key"
-              :disabled="authorizationFlowBusy"
-              @click="emit('authorize', account)"
-            >
-              {{ account.authorized ? '重新授权' : '授权' }}
-            </el-button>
-          </template>
-
-          <el-button
-            v-if="account.source_type === '115'"
-            type="primary"
-            size="small"
-            plain
-            :icon="RefreshRight"
-            :disabled="authorizationFlowBusy"
-            @click="emit('changeAuthorization', account)"
-          >
-            更换授权
-          </el-button>
-        </div>
-
-        <div class="qms-entity-card__footer-secondary">
-          <el-tooltip content="编辑账号" placement="top">
-            <el-button
-              class="qms-card-tool"
-              circle
-              :icon="Edit"
-              aria-label="编辑账号"
-              @click="emit('edit', account)"
-            />
-          </el-tooltip>
+      <div v-if="hasPrimaryActions" class="qms-entity-card__footer-primary">
+        <template v-if="authorizable">
           <InlineConfirmPopover
-            :title="`确定删除账号“${account.name}”吗？`"
-            description="此操作不可恢复，删除后关联目录将无法继续使用该账号"
-            confirm-text="删除账号"
-            confirm-type="danger"
-            placement="top-end"
-            :loading="deleting"
-            :disabled="deleting"
-            @confirm="emit('delete', account)"
+            v-if="needsOAuthRedirectConfirm"
+            :title="oauthConfirmTitle"
+            :description="oauthConfirmDescription"
+            confirm-text="前往授权"
+            confirm-type="primary"
+            :disabled="authorizationFlowBusy"
+            @confirm="emit('authorize', account)"
           >
-            <template #reference="{ open }">
-              <span class="card-tool-trigger">
-                <el-tooltip :disabled="open" content="删除账号" placement="top">
-                  <el-button
-                    class="qms-card-tool qms-card-tool--danger"
-                    circle
-                    :icon="Delete"
-                    :loading="deleting"
-                    :disabled="deleting"
-                    aria-label="删除账号"
-                  />
-                </el-tooltip>
-              </span>
+            <template #reference>
+              <el-button
+                type="warning"
+                size="small"
+                plain
+                :icon="Key"
+                :disabled="authorizationFlowBusy"
+              >
+                {{ account.authorized ? '重新授权' : '授权' }}
+              </el-button>
             </template>
           </InlineConfirmPopover>
-        </div>
+          <el-button
+            v-else
+            type="warning"
+            size="small"
+            plain
+            :icon="Key"
+            :disabled="authorizationFlowBusy"
+            @click="emit('authorize', account)"
+          >
+            {{ account.authorized ? '重新授权' : '授权' }}
+          </el-button>
+        </template>
+
+        <el-button
+          v-if="account.source_type === '115'"
+          type="primary"
+          size="small"
+          plain
+          :icon="RefreshRight"
+          :disabled="authorizationFlowBusy"
+          @click="emit('changeAuthorization', account)"
+        >
+          更换授权
+        </el-button>
+      </div>
+
+      <div class="qms-entity-card__footer-secondary">
+        <el-tooltip content="编辑账号" placement="top">
+          <el-button
+            class="qms-card-tool"
+            circle
+            :icon="Edit"
+            aria-label="编辑账号"
+            @click="emit('edit', account)"
+          />
+        </el-tooltip>
+        <InlineConfirmPopover
+          :title="`确定删除账号“${account.name}”吗？`"
+          description="此操作不可恢复，删除后关联目录将无法继续使用该账号"
+          confirm-text="删除账号"
+          confirm-type="danger"
+          placement="top-end"
+          :loading="deleting"
+          :disabled="deleting"
+          @confirm="emit('delete', account)"
+        >
+          <template #reference="{ open }">
+            <span class="card-tool-trigger">
+              <el-tooltip :disabled="open" content="删除账号" placement="top">
+                <el-button
+                  class="qms-card-tool qms-card-tool--danger"
+                  circle
+                  :icon="Delete"
+                  :loading="deleting"
+                  :disabled="deleting"
+                  aria-label="删除账号"
+                />
+              </el-tooltip>
+            </span>
+          </template>
+        </InlineConfirmPopover>
       </div>
     </template>
   </EntityCard>
@@ -526,11 +522,6 @@ const expireStatus = computed<'expired' | 'soon' | null>(() => {
   line-height: 1.5;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-.account-card__footer--no-primary {
-  grid-template-columns: auto;
-  justify-content: end;
 }
 
 .card-tool-trigger {

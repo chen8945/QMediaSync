@@ -51,7 +51,7 @@
               <el-tag v-if="$index >= 0" type="info" class="qms-mono">{{ row.key_prefix }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="is_active" label="状态" width="128">
+          <el-table-column prop="is_active" label="状态" width="96">
             <template #default="{ row, $index }">
               <el-switch
                 v-if="$index >= 0"
@@ -59,8 +59,6 @@
                 :loading="isRowUpdating(row.id)"
                 :disabled="isRowDeleting(row.id)"
                 :aria-label="`启用 API Key ${row.name || row.key_prefix}`"
-                active-text="启用"
-                inactive-text="停用"
                 @change="toggleStatus(row, Boolean($event))"
               />
             </template>

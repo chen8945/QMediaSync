@@ -76,6 +76,7 @@
           v-for="channel in channels"
           :key="channel.id"
           :status-tone="channel.is_enabled ? 'running' : 'idle'"
+          footer-single-primary
           class="channel-card"
           :class="{ 'channel-disabled': !channel.is_enabled }"
         >
@@ -111,81 +112,79 @@
           </div>
 
           <template #footer>
-            <div class="qms-entity-card__footer qms-entity-card__footer--single-primary">
-              <div class="qms-entity-card__footer-primary">
+            <div class="qms-entity-card__footer-primary">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :icon="Promotion"
+                :loading="testingPending.isPending(channel.id)"
+                @click="testChannel(channel)"
+              >
+                测试
+              </el-button>
+            </div>
+            <div class="qms-entity-card__footer-secondary">
+              <el-tooltip
+                content="编辑渠道"
+                placement="top"
+                popper-class="qms-contained-tooltip"
+                :popper-options="{ strategy: 'fixed' }"
+              >
                 <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  :icon="Promotion"
-                  :loading="testingPending.isPending(channel.id)"
-                  @click="testChannel(channel)"
-                >
-                  测试
-                </el-button>
-              </div>
-              <div class="qms-entity-card__footer-secondary">
-                <el-tooltip
-                  content="编辑渠道"
-                  placement="top"
-                  popper-class="qms-contained-tooltip"
-                  :popper-options="{ strategy: 'fixed' }"
-                >
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="Edit"
-                    :loading="editingPending.isPending(channel.id)"
-                    aria-label="编辑渠道"
-                    @click="showEditDialog(channel)"
-                  />
-                </el-tooltip>
-                <el-tooltip
-                  content="通知规则"
-                  placement="top"
-                  popper-class="qms-contained-tooltip"
-                  :popper-options="{ strategy: 'fixed' }"
-                >
-                  <el-button
-                    class="qms-card-tool"
-                    circle
-                    :icon="Setting"
-                    aria-label="通知规则"
-                    @click="showRulesDialog(channel)"
-                  />
-                </el-tooltip>
-                <InlineConfirmPopover
-                  :title="`确定删除渠道“${channel.channel_name}”吗？`"
-                  description="此操作将同时删除所有相关配置和规则"
-                  confirm-text="删除"
-                  confirm-type="danger"
-                  placement="top-end"
-                  :loading="deletingPending.isPending(channel.id)"
-                  :disabled="deletingPending.isPending(channel.id)"
-                  @confirm="deleteChannel(channel)"
-                >
-                  <template #reference="{ open }">
-                    <span class="card-tool-trigger">
-                      <el-tooltip
-                        :disabled="open"
-                        content="删除渠道"
-                        placement="top"
-                        popper-class="qms-contained-tooltip"
-                        :popper-options="{ strategy: 'fixed' }"
-                      >
-                        <el-button
-                          class="qms-card-tool qms-card-tool--danger"
-                          circle
-                          :icon="Delete"
-                          :loading="deletingPending.isPending(channel.id)"
-                          :disabled="deletingPending.isPending(channel.id)"
-                          aria-label="删除渠道"
-                        />
-                      </el-tooltip>
-                    </span>
-                  </template>
-                </InlineConfirmPopover>
-              </div>
+                  class="qms-card-tool"
+                  circle
+                  :icon="Edit"
+                  :loading="editingPending.isPending(channel.id)"
+                  aria-label="编辑渠道"
+                  @click="showEditDialog(channel)"
+                />
+              </el-tooltip>
+              <el-tooltip
+                content="通知规则"
+                placement="top"
+                popper-class="qms-contained-tooltip"
+                :popper-options="{ strategy: 'fixed' }"
+              >
+                <el-button
+                  class="qms-card-tool"
+                  circle
+                  :icon="Setting"
+                  aria-label="通知规则"
+                  @click="showRulesDialog(channel)"
+                />
+              </el-tooltip>
+              <InlineConfirmPopover
+                :title="`确定删除渠道“${channel.channel_name}”吗？`"
+                description="此操作将同时删除所有相关配置和规则"
+                confirm-text="删除"
+                confirm-type="danger"
+                placement="top-end"
+                :loading="deletingPending.isPending(channel.id)"
+                :disabled="deletingPending.isPending(channel.id)"
+                @confirm="deleteChannel(channel)"
+              >
+                <template #reference="{ open }">
+                  <span class="card-tool-trigger">
+                    <el-tooltip
+                      :disabled="open"
+                      content="删除渠道"
+                      placement="top"
+                      popper-class="qms-contained-tooltip"
+                      :popper-options="{ strategy: 'fixed' }"
+                    >
+                      <el-button
+                        class="qms-card-tool qms-card-tool--danger"
+                        circle
+                        :icon="Delete"
+                        :loading="deletingPending.isPending(channel.id)"
+                        :disabled="deletingPending.isPending(channel.id)"
+                        aria-label="删除渠道"
+                      />
+                    </el-tooltip>
+                  </span>
+                </template>
+              </InlineConfirmPopover>
             </div>
           </template>
         </EntityCard>

@@ -6,8 +6,19 @@ import { useQueueStats } from '@/composables/useQueueStats'
 import { useRelativeTimeNow } from '@/composables/useRelativeTimeNow'
 import { formatDateTime, formatRelativeTime } from '@/utils/timeUtils'
 
+const DEFAULT_QPS_WARNING_THRESHOLD = 3
+
 const { queueStats, queueStatsLoading } = useQueueStats()
 const relativeNowMs = useRelativeTimeNow()
+const isQpsHigh = computed(() => {
+  const stats = queueStats.value
+  if (!stats) return false
+  const limit =
+    typeof stats.qps_limit === 'number' && Number.isFinite(stats.qps_limit) && stats.qps_limit > 0
+      ? stats.qps_limit
+      : DEFAULT_QPS_WARNING_THRESHOLD
+  return stats.qps_count >= limit
+})
 const responseTimeFormatter = new Intl.NumberFormat('zh-CN', {
   maximumFractionDigits: 2,
 })
@@ -104,10 +115,10 @@ const lastThrottleAbsoluteText = computed(() =>
       </el-tooltip>
 
       <div class="qms-grouped-list rate-strip">
-        <div class="rate-cell" :class="{ 'is-warning': queueStats.qps_count > 3 }">
+        <div class="rate-cell" :class="{ 'is-warning': isQpsHigh }">
           <div class="rate-value qms-tabular">{{ queueStats.qps_count }}</div>
           <div class="rate-label">
-            每秒 QPS<span v-if="queueStats.qps_count > 3" class="rate-warn-badge">偏高</span>
+            每秒 QPS<span v-if="isQpsHigh" class="rate-warn-badge">偏高</span>
           </div>
         </div>
         <div class="rate-cell">
@@ -270,6 +281,9 @@ const lastThrottleAbsoluteText = computed(() =>
 }
 
 .rate-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   padding: 12px 6px;
   text-align: center;
   min-width: 0;
@@ -287,14 +301,27 @@ const lastThrottleAbsoluteText = computed(() =>
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
+.rate-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 4px;
+  margin-top: 4px;
+  font-size: var(--qms-font-size-micro, 11.5px);
+  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+}
+
+.rate-cell.is-warning {
+  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+}
+
 .rate-cell.is-warning .rate-value {
   color: var(--qms-warning, var(--el-color-warning));
 }
 
-.rate-label {
-  margin-top: 4px;
-  font-size: var(--qms-font-size-micro, 11.5px);
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
+.rate-cell.is-warning .rate-label {
+  color: var(--qms-text-regular, var(--el-text-color-regular));
 }
 
 .highlight-grid {
@@ -315,11 +342,6 @@ const lastThrottleAbsoluteText = computed(() =>
   color: var(--qms-teal, var(--el-color-primary));
 }
 
-.highlight-warning {
-  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
-  color: var(--qms-warning, var(--el-color-warning));
-}
-
 .highlight-danger {
   background: var(--qms-danger-soft, var(--el-color-danger-light-9));
   color: var(--qms-danger, var(--el-color-danger));
@@ -331,10 +353,10 @@ const lastThrottleAbsoluteText = computed(() =>
 }
 
 .rate-warn-badge {
-  margin-left: 4px;
   padding: 0 4px;
+  border: 1px solid var(--qms-warning-border, var(--el-color-warning-light-7));
   border-radius: var(--qms-radius-xs, 4px);
-  background: var(--qms-warning-soft, var(--el-color-warning-light-9));
+  background: var(--qms-bg-surface, var(--el-bg-color));
   color: var(--qms-warning, var(--el-color-warning));
   font-size: 10.5px;
   font-weight: 600;

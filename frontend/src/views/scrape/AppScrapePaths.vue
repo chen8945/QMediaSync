@@ -63,6 +63,7 @@
               v-for="row in filteredPathes"
               :key="row.id"
               :status-tone="getDirectoryRunStatusTone(row)"
+              footer-single-primary
             >
               <template #header>
                 <div class="qms-entity-card__title-wrapper">
@@ -242,107 +243,105 @@
               </div>
 
               <template #footer>
-                <div class="qms-entity-card__footer">
-                  <div class="qms-entity-card__footer-primary">
-                    <el-button
-                      v-if="isDirectoryIdle(row)"
-                      type="success"
-                      size="small"
-                      plain
-                      :icon="VideoPlay"
-                      :loading="starting.isPending(row.id)"
-                      aria-label="启动刮削"
-                      @click="handleScan(row)"
-                    >
-                      启动
-                    </el-button>
-                    <InlineConfirmPopover
-                      v-else
-                      title="确定停止该刮削任务吗？"
-                      description="将请求中断当前刮削任务，可随时重新启动。"
-                      confirm-text="停止"
-                      confirm-type="warning"
-                      :loading="stopping.isPending(row.id)"
-                      :disabled="stopping.isPending(row.id)"
-                      @confirm="handleStop(row)"
-                    >
-                      <template #reference>
-                        <el-button
-                          type="warning"
-                          size="small"
-                          plain
-                          :icon="VideoPause"
-                          :loading="stopping.isPending(row.id)"
-                          aria-label="停止刮削"
-                        >
-                          停止
-                        </el-button>
-                      </template>
-                    </InlineConfirmPopover>
-                  </div>
+                <div class="qms-entity-card__footer-primary">
+                  <el-button
+                    v-if="isDirectoryIdle(row)"
+                    type="success"
+                    size="small"
+                    plain
+                    :icon="VideoPlay"
+                    :loading="starting.isPending(row.id)"
+                    aria-label="启动刮削"
+                    @click="handleScan(row)"
+                  >
+                    启动
+                  </el-button>
+                  <InlineConfirmPopover
+                    v-else
+                    title="确定停止该刮削任务吗？"
+                    description="将请求中断当前刮削任务，可随时重新启动。"
+                    confirm-text="停止"
+                    confirm-type="warning"
+                    :loading="stopping.isPending(row.id)"
+                    :disabled="stopping.isPending(row.id)"
+                    @confirm="handleStop(row)"
+                  >
+                    <template #reference>
+                      <el-button
+                        type="warning"
+                        size="small"
+                        plain
+                        :icon="VideoPause"
+                        :loading="stopping.isPending(row.id)"
+                        aria-label="停止刮削"
+                      >
+                        停止
+                      </el-button>
+                    </template>
+                  </InlineConfirmPopover>
+                </div>
 
-                  <div class="qms-entity-card__footer-secondary">
-                    <el-tooltip
-                      content="编辑刮削目录"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Edit"
-                        aria-label="编辑刮削目录"
-                        @click="goToEdit(row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip
-                      v-if="row.source_type !== 'local'"
-                      content="关联同步目录"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Link"
-                        aria-label="关联同步目录"
-                        @click="openSyncPathDialog(row)"
-                      />
-                    </el-tooltip>
-                    <InlineConfirmPopover
-                      title="确定要删除该刮削目录吗？"
-                      :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件`"
-                      confirm-text="删除目录"
-                      confirm-type="danger"
-                      placement="top-end"
-                      :loading="deleting.isPending(row.id)"
-                      :disabled="deleting.isPending(row.id)"
-                      @confirm="handleDelete(row)"
-                    >
-                      <template #reference="{ open }">
-                        <span class="card-tool-trigger">
-                          <el-tooltip
-                            :disabled="open"
-                            content="删除刮削目录"
-                            placement="top"
-                            popper-class="qms-contained-tooltip"
-                            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                          >
-                            <el-button
-                              class="qms-card-tool qms-card-tool--danger"
-                              circle
-                              :icon="Delete"
-                              :loading="deleting.isPending(row.id)"
-                              :disabled="deleting.isPending(row.id)"
-                              aria-label="删除刮削目录"
-                            />
-                          </el-tooltip>
-                        </span>
-                      </template>
-                    </InlineConfirmPopover>
-                  </div>
+                <div class="qms-entity-card__footer-secondary">
+                  <el-tooltip
+                    content="编辑刮削目录"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Edit"
+                      aria-label="编辑刮削目录"
+                      @click="goToEdit(row)"
+                    />
+                  </el-tooltip>
+                  <el-tooltip
+                    v-if="row.source_type !== 'local'"
+                    content="关联同步目录"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Link"
+                      aria-label="关联同步目录"
+                      @click="openSyncPathDialog(row)"
+                    />
+                  </el-tooltip>
+                  <InlineConfirmPopover
+                    title="确定要删除该刮削目录吗？"
+                    :description="`将删除刮削目录“${row.source_path}”配置，不会删除网盘或本地媒体文件`"
+                    confirm-text="删除目录"
+                    confirm-type="danger"
+                    placement="top-end"
+                    :loading="deleting.isPending(row.id)"
+                    :disabled="deleting.isPending(row.id)"
+                    @confirm="handleDelete(row)"
+                  >
+                    <template #reference="{ open }">
+                      <span class="card-tool-trigger">
+                        <el-tooltip
+                          :disabled="open"
+                          content="删除刮削目录"
+                          placement="top"
+                          popper-class="qms-contained-tooltip"
+                          :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                        >
+                          <el-button
+                            class="qms-card-tool qms-card-tool--danger"
+                            circle
+                            :icon="Delete"
+                            :loading="deleting.isPending(row.id)"
+                            :disabled="deleting.isPending(row.id)"
+                            aria-label="删除刮削目录"
+                          />
+                        </el-tooltip>
+                      </span>
+                    </template>
+                  </InlineConfirmPopover>
                 </div>
               </template>
             </EntityCard>

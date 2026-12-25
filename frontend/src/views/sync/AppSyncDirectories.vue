@@ -87,6 +87,7 @@
               v-for="row in filteredDirectories"
               :key="row.id"
               :status-tone="getDirectoryRunStatusTone(row)"
+              :footer-single-primary="!hasDualPrimaryActions(row)"
             >
               <template #header>
                 <div class="qms-entity-card__title-wrapper">
@@ -270,158 +271,151 @@
               </div>
 
               <template #footer>
-                <div
-                  class="qms-entity-card__footer"
-                  :class="{
-                    'qms-entity-card__footer--single-primary': !hasDualPrimaryActions(row),
-                  }"
-                >
-                  <div class="qms-entity-card__footer-primary">
-                    <template v-if="isDirectoryIdle(row)">
+                <div class="qms-entity-card__footer-primary">
+                  <template v-if="isDirectoryIdle(row)">
+                    <el-button
+                      v-if="row.source_type === '115' || row.source_type === 'baidupan'"
+                      type="warning"
+                      size="small"
+                      plain
+                      :loading="getStartingMode(row.id) === 'full'"
+                      :disabled="getStartingMode(row.id) === 'inc'"
+                      aria-label="全量同步"
+                      @click="handleFullStart(row)"
+                    >
+                      全量同步
+                    </el-button>
+                    <el-button
+                      type="success"
+                      size="small"
+                      plain
+                      :loading="getStartingMode(row.id) === 'inc'"
+                      :disabled="getStartingMode(row.id) === 'full'"
+                      :aria-label="getStartButtonText(row)"
+                      @click="handleStart(row)"
+                    >
+                      {{ getStartButtonText(row) }}
+                    </el-button>
+                  </template>
+                  <InlineConfirmPopover
+                    v-else
+                    title="确定停止该同步任务吗？"
+                    description="将请求中断当前同步任务，可随时重新启动。"
+                    confirm-text="停止"
+                    confirm-type="warning"
+                    :loading="isStopping(row.id)"
+                    :disabled="isStopping(row.id)"
+                    @confirm="handleStop(row)"
+                  >
+                    <template #reference>
                       <el-button
-                        v-if="row.source_type === '115' || row.source_type === 'baidupan'"
                         type="warning"
                         size="small"
                         plain
-                        :loading="getStartingMode(row.id) === 'full'"
-                        :disabled="getStartingMode(row.id) === 'inc'"
-                        aria-label="全量同步"
-                        @click="handleFullStart(row)"
+                        :icon="VideoPause"
+                        :loading="isStopping(row.id)"
+                        aria-label="停止同步"
                       >
-                        全量同步
-                      </el-button>
-                      <el-button
-                        type="success"
-                        size="small"
-                        plain
-                        :loading="getStartingMode(row.id) === 'inc'"
-                        :disabled="getStartingMode(row.id) === 'full'"
-                        :aria-label="getStartButtonText(row)"
-                        @click="handleStart(row)"
-                      >
-                        {{ getStartButtonText(row) }}
+                        停止
                       </el-button>
                     </template>
-                    <InlineConfirmPopover
-                      v-else
-                      title="确定停止该同步任务吗？"
-                      description="将请求中断当前同步任务，可随时重新启动。"
-                      confirm-text="停止"
-                      confirm-type="warning"
-                      :loading="isStopping(row.id)"
-                      :disabled="isStopping(row.id)"
-                      @confirm="handleStop(row)"
-                    >
-                      <template #reference>
-                        <el-button
-                          type="warning"
-                          size="small"
-                          plain
-                          :icon="VideoPause"
-                          :loading="isStopping(row.id)"
-                          aria-label="停止同步"
-                        >
-                          停止
-                        </el-button>
-                      </template>
-                    </InlineConfirmPopover>
-                  </div>
+                  </InlineConfirmPopover>
+                </div>
 
-                  <div class="qms-entity-card__footer-secondary">
-                    <el-tooltip
-                      v-if="hasEnabledDirectoryUploadRules(row)"
-                      content="目录监控扫描"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Refresh"
-                        :loading="isDirectoryUploadScanning(row)"
-                        aria-label="目录监控扫描"
-                        @click="scanDirectoryUploadRule(row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip
-                      content="编辑同步目录"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Edit"
-                        aria-label="编辑同步目录"
-                        @click="handleEdit(row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip
-                      content="关联刮削目录"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Link"
-                        aria-label="关联刮削目录"
-                        @click="openScrapePathDialog(row)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip
-                      v-if="needsDeleteActionDialog(row)"
-                      content="删除同步目录"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool qms-card-tool--danger"
-                        circle
-                        :icon="Delete"
-                        :loading="isDeleting(row.id)"
-                        :disabled="isDeleting(row.id)"
-                        aria-label="删除同步目录"
-                        @click="openDeleteDialog(row)"
-                      />
-                    </el-tooltip>
-                    <InlineConfirmPopover
-                      v-else
-                      title="确定要删除该同步目录吗？"
-                      :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”`"
-                      confirm-text="删除目录"
-                      confirm-type="danger"
-                      placement="top-end"
+                <div class="qms-entity-card__footer-secondary">
+                  <el-tooltip
+                    v-if="hasEnabledDirectoryUploadRules(row)"
+                    content="目录监控扫描"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Refresh"
+                      :loading="isDirectoryUploadScanning(row)"
+                      aria-label="目录监控扫描"
+                      @click="scanDirectoryUploadRule(row)"
+                    />
+                  </el-tooltip>
+                  <el-tooltip
+                    content="编辑同步目录"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Edit"
+                      aria-label="编辑同步目录"
+                      @click="handleEdit(row)"
+                    />
+                  </el-tooltip>
+                  <el-tooltip
+                    content="关联刮削目录"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Link"
+                      aria-label="关联刮削目录"
+                      @click="openScrapePathDialog(row)"
+                    />
+                  </el-tooltip>
+                  <el-tooltip
+                    v-if="needsDeleteActionDialog(row)"
+                    content="删除同步目录"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool qms-card-tool--danger"
+                      circle
+                      :icon="Delete"
                       :loading="isDeleting(row.id)"
                       :disabled="isDeleting(row.id)"
-                      @confirm="handleDelete(row)"
-                    >
-                      <template #reference="{ open }">
-                        <span class="card-tool-trigger">
-                          <el-tooltip
-                            :disabled="open"
-                            content="删除同步目录"
-                            placement="top"
-                            popper-class="qms-contained-tooltip"
-                            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                          >
-                            <el-button
-                              class="qms-card-tool qms-card-tool--danger"
-                              circle
-                              :icon="Delete"
-                              :loading="isDeleting(row.id)"
-                              :disabled="isDeleting(row.id)"
-                              aria-label="删除同步目录"
-                            />
-                          </el-tooltip>
-                        </span>
-                      </template>
-                    </InlineConfirmPopover>
-                  </div>
+                      aria-label="删除同步目录"
+                      @click="openDeleteDialog(row)"
+                    />
+                  </el-tooltip>
+                  <InlineConfirmPopover
+                    v-else
+                    title="确定要删除该同步目录吗？"
+                    :description="`不会删除已经同步的元数据和 STRM 文件，将删除同步目录“${row.local_path}”`"
+                    confirm-text="删除目录"
+                    confirm-type="danger"
+                    placement="top-end"
+                    :loading="isDeleting(row.id)"
+                    :disabled="isDeleting(row.id)"
+                    @confirm="handleDelete(row)"
+                  >
+                    <template #reference="{ open }">
+                      <span class="card-tool-trigger">
+                        <el-tooltip
+                          :disabled="open"
+                          content="删除同步目录"
+                          placement="top"
+                          popper-class="qms-contained-tooltip"
+                          :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                        >
+                          <el-button
+                            class="qms-card-tool qms-card-tool--danger"
+                            circle
+                            :icon="Delete"
+                            :loading="isDeleting(row.id)"
+                            :disabled="isDeleting(row.id)"
+                            aria-label="删除同步目录"
+                          />
+                        </el-tooltip>
+                      </span>
+                    </template>
+                  </InlineConfirmPopover>
                 </div>
               </template>
             </EntityCard>
@@ -1311,14 +1305,6 @@ onMounted(() => {
   align-items: center;
 }
 
-.directory-card :deep(.qms-entity-card__footer) {
-  padding: 12px 16px;
-}
-
-.directory-card :deep(.qms-entity-card__footer-primary .el-button) {
-  padding: 5px 9px;
-}
-
 .card-tool-trigger {
   display: inline-flex;
 }
@@ -1385,10 +1371,6 @@ onMounted(() => {
 
   .directories-status-filter {
     margin-bottom: 12px;
-  }
-
-  .directory-card :deep(.qms-entity-card__footer) {
-    padding: 10px 16px;
   }
 }
 

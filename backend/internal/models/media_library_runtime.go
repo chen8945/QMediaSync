@@ -11,7 +11,7 @@ type EmbyOrchestrationHooks struct {
 	DownloadMediaLibraryInfo          func(ctx context.Context, task *DbDownloadTask)
 	TriggerRefreshCheck               func()
 	ScheduleNextRefreshCheck          func()
-	EnqueueRefreshDownloadTaskChanged func(syncPathID, syncFileID uint)
+	EnqueueRefreshDownloadTaskChanged func(syncPathID, syncFileID uint, eventAt int64)
 
 	ResolveMediaLibraryRefreshTarget  func(kind MediaServerType, syncFile *SyncFile) (EmbyRefreshTarget, error)
 	ResolveMediaLibraryRefreshTargets func(syncFile *SyncFile) ([]EmbyRefreshTarget, error)

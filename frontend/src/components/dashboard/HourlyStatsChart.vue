@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import DashboardCard from './DashboardCard.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
@@ -7,6 +7,7 @@ import { useHourlyStats, type RequestStatsRange } from '@/composables/useHourlyS
 import { formatDateTime } from '@/utils/timeUtils'
 
 const ENTRY_ANIMATION_DURATION_MS = 320
+const BLUR_ON_NEXT_FOCUS_CLEANUP_MS = 400
 
 const rangeOptions: ReadonlyArray<{ value: RequestStatsRange; label: string }> = [
   { value: '24h', label: '24 小时' },
@@ -170,6 +171,40 @@ const entryLineLength = ref(0)
 let entryTimer: ReturnType<typeof setTimeout> | null = null
 let moveFrameId: number | null = null
 let pendingPointerX: number | null = null
+let blurOnNextFocus = false
+let blurOnNextFocusTimer: ReturnType<typeof setTimeout> | null = null
+
+const isNonMousePointer = (event: PointerEvent) =>
+  Boolean(event.pointerType) && event.pointerType !== 'mouse'
+
+const clearBlurOnNextFocus = () => {
+  blurOnNextFocus = false
+  if (blurOnNextFocusTimer !== null) {
+    clearTimeout(blurOnNextFocusTimer)
+    blurOnNextFocusTimer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', clearBlurOnNextFocus, true)
+  }
+}
+
+const armBlurOnNextFocus = () => {
+  clearBlurOnNextFocus()
+  blurOnNextFocus = true
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', clearBlurOnNextFocus, { capture: true, once: true })
+  }
+}
+
+const scheduleBlurOnNextFocusCleanup = () => {
+  if (!blurOnNextFocus) return
+  if (blurOnNextFocusTimer !== null) {
+    clearTimeout(blurOnNextFocusTimer)
+  }
+  blurOnNextFocusTimer = setTimeout(() => {
+    clearBlurOnNextFocus()
+  }, BLUR_ON_NEXT_FOCUS_CLEANUP_MS)
+}
 
 const computeTrendLineLength = () => {
   if (points.value.length < 2) return 0
@@ -202,6 +237,13 @@ const handlePlotBlur = () => {
   cancelScheduledPointerMove()
   hoveredKey.value = null
 }
+// 触屏或手写笔点按时不调用 preventDefault()（避免阻断兼容鼠标事件导致外部浮层 v-click-outside 失效），
+// 改为在随后触发 focus 时立即失焦，保留点击锁定明细且不残留焦点环。
+const handlePlotFocus = () => {
+  if (!blurOnNextFocus) return
+  clearBlurOnNextFocus()
+  plot.value?.blur()
+}
 const resolvePointerKeyAt = (clientX: number): string | null => {
   if (!plot.value || !points.value.length) return null
   // 必须使用 getBoundingClientRect() 获取 bounds.left，ResizeObserver 不提供水平视口偏移。
@@ -215,7 +257,8 @@ const resolvePointerKeyAt = (clientX: number): string | null => {
   return points.value[index]!.key
 }
 const handlePointerMove = (event: PointerEvent) => {
-  if (event.pointerType && event.pointerType !== 'mouse') return
+  if (isNonMousePointer(event)) return
+  clearBlurOnNextFocus()
   if (lockedKey.value !== null) return
   pendingPointerX = event.clientX
   if (moveFrameId !== null) return
@@ -229,6 +272,11 @@ const handlePointerMove = (event: PointerEvent) => {
   })
 }
 const handlePointerDown = (event: PointerEvent) => {
+  if (isNonMousePointer(event)) {
+    armBlurOnNextFocus()
+  } else {
+    clearBlurOnNextFocus()
+  }
   cancelScheduledPointerMove()
   const key = resolvePointerKeyAt(event.clientX)
   if (key === null) return
@@ -239,12 +287,27 @@ const handlePointerDown = (event: PointerEvent) => {
     hoveredKey.value = null
   }
 }
+const handlePointerUp = (event: PointerEvent) => {
+  if (isNonMousePointer(event)) {
+    scheduleBlurOnNextFocusCleanup()
+  }
+}
+const handlePointerCancel = () => {
+  clearBlurOnNextFocus()
+}
+const handlePlotClick = () => {
+  clearBlurOnNextFocus()
+}
 const handlePointerLeave = (event: PointerEvent) => {
-  if (event.pointerType && event.pointerType !== 'mouse') return
+  if (isNonMousePointer(event)) {
+    scheduleBlurOnNextFocusCleanup()
+    return
+  }
   cancelScheduledPointerMove()
   hoveredKey.value = null
 }
 const selectKey = (event: KeyboardEvent) => {
+  clearBlurOnNextFocus()
   if (!points.value.length) return
   let index = selectedIndex.value
   if (index < 0) index = event.key === 'ArrowLeft' ? points.value.length : -1
@@ -282,6 +345,35 @@ const prefersReducedMotion = () =>
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+let observer: ResizeObserver | undefined
+
+const syncPlotWidth = (el: HTMLDivElement | null = plot.value) => {
+  if (!el) return
+  const measured = el.clientWidth || el.getBoundingClientRect().width
+  if (Number.isFinite(measured) && measured > 0) {
+    width.value = Math.max(220, measured)
+  }
+}
+
+watch(
+  plot,
+  (el) => {
+    clearBlurOnNextFocus()
+    observer?.disconnect()
+    observer = undefined
+    if (!el) return
+    syncPlotWidth(el)
+    if (typeof ResizeObserver === 'undefined') return
+    observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) {
+        width.value = Math.max(220, entry.contentRect.width)
+      }
+    })
+    observer.observe(el)
+  },
+  { flush: 'post', immediate: true },
+)
+
 watch(
   () => points.value.length > 0,
   (hasData) => {
@@ -291,6 +383,7 @@ watch(
       isEntryAnimating.value = false
       return
     }
+    syncPlotWidth()
     entryLineLength.value = computeTrendLineLength()
     isEntryAnimating.value = true
     entryTimer = setTimeout(() => {
@@ -298,9 +391,12 @@ watch(
       entryTimer = null
     }, ENTRY_ANIMATION_DURATION_MS)
   },
-  { immediate: true },
+  { immediate: true, flush: 'post' },
 )
 watch(points, (nextPoints) => {
+  if (!nextPoints.length) {
+    clearBlurOnNextFocus()
+  }
   if (lockedKey.value !== null && !nextPoints.some((point) => point.key === lockedKey.value)) {
     lockedKey.value = null
   }
@@ -308,21 +404,15 @@ watch(points, (nextPoints) => {
     hoveredKey.value = null
   }
 })
-let observer: ResizeObserver | undefined
-onMounted(() => {
-  if (!plot.value) return
-  observer = new ResizeObserver(([entry]) => {
-    if (entry && entry.contentRect.width > 0) width.value = Math.max(220, entry.contentRect.width)
-  })
-  observer.observe(plot.value)
-})
 onBeforeUnmount(() => {
+  clearBlurOnNextFocus()
   cancelScheduledPointerMove()
   if (entryTimer !== null) {
     clearTimeout(entryTimer)
     entryTimer = null
   }
   observer?.disconnect()
+  observer = undefined
 })
 </script>
 
@@ -426,6 +516,7 @@ onBeforeUnmount(() => {
       :tabindex="points.length ? 0 : undefined"
       role="group"
       :aria-label="plotAriaLabel"
+      @focus="handlePlotFocus"
       @keydown="selectKey"
       @blur="handlePlotBlur"
     >
@@ -438,7 +529,10 @@ onBeforeUnmount(() => {
         aria-label="请求数与限流次数柱形图、平均响应时间折线图"
         @pointermove="handlePointerMove"
         @pointerdown="handlePointerDown"
+        @pointerup="handlePointerUp"
+        @pointercancel="handlePointerCancel"
         @pointerleave="handlePointerLeave"
+        @click="handlePlotClick"
       >
         <defs>
           <linearGradient :id="barGradId" x1="0" y1="0" x2="0" y2="1">
@@ -770,6 +864,8 @@ onBeforeUnmount(() => {
   justify-content: center;
   min-height: var(--chart-plot-height);
   border-radius: var(--qms-radius-control, 10px);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
 .chart-plot:focus-visible,
 .chart-range-tab:focus-visible,
@@ -783,6 +879,8 @@ svg {
   height: var(--chart-plot-height);
   touch-action: pan-y;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
 .axis-labels {
   fill: var(--qms-text-secondary, var(--el-text-color-secondary));

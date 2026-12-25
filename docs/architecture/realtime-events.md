@@ -44,7 +44,7 @@ QMediaSync 使用 Server-Sent Events（SSE）向浏览器单向推送实时状�
 
 ## 同步任务详情
 
-同步任务状态流使用 `version 2`，仅定义 `snapshot`（`{task, log_path}`，建连先查存在性再注册订阅后重读轻量快照，均排除 `scan_result`；不存在发 `deleted=true` 的 `complete`）、`task_patch`、`complete`、`resync_required` 与 `error`：
+同步任务状态流使用 `version 2`，仅定义 `snapshot`（`{task, log_path}`，建连先查存在性再注册订阅后重读轻量快照，仅排除冷列 `scan_failures_json` 并保留热列摘要 `scan_summary_json`，对外 JSON 字段仍为 `scan_result`；不存在发 `deleted=true` 的 `complete`）、`task_patch`、`complete`、`resync_required` 与 `error`：
 
 - **回放协议**：进程内保留 `stream_epoch` 与最近 `64` 条 `patch`，`Last-Event-ID` 格式为 `<stream_epoch>:<sequence>`。`epoch` 变化、ID 非法或缓存缺口时由 `snapshot` 携带当前订阅水位回退，后续仅下发更高 `sequence` 的 `patch`。
 - **双终态与 `2s` 落盘窗口**：生成与后台账本（`ledger_status`/`ledger_finished_at`/`ledger_error`）均终结后立即推送最终 `task_patch`，保留 **2 秒**日志落盘窗口后发出唯一 `complete`（不参与回放），客户端关闭状态流并补读最终日志快照；终态任务新连接只通过 `snapshot` 收敛。

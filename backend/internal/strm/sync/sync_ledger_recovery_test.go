@@ -126,7 +126,8 @@ func assertLedgerRecoveryGeneration(t *testing.T, original, saved models.Sync) {
 	if saved.Status != original.Status || saved.FinishAt != original.FinishAt || saved.CreatedAt != original.CreatedAt ||
 		saved.Total != original.Total || saved.NewStrm != original.NewStrm || saved.NewMeta != original.NewMeta ||
 		saved.NewUpload != original.NewUpload || saved.FailReason != original.FailReason ||
-		!reflect.DeepEqual(saved.ScanResult, original.ScanResult) {
+		!reflect.DeepEqual(saved.ScanSummary, original.ScanSummary) ||
+		!reflect.DeepEqual(saved.ScanFailures, original.ScanFailures) {
 		t.Fatalf("后台改写了生成结果：before=%+v after=%+v", original, saved)
 	}
 	var syncPath models.SyncPath
@@ -242,7 +243,7 @@ func TestLedgerRecoverySubBatchFailure(t *testing.T) {
 				t.Fatal("后台没有执行第二页的第二个 SQL 子批")
 			}
 			generation := generationSnapshot(s.Sync)
-			if generation.Status != models.SyncStatusCompleted || generation.NewStrm != 600 || generation.ScanResult.SucceededFiles != 600 {
+			if generation.Status != models.SyncStatusCompleted || generation.NewStrm != 600 || generation.ScanSummary == nil || generation.ScanSummary.SucceededFiles != 600 {
 				resume()
 				t.Fatalf("生成应已完成：%+v", generation)
 			}
@@ -582,7 +583,7 @@ func TestLedgerRecoveryBaiduIncrementalWaitsForScheduledFull(t *testing.T) {
 		}
 		waitBackgroundTest(t, incremental.backgroundService)
 		result := readBackgroundTestSync(t, incremental.Sync.ID)
-		if result.IsFullSync || result.ScanResult.CleanupReason == "" || *result.LedgerStatus != realtime.SyncLedgerCompleted {
+		if result.IsFullSync || result.ScanSummary == nil || result.ScanSummary.CleanupReason == "" || *result.LedgerStatus != realtime.SyncLedgerCompleted {
 			t.Fatalf("增量不应补触发全量或假装完成缺项核对：%+v", result)
 		}
 		for _, filename := range []string{missingLocal, oldMovedLocal} {

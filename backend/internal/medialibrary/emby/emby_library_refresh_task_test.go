@@ -1144,7 +1144,7 @@ func TestDownloadTaskChangedEventIsBatched(t *testing.T) {
 	db.Db.Create(task)
 	db.Db.Create(&models.SyncFile{ID: 1, SyncPathId: 10})
 
-	HandleDownloadTaskStatusChanged(models.DownloadTaskStatusChangedPayload{SyncFileId: 1})
+	EnqueueRefreshDownloadTaskChanged(0, 1, now)
 
 	var updated models.EmbyLibraryRefreshTask
 	db.Db.Where("library_id = ?", "lib-movie").First(&updated)
@@ -1157,8 +1157,8 @@ func TestDownloadTaskChangedEventIsBatched(t *testing.T) {
 	}
 
 	db.Db.Where("library_id = ?", "lib-movie").First(&updated)
-	if updated.RefreshAfterAt <= now {
-		t.Fatalf("批量处理下载事件后应延长稳定窗口，实际 refresh_after_at=%d now=%d", updated.RefreshAfterAt, now)
+	if updated.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceMs {
+		t.Fatalf("批量处理下载事件后应按 eventAt+10s 更新稳定窗口，实际 refresh_after_at=%d 期望=%d", updated.RefreshAfterAt, now+models.DefaultEmbyRefreshDebounceMs)
 	}
 }
 
@@ -1170,7 +1170,7 @@ func TestDownloadTaskChangedEventUsesSyncPathId(t *testing.T) {
 	task.RefreshAfterAt = now - 1
 	db.Db.Create(task)
 
-	HandleDownloadTaskStatusChanged(models.DownloadTaskStatusChangedPayload{SyncPathId: 10})
+	EnqueueRefreshDownloadTaskChanged(10, 0, now)
 
 	if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
 		t.Fatalf("批量处理下载事件失败: %v", err)
@@ -1178,8 +1178,143 @@ func TestDownloadTaskChangedEventUsesSyncPathId(t *testing.T) {
 
 	var updated models.EmbyLibraryRefreshTask
 	db.Db.Where("library_id = ?", "lib-movie").First(&updated)
-	if updated.RefreshAfterAt <= now {
-		t.Fatalf("sync_path_id 下载事件应延长稳定窗口，实际 refresh_after_at=%d now=%d", updated.RefreshAfterAt, now)
+	if updated.RefreshAfterAt != now+models.DefaultEmbyRefreshDebounceMs {
+		t.Fatalf("sync_path_id 下载事件应按 eventAt+10s 更新稳定窗口，实际 refresh_after_at=%d 期望=%d", updated.RefreshAfterAt, now+models.DefaultEmbyRefreshDebounceMs)
+	}
+}
+
+func TestDownloadEventBatchAnchorsDebounceToEventTimeWithoutRollback(t *testing.T) {
+	t.Run("按真实完成时间起算防抖并挂短timer不白白顺延5秒", func(t *testing.T) {
+		setupEmbyRefreshTestDB(t)
+		drainEmbyRefreshCheckChan()
+		now := helpers.NowUnixMilli()
+		db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
+		db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 11})
+
+		task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-20_000)
+		task.RefreshAfterAt = now - 10_000
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建刷新任务失败: %v", err)
+		}
+
+		// 模拟 5 秒前完成的事件在合批窗末尾才冲刷；同目录更早的乱序事件不应覆盖较晚事件；
+		// 同媒体库另一目录 4 秒前完成，冲刷时应取范围最大 eventAt。
+		eventAt10 := now - 5_000
+		eventAt11 := now - 4_000
+		EnqueueRefreshDownloadTaskChanged(10, 0, eventAt10)
+		EnqueueRefreshDownloadTaskChanged(10, 0, now-8_000)
+		EnqueueRefreshDownloadTaskChanged(11, 0, eventAt11)
+
+		if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
+			t.Fatalf("冲刷下载事件批次失败: %v", err)
+		}
+
+		var updated models.EmbyLibraryRefreshTask
+		if err := db.Db.First(&updated, task.ID).Error; err != nil {
+			t.Fatalf("查询刷新任务失败: %v", err)
+		}
+		wantRefreshAfter := eventAt11 + models.DefaultEmbyRefreshDebounceMs
+		if updated.LastEventAt != eventAt11 || updated.RefreshAfterAt != wantRefreshAfter {
+			t.Fatalf("防抖未锚定真实完成时间: last_event_at=%d refresh_after_at=%d，期望 %d / %d",
+				updated.LastEventAt, updated.RefreshAfterAt, eventAt11, wantRefreshAfter)
+		}
+		assertScheduledEmbyRefreshCheckAt(t, wantRefreshAfter)
+		select {
+		case <-refreshCheckSignalChanForTest():
+			t.Fatal("距离 eventAt+10s 仍有剩余防抖时间，不应立即触发扫描")
+		default:
+		}
+	})
+
+	t.Run("不会覆盖已存在的更晚防抖时间", func(t *testing.T) {
+		setupEmbyRefreshTestDB(t)
+		now := helpers.NowUnixMilli()
+		db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
+
+		newerEventAt := now + 20_000
+		newerRefreshAfter := now + 30_000
+		task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, newerEventAt)
+		task.RefreshAfterAt = newerRefreshAfter
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建刷新任务失败: %v", err)
+		}
+
+		EnqueueRefreshDownloadTaskChanged(10, 0, now-3_000)
+		if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
+			t.Fatalf("冲刷旧下载事件失败: %v", err)
+		}
+
+		var updated models.EmbyLibraryRefreshTask
+		if err := db.Db.First(&updated, task.ID).Error; err != nil {
+			t.Fatalf("查询刷新任务失败: %v", err)
+		}
+		if updated.LastEventAt != newerEventAt || updated.RefreshAfterAt != newerRefreshAfter {
+			t.Fatalf("旧下载事件回退了更晚的防抖窗口: last=%d after=%d，期望 %d / %d",
+				updated.LastEventAt, updated.RefreshAfterAt, newerEventAt, newerRefreshAfter)
+		}
+	})
+
+	t.Run("积压超过10秒已到期时冲刷后立刻触发检查", func(t *testing.T) {
+		setupEmbyRefreshTestDB(t)
+		drainEmbyRefreshCheckChan()
+		now := helpers.NowUnixMilli()
+		db.Db.Create(&models.EmbyLibrarySyncPath{LibraryId: "lib-movie", LibraryName: "电影", SyncPathId: 10})
+
+		task := models.NewPendingEmbyLibraryRefreshTask("lib-movie", "电影", []uint{10}, now-30_000)
+		task.RefreshAfterAt = now - 20_000
+		task.LastCheckedAt = now - 1_000
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建刷新任务失败: %v", err)
+		}
+
+		staleEventAt := now - 15_000
+		EnqueueRefreshDownloadTaskChanged(10, 0, staleEventAt)
+		if err := flushPendingEmbyRefreshDownloadTaskChanges(); err != nil {
+			t.Fatalf("冲刷积压下载事件失败: %v", err)
+		}
+
+		var updated models.EmbyLibraryRefreshTask
+		if err := db.Db.First(&updated, task.ID).Error; err != nil {
+			t.Fatalf("查询刷新任务失败: %v", err)
+		}
+		wantRefreshAfter := staleEventAt + models.DefaultEmbyRefreshDebounceMs
+		if updated.LastEventAt != staleEventAt || updated.RefreshAfterAt != wantRefreshAfter || updated.LastCheckedAt != 0 {
+			t.Fatalf("积压任务状态异常: last=%d after=%d checked=%d，期望 %d / %d / 0",
+				updated.LastEventAt, updated.RefreshAfterAt, updated.LastCheckedAt, staleEventAt, wantRefreshAfter)
+		}
+		select {
+		case <-refreshCheckSignalChanForTest():
+		default:
+			t.Fatal("积压已到期的刷新任务冲刷后应立刻触发检查")
+		}
+	})
+}
+
+func TestDownloadTaskCompleteEnqueuesRefreshBatchOnceSynchronously(t *testing.T) {
+	setupEmbyRefreshTestDB(t)
+
+	task := &models.DbDownloadTask{
+		SyncPathId: 10,
+		SyncFileId: 1,
+		Status:     models.DownloadStatusDownloading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatalf("创建下载任务失败: %v", err)
+	}
+
+	task.Complete()
+
+	syncPathTimes, syncFileTimes := drainPendingEmbyRefreshDownloadTaskChanges()
+	if len(syncFileTimes) != 0 || len(syncPathTimes) != 1 || syncPathTimes[10] != task.EndTime || task.EndTime <= 0 {
+		t.Fatalf("Complete 后应同步单次入队真实完成时间: syncPathTimes=%v syncFileTimes=%v endTime=%d",
+			syncPathTimes, syncFileTimes, task.EndTime)
+	}
+
+	// 冲刷/取出后再稍等片刻，确认不再存在异步 goroutine 回灌二次入队。
+	time.Sleep(30 * time.Millisecond)
+	replayedPaths, replayedFiles := drainPendingEmbyRefreshDownloadTaskChanges()
+	if len(replayedPaths) != 0 || len(replayedFiles) != 0 {
+		t.Fatalf("检测到异步回灌二次入队: syncPathTimes=%v syncFileTimes=%v", replayedPaths, replayedFiles)
 	}
 }
 

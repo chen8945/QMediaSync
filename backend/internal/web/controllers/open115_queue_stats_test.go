@@ -14,6 +14,7 @@ import (
 	_ "time/tzdata"
 
 	v115open "qmediasync/internal/cloud/v115/openapi"
+	"qmediasync/internal/cloudkit"
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
@@ -85,6 +86,130 @@ func TestGetQueueStatsReturnsPersistedStatsAfterRestart(t *testing.T) {
 	}
 	if got, ok := resp.Data["last_throttle_time"].(float64); !ok || int64(got) != nowMs-30_000 {
 		t.Fatalf("last_throttle_time = %v，期望 %d", resp.Data["last_throttle_time"], nowMs-30_000)
+	}
+	if got, ok := resp.Data["qps_limit"].(float64); !ok || int(got) < 1 {
+		t.Fatalf("qps_limit = %v，期望 >= 1", resp.Data["qps_limit"])
+	}
+}
+
+func TestGetQueueStatsReturnsRealtimeQPSAndLimit(t *testing.T) {
+	r := setupQueueStatsControllerTest(t)
+
+	exec := v115open.NewQueueExecutor(5, 300, 18000)
+	exec.Start()
+	t.Cleanup(exec.Stop)
+
+	prevExecutor := queueStatsExecutor
+	queueStatsExecutor = func() *v115open.QueueExecutor { return exec }
+	t.Cleanup(func() { queueStatsExecutor = prevExecutor })
+
+	nowMs := helpers.NowUnixMilli()
+	seed := []models.RequestStat{
+		{RequestTime: nowMs - 500, Duration: 100, IsThrottled: false},
+		{RequestTime: nowMs - 30_000, Duration: 151, IsThrottled: true},
+	}
+	if err := db.Db.Create(&seed).Error; err != nil {
+		t.Fatalf("创建请求统计失败: %v", err)
+	}
+
+	ckClient, err := cloudkit.NewClient(cloudkit.ClientConfig{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"state":true,"code":0}`)),
+				Request:    req,
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("创建测试 cloudkit 客户端失败: %v", err)
+	}
+	t.Cleanup(func() { _ = ckClient.Close() })
+
+	queryStats := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/queue/stats?time_window=3600", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("HTTP status = %d，期望 200，body=%s", w.Code, w.Body.String())
+		}
+		var resp httpapi.APIResponse[map[string]any]
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		if resp.Status != http.StatusOK {
+			t.Fatalf("Status = %d，期望 %d，message=%s", resp.Status, http.StatusOK, resp.Message)
+		}
+		return resp.Data
+	}
+
+	// 1. 执行器尚未产生实时请求时，即使 DB 存在 500ms 前的记录，qps_count 也应读取实时内存桶为 0；
+	// 同时保留 DB 长窗口统计与执行器当前 qps_limit。
+	before := queryStats()
+	if got := int64(before["qps_count"].(float64)); got != 0 {
+		t.Fatalf("初始 qps_count = %d，期望 0", got)
+	}
+	if got := int(before["qps_limit"].(float64)); got != 5 {
+		t.Fatalf("初始 qps_limit = %d，期望 5", got)
+	}
+	if got := int64(before["total_requests"].(float64)); got != 2 {
+		t.Fatalf("total_requests = %d，期望 2", got)
+	}
+	if got := int64(before["qpm_count"].(float64)); got != 2 {
+		t.Fatalf("qpm_count = %d，期望 2", got)
+	}
+	if got := int64(before["qph_count"].(float64)); got != 2 {
+		t.Fatalf("qph_count = %d，期望 2", got)
+	}
+	if got := int64(before["throttled_count"].(float64)); got != 1 {
+		t.Fatalf("throttled_count = %d，期望 1", got)
+	}
+	if got := before["avg_response_time_ms"].(float64); math.Abs(got-125.5) > 1e-6 {
+		t.Fatalf("avg_response_time_ms = %v，期望 125.5", got)
+	}
+	if got, ok := before["last_throttle_time"].(float64); !ok || int64(got) != nowMs-30_000 {
+		t.Fatalf("last_throttle_time = %v，期望 %d", before["last_throttle_time"], nowMs-30_000)
+	}
+
+	// 2. DB 与客户端均已就绪后，紧邻发出 2 次轻量入队请求（不写 DB，模拟异步刷库延迟）并立即查询，避免滑窗漂移。
+	for range 2 {
+		respChan := make(chan *v115open.RequestResponse, 1)
+		exec.EnqueueRequest(&v115open.QueuedRequest{
+			URL:             v115open.OPEN_BASE_URL + "/open/user/info",
+			Method:          http.MethodGet,
+			Client:          ckClient,
+			BypassRateLimit: true,
+			ResponseChan:    respChan,
+			CreatedAt:       time.Now(),
+			Ctx:             t.Context(),
+		})
+		select {
+		case resp := <-respChan:
+			if resp == nil || resp.Error != nil {
+				t.Fatalf("队列请求执行失败: %+v", resp)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待队列请求响应超时")
+		}
+	}
+
+	after := queryStats()
+	if got := int64(after["qps_count"].(float64)); got != 2 {
+		t.Fatalf("实时 qps_count = %d，期望 2", got)
+	}
+	if got := int(after["qps_limit"].(float64)); got != 5 {
+		t.Fatalf("qps_limit = %d，期望 5", got)
+	}
+	if got := int64(after["total_requests"].(float64)); got != 2 || int64(after["qpm_count"].(float64)) != 2 || int64(after["qph_count"].(float64)) != 2 {
+		t.Fatalf("DB 长窗口统计意外变化: total=%v qpm=%v qph=%v", after["total_requests"], after["qpm_count"], after["qph_count"])
+	}
+
+	// 3. 热更新限速后，qps_limit 同步反映新配置。
+	exec.SetRateLimitConfig(7, 420, 25200)
+	updated := queryStats()
+	if got := int(updated["qps_limit"].(float64)); got != 7 {
+		t.Fatalf("更新后 qps_limit = %d，期望 7", got)
 	}
 }
 

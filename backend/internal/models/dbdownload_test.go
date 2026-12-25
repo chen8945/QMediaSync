@@ -3,9 +3,13 @@ package models
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
@@ -597,4 +601,225 @@ func TestDbDownloadTaskJSONUsesFileSizeWithoutLegacySize(t *testing.T) {
 	if !ok || int64(gotSize) != task.Size {
 		t.Fatalf("DbDownloadTask JSON file_size = %v，期望 %d (raw=%s)", decoded["file_size"], task.Size, string(raw))
 	}
+}
+
+func TestGetDownloadTaskListPrioritizesDownloadingInAllView(t *testing.T) {
+	setupQueueStatusTestDB(t)
+
+	statuses := []DownloadStatus{
+		DownloadStatusPending,     // 1
+		DownloadStatusDownloading, // 2
+		DownloadStatusCompleted,   // 3
+		DownloadStatusFailed,      // 4
+		DownloadStatusDownloading, // 5
+		DownloadStatusCancelled,   // 6
+		DownloadStatusPending,     // 7
+	}
+	createdIDs := make([]uint, 0, len(statuses))
+	for _, st := range statuses {
+		task := &DbDownloadTask{Status: st}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatalf("创建下载任务失败: %v", err)
+		}
+		createdIDs = append(createdIDs, task.ID)
+	}
+
+	collectIDs := func(tasks []*DbDownloadTask) []uint {
+		ids := make([]uint, 0, len(tasks))
+		for _, task := range tasks {
+			ids = append(ids, task.ID)
+		}
+		return ids
+	}
+
+	// 「全部」视图（status < 0）：下载中置顶并按 id DESC，其余按 id DESC。
+	allTasks, total, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 1, 20)
+	if err != nil {
+		t.Fatalf("查询全部下载队列失败: %v", err)
+	}
+	wantAll := []uint{
+		createdIDs[4], createdIDs[1], // downloading: id DESC
+		createdIDs[6], createdIDs[5], createdIDs[3], createdIDs[2], createdIDs[0], // others: id DESC
+	}
+	if total != int64(len(statuses)) || !slices.Equal(collectIDs(allTasks), wantAll) {
+		t.Fatalf("全部视图排序 = %v (total=%d)，期望 %v", collectIDs(allTasks), total, wantAll)
+	}
+
+	// 分页在置顶排序下仍保持连续不重复。
+	page1, _, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 1, 3)
+	if err != nil {
+		t.Fatalf("查询全部下载队列第 1 页失败: %v", err)
+	}
+	page2, _, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 2, 3)
+	if err != nil {
+		t.Fatalf("查询全部下载队列第 2 页失败: %v", err)
+	}
+	if !slices.Equal(collectIDs(page1), wantAll[:3]) || !slices.Equal(collectIDs(page2), wantAll[3:6]) {
+		t.Fatalf("分页排序异常: page1=%v page2=%v，期望 %v / %v", collectIDs(page1), collectIDs(page2), wantAll[:3], wantAll[3:6])
+	}
+
+	// 单状态筛选（status >= 0）仍按 id DESC。
+	for _, tc := range []struct {
+		status DownloadStatus
+		want   []uint
+	}{
+		{status: DownloadStatusPending, want: []uint{createdIDs[6], createdIDs[0]}},
+		{status: DownloadStatusDownloading, want: []uint{createdIDs[4], createdIDs[1]}},
+		{status: DownloadStatusCompleted, want: []uint{createdIDs[2]}},
+	} {
+		got, gotTotal, err := GetDownloadTaskList(t.Context(), tc.status, 1, 20)
+		if err != nil {
+			t.Fatalf("单状态查询(%d)失败: %v", tc.status, err)
+		}
+		if gotTotal != int64(len(tc.want)) || !slices.Equal(collectIDs(got), tc.want) {
+			t.Fatalf("单状态(%d)排序 = %v (total=%d)，期望 %v", tc.status, collectIDs(got), gotTotal, tc.want)
+		}
+	}
+}
+
+func TestGetDownloadTaskListAllViewPaginationBoundaries(t *testing.T) {
+	collectIDs := func(tasks []*DbDownloadTask) []uint {
+		ids := make([]uint, 0, len(tasks))
+		for _, task := range tasks {
+			ids = append(ids, task.ID)
+		}
+		return ids
+	}
+
+	t.Run("empty_table", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		got, total, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 1, 10)
+		if err != nil || total != 0 || got == nil || len(got) != 0 {
+			t.Fatalf("空表查询异常: got=%#v total=%d err=%v", got, total, err)
+		}
+	})
+
+	t.Run("no_active_tasks", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		var ids []uint
+		for _, st := range []DownloadStatus{DownloadStatusPending, DownloadStatusCompleted, DownloadStatusFailed, DownloadStatusCancelled} {
+			task := &DbDownloadTask{Status: st}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, task.ID)
+		}
+		want := []uint{ids[3], ids[2], ids[1], ids[0]}
+		p1, t1, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 1, 2)
+		if err != nil || t1 != 4 || !slices.Equal(collectIDs(p1), want[:2]) {
+			t.Fatalf("无活跃第 1 页 = %v (total=%d err=%v)，期望 %v", collectIDs(p1), t1, err, want[:2])
+		}
+		p2, t2, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, 2, 2)
+		if err != nil || t2 != 4 || !slices.Equal(collectIDs(p2), want[2:]) {
+			t.Fatalf("无活跃第 2 页 = %v (total=%d err=%v)，期望 %v", collectIDs(p2), t2, err, want[2:])
+		}
+	})
+
+	t.Run("active_spans_pages_mixed_and_following_pages", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		// 5 条活跃 + 3 条非活跃，pageSize=3：
+		// p1: 3 活跃；p2: 2 活跃 + 1 非活跃（混页）；p3: 2 非活跃（offset >= activeTotal）；p4: 空页。
+		statuses := []DownloadStatus{
+			DownloadStatusPending,     // 0
+			DownloadStatusDownloading, // 1
+			DownloadStatusDownloading, // 2
+			DownloadStatusCompleted,   // 3
+			DownloadStatusDownloading, // 4
+			DownloadStatusDownloading, // 5
+			DownloadStatusFailed,      // 6
+			DownloadStatusDownloading, // 7
+		}
+		var ids []uint
+		for _, st := range statuses {
+			task := &DbDownloadTask{Status: st}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, task.ID)
+		}
+		wantAll := []uint{ids[7], ids[5], ids[4], ids[2], ids[1], ids[6], ids[3], ids[0]}
+
+		var combined []uint
+		for page := 1; page <= 4; page++ {
+			got, total, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, page, 3)
+			if err != nil || total != int64(len(statuses)) {
+				t.Fatalf("第 %d 页查询失败: total=%d err=%v", page, total, err)
+			}
+			gotIDs := collectIDs(got)
+			start := min((page-1)*3, len(wantAll))
+			end := min(start+3, len(wantAll))
+			if !slices.Equal(gotIDs, wantAll[start:end]) {
+				t.Fatalf("第 %d 页 = %v，期望 %v", page, gotIDs, wantAll[start:end])
+			}
+			combined = append(combined, gotIDs...)
+		}
+		if !slices.Equal(combined, wantAll) {
+			t.Fatalf("分页拼合结果 = %v，期望 %v", combined, wantAll)
+		}
+	})
+
+	t.Run("overflow_past_end_short_circuit_and_non_positive_params", func(t *testing.T) {
+		setupQueueStatusTestDB(t)
+		var ids []uint
+		for _, st := range []DownloadStatus{DownloadStatusPending, DownloadStatusDownloading, DownloadStatusCompleted} {
+			task := &DbDownloadTask{Status: st}
+			if err := db.Db.Create(task).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, task.ID)
+		}
+
+		var queryCount int
+		const cbName = "test:download_list_query_count"
+		if err := db.Db.Callback().Query().After("gorm:query").Register(cbName, func(*gorm.DB) {
+			queryCount++
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = db.Db.Callback().Query().Remove(cbName)
+		})
+
+		// 超大页码乘法溢出与超尾页：在全部视图与单状态视图均只执行 1 次 COUNT 并短路返回空切片。
+		for _, tc := range []struct {
+			name     string
+			status   DownloadStatus
+			page     int
+			pageSize int
+			wantTot  int64
+		}{
+			{name: "all_overflow", status: DownloadStatusAll, page: math.MaxInt, pageSize: 20, wantTot: 3},
+			{name: "all_past_end", status: DownloadStatusAll, page: 100, pageSize: 10, wantTot: 3},
+			{name: "all_zero_page_size", status: DownloadStatusAll, page: 1, pageSize: 0, wantTot: 3},
+			{name: "all_neg_page_size", status: DownloadStatusAll, page: 1, pageSize: -5, wantTot: 3},
+			{name: "single_overflow", status: DownloadStatusPending, page: math.MaxInt, pageSize: 20, wantTot: 1},
+			{name: "single_past_end", status: DownloadStatusPending, page: 2, pageSize: 10, wantTot: 1},
+		} {
+			queryCount = 0
+			got, total, err := GetDownloadTaskList(t.Context(), tc.status, tc.page, tc.pageSize)
+			if err != nil || total != tc.wantTot || got == nil || len(got) != 0 {
+				t.Fatalf("%s: got=%#v total=%d err=%v，期望空切片且 total=%d", tc.name, got, total, err, tc.wantTot)
+			}
+			if queryCount != 1 {
+				t.Fatalf("%s: 执行了 %d 条查询，期望短路仅执行 1 条 COUNT", tc.name, queryCount)
+			}
+		}
+
+		// 非正页码（0 / 负数 / MinInt）与超大 pageSize 归一到第 1 页且有界预分配不溢出。
+		wantAll := []uint{ids[1], ids[2], ids[0]}
+		for _, tc := range []struct {
+			page     int
+			pageSize int
+		}{
+			{page: 0, pageSize: 10},
+			{page: -3, pageSize: 10},
+			{page: math.MinInt, pageSize: 10},
+			{page: 1, pageSize: math.MaxInt},
+		} {
+			got, total, err := GetDownloadTaskList(t.Context(), DownloadStatusAll, tc.page, tc.pageSize)
+			if err != nil || total != 3 || !slices.Equal(collectIDs(got), wantAll) {
+				t.Fatalf("page=%d pageSize=%d 结果=%v (total=%d err=%v)，期望 %v", tc.page, tc.pageSize, collectIDs(got), total, err, wantAll)
+			}
+		}
+	})
 }

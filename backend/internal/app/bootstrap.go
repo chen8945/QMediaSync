@@ -136,7 +136,6 @@ func registerCrossLayerHooks() {
 	models.SetOnAccountSourceChangedHook(playback.InvalidateAccountSourceCache)
 	models.SetDirectoryUploadPureUploadCleanupHook(directoryupload.CleanupSourceAfterPureUploadSuccess)
 	models.SetStrmGenerationEnqueueHook(syncstrm.NotifyStrmGenerationQueue)
-	models.SetOnDownloadTaskStatusChangedHook(emby.HandleDownloadTaskStatusChanged)
 	v115open.SetTokenInvalidCallback(clients.HandleV115TokenInvalid)
 	openlist.SetTokenSaveCallback(clients.HandleOpenListTokenSaveSync)
 	synccron.SetBackupCronCallback(func() {

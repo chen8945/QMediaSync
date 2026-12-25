@@ -5,10 +5,12 @@ withDefaults(
   defineProps<{
     statusTone?: EntityCardStatusTone
     ariaLabel?: string
+    footerSinglePrimary?: boolean
   }>(),
   {
     statusTone: 'idle',
     ariaLabel: undefined,
+    footerSinglePrimary: false,
   },
 )
 
@@ -40,7 +42,13 @@ defineSlots<{
       <slot />
     </div>
 
-    <footer v-if="$slots.footer" class="qms-entity-card__footer">
+    <footer
+      v-if="$slots.footer"
+      class="qms-entity-card__footer"
+      :class="{
+        'qms-entity-card__footer--single-primary': footerSinglePrimary,
+      }"
+    >
       <slot name="footer" />
     </footer>
   </article>
@@ -93,7 +101,8 @@ defineSlots<{
   padding-top: 0;
 }
 
-.qms-entity-card__footer {
+/* 使用 :where(...) 压低默认底栏权重，确保 components.css 的网格布局及用户自定义 CSS 无需依赖加载顺序即可稳定生效。 */
+:where(.qms-entity-card__footer) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -121,7 +130,7 @@ defineSlots<{
     padding-top: 0;
   }
 
-  .qms-entity-card__footer {
+  :where(.qms-entity-card__footer) {
     padding: 10px 16px;
   }
 }

@@ -1265,3 +1265,82 @@ func TestWaitRateLimitersSaturated32GoroutinesNoThunderingHerdOrTokenWaste(t *te
 		})
 	})
 }
+
+func TestQueueExecutorGetQPSLimitAndStats(t *testing.T) {
+	var nilExec *QueueExecutor
+	if got := nilExec.GetQPSLimit(); got != 1 {
+		t.Fatalf("nil QueueExecutor.GetQPSLimit() = %d，期望 1", got)
+	}
+	if snap := nilExec.GetStats(time.Second); snap == nil || snap.QPSCount != 0 {
+		t.Fatalf("nil QueueExecutor.GetStats() = %+v，期望非 nil 空快照", snap)
+	}
+
+	zeroExec := &QueueExecutor{}
+	if got := zeroExec.GetQPSLimit(); got != 1 {
+		t.Fatalf("零值 QueueExecutor.GetQPSLimit() = %d，期望 1", got)
+	}
+	if snap := zeroExec.GetStats(time.Second); snap == nil || snap.QPSCount != 0 {
+		t.Fatalf("零值 QueueExecutor.GetStats() = %+v，期望非 nil 空快照", snap)
+	}
+
+	if got := NewQueueExecutor(0, 0, 0).GetQPSLimit(); got != 1 {
+		t.Fatalf("NewQueueExecutor(0).GetQPSLimit() = %d，期望 1", got)
+	}
+
+	exec := NewQueueExecutor(5, 300, 18000)
+	if got := exec.GetQPSLimit(); got != 5 {
+		t.Fatalf("NewQueueExecutor(5).GetQPSLimit() = %d，期望 5", got)
+	}
+
+	// 并发读写配置与实时统计，配合 -race 验证短锁无数据竞争。
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 20 {
+			qps := (i % 6) + 1
+			exec.SetRateLimitConfig(qps, qps*60, qps*3600)
+		}
+	})
+	wg.Go(func() {
+		for range 40 {
+			exec.stats.RecordRequest(RequestLogEntry{
+				Timestamp: time.Now(),
+				Duration:  10,
+				URL:       "/open/user/info",
+				Method:    http.MethodGet,
+			})
+			if limit := exec.GetQPSLimit(); limit < 1 {
+				t.Errorf("并发读取到非法 qps_limit = %d", limit)
+			}
+			if snap := exec.GetStats(time.Second); snap == nil {
+				t.Error("并发读取到 nil StatsSnapshot")
+			}
+		}
+	})
+	wg.Wait()
+
+	exec.SetRateLimitConfig(8, 480, 28800)
+	if got := exec.GetQPSLimit(); got != 8 {
+		t.Fatalf("更新后 GetQPSLimit() = %d，期望 8", got)
+	}
+	if snap := exec.GetStats(time.Second); snap.TotalRequests != 40 || snap.QPSCount < 0 || snap.QPSCount > 40 {
+		t.Fatalf("并发压力后统计异常: TotalRequests=%d QPSCount=%d，期望 TotalRequests=40 且 QPSCount in [0, 40]", snap.TotalRequests, snap.QPSCount)
+	}
+
+	// 精确 1s 窗口计数与并发压力解耦，在隔离虚拟时钟下紧邻写入 3 条记录断言 QPSCount == 3，消除 CI -race 真实壁钟抖动。
+	t.Run("exact_qps_count", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cleanExec := NewQueueExecutor(5, 300, 18000)
+			for range 3 {
+				cleanExec.stats.RecordRequest(RequestLogEntry{
+					Timestamp: time.Now(),
+					Duration:  10,
+					URL:       "/open/user/info",
+					Method:    http.MethodGet,
+				})
+			}
+			if snap := cleanExec.GetStats(time.Second); snap.QPSCount != 3 || snap.TotalRequests != 3 {
+				t.Fatalf("干净执行器 GetStats(1s) = (QPSCount=%d TotalRequests=%d)，期望 (3, 3)", snap.QPSCount, snap.TotalRequests)
+			}
+		})
+	})
+}

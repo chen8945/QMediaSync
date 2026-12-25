@@ -266,6 +266,10 @@ func TestGetScrapePathesComputesNextRunAtAndAggregatedStats(t *testing.T) {
 		t.Fatalf("解析响应失败：%v", err)
 	}
 
+	if len(resp.Data) != 2 || resp.Data[0].ID != enabledPath.ID || resp.Data[1].ID != disabledPath.ID {
+		t.Fatalf("刮削目录列表未按 id ASC 返回：%+v", resp.Data)
+	}
+
 	byID := make(map[uint]models.ScrapePath, len(resp.Data))
 	for _, item := range resp.Data {
 		byID[item.ID] = item

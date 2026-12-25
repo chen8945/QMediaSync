@@ -158,4 +158,72 @@ describe('首页状态卡片加载与空态守卫', () => {
     ).toBe(true)
     expect(hint.attributes('aria-label')).toBe(`上次限流：${formatDateTime(lastThrottleMs)}`)
   })
+
+  it.each([
+    { label: '低于 qps_limit 时不警示', qps_limit: 5, qps_count: 4, expectedWarning: false },
+    { label: '达到 qps_limit 时触发警示', qps_limit: 5, qps_count: 5, expectedWarning: true },
+    {
+      label: '缺省 qps_limit 且低于默认阈值 3 时不警示',
+      qps_limit: undefined,
+      qps_count: 2,
+      expectedWarning: false,
+    },
+    {
+      label: '缺省 qps_limit 且达到默认阈值 3 时触发警示',
+      qps_limit: undefined,
+      qps_count: 3,
+      expectedWarning: true,
+    },
+    {
+      label: '无效 qps_limit=0 且低于默认阈值 3 时不警示',
+      qps_limit: 0,
+      qps_count: 2,
+      expectedWarning: false,
+    },
+    {
+      label: '无效 qps_limit=0 且达到默认阈值 3 时触发警示',
+      qps_limit: 0,
+      qps_count: 3,
+      expectedWarning: true,
+    },
+  ])(
+    'QueueStatsCard 按 qps_limit 联动变色：$label',
+    async ({ qps_limit, qps_count, expectedWarning }) => {
+      const get = vi.fn().mockResolvedValue({
+        status: 200,
+        data: {
+          status: 200,
+          data: {
+            is_throttled: false,
+            last_throttle_time: null,
+            throttle_wait_time: '',
+            throttled_elapsed_time: '',
+            throttled_remaining_time: '',
+            qps_count,
+            ...(qps_limit !== undefined ? { qps_limit } : {}),
+            qpm_count: 20,
+            qph_count: 300,
+            avg_response_time_ms: 88.5,
+            throttled_count: 0,
+          },
+        },
+      })
+
+      const wrapper = mount(QueueStatsCard, {
+        global: {
+          provide: { [httpKey]: { get } },
+          directives: { loading: () => undefined },
+        },
+      })
+      await flushPromises()
+
+      const qpsCell = wrapper.findAll('.rate-cell')[0]!
+      expect(qpsCell.classes().includes('is-warning')).toBe(expectedWarning)
+      const badge = qpsCell.find('.rate-warn-badge')
+      expect(badge.exists()).toBe(expectedWarning)
+      if (expectedWarning) {
+        expect(badge.text()).toBe('偏高')
+      }
+    },
+  )
 })

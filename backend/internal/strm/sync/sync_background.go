@@ -186,10 +186,13 @@ func (s *SyncStrm) backgroundLedgerView(record *models.Sync) *SyncStrm {
 
 func generationSnapshot(record *models.Sync) models.Sync {
 	snapshot := *record
-	if record.ScanResult != nil {
-		result := *record.ScanResult
-		result.Failures = slices.Clone(record.ScanResult.Failures)
-		snapshot.ScanResult = &result
+	if record.ScanSummary != nil {
+		summary := *record.ScanSummary
+		snapshot.ScanSummary = &summary
+	}
+	if record.ScanFailures != nil {
+		failures := slices.Clone(*record.ScanFailures)
+		snapshot.ScanFailures = &failures
 	}
 	if record.LedgerStatus != nil {
 		status := *record.LedgerStatus

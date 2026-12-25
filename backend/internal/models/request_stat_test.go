@@ -336,3 +336,108 @@ func TestGetRequestStatsWindowLastThrottleTimeAndRetention(t *testing.T) {
 		}
 	})
 }
+
+func TestGetRequestStatsWindowSingleAggregateQueryAndCustomWindows(t *testing.T) {
+	setupRequestStatTestDB(t)
+
+	nowMs := int64(1_800_000_000_000)
+	stats := []RequestStat{
+		{RequestTime: nowMs - 500, Duration: 100, IsThrottled: false},       // 1s / 60s / 1h / 2h
+		{RequestTime: nowMs - 30_000, Duration: 200, IsThrottled: true},     // 60s / 1h / 2h
+		{RequestTime: nowMs - 1_800_000, Duration: 300, IsThrottled: true},  // 1h / 2h（在 60s 窗外）
+		{RequestTime: nowMs - 5_400_000, Duration: 600, IsThrottled: true},  // 2h（在 1h 窗外）
+		{RequestTime: nowMs - 10_000_000, Duration: 900, IsThrottled: true}, // 7d 回看内但在 2h 窗外
+	}
+	if err := db.Db.Create(&stats).Error; err != nil {
+		t.Fatalf("创建请求统计失败: %v", err)
+	}
+
+	var sqlCount int
+	const rawCB = "test:request_stats_window_count_raw"
+	const queryCB = "test:request_stats_window_count_query"
+	const rowCB = "test:request_stats_window_count_row"
+	if err := db.Db.Callback().Raw().After("gorm:raw").Register(rawCB, func(tx *gorm.DB) {
+		sqlCount++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Callback().Query().After("gorm:query").Register(queryCB, func(tx *gorm.DB) {
+		sqlCount++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Db.Callback().Row().After("gorm:row").Register(rowCB, func(tx *gorm.DB) {
+		sqlCount++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Db.Callback().Raw().Remove(rawCB)
+		_ = db.Db.Callback().Query().Remove(queryCB)
+		_ = db.Db.Callback().Row().Remove(rowCB)
+	})
+
+	// 1. 窗口小于 1h（60s）：Total/Throttled/Avg 仅覆盖 60s，QPH 仍覆盖完整 1h，总 SQL 数为 2 条。
+	sqlCount = 0
+	shortWin, err := GetRequestStatsWindow(nowMs, 60)
+	if err != nil {
+		t.Fatalf("GetRequestStatsWindow(60) error = %v", err)
+	}
+	if sqlCount != 2 {
+		t.Fatalf("GetRequestStatsWindow(60) 执行了 %d 条 SQL，期望收敛为 2 条", sqlCount)
+	}
+	if shortWin.TotalRequests != 2 || shortWin.QPSCount != 1 || shortWin.QPMCount != 2 || shortWin.QPHCount != 3 || shortWin.ThrottledCount != 1 {
+		t.Fatalf("60s 窗口统计异常: %+v", shortWin)
+	}
+	assertFloatNear(t, "60s AvgResponseTimeMS", shortWin.AvgResponseTimeMS, 150.0, 1e-9)
+	if shortWin.LastThrottleTime != nowMs-30_000 {
+		t.Fatalf("60s LastThrottleTime = %d，期望 %d", shortWin.LastThrottleTime, nowMs-30_000)
+	}
+
+	// 2. 窗口大于 1h（7200s）：Total/Throttled/Avg 覆盖 2h，QPH 仅覆盖 1h，总 SQL 数为 2 条。
+	sqlCount = 0
+	longWin, err := GetRequestStatsWindow(nowMs, 7200)
+	if err != nil {
+		t.Fatalf("GetRequestStatsWindow(7200) error = %v", err)
+	}
+	if sqlCount != 2 {
+		t.Fatalf("GetRequestStatsWindow(7200) 执行了 %d 条 SQL，期望收敛为 2 条", sqlCount)
+	}
+	if longWin.TotalRequests != 4 || longWin.QPSCount != 1 || longWin.QPMCount != 2 || longWin.QPHCount != 3 || longWin.ThrottledCount != 3 {
+		t.Fatalf("7200s 窗口统计异常: %+v", longWin)
+	}
+	assertFloatNear(t, "7200s AvgResponseTimeMS", longWin.AvgResponseTimeMS, 300.0, 1e-9)
+}
+
+func TestGetRequestStatsWindowShortWindowEmptyAvgWithNonEmptyScan(t *testing.T) {
+	setupRequestStatTestDB(t)
+
+	nowMs := int64(1_800_000_000_000)
+	// [nowMs-3600s, nowMs-60s) 有记录，但 [nowMs-60s, nowMs) 无记录：
+	// 验证非空扫描集下 AVG(CASE ...) 返回 SQL NULL 时安全归零，同时 QPHCount 仍统计完整 1h。
+	olderThrottle := nowMs - 120_000
+	stats := []RequestStat{
+		{RequestTime: olderThrottle, Duration: 250, IsThrottled: true},
+		{RequestTime: nowMs - 1_800_000, Duration: 350, IsThrottled: false},
+	}
+	if err := db.Db.Create(&stats).Error; err != nil {
+		t.Fatalf("创建请求统计失败: %v", err)
+	}
+
+	got, err := GetRequestStatsWindow(nowMs, 60)
+	if err != nil {
+		t.Fatalf("GetRequestStatsWindow(60) error = %v", err)
+	}
+	if got.TotalRequests != 0 || got.QPSCount != 0 || got.QPMCount != 0 || got.ThrottledCount != 0 {
+		t.Fatalf("60s 空短窗口统计异常: %+v", got)
+	}
+	if got.AvgResponseTimeMS != 0 {
+		t.Fatalf("60s 空短窗口 AvgResponseTimeMS = %.6f，期望 0", got.AvgResponseTimeMS)
+	}
+	if got.QPHCount != 2 {
+		t.Fatalf("QPHCount = %d，期望 2", got.QPHCount)
+	}
+	if got.LastThrottleTime != olderThrottle {
+		t.Fatalf("LastThrottleTime = %d，期望 %d", got.LastThrottleTime, olderThrottle)
+	}
+}

@@ -93,7 +93,8 @@ func TestSyncTaskStreamTerminalSnapshotDoesNotRepeatComplete(t *testing.T) {
 			testDB := setupControllerTestDB(t, &models.Sync{})
 			setupSyncTaskStreamRuntime(t)
 
-			task := &models.Sync{Status: status, ScanResult: &realtime.SyncScanResult{FailedFiles: 1, Failures: []realtime.SyncScanFailure{{Kind: "file", Path: "/movie.mkv", Reason: "write failed"}}, CleanupStatus: "partial"}}
+			task := &models.Sync{Status: status}
+			task.SetScanResult(&realtime.SyncScanResult{FailedFiles: 1, Failures: []realtime.SyncScanFailure{{Kind: "file", Path: "/movie.mkv", Reason: "write failed"}}, CleanupStatus: "partial"})
 			if err := testDB.Create(task).Error; err != nil {
 				t.Fatalf("创建终态同步任务失败: %v", err)
 			}
@@ -120,8 +121,11 @@ func TestSyncTaskStreamTerminalSnapshotDoesNotRepeatComplete(t *testing.T) {
 				t.Fatalf("终态 snapshot 后不应重复发送 complete，body = %q", body)
 			}
 
-			if strings.Contains(string(body), `"failures"`) || strings.Contains(string(body), `"failed_files"`) {
-				t.Fatalf("状态快照不应读取或发送扫描明细: %s", body)
+			if strings.Contains(string(body), `"failures"`) || strings.Contains(string(body), `"/movie.mkv"`) {
+				t.Fatalf("状态快照不应读取或发送扫描失败明细: %s", body)
+			}
+			if !strings.Contains(string(body), `"failed_files":1`) || !strings.Contains(string(body), `"cleanup_status":"partial"`) {
+				t.Fatalf("状态快照应携带热列扫描摘要: %s", body)
 			}
 
 		})
@@ -336,8 +340,9 @@ func TestSyncTaskStreamReconnectUsesTerminalSnapshotAfterSubscription(t *testing
 				if tx.Statement.Table != "syncs" || queries.Add(1) != 2 {
 					return
 				}
-				finished := &models.Sync{Status: status, FinishAt: 100, ScanResult: &realtime.SyncScanResult{SucceededFiles: 1, Failures: []realtime.SyncScanFailure{}, CleanupStatus: "completed"}}
-				err := testDB.Model(&models.Sync{}).Where("id = ?", task.ID).Select("status", "finished_at", "scan_result").Updates(finished).Error
+				finished := &models.Sync{Status: status, FinishAt: 100}
+				finished.SetScanResult(&realtime.SyncScanResult{SucceededFiles: 1, Failures: []realtime.SyncScanFailure{}, CleanupStatus: "completed"})
+				err := testDB.Model(&models.Sync{}).Where("id = ?", task.ID).Select("status", "finished_at", "scan_summary_json", "scan_failures_json").Updates(finished).Error
 				if err != nil {
 					tx.AddError(err)
 				}

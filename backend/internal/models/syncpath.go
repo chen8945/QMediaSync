@@ -618,7 +618,7 @@ func GetSyncPathListWithContext(ctx context.Context, page, pageSize int, enableC
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := query.Offset(offset).Limit(pageSize).Order("id DESC").Find(&syncPaths).Error; err != nil {
+	if err := query.Offset(offset).Limit(pageSize).Order("id ASC").Find(&syncPaths).Error; err != nil {
 		return nil, 0, err
 	}
 	hydrateSyncPathDirectoryUploadEnabled(ctx, syncPaths...)

@@ -134,10 +134,13 @@ func TestInitDBDoesNotCreateDefaultAdmin(t *testing.T) {
 		if err := db.Db.First(&version).Error; err != nil || version.SchemaVersion != models.MaxVersionCode {
 			t.Fatalf("新库应直接初始化为版本 %d：%+v %v", models.MaxVersionCode, version, err)
 		}
-		for _, field := range []string{"ScanResult", "LedgerStatus", "LedgerFinishedAt", "LedgerError"} {
+		for _, field := range []string{"ScanSummary", "ScanFailures", "LedgerStatus", "LedgerFinishedAt", "LedgerError"} {
 			if !db.Db.Migrator().HasColumn(&models.Sync{}, field) {
 				t.Fatalf("新库缺少同步结果字段：%s", field)
 			}
+		}
+		if db.Db.Migrator().HasColumn(&models.Sync{}, "scan_result") {
+			t.Fatal("新库不应包含已拆列的旧字段 scan_result")
 		}
 		if err := Migrate(); err != nil {
 			t.Fatal(err)

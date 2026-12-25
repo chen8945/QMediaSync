@@ -2,10 +2,13 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"qmediasync/internal/db"
@@ -77,28 +80,29 @@ func firstSyncTiming(timings []*SyncTiming) *SyncTiming {
 // 同步任务
 type Sync struct {
 	BaseModel
-	LedgerStatus      *realtime.SyncLedgerStatus `json:"ledger_status"`
-	LedgerFinishedAt  *int64                     `json:"ledger_finished_at"`
-	LedgerError       string                     `json:"ledger_error"`
-	ScanResult        *realtime.SyncScanResult   `json:"scan_result" gorm:"serializer:json;type:text"`
-	SyncPathId        uint                       `json:"sync_path_id"`
-	Status            SyncStatus                 `json:"status"`
-	SubStatus         SyncSubStatus              `json:"sub_status"`  // 子状态，记录当前同步的子任务状态
-	FileOffset        int                        `json:"file_offset"` // 文件偏移量，用于继续任务时的定位
-	Total             int                        `json:"total" gorm:"column:total_files"`
-	FinishAt          int64                      `json:"finish_at" gorm:"column:finished_at"`
-	NewStrm           int                        `json:"new_strm" gorm:"column:new_strm_count"`
-	NewMeta           int                        `json:"new_meta" gorm:"column:new_meta_count"`
-	NewUpload         int                        `json:"new_upload" gorm:"column:new_upload_count;default:0"`       // 新增上传的文件数量
-	NetFileStartAt    int64                      `json:"net_file_start_at" gorm:"column:remote_scan_started_at"`    // 开始处理网盘文件时间
-	NetFileFinishAt   int64                      `json:"net_file_finish_at" gorm:"column:remote_scan_finished_at"`  // 处理网盘文件完成时间
-	LocalFileStartAt  int64                      `json:"local_file_start_at" gorm:"column:local_diff_started_at"`   // 开始处理本地文件列表时间
-	LocalFileFinishAt int64                      `json:"local_file_finish_at" gorm:"column:local_diff_finished_at"` // 处理本地文件列表完成时间
-	LocalPath         string                     `json:"local_path"`                                                // 本地同步路径
-	RemotePath        string                     `json:"remote_path"`                                               // 远程同步路径
-	BaseCid           string                     `json:"base_cid" gorm:"column:remote_root_id"`                     // 基础根目录 ID，用于标识同步的根目录
-	FailReason        string                     `json:"fail_reason" gorm:"column:failure_reason"`                  // 失败原因
-	IsFullSync        bool                       `json:"is_full_sync"`                                              // 是否全量同步
+	LedgerStatus      *realtime.SyncLedgerStatus  `json:"ledger_status"`
+	LedgerFinishedAt  *int64                      `json:"ledger_finished_at"`
+	LedgerError       string                      `json:"ledger_error"`
+	ScanSummary       *realtime.SyncScanSummary   `json:"scan_result" gorm:"column:scan_summary_json;serializer:json;type:text"`
+	ScanFailures      *[]realtime.SyncScanFailure `json:"-"           gorm:"column:scan_failures_json;serializer:json;type:text"`
+	SyncPathId        uint                        `json:"sync_path_id"`
+	Status            SyncStatus                  `json:"status"`
+	SubStatus         SyncSubStatus               `json:"sub_status"`  // 子状态，记录当前同步的子任务状态
+	FileOffset        int                         `json:"file_offset"` // 文件偏移量，用于继续任务时的定位
+	Total             int                         `json:"total" gorm:"column:total_files"`
+	FinishAt          int64                       `json:"finish_at" gorm:"column:finished_at"`
+	NewStrm           int                         `json:"new_strm" gorm:"column:new_strm_count"`
+	NewMeta           int                         `json:"new_meta" gorm:"column:new_meta_count"`
+	NewUpload         int                         `json:"new_upload" gorm:"column:new_upload_count;default:0"`       // 新增上传的文件数量
+	NetFileStartAt    int64                       `json:"net_file_start_at" gorm:"column:remote_scan_started_at"`    // 开始处理网盘文件时间
+	NetFileFinishAt   int64                       `json:"net_file_finish_at" gorm:"column:remote_scan_finished_at"`  // 处理网盘文件完成时间
+	LocalFileStartAt  int64                       `json:"local_file_start_at" gorm:"column:local_diff_started_at"`   // 开始处理本地文件列表时间
+	LocalFileFinishAt int64                       `json:"local_file_finish_at" gorm:"column:local_diff_finished_at"` // 处理本地文件列表完成时间
+	LocalPath         string                      `json:"local_path"`                                                // 本地同步路径
+	RemotePath        string                      `json:"remote_path"`                                               // 远程同步路径
+	BaseCid           string                      `json:"base_cid" gorm:"column:remote_root_id"`                     // 基础根目录 ID，用于标识同步的根目录
+	FailReason        string                      `json:"fail_reason" gorm:"column:failure_reason"`                  // 失败原因
+	IsFullSync        bool                        `json:"is_full_sync"`                                              // 是否全量同步
 
 	NetFileDurationMs    *int64 `json:"net_file_duration_ms"`
 	LocalFileDurationMs  *int64 `json:"local_file_duration_ms"`
@@ -151,13 +155,74 @@ func ExistingSyncLogRelativePath(syncID uint) string {
 	return relativePath
 }
 
+// SetScanResult 将扫描结果拆分为热列摘要与冷列失败明细；仅存在失败项时写入非空切片，零失败存 nil（SQL NULL）。
+func (s *Sync) SetScanResult(result *realtime.SyncScanResult) {
+	if s == nil {
+		return
+	}
+	if result == nil {
+		s.ScanSummary = nil
+		s.ScanFailures = nil
+		return
+	}
+	s.ScanSummary = result.Summary()
+	if len(result.Failures) > 0 {
+		failures := slices.Clone(result.Failures)
+		s.ScanFailures = &failures
+	} else {
+		s.ScanFailures = nil
+	}
+}
+
+// ScanFailureSlice 返回只读失败明细切片视图，未记录或零失败时返回 nil。
+func (s *Sync) ScanFailureSlice() []realtime.SyncScanFailure {
+	if s == nil || s.ScanFailures == nil {
+		return nil
+	}
+	return *s.ScanFailures
+}
+
+// SplitLegacySyncScanResultJSON 将 v74 及之前单列 scan_result JSON 拆分为热列摘要与冷列失败明细。
+// 空值/空白/JSON null 均返回 nil, nil, nil；零失败任务仅返回 summaryJSON，failuresJSON 为 nil（落库 SQL NULL）。
+func SplitLegacySyncScanResultJSON(raw *string) (summaryJSON *string, failuresJSON *string, err error) {
+	if raw == nil {
+		return nil, nil, nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil, nil, nil
+	}
+	var parsed *realtime.SyncScanResult
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, nil, fmt.Errorf("解析旧扫描结果 JSON 失败：%w", err)
+	}
+	if parsed == nil {
+		return nil, nil, nil
+	}
+	summaryBytes, err := json.Marshal(parsed.Summary())
+	if err != nil {
+		return nil, nil, fmt.Errorf("编码扫描摘要 JSON 失败：%w", err)
+	}
+	summaryText := string(summaryBytes)
+	summaryJSON = &summaryText
+	if len(parsed.Failures) > 0 {
+		failuresBytes, err := json.Marshal(parsed.Failures)
+		if err != nil {
+			return nil, nil, fmt.Errorf("编码扫描失败明细 JSON 失败：%w", err)
+		}
+		failuresText := string(failuresBytes)
+		failuresJSON = &failuresText
+	}
+	return summaryJSON, failuresJSON, nil
+}
+
 // SyncTaskEventPayload 生成同步任务结构化事件数据。
 func (s *Sync) SyncTaskEventPayload() realtime.SyncTaskEventPayload {
 	return realtime.SyncTaskEventPayload{
 		LedgerStatus:      s.LedgerStatus,
 		LedgerFinishedAt:  s.LedgerFinishedAt,
 		LedgerError:       s.LedgerError,
-		ScanResult:        s.ScanResult.Summary(),
+		ScanResult:        s.ScanSummary,
 		SyncID:            s.ID,
 		SyncPathID:        s.SyncPathId,
 		Status:            int(s.Status),
@@ -244,7 +309,7 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 	}
 	err = db.Db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&completed).Where("id = ? AND status IN (?, ?)", s.ID, SyncStatusPending, SyncStatusInProgress).
-			Select("status", "failure_reason", "finished_at", "remote_scan_finished_at", "local_diff_finished_at", "net_file_duration_ms", "local_file_duration_ms", "generation_duration_ms", "total_duration_ms", "total_files", "new_strm_count", "new_meta_count", "new_upload_count", "is_full_sync", "scan_result", "ledger_status", "ledger_finished_at", "ledger_error", "updated_at").Updates(&completed)
+			Select("status", "failure_reason", "finished_at", "remote_scan_finished_at", "local_diff_finished_at", "net_file_duration_ms", "local_file_duration_ms", "generation_duration_ms", "total_duration_ms", "total_files", "new_strm_count", "new_meta_count", "new_upload_count", "is_full_sync", "scan_summary_json", "scan_failures_json", "ledger_status", "ledger_finished_at", "ledger_error", "updated_at").Updates(&completed)
 		if err := syncUpdateError(result); err != nil {
 			return err
 		}
@@ -267,6 +332,7 @@ func (s *Sync) SaveGeneration(ctx context.Context, status SyncStatus, reason str
 		return err
 	}
 	s.Status, s.FailReason, s.FinishAt, s.LocalFileFinishAt, s.UpdatedAt = completed.Status, completed.FailReason, completed.FinishAt, completed.LocalFileFinishAt, completed.UpdatedAt
+	s.ScanSummary, s.ScanFailures = completed.ScanSummary, completed.ScanFailures
 	s.LedgerStatus, s.LedgerFinishedAt, s.LedgerError = completed.LedgerStatus, completed.LedgerFinishedAt, completed.LedgerError
 	s.NetFileFinishAt, s.NetFileDurationMs, s.LocalFileDurationMs = completed.NetFileFinishAt, completed.NetFileDurationMs, completed.LocalFileDurationMs
 	s.GenerationDurationMs, s.TotalDurationMs = completed.GenerationDurationMs, completed.TotalDurationMs
@@ -353,7 +419,7 @@ func (s *Sync) UpdateLedger(ctx context.Context, status realtime.SyncLedgerStatu
 			}
 			return errors.New("同步文件记录更新状态已变更，不能继续更新状态")
 		}
-		return tx.First(&persisted, s.ID).Error
+		return tx.Omit("scan_failures_json").First(&persisted, s.ID).Error
 	})
 	if err != nil {
 		return err
@@ -599,7 +665,7 @@ func deleteSyncRecordByIdWithDB(ctx context.Context, conn *gorm.DB, id uint, req
 	}
 	defer release()
 	existing := &Sync{}
-	if err := conn.WithContext(ctx).First(existing, id).Error; err != nil {
+	if err := conn.WithContext(ctx).Omit("scan_failures_json").First(existing, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("%w：%d", ErrSyncRecordNotFound, id)
 		}
@@ -762,7 +828,7 @@ func CreateSync(syncPathId uint, sourcePath, sourcePathId, targetPath string) *S
 	}
 	defer release()
 	var persisted Sync
-	if err := db.Db.First(&persisted, sync.ID).Error; err != nil {
+	if err := db.Db.Omit("scan_failures_json").First(&persisted, sync.ID).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			helpers.AppLogger.Errorf("读取新建同步任务失败：%v", err)
 		}

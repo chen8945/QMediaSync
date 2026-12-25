@@ -117,6 +117,9 @@ func TestGetAccountListReturnsAuthorizationStateWithoutToken(t *testing.T) {
 	if len(response.Data) != 2 {
 		t.Fatalf("账号列表数量 = %d，期望 2", len(response.Data))
 	}
+	if uint(response.Data[0]["id"].(float64)) != accounts[0].ID || uint(response.Data[1]["id"].(float64)) != accounts[1].ID {
+		t.Fatalf("账号列表未按 id ASC 返回：got=[%v, %v] want=[%d, %d]", response.Data[0]["id"], response.Data[1]["id"], accounts[0].ID, accounts[1].ID)
+	}
 	byName := make(map[string]map[string]any, len(response.Data))
 	for _, item := range response.Data {
 		if _, ok := item["token"]; ok {

@@ -20,6 +20,7 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
 	"qmediasync/internal/models"
+	"qmediasync/internal/realtime"
 )
 
 const (
@@ -1236,6 +1237,12 @@ func v74ToV75RowTransform(
 			dst["new_upload_count"] = compatToInt64(old["new_upload"])
 			dst["remote_root_id"] = compatToString(old["base_cid"])
 			dst["failure_reason"] = compatToString(old["fail_reason"])
+			summaryVal, failuresVal, err := compatSplitLegacySyncScanResult(old["scan_result"])
+			if err != nil {
+				return err
+			}
+			dst["scan_summary_json"] = summaryVal
+			dst["scan_failures_json"] = failuresVal
 			return nil
 		}
 	case "sync_paths":
@@ -2628,6 +2635,39 @@ func scaleCompatNullableTimestampMs(raw any, fieldName string) (any, error) {
 		return nil, nil
 	}
 	return scaleCompatTimestampMs(raw, fieldName)
+}
+
+func compatSplitLegacySyncScanResult(raw any) (any, any, error) {
+	if raw == nil {
+		return nil, nil, nil
+	}
+	var rawStr string
+	switch v := raw.(type) {
+	case string:
+		rawStr = v
+	case []byte:
+		rawStr = string(v)
+	case map[string]any, *realtime.SyncScanResult, realtime.SyncScanResult:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w：syncs.scan_result 编码失败：%v", ErrArchiveInvalid, err)
+		}
+		rawStr = string(encoded)
+	default:
+		return nil, nil, fmt.Errorf("%w：syncs.scan_result 类型不支持（%T）", ErrArchiveInvalid, raw)
+	}
+	summaryJSON, failuresJSON, err := models.SplitLegacySyncScanResultJSON(&rawStr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w：syncs.scan_result 无效：%v", ErrArchiveInvalid, err)
+	}
+	var summaryVal, failuresVal any
+	if summaryJSON != nil {
+		summaryVal = *summaryJSON
+	}
+	if failuresJSON != nil {
+		failuresVal = *failuresJSON
+	}
+	return summaryVal, failuresVal, nil
 }
 
 func scaleCompatBaseModelTimestamps(tableName string, old, dst map[string]any) error {

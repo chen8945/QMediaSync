@@ -451,7 +451,7 @@ func (s *SyncStrm) completeSync() error {
 		return err
 	}
 	snapshot := *s.Sync
-	snapshot.ScanResult = s.scanResultSnapshot()
+	snapshot.SetScanResult(s.scanResultSnapshot())
 	snapshot.IsFullSync = snapshot.IsFullSync || s.FullSync
 	ledgerStatus := realtime.SyncLedgerNotRequired
 	if !s.TmpSyncPath {
@@ -468,7 +468,7 @@ func (s *SyncStrm) completeSync() error {
 	}
 	s.Sync.Status, s.Sync.FailReason, s.Sync.FinishAt = snapshot.Status, snapshot.FailReason, snapshot.FinishAt
 	s.Sync.LocalFileFinishAt, s.Sync.UpdatedAt = snapshot.LocalFileFinishAt, snapshot.UpdatedAt
-	s.Sync.ScanResult, s.Sync.IsFullSync = snapshot.ScanResult, snapshot.IsFullSync
+	s.Sync.ScanSummary, s.Sync.ScanFailures, s.Sync.IsFullSync = snapshot.ScanSummary, snapshot.ScanFailures, snapshot.IsFullSync
 	s.Sync.NetFileFinishAt, s.Sync.NetFileDurationMs, s.Sync.LocalFileDurationMs = snapshot.NetFileFinishAt, snapshot.NetFileDurationMs, snapshot.LocalFileDurationMs
 	s.Sync.GenerationDurationMs, s.Sync.TotalDurationMs = snapshot.GenerationDurationMs, snapshot.TotalDurationMs
 	s.Sync.LedgerStatus, s.Sync.LedgerFinishedAt, s.Sync.LedgerError = snapshot.LedgerStatus, snapshot.LedgerFinishedAt, snapshot.LedgerError
@@ -500,7 +500,7 @@ func (s *SyncStrm) failSync(cause error) (resultErr error) {
 	snapshot := *s.Sync
 	snapshot.Total, snapshot.NewStrm = int(atomic.LoadInt64(&s.TotalFile)), int(atomic.LoadInt64(&s.NewStrm))
 	snapshot.NewMeta, snapshot.NewUpload = int(atomic.LoadInt64(&s.NewMeta)), int(atomic.LoadInt64(&s.NewUpload))
-	snapshot.ScanResult = s.scanResultSnapshot()
+	snapshot.SetScanResult(s.scanResultSnapshot())
 	snapshot.IsFullSync = snapshot.IsFullSync || s.FullSync
 	ledgerStatus := realtime.SyncLedgerNotRequired
 	snapshot.LedgerStatus = &ledgerStatus
@@ -513,7 +513,7 @@ func (s *SyncStrm) failSync(cause error) (resultErr error) {
 	}
 	s.Sync.Status, s.Sync.FailReason, s.Sync.FinishAt = snapshot.Status, snapshot.FailReason, snapshot.FinishAt
 	s.Sync.LocalFileFinishAt, s.Sync.UpdatedAt = snapshot.LocalFileFinishAt, snapshot.UpdatedAt
-	s.Sync.ScanResult, s.Sync.IsFullSync = snapshot.ScanResult, snapshot.IsFullSync
+	s.Sync.ScanSummary, s.Sync.ScanFailures, s.Sync.IsFullSync = snapshot.ScanSummary, snapshot.ScanFailures, snapshot.IsFullSync
 	s.Sync.LedgerStatus, s.Sync.LedgerFinishedAt, s.Sync.LedgerError = snapshot.LedgerStatus, snapshot.LedgerFinishedAt, snapshot.LedgerError
 	s.Sync.Total, s.Sync.NewStrm, s.Sync.NewMeta, s.Sync.NewUpload = snapshot.Total, snapshot.NewStrm, snapshot.NewMeta, snapshot.NewUpload
 	s.Sync.NetFileFinishAt, s.Sync.NetFileDurationMs, s.Sync.LocalFileDurationMs = snapshot.NetFileFinishAt, snapshot.NetFileDurationMs, snapshot.LocalFileDurationMs

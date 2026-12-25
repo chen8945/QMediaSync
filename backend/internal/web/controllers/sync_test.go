@@ -523,6 +523,15 @@ func TestGetSyncPathListComputesNextRunAtUnixMilli(t *testing.T) {
 		t.Fatalf("解析响应失败：%v", err)
 	}
 
+	if len(resp.Data.List) != len(paths) {
+		t.Fatalf("同步目录列表数量 = %d，期望 %d", len(resp.Data.List), len(paths))
+	}
+	for i := range paths {
+		if resp.Data.List[i].ID != paths[i].ID {
+			t.Fatalf("同步目录列表未按 id ASC 返回：index=%d got=%d want=%d", i, resp.Data.List[i].ID, paths[i].ID)
+		}
+	}
+
 	byCid := make(map[string]models.SyncPath, len(resp.Data.List))
 	for _, item := range resp.Data.List {
 		byCid[item.BaseCid] = item

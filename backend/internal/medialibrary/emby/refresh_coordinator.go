@@ -16,7 +16,6 @@ import (
 var errMediaLibraryRefreshConfigChanged = errors.New("媒体库配置变化，等待使用当前连接重试")
 
 var embyRefreshCheckChan = make(chan struct{}, 1)
-var embyRefreshCoordinatorOnce sync.Once
 var embyRefreshCoordinatorState = struct {
 	sync.Mutex
 	stop   chan struct{}
@@ -29,14 +28,14 @@ var mediaRefreshExecutionLocks = map[models.MediaServerType]*sync.Mutex{
 }
 
 type downloadEventBatch struct {
-	mutex       sync.Mutex
-	syncPathIds map[uint]struct{}
-	syncFileIds map[uint]struct{}
+	mutex         sync.Mutex
+	syncPathTimes map[uint]int64
+	syncFileTimes map[uint]int64
 }
 
 var embyRefreshDownloadEventBatch = &downloadEventBatch{
-	syncPathIds: make(map[uint]struct{}),
-	syncFileIds: make(map[uint]struct{}),
+	syncPathTimes: make(map[uint]int64),
+	syncFileTimes: make(map[uint]int64),
 }
 
 var embyRefreshTimerState = struct {
@@ -62,8 +61,8 @@ func resetRefreshTestState() {
 	resetEmbyRefreshTimerState()
 	drainRefreshCheckChan()
 	embyRefreshDownloadEventBatch.mutex.Lock()
-	embyRefreshDownloadEventBatch.syncPathIds = make(map[uint]struct{})
-	embyRefreshDownloadEventBatch.syncFileIds = make(map[uint]struct{})
+	embyRefreshDownloadEventBatch.syncPathTimes = make(map[uint]int64)
+	embyRefreshDownloadEventBatch.syncFileTimes = make(map[uint]int64)
 	embyRefreshDownloadEventBatch.mutex.Unlock()
 }
 
@@ -174,55 +173,49 @@ func ScheduleNextRefreshCheck() {
 	}
 }
 
-// HandleDownloadTaskStatusChanged 消费下载任务状态变化事件并合批通知待刷新任务重置防抖。
-func HandleDownloadTaskStatusChanged(payload models.DownloadTaskStatusChangedPayload) {
-	EnqueueRefreshDownloadTaskChanged(payload.SyncPathId, payload.SyncFileId)
-}
-
-// EnqueueRefreshDownloadTaskChanged 将下载变化记录到待合批队列。
-func EnqueueRefreshDownloadTaskChanged(syncPathId uint, syncFileId uint) {
+// EnqueueRefreshDownloadTaskChanged 将下载变化及真实完成时间记录到待合批队列。
+func EnqueueRefreshDownloadTaskChanged(syncPathId uint, syncFileId uint, eventAt int64) {
+	if syncPathId == 0 && syncFileId == 0 {
+		return
+	}
+	if eventAt <= 0 {
+		eventAt = helpers.NowUnixMilli()
+	}
 	embyRefreshDownloadEventBatch.mutex.Lock()
 	defer embyRefreshDownloadEventBatch.mutex.Unlock()
 	if syncPathId > 0 {
-		embyRefreshDownloadEventBatch.syncPathIds[syncPathId] = struct{}{}
+		if eventAt > embyRefreshDownloadEventBatch.syncPathTimes[syncPathId] {
+			embyRefreshDownloadEventBatch.syncPathTimes[syncPathId] = eventAt
+		}
 		return
 	}
-	if syncFileId == 0 {
-		return
+	if eventAt > embyRefreshDownloadEventBatch.syncFileTimes[syncFileId] {
+		embyRefreshDownloadEventBatch.syncFileTimes[syncFileId] = eventAt
 	}
-	embyRefreshDownloadEventBatch.syncFileIds[syncFileId] = struct{}{}
 }
 
-func drainPendingEmbyRefreshDownloadTaskChanges() ([]uint, []uint) {
+func drainPendingEmbyRefreshDownloadTaskChanges() (map[uint]int64, map[uint]int64) {
 	embyRefreshDownloadEventBatch.mutex.Lock()
 	defer embyRefreshDownloadEventBatch.mutex.Unlock()
-	if len(embyRefreshDownloadEventBatch.syncPathIds) == 0 && len(embyRefreshDownloadEventBatch.syncFileIds) == 0 {
-		return nil, nil
+	var syncPathTimes map[uint]int64
+	var syncFileTimes map[uint]int64
+	if len(embyRefreshDownloadEventBatch.syncPathTimes) > 0 {
+		syncPathTimes = embyRefreshDownloadEventBatch.syncPathTimes
+		embyRefreshDownloadEventBatch.syncPathTimes = make(map[uint]int64)
 	}
-	syncPathIds := make([]uint, 0, len(embyRefreshDownloadEventBatch.syncPathIds))
-	for syncPathId := range embyRefreshDownloadEventBatch.syncPathIds {
-		syncPathIds = append(syncPathIds, syncPathId)
+	if len(embyRefreshDownloadEventBatch.syncFileTimes) > 0 {
+		syncFileTimes = embyRefreshDownloadEventBatch.syncFileTimes
+		embyRefreshDownloadEventBatch.syncFileTimes = make(map[uint]int64)
 	}
-	syncFileIds := make([]uint, 0, len(embyRefreshDownloadEventBatch.syncFileIds))
-	for syncFileId := range embyRefreshDownloadEventBatch.syncFileIds {
-		syncFileIds = append(syncFileIds, syncFileId)
-	}
-	embyRefreshDownloadEventBatch.syncPathIds = make(map[uint]struct{})
-	embyRefreshDownloadEventBatch.syncFileIds = make(map[uint]struct{})
-	return syncPathIds, syncFileIds
+	return syncPathTimes, syncFileTimes
 }
 
 func flushPendingEmbyRefreshDownloadTaskChanges() error {
-	syncPathIds, syncFileIds := drainPendingEmbyRefreshDownloadTaskChanges()
-	if len(syncPathIds) > 0 {
-		if err := models.NotifyEmbyRefreshDownloadTasksChangedBySyncPathIds(syncPathIds); err != nil {
-			return err
-		}
+	syncPathTimes, syncFileTimes := drainPendingEmbyRefreshDownloadTaskChanges()
+	if len(syncPathTimes) == 0 && len(syncFileTimes) == 0 {
+		return nil
 	}
-	if len(syncFileIds) > 0 {
-		return models.NotifyEmbyRefreshDownloadTasksChanged(syncFileIds)
-	}
-	return nil
+	return models.NotifyEmbyRefreshDownloadTasksChangedWithTimes(syncPathTimes, syncFileTimes)
 }
 
 func runEmbyLibraryRefreshDownloadEventBatcher(stop <-chan struct{}) {
@@ -248,7 +241,6 @@ func InitRefreshCoordinator() {
 		return
 	}
 	models.ResetRefreshingEmbyLibraryRefreshTasks()
-	embyRefreshCoordinatorOnce.Do(func() { models.SetOnDownloadTaskStatusChangedHook(HandleDownloadTaskStatusChanged) })
 	stop, done := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	embyRefreshCoordinatorState.stop, embyRefreshCoordinatorState.done, embyRefreshCoordinatorState.cancel = stop, done, cancel

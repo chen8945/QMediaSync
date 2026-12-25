@@ -548,7 +548,7 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) (result TaskOut
 		}
 		if worker != nil && worker.Sync != nil {
 			completePayload["status"] = worker.Sync.Status
-			completePayload["scan_result"] = worker.Sync.ScanResult
+			completePayload["scan_result"] = worker.Sync.ScanSummary
 			completePayload["sync_id"] = worker.Sync.ID
 			completePayload["sync_path_id"] = worker.Sync.SyncPathId
 			completePayload["log_path"] = models.SyncLogRelativePath(worker.Sync.ID)
@@ -570,7 +570,7 @@ func (q *NewSyncQueuePerType) executeStrmSync(task *NewSyncTask) (result TaskOut
 		}
 		if worker != nil && worker.Sync != nil {
 			completePayload["status"] = worker.Sync.Status
-			completePayload["scan_result"] = worker.Sync.ScanResult
+			completePayload["scan_result"] = worker.Sync.ScanSummary
 			completePayload["sync_id"] = worker.Sync.ID
 			completePayload["sync_path_id"] = worker.Sync.SyncPathId
 			completePayload["log_path"] = models.SyncLogRelativePath(worker.Sync.ID)

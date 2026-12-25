@@ -20,7 +20,8 @@ func TestSyncTaskResultAndFailurePagination(t *testing.T) {
 	for i := range failures {
 		failures[i] = realtime.SyncScanFailure{Kind: "directory", Path: fmt.Sprintf("/dir/%d", i), Reason: "read failed"}
 	}
-	task := &models.Sync{Status: models.SyncStatusIncomplete, ScanResult: &realtime.SyncScanResult{FailedFiles: 0, Failures: failures, CleanupStatus: "partial"}}
+	task := &models.Sync{Status: models.SyncStatusIncomplete}
+	task.SetScanResult(&realtime.SyncScanResult{FailedFiles: 0, Failures: failures, CleanupStatus: "partial"})
 	if err := db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}

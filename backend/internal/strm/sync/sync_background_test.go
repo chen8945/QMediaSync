@@ -127,7 +127,7 @@ func TestBackgroundLedgerOutlivesForegroundAndPreservesGeneration(t *testing.T) 
 	if saved.LedgerStatus == nil || *saved.LedgerStatus != realtime.SyncLedgerCompleted || saved.LedgerFinishedAt == nil {
 		t.Fatalf("foreground cancellation ended ledger: %+v", saved)
 	}
-	if saved.FinishAt != generation.FinishAt || saved.Status != generation.Status || saved.NewUpload != generation.NewUpload || saved.ScanResult.SucceededFiles != 1 {
+	if saved.FinishAt != generation.FinishAt || saved.Status != generation.Status || saved.NewUpload != generation.NewUpload || saved.ScanSummary == nil || saved.ScanSummary.SucceededFiles != 1 {
 		t.Fatalf("background changed generation: %+v", saved)
 	}
 	if *s.Sync.LedgerStatus != realtime.SyncLedgerPending {

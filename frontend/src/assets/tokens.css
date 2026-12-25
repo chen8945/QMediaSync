@@ -2581,6 +2581,7 @@ html[data-theme] {
 button,
 a,
 [role='button'],
+[tabindex]:not([tabindex='-1']),
 .el-segmented__item,
 .el-menu-item,
 .el-sub-menu__title,

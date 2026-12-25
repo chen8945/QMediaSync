@@ -61,7 +61,7 @@ func GetMovieCategory() []*MovieCategory {
 // ReadMovieCategories 返回电影分类及查询错误。
 func ReadMovieCategories(ctx context.Context) ([]*MovieCategory, error) {
 	var movieGenre []*MovieCategory
-	if err := db.Db.WithContext(ctx).Model(&MovieCategory{}).Find(&movieGenre).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Model(&MovieCategory{}).Order("id ASC").Find(&movieGenre).Error; err != nil {
 		return nil, err
 	}
 	// 将 GenreIds 和 Language 转换为数组
@@ -96,7 +96,7 @@ func GetTvshowCategory() []*TvShowCategory {
 // ReadTVShowCategories 返回剧集分类及查询错误。
 func ReadTVShowCategories(ctx context.Context) ([]*TvShowCategory, error) {
 	var tvshowGenre []*TvShowCategory
-	if err := db.Db.WithContext(ctx).Model(&TvShowCategory{}).Find(&tvshowGenre).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Model(&TvShowCategory{}).Order("id ASC").Find(&tvshowGenre).Error; err != nil {
 		return nil, err
 	}
 	// 将 GenreIds 和 Language 转换为数组

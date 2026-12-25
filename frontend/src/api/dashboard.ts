@@ -49,6 +49,7 @@ export interface QueueStats {
   qph_count: number
   qpm_count: number
   qps_count: number
+  qps_limit?: number
   throttle_recover_time: string | null
   throttle_wait_time: string
   throttled_count: number

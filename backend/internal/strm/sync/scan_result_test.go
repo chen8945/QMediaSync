@@ -250,7 +250,7 @@ func TestScanResultOutcomeAndWatermarkCommitTogether(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "success" {
-				if row.Status != models.SyncStatusCompleted || row.ScanResult == nil || path.LastSyncAt != row.FinishAt || path.IsFullSync {
+				if row.Status != models.SyncStatusCompleted || row.ScanSummary == nil || row.ScanFailures != nil || path.LastSyncAt != row.FinishAt || path.IsFullSync {
 					t.Fatalf("成功结果未原子提交: %+v %+v", row, path)
 				}
 			} else if path.LastSyncAt != 11 || !path.IsFullSync {
@@ -266,7 +266,7 @@ func TestScanResultOutcomeAndWatermarkCommitTogether(t *testing.T) {
 					}
 				}
 			}
-			if mode == "partial" && (row.Status != models.SyncStatusPartial || row.ScanResult == nil || row.ScanResult.FailedFiles != 1) {
+			if mode == "partial" && (row.Status != models.SyncStatusPartial || row.ScanSummary == nil || row.ScanSummary.FailedFiles != 1 || len(row.ScanFailureSlice()) != 1) {
 				t.Fatalf("部分结果丢失: %+v", row)
 			}
 			if mode == "cancelled" && row.Status != models.SyncStatusCancelled {
@@ -426,7 +426,7 @@ func TestScanResultDirectoryTimeoutKeepsIndependentSibling(t *testing.T) {
 	if s.Sync.Status != models.SyncStatusIncomplete {
 		t.Fatalf("超时被当作取消/成功: %d", s.Sync.Status)
 	}
-	failures := s.Sync.ScanResult.Failures
+	failures := s.Sync.ScanFailureSlice()
 	if len(failures) != 1 || failures[0].Path != "/media/slow" {
 		t.Fatalf("超时保护范围错误: %+v", failures)
 	}

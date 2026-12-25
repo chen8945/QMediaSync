@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -905,5 +906,119 @@ func TestGetNotificationRulesValidatesChannelIDQuery(t *testing.T) {
 	}
 	if w.Code != http.StatusOK || len(okResp.Data) != 1 || okResp.Data[0].ChannelID != ch1.ID {
 		t.Fatalf("valid channel_id got HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestGetNotificationChannelsOrdersByIDAsc(t *testing.T) {
+	conn, _ := setupNotificationApplicationTest(t, nil)
+	for _, ch := range []*models.NotificationChannel{
+		{ID: 30, ChannelType: "webhook", ChannelName: "ch-30", IsEnabled: true},
+		{ID: 10, ChannelType: "webhook", ChannelName: "ch-10", IsEnabled: true},
+		{ID: 20, ChannelType: "webhook", ChannelName: "ch-20", IsEnabled: true},
+	} {
+		if err := conn.Create(ch).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Model(&models.NotificationChannel{}).Where("id = ?", 10).Update("channel_name", "ch-10-updated").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var sawOrderAsc bool
+	const cb = "test:notification_channels_order_asc"
+	if err := conn.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+		if tx.Statement.Table == "notification_channels" && strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "order by id asc") {
+			sawOrderAsc = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Callback().Query().Remove(cb) })
+
+	router := gin.New()
+	router.GET("/notification/channels", GetNotificationChannels)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/notification/channels", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GetNotificationChannels HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp httpapi.APIResponse[[]notificationChannelResponse]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data) != 3 || resp.Data[0].ID != 10 || resp.Data[1].ID != 20 || resp.Data[2].ID != 30 {
+		t.Fatalf("通知渠道列表未按 id ASC 返回：%+v", resp.Data)
+	}
+	if !sawOrderAsc {
+		t.Fatal("GetNotificationChannels 未生成 ORDER BY id ASC 子句")
+	}
+}
+
+func TestGetNotificationRulesOrdersByIDAsc(t *testing.T) {
+	conn, _ := setupNotificationApplicationTest(t, nil)
+	ch1 := models.NotificationChannel{ChannelType: "webhook", ChannelName: "ch-1", IsEnabled: true}
+	ch2 := models.NotificationChannel{ChannelType: "webhook", ChannelName: "ch-2", IsEnabled: true}
+	if err := conn.Create(&ch1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Create(&ch2).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []*models.NotificationRule{
+		{ID: 30, ChannelID: ch1.ID, EventType: "scrape_finish", IsEnabled: true},
+		{ID: 10, ChannelID: ch1.ID, EventType: "strm_sync_complete", IsEnabled: true},
+		{ID: 20, ChannelID: ch2.ID, EventType: "system_alert", IsEnabled: true},
+	} {
+		if err := conn.Create(rule).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Model(&models.NotificationRule{}).Where("id = ?", 10).Update("is_enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var sawOrderAsc bool
+	const cb = "test:notification_rules_order_asc"
+	if err := conn.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+		if tx.Statement.Table == "notification_rules" && strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "order by id asc") {
+			sawOrderAsc = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Callback().Query().Remove(cb) })
+
+	router := gin.New()
+	router.GET("/notification/rules", GetNotificationRules)
+
+	// 1. 全量查询按 id ASC 返回。
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/notification/rules", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GetNotificationRules HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var allResp httpapi.APIResponse[[]models.NotificationRule]
+	if err := json.Unmarshal(w.Body.Bytes(), &allResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(allResp.Data) != 3 || allResp.Data[0].ID != 10 || allResp.Data[1].ID != 20 || allResp.Data[2].ID != 30 {
+		t.Fatalf("通知规则列表未按 id ASC 返回：%+v", allResp.Data)
+	}
+	if !sawOrderAsc {
+		t.Fatal("GetNotificationRules 未生成 ORDER BY id ASC 子句")
+	}
+
+	// 2. 指定 channel_id 筛选同样按 id ASC 返回。
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/notification/rules?channel_id=%d", ch1.ID), nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GetNotificationRules(channel_id) HTTP=%d body=%s", w.Code, w.Body.String())
+	}
+	var filteredResp httpapi.APIResponse[[]models.NotificationRule]
+	if err := json.Unmarshal(w.Body.Bytes(), &filteredResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(filteredResp.Data) != 2 || filteredResp.Data[0].ID != 10 || filteredResp.Data[1].ID != 30 {
+		t.Fatalf("按渠道筛选通知规则未按 id ASC 返回：%+v", filteredResp.Data)
 	}
 }

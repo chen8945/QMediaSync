@@ -258,117 +258,115 @@
               </div>
 
               <template #footer>
-                <div class="qms-entity-card__footer">
-                  <div class="qms-entity-card__footer-primary">
-                    <el-button
-                      type="primary"
-                      size="small"
-                      plain
-                      :icon="Refresh"
-                      :loading="scanning.isPending(rule.id)"
-                      :disabled="!rule.enabled || scanning.isAnyPending(rule.id, deleting)"
-                      aria-label="立即扫描"
-                      @click="handleScan(rule)"
-                    >
-                      立即扫描
-                    </el-button>
-                    <InlineConfirmPopover
-                      v-if="isBoundRule(rule)"
-                      title="确定解绑该同步目录吗？"
-                      description="解绑后将转为独立监控规则，并自动沿用当前同步目录的 STRM 输出设置。"
-                      confirm-text="确定解绑"
-                      confirm-type="warning"
-                      :loading="unbinding.isPending(rule.id)"
-                      :disabled="unbinding.isAnyPending(rule.id, deleting)"
-                      @confirm="handleUnbind(rule)"
-                    >
-                      <template #reference>
-                        <el-button
-                          size="small"
-                          plain
-                          :icon="Switch"
-                          :loading="unbinding.isPending(rule.id)"
-                          :disabled="unbinding.isAnyPending(rule.id, deleting)"
-                          aria-label="解绑同步目录"
-                        >
-                          解绑
-                        </el-button>
-                      </template>
-                    </InlineConfirmPopover>
-                    <el-button
-                      v-else
-                      size="small"
-                      plain
-                      :icon="Link"
-                      :disabled="deleting.isPending(rule.id)"
-                      aria-label="绑定同步目录"
-                      @click="openBindDialog(rule)"
-                    >
-                      绑定同步目录
-                    </el-button>
-                  </div>
+                <div class="qms-entity-card__footer-primary">
+                  <el-button
+                    type="primary"
+                    size="small"
+                    plain
+                    :icon="Refresh"
+                    :loading="scanning.isPending(rule.id)"
+                    :disabled="!rule.enabled || scanning.isAnyPending(rule.id, deleting)"
+                    aria-label="立即扫描"
+                    @click="handleScan(rule)"
+                  >
+                    立即扫描
+                  </el-button>
+                  <InlineConfirmPopover
+                    v-if="isBoundRule(rule)"
+                    title="确定解绑该同步目录吗？"
+                    description="解绑后将转为独立监控规则，并自动沿用当前同步目录的 STRM 输出设置。"
+                    confirm-text="确定解绑"
+                    confirm-type="warning"
+                    :loading="unbinding.isPending(rule.id)"
+                    :disabled="unbinding.isAnyPending(rule.id, deleting)"
+                    @confirm="handleUnbind(rule)"
+                  >
+                    <template #reference>
+                      <el-button
+                        size="small"
+                        plain
+                        :icon="Switch"
+                        :loading="unbinding.isPending(rule.id)"
+                        :disabled="unbinding.isAnyPending(rule.id, deleting)"
+                        aria-label="解绑同步目录"
+                      >
+                        解绑
+                      </el-button>
+                    </template>
+                  </InlineConfirmPopover>
+                  <el-button
+                    v-else
+                    size="small"
+                    plain
+                    :icon="Link"
+                    :disabled="deleting.isPending(rule.id)"
+                    aria-label="绑定同步目录"
+                    @click="openBindDialog(rule)"
+                  >
+                    绑定同步目录
+                  </el-button>
+                </div>
 
-                  <div class="qms-entity-card__footer-secondary">
-                    <el-tooltip
-                      content="查看处理结果"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="List"
-                        aria-label="查看处理结果"
-                        @click="openStrmResultsDialog(rule.id)"
-                      />
-                    </el-tooltip>
-                    <el-tooltip
-                      content="编辑目录监控"
-                      placement="top"
-                      popper-class="qms-contained-tooltip"
-                      :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                    >
-                      <el-button
-                        class="qms-card-tool"
-                        circle
-                        :icon="Edit"
-                        aria-label="编辑目录监控"
-                        @click="handleEdit(rule)"
-                      />
-                    </el-tooltip>
-                    <InlineConfirmPopover
-                      title="确定要删除该目录监控规则吗？"
-                      :description="`不会删除本地或网盘已存在的文件，仅删除监控规则“${rule.name?.trim() || rule.monitor_path}”。`"
-                      confirm-text="删除规则"
-                      confirm-type="danger"
-                      placement="top-end"
-                      :loading="deleting.isPending(rule.id)"
-                      :disabled="deleting.isPending(rule.id)"
-                      @confirm="handleDelete(rule)"
-                    >
-                      <template #reference="{ open }">
-                        <span class="card-tool-trigger">
-                          <el-tooltip
-                            :disabled="open"
-                            content="删除目录监控"
-                            placement="top"
-                            popper-class="qms-contained-tooltip"
-                            :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
-                          >
-                            <el-button
-                              class="qms-card-tool qms-card-tool--danger"
-                              circle
-                              :icon="Delete"
-                              :loading="deleting.isPending(rule.id)"
-                              :disabled="deleting.isPending(rule.id)"
-                              aria-label="删除目录监控"
-                            />
-                          </el-tooltip>
-                        </span>
-                      </template>
-                    </InlineConfirmPopover>
-                  </div>
+                <div class="qms-entity-card__footer-secondary">
+                  <el-tooltip
+                    content="查看处理结果"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="List"
+                      aria-label="查看处理结果"
+                      @click="openStrmResultsDialog(rule.id)"
+                    />
+                  </el-tooltip>
+                  <el-tooltip
+                    content="编辑目录监控"
+                    placement="top"
+                    popper-class="qms-contained-tooltip"
+                    :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                  >
+                    <el-button
+                      class="qms-card-tool"
+                      circle
+                      :icon="Edit"
+                      aria-label="编辑目录监控"
+                      @click="handleEdit(rule)"
+                    />
+                  </el-tooltip>
+                  <InlineConfirmPopover
+                    title="确定要删除该目录监控规则吗？"
+                    :description="`不会删除本地或网盘已存在的文件，仅删除监控规则“${rule.name?.trim() || rule.monitor_path}”。`"
+                    confirm-text="删除规则"
+                    confirm-type="danger"
+                    placement="top-end"
+                    :loading="deleting.isPending(rule.id)"
+                    :disabled="deleting.isPending(rule.id)"
+                    @confirm="handleDelete(rule)"
+                  >
+                    <template #reference="{ open }">
+                      <span class="card-tool-trigger">
+                        <el-tooltip
+                          :disabled="open"
+                          content="删除目录监控"
+                          placement="top"
+                          popper-class="qms-contained-tooltip"
+                          :popper-options="FIXED_TOOLTIP_POPPER_OPTIONS"
+                        >
+                          <el-button
+                            class="qms-card-tool qms-card-tool--danger"
+                            circle
+                            :icon="Delete"
+                            :loading="deleting.isPending(rule.id)"
+                            :disabled="deleting.isPending(rule.id)"
+                            aria-label="删除目录监控"
+                          />
+                        </el-tooltip>
+                      </span>
+                    </template>
+                  </InlineConfirmPopover>
                 </div>
               </template>
             </EntityCard>
@@ -891,10 +889,6 @@ onMounted(() => {
 
 .runtime-error-alert {
   margin-top: 10px;
-}
-
-.rule-card :deep(.qms-entity-card__footer) {
-  padding: 12px 16px;
 }
 
 .card-tool-trigger {

@@ -540,9 +540,9 @@ func containsString(values []string, target string) bool {
 	return slices.Contains(values, target)
 }
 
-// refreshServerType 保留旧 Emby 私有调用的固定归属。
+// refreshServerType 保留旧 Emby 私有调用的固定归属（缺省或空值统一归为 Emby）。
 func refreshServerType(kinds ...MediaServerType) MediaServerType {
-	if len(kinds) == 0 {
+	if len(kinds) == 0 || kinds[0] == "" {
 		return MediaServerEmby
 	}
 	return kinds[0]

@@ -12,7 +12,7 @@
 
 模块编排严格遵循单向依赖与编译期强类型回调（已彻底移除弱类型事件总线 `helpers/eventbus.go` 与旧 `internal/openai`）：
 
-- **强类型跨层回调注册（`app/bootstrap.go:registerCrossLayerHooks()`）**：启动早期集中注册 `configsettings.RegisterModelHooks()`、`models.RegisterNotificationHooks(...)`、`emby.RegisterOrchestrationHooks()`、`transfer.RegisterHooks()`、`scrape.RegisterHooks()`、`models.SetOnAccountSourceChangedHook`、`models.SetDirectoryUploadPureUploadCleanupHook`、`models.SetStrmGenerationEnqueueHook`、`models.SetOnDownloadTaskStatusChangedHook`、`v115open.SetTokenInvalidCallback`、`openlist.SetTokenSaveCallback`、`synccron.SetBackupCronCallback` 及 `syncstrm.SetStrmSyncCompleteCallback`。`models` 与各网盘客户端包对上层零反向依赖。
+- **强类型跨层回调注册（`app/bootstrap.go:registerCrossLayerHooks()`）**：启动早期集中注册 `configsettings.RegisterModelHooks()`、`models.RegisterNotificationHooks(...)`、`emby.RegisterOrchestrationHooks()`、`transfer.RegisterHooks()`、`scrape.RegisterHooks()`、`models.SetOnAccountSourceChangedHook`、`models.SetDirectoryUploadPureUploadCleanupHook`、`models.SetStrmGenerationEnqueueHook`、`v115open.SetTokenInvalidCallback`、`openlist.SetTokenSaveCallback`、`synccron.SetBackupCronCallback` 及 `syncstrm.SetStrmSyncCompleteCallback`。`models` 与各网盘客户端包对上层零反向依赖。
 - **泛型有界传输队列（`internal/transfer/`）**：上传／下载共享 `transfer.Queue[T]`，执行逻辑与 115 收尾契约见 [上传和 STRM 后处理](upload-and-strm-processing.md#上传队列执行)。
 - **刮削运行时与 4 协议 AI 客户端（`internal/scrape/` + `internal/providers/ai/`）**：媒体流探测直调 `mediautil.FFprobe`（零本机 HTTP 自环回），整理后生成以 `source=scrape` 入队统一 `StrmGenerationPipeline`；AI 识别支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini` 四协议、跟随出站代理热生效、`5–300s` 超时与 `4 MiB` 响应上限。已落库电影刮削记录（`ScrapeMediaFile.ID > 0`）按 `movie_<id>` 隔离临时目录并配合目录级互斥与活跃引用计数（`EnsureMovieTmpDir`／`AcquireMovieTmpDir`）守卫清理，防止同目录多部电影并发刮削互删共享临时目录触发 `ENOENT`（同步兼容清理升级前遗留旧路径空目录）。
 
@@ -66,7 +66,7 @@ SyncStrm 创建 sync 记录并执行
 
 ## `sync` 记录与执行状态
 
-- **状态值与结果模型**：整数状态 `0` 待处理、`1` 进行中、`2` 已完成、`3` 失败、`4` 部分完成、`5` 扫描不完整、`6` 已取消；子状态区分处理网盘文件与本地核对。`scan_result` 聚合去重后的扫描失败原因（保护诊断脱敏并按唯一目录计数）及缺项清理结果（未知目录文件数不计作失败数）。
+- **状态值与结果模型**：整数状态 `0` 待处理、`1` 进行中、`2` 已完成、`3` 失败、`4` 部分完成、`5` 扫描不完整、`6` 已取消；子状态区分处理网盘文件与本地核对。`scan_summary_json`（热列，保存处理计数与缺项清理摘要，对外 JSON 仍以 `scan_result` 暴露）与 `scan_failures_json`（冷列，仅存在失败时落库，聚合去重后的扫描失败原因，保护诊断脱敏并按唯一目录计数；未知目录文件数不计作失败数，列表与首屏查询绝不读取该列）。
 - **目录边界、根定位与作用域暂停**：`SyncStrm` 仅处理目录同步（手动单文件已统一交由 `StrmGenerationPipeline` 处理）；执行器先取得 `syncscope` 范围并完成 115 根定位与范围交接，再按同步目录作用域引用计数（`SuspendScope`）暂停受影响的上传／下载候选并将过滤条件下推至 SQL，不暂停全局传输队列（同步完成／退出后立即释放并唤醒，细节见 [下载队列与共同生命周期](upload-and-strm-processing.md#下载队列与共同生命周期)）。
 - **元数据时间与校验规则**：
   - **115 官方时间基准**：外部接口 `upt`/`utime`（仅缺失／零值回退 `uppt`/`ptime`）为协议秒级时间，入库与内部对比统一转为 **UTC Unix 毫秒 `int64`**（本地 `Chtimes` 通过 `time.UnixMilli` 还原）。启用对比且远端严格较新触发下载（本地新且允许上传触发回传，字段见 [115 上传增强](upload-and-strm-processing.md#115-上传增强)）；跨网盘与本地 `mtime` 相等判定统一使用 `helpers.SameSecondUnixMilli` 做整秒对齐，mtime 不同但大小相同且远端有 SHA1 时流式计算本地 SHA1（前后复核大小与精确 `ModTime().UnixNano()` 防哈希期间文件变化），SHA1 相同则免传输仅对齐 mtime。

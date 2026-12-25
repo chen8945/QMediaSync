@@ -2176,6 +2176,24 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["local_diff_finished_at"] = localDiffFinishedAt
 		dst["remote_root_id"] = toString(old["base_cid"])
 		dst["failure_reason"] = toString(old["fail_reason"])
+		rawScanResult, err := nullableRawString(old["scan_result"])
+		if err != nil {
+			return fmt.Errorf("读取 syncs #%d scan_result 失败：%w", toUint(old["id"]), err)
+		}
+		summaryJSON, failuresJSON, err := models.SplitLegacySyncScanResultJSON(rawScanResult)
+		if err != nil {
+			return fmt.Errorf("拆分 syncs #%d scan_result 失败：%w", toUint(old["id"]), err)
+		}
+		if summaryJSON != nil {
+			dst["scan_summary_json"] = *summaryJSON
+		} else {
+			dst["scan_summary_json"] = nil
+		}
+		if failuresJSON != nil {
+			dst["scan_failures_json"] = *failuresJSON
+		} else {
+			dst["scan_failures_json"] = nil
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -3153,20 +3171,77 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 	}
 
 	// syncs
-	if err := pgRenameColumnsIfExist(tx, "syncs", [][2]string{
-		{"total", "total_files"},
-		{"finish_at", "finished_at"},
-		{"new_strm", "new_strm_count"},
-		{"new_meta", "new_meta_count"},
-		{"new_upload", "new_upload_count"},
-		{"net_file_start_at", "remote_scan_started_at"},
-		{"net_file_finish_at", "remote_scan_finished_at"},
-		{"local_file_start_at", "local_diff_started_at"},
-		{"local_file_finish_at", "local_diff_finished_at"},
-		{"base_cid", "remote_root_id"},
-		{"fail_reason", "failure_reason"},
-	}); err != nil {
-		return err
+	if tx.Migrator().HasTable("syncs") {
+		if err := pgRenameColumnsIfExist(tx, "syncs", [][2]string{
+			{"total", "total_files"},
+			{"finish_at", "finished_at"},
+			{"new_strm", "new_strm_count"},
+			{"new_meta", "new_meta_count"},
+			{"new_upload", "new_upload_count"},
+			{"net_file_start_at", "remote_scan_started_at"},
+			{"net_file_finish_at", "remote_scan_finished_at"},
+			{"local_file_start_at", "local_diff_started_at"},
+			{"local_file_finish_at", "local_diff_finished_at"},
+			{"base_cid", "remote_root_id"},
+			{"fail_reason", "failure_reason"},
+		}); err != nil {
+			return err
+		}
+		if err := tx.Exec(`ALTER TABLE "syncs" ADD COLUMN IF NOT EXISTS scan_summary_json text`).Error; err != nil {
+			return fmt.Errorf("添加 syncs.scan_summary_json 列失败：%w", err)
+		}
+		if err := tx.Exec(`ALTER TABLE "syncs" ADD COLUMN IF NOT EXISTS scan_failures_json text`).Error; err != nil {
+			return fmt.Errorf("添加 syncs.scan_failures_json 列失败：%w", err)
+		}
+		if tx.Migrator().HasColumn("syncs", "scan_result") {
+			var lastID uint
+			for {
+				var rows []struct {
+					ID         uint    `gorm:"column:id"`
+					ScanResult *string `gorm:"column:scan_result"`
+				}
+				if err := tx.Table("syncs").
+					Select("id, scan_result").
+					Where("id > ? AND scan_result IS NOT NULL", lastID).
+					Order("id ASC").
+					Limit(v75MigrationBatchSize).
+					Find(&rows).Error; err != nil {
+					return fmt.Errorf("读取旧 syncs.scan_result 失败：%w", err)
+				}
+				if len(rows) == 0 {
+					break
+				}
+				for _, row := range rows {
+					lastID = row.ID
+					summaryJSON, failuresJSON, err := models.SplitLegacySyncScanResultJSON(row.ScanResult)
+					if err != nil {
+						return fmt.Errorf("拆分 syncs #%d scan_result 失败：%w", row.ID, err)
+					}
+					var summaryVal, failuresVal any
+					if summaryJSON != nil {
+						summaryVal = *summaryJSON
+					}
+					if failuresJSON != nil {
+						failuresVal = *failuresJSON
+					}
+					if summaryVal == nil && failuresVal == nil {
+						continue
+					}
+					if err := tx.Exec(
+						`UPDATE "syncs" SET scan_summary_json = ?, scan_failures_json = ? WHERE id = ?`,
+						summaryVal, failuresVal, row.ID,
+					).Error; err != nil {
+						return fmt.Errorf("回填 syncs #%d 扫描结果拆列失败：%w", row.ID, err)
+					}
+				}
+				if len(rows) < v75MigrationBatchSize {
+					break
+				}
+			}
+			if err := pgDropColumnsIfExist(tx, "syncs", "scan_result"); err != nil {
+				return err
+			}
+		}
 	}
 
 	// sync_paths
@@ -4021,6 +4096,20 @@ func toString(v any) string {
 		return string(val)
 	default:
 		return fmt.Sprint(val)
+	}
+}
+
+func nullableRawString(v any) (*string, error) {
+	switch val := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		return &val, nil
+	case []byte:
+		s := string(val)
+		return &s, nil
+	default:
+		return nil, fmt.Errorf("不支持的文本列类型：%T", v)
 	}
 }
 
