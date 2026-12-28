@@ -314,8 +314,16 @@ describe('通知渠道失败反馈', () => {
     await click(form, '关闭')
     transport.read.mockResolvedValueOnce(failure())
     await openRules(0)
-    expect(dialog(wrapper, '渠道 A - 通知规则').find('.el-switch').exists()).toBe(false)
+    const failedRules = dialog(wrapper, '渠道 A - 通知规则')
+    expect(failedRules.find('.el-switch').exists()).toBe(false)
+    expect(failedRules.text()).toContain('加载通知规则失败')
+    expect(failedRules.text()).not.toContain('暂无通知规则')
     expect(ElMessage.error).toHaveBeenCalledExactlyOnceWith('通知渠道操作失败，请稍后重试')
+
+    await click(failedRules, '关闭')
+    transport.read.mockResolvedValueOnce(success([]))
+    await openRules(0)
+    expect(dialog(wrapper, '渠道 A - 通知规则').text()).toContain('暂无通知规则')
   })
 
   it.each(['success', 'failure'])(
@@ -327,7 +335,9 @@ describe('通知渠道失败反馈', () => {
       const current = createDeferred<ReturnType<typeof success>>()
       transport.read.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
       await click(wrapper, '通知规则')
-      await click(dialog(wrapper, '通知渠道 - 通知规则'), '关闭')
+      const form = dialog(wrapper, '通知渠道 - 通知规则')
+      await click(form, '关闭')
+      expect(form.get('.el-table__empty-text').text()).toBe('')
       await click(wrapper, '通知规则')
       old.resolve(
         outcome === 'success'
@@ -335,9 +345,9 @@ describe('通知渠道失败反馈', () => {
           : failure(),
       )
       await flushPromises()
-      const form = dialog(wrapper, '通知渠道 - 通知规则')
       expect(form.find('.el-switch').exists()).toBe(false)
       expect(form.find('.el-loading-mask').exists()).toBe(true)
+      expect(form.get('.el-table__empty-text').text()).toBe('')
       expect(ElMessage.error).not.toHaveBeenCalled()
       expect(console.error).not.toHaveBeenCalled()
       current.resolve(

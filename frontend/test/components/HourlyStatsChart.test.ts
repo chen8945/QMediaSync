@@ -183,14 +183,14 @@ describe('首页小时趋势', () => {
     const { wrapper, get } = await render(data([]))
     expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
     expect(wrapper.find('[tabindex="0"]').exists()).toBe(false)
-    const empty = wrapper.get('.chart-compact-empty')
+    const empty = wrapper.get('.chart-empty')
     expect(empty.text()).toContain('暂无请求趋势数据')
 
     get.mockResolvedValueOnce(response(data(hours)))
     await empty.get('button').trigger('click')
     await flushPromises()
     expect(get).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('.chart-compact-empty').exists()).toBe(false)
+    expect(wrapper.find('.chart-empty').exists()).toBe(false)
     expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
   })
 
@@ -743,7 +743,7 @@ describe('首页小时趋势', () => {
       await flushPromises()
       expect(wrapper.find('svg[role="img"]').exists()).toBe(false)
       get.mockResolvedValueOnce(response(data(hours)))
-      await wrapper.get('.chart-compact-empty button').trigger('click')
+      await wrapper.get('.chart-empty button').trigger('click')
       await flushPromises()
       expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
       // 不推进 400ms 定时器也直接保持焦点，证明由 watch(points) 立即完成清理

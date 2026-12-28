@@ -684,10 +684,14 @@ onBeforeUnmount(() => {
           点击图例显示数据
         </text>
       </svg>
-      <div v-else-if="!hourlyStatsLoading" class="chart-compact-empty">
-        <span>暂无请求趋势数据</span>
-        <el-button link type="primary" size="small" @click="loadHourlyStats()">重新加载</el-button>
-      </div>
+      <el-empty
+        v-else-if="!hourlyStatsLoading"
+        class="qms-compact-empty chart-empty"
+        description="暂无请求趋势数据"
+        :image-size="64"
+      >
+        <el-button size="small" plain @click="loadHourlyStats()">重新加载</el-button>
+      </el-empty>
     </div>
 
     <div v-if="points.length" class="chart-detail" aria-live="polite" aria-atomic="true">
@@ -1104,22 +1108,9 @@ svg {
   border-radius: var(--qms-radius-control, 10px);
 }
 
-.chart-compact-empty {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  align-self: stretch;
-  width: 100%;
+.chart-empty {
+  --qms-compact-empty-padding: 16px 12px;
   min-height: var(--chart-plot-height);
-  box-sizing: border-box;
-  padding: 20px 16px;
-  gap: 6px 8px;
-  text-align: center;
-  border-radius: var(--qms-radius-inner, 12px);
-  background: var(--qms-bg-grouped, var(--el-fill-color-light));
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary, var(--el-text-color-secondary));
 }
 
 .axis-labels {

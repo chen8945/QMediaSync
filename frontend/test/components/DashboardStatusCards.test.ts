@@ -34,7 +34,7 @@ describe('首页状态卡片加载与空态守卫', () => {
     })
     await nextTick()
 
-    expect(wrapper.find('.compact-empty-row').exists()).toBe(false)
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
     expect(wrapper.find('.status-badge').exists()).toBe(false)
 
     resolveStats({
@@ -76,7 +76,8 @@ describe('首页状态卡片加载与空态守卫', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('.compact-empty-row').exists()).toBe(true)
+    expect(wrapper.find('.el-empty').exists()).toBe(true)
+    expect(wrapper.get('.el-empty').text()).toContain('暂无接口统计数据')
   })
 
   it('VersionManager 加载中抑制空态，加载完成后渲染版本与构建时间', async () => {
@@ -95,7 +96,7 @@ describe('首页状态卡片加载与空态守卫', () => {
       },
     })
 
-    expect(wrapper.find('.empty-state-small').exists()).toBe(false)
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
 
     resolveVersion({
       status: 200,
@@ -109,7 +110,7 @@ describe('首页状态卡片加载与空态守卫', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('.empty-state-small').exists()).toBe(false)
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
     expect(wrapper.find('.system-info-list').exists()).toBe(true)
     expect(wrapper.get('.version-tag').text()).toBe('v1.2.3')
     expect(wrapper.get('.info-row--action').text()).toContain('前往版本更新')

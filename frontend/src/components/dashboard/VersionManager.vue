@@ -68,10 +68,14 @@ const goToUpdatePage = () => {
         </span>
       </button>
     </div>
-    <div v-else-if="!versionLoading" class="compact-empty-row">
-      <span class="compact-empty-text">暂无法读取版本信息</span>
-      <el-button link type="primary" size="small" @click="goToUpdatePage">前往版本更新</el-button>
-    </div>
+    <el-empty
+      v-else-if="!versionLoading"
+      class="qms-compact-empty system-info-empty"
+      description="暂无法读取版本信息"
+      :image-size="48"
+    >
+      <el-button size="small" plain @click="goToUpdatePage">前往版本更新</el-button>
+    </el-empty>
   </DashboardCard>
 </template>
 
@@ -86,16 +90,8 @@ const goToUpdatePage = () => {
   padding: 6px 2px;
 }
 
-.compact-empty-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
+.system-info-empty {
+  flex: 1 1 auto;
 }
 
 .info-label {
@@ -156,11 +152,6 @@ const goToUpdatePage = () => {
 
 .info-action-arrow {
   font-size: 12px;
-}
-
-.empty-state-small {
-  padding: 16px;
-  text-align: center;
 }
 
 /* 独占宽行时将三条信息横向排布，避免大屏单列中间出现大段留白。 */

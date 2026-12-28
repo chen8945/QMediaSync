@@ -151,9 +151,12 @@ const lastThrottleAbsoluteText = computed(() =>
       </div>
     </div>
 
-    <div v-else-if="!queueStatsLoading" class="compact-empty-row">
-      <span class="compact-empty-text">暂无接口统计数据</span>
-    </div>
+    <el-empty
+      v-else-if="!queueStatsLoading"
+      class="qms-compact-empty stats-empty"
+      description="暂无接口统计数据"
+      :image-size="56"
+    />
   </DashboardCard>
 </template>
 
@@ -166,15 +169,8 @@ const lastThrottleAbsoluteText = computed(() =>
   padding: 6px 2px;
 }
 
-.compact-empty-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px 12px;
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
+.stats-empty {
+  flex: 1 1 auto;
 }
 
 .status-badge {
@@ -379,11 +375,6 @@ const lastThrottleAbsoluteText = computed(() =>
   margin-left: 3px;
   font-size: var(--qms-font-size-micro, 12px);
   font-weight: 500;
-}
-
-.empty-state {
-  padding: 28px 16px;
-  text-align: center;
 }
 
 @media (max-width: 768px) {

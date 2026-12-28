@@ -223,12 +223,16 @@ const getStatusLabel = (status: string): string => {
       </div>
     </template>
 
-    <div v-else-if="!loading" class="activities-empty compact-empty-row">
-      <span class="compact-empty-text">暂无最近活动</span>
-      <el-button link type="primary" size="small" @click="emit('navigate', '/sync-directories')">
+    <el-empty
+      v-else-if="!loading"
+      class="qms-compact-empty"
+      description="暂无最近活动"
+      :image-size="52"
+    >
+      <el-button size="small" plain @click="emit('navigate', '/sync-directories')">
         前往同步目录
       </el-button>
-    </div>
+    </el-empty>
   </DashboardCard>
 </template>
 
@@ -262,18 +266,6 @@ const getStatusLabel = (status: string): string => {
 
 .activities-skeleton {
   padding: 6px 2px;
-}
-
-.compact-empty-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
 }
 
 @media (hover: hover) {
@@ -360,7 +352,6 @@ const getStatusLabel = (status: string): string => {
   font-weight: 500;
 }
 
-.activities-empty,
 .activities-unavailable {
   padding: 14px 12px;
   text-align: center;

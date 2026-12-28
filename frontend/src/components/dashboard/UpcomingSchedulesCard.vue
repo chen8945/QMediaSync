@@ -145,8 +145,12 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
       </div>
     </template>
 
-    <div v-else-if="!loading" class="schedules-empty compact-empty-row">
-      <span class="compact-empty-text">暂未启用定时任务</span>
+    <el-empty
+      v-else-if="!loading"
+      class="qms-compact-empty"
+      description="暂未启用定时任务"
+      :image-size="52"
+    >
       <div class="schedules-empty-actions">
         <el-button size="small" plain @click="emit('navigate', '/sync-directories')">
           配置同步定时
@@ -155,7 +159,7 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
           配置自动备份
         </el-button>
       </div>
-    </div>
+    </el-empty>
   </DashboardCard>
 </template>
 
@@ -254,19 +258,6 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
   padding: 6px 2px;
 }
 
-.compact-empty-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 10px 12px;
-  border-radius: var(--qms-radius-inner);
-  background: var(--qms-bg-grouped);
-  font-size: var(--qms-font-size-sub, 13px);
-  color: var(--qms-text-secondary);
-}
-
 .schedule-kind.kind-maintenance {
   background: var(--qms-bg-track, var(--el-fill-color));
   color: var(--qms-text-regular, var(--el-text-color-regular));
@@ -316,10 +307,6 @@ const resolveScheduleRoute = (item: DashboardUpcomingTaskItem): string => {
 
 .schedules-toggle-btn {
   font-size: var(--qms-font-size-micro, 12px);
-}
-
-.schedules-empty {
-  padding: 12px 0;
 }
 
 .schedules-empty-actions {

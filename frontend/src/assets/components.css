@@ -895,6 +895,19 @@
   unicode-bidi: isolate;
 }
 
+/* 紧凑空态的选择器权重高于 Element Plus 默认规则，不依赖样式加载顺序。 */
+.el-empty.qms-compact-empty {
+  --el-empty-padding: var(--qms-compact-empty-padding, 12px 8px);
+  --el-empty-description-margin-top: 8px;
+  --el-empty-bottom-margin-top: 10px;
+  width: 100%;
+}
+
+.qms-compact-empty .el-empty__description p {
+  font-size: var(--qms-font-size-sub, 13px);
+  line-height: 1.4;
+}
+
 /* 主题切换 View Transitions 圆形扩散视图层控制 */
 ::view-transition-old(root),
 ::view-transition-new(root) {

@@ -275,11 +275,13 @@
       :close-on-click-modal="false"
       :before-close="handleRulesDialogBeforeClose"
       top="5dvh"
+      @close="rulesRequestGate.invalidate"
     >
       <el-table
         class="qms-table"
         :data="currentRules"
         row-key="event_type"
+        empty-text=""
         v-loading="rulesLoading"
         style="width: 100%"
       >
@@ -311,6 +313,14 @@
             />
           </template>
         </el-table-column>
+        <template #empty>
+          <el-empty
+            v-if="!rulesLoading"
+            class="qms-compact-empty"
+            :description="rulesLoadFailed ? '加载通知规则失败' : '暂无通知规则'"
+            :image-size="60"
+          />
+        </template>
       </el-table>
 
       <template #footer>
@@ -587,6 +597,7 @@ const editingChannel = ref<NotificationChannel | null>(null)
 const currentChannel = ref<NotificationChannel | null>(null)
 const currentRules = ref<RuleWithStatus[]>([])
 const rulesLoading = ref(false)
+const rulesLoadFailed = ref(false)
 
 const formatRuleTimestamp = (rule: Partial<NotificationRule>): string => {
   const timestamp =
@@ -612,10 +623,6 @@ const editSubmitGate = useActiveRequestGate({
   isActive: () => editDialogVisible.value,
 })
 
-const invalidateRulesRequest = () => {
-  rulesRequestGate.invalidate()
-  rulesLoading.value = false
-}
 const invalidateEditRequest = () => {
   editRequestGate.invalidate()
 }
@@ -628,7 +635,6 @@ const invalidateEditSubmit = () => {
   updating.value = false
 }
 
-watch(rulesDialogVisible, () => invalidateRulesRequest(), { flush: 'sync' })
 watch(
   createDialogVisible,
   (visible) => {
@@ -997,6 +1003,7 @@ const showRulesDialog = async (channel: NotificationChannel) => {
 const loadRules = async (channelId: number) => {
   const requestId = rulesRequestGate.next()
   currentRules.value = []
+  rulesLoadFailed.value = false
   rulesLoading.value = true
   try {
     const data = await fetchNotificationRules(http, channelId)
@@ -1006,7 +1013,10 @@ const loadRules = async (channelId: number) => {
       _updating: false,
     }))
   } catch (error: unknown) {
-    if (rulesRequestGate.isCurrent(requestId)) reportError(error, '加载通知规则失败')
+    if (rulesRequestGate.isCurrent(requestId)) {
+      rulesLoadFailed.value = true
+      reportError(error, '加载通知规则失败')
+    }
   } finally {
     if (rulesRequestGate.isCurrent(requestId)) rulesLoading.value = false
   }
