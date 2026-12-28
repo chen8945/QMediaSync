@@ -7,6 +7,11 @@ vi.mock('@/constants/http', () => ({
 }))
 
 import AppLogViewer from '@/components/log/AppLogViewer.vue'
+import GlobalRuntimeLogDialog from '@/components/shell/GlobalRuntimeLogDialog.vue'
+import {
+  openRuntimeLogDialog,
+  resetRuntimeLogDialogForTests,
+} from '@/composables/useRuntimeLogDialog'
 
 enableAutoUnmount(afterEach)
 
@@ -88,6 +93,44 @@ describe('AppLogViewer', () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     MockEventSource.instances = []
+  })
+
+  it('关闭运行日志时取消快照并保留加载画面，退场中重开只接受新会话结果', async () => {
+    let finishPrevious!: (response: Response) => void
+    const previousResponse = new Promise<Response>((resolve) => {
+      finishPrevious = resolve
+    })
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockReturnValueOnce(previousResponse)
+      .mockResolvedValueOnce(
+        logReply([{ level: 'info', timestamp: 't', message: '新会话日志', cursor: 20 }], 0, 20),
+      )
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('EventSource', MockEventSource)
+    openRuntimeLogDialog()
+    const wrapper = mount(GlobalRuntimeLogDialog, { global: { stubs: { transition: false } } })
+
+    try {
+      await flushPromises()
+      const oldSignal = fetch.mock.calls[0]?.[1]?.signal
+      expect(wrapper.find('.logs .el-loading-mask').exists()).toBe(true)
+      await wrapper.get('.el-dialog__headerbtn').trigger('click')
+      expect(oldSignal?.aborted).toBe(true)
+      expect(wrapper.find('.logs .el-loading-mask').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('暂无日志内容')
+
+      openRuntimeLogDialog()
+      finishPrevious(
+        logReply([{ level: 'info', timestamp: 't', message: '过期日志', cursor: 10 }], 0, 10),
+      )
+      await flushPromises()
+      expect(wrapper.text()).toContain('新会话日志')
+      expect(wrapper.text()).not.toContain('过期日志')
+      expect(MockEventSource.instances).toHaveLength(1)
+    } finally {
+      resetRuntimeLogDialogForTests()
+    }
   })
 
   it('已结束任务仍可清空显示，保留日志文件操作', async () => {

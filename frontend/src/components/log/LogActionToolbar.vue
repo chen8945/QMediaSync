@@ -47,7 +47,7 @@ const emit = defineEmits<{
         :popper-options="TOOLTIP_POPPER_OPTIONS"
       >
         <el-button
-          type="primary"
+          :type="isRealtimeSessionActive ? undefined : 'primary'"
           :icon="Connection"
           aria-label="连接实时日志"
           size="small"

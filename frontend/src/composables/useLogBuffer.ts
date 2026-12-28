@@ -47,10 +47,13 @@ export function useLogBuffer() {
     }
     if (!timer) timer = setTimeout(flush, 100)
   }
-  const clear = () => {
+  const discardPending = () => {
     cancel()
     pending = []
     pendingBytes = 0
+  }
+  const clear = () => {
+    discardPending()
     logs.value = []
   }
   const replace = (entries: LogEntry[]) => {
@@ -58,5 +61,5 @@ export function useLogBuffer() {
     logs.value = bounded(entries).map(identify)
   }
   onScopeDispose(clear)
-  return { logs, append, flush, replace, clear }
+  return { logs, append, flush, replace, clear, discardPending }
 }

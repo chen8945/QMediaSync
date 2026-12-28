@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { nextTick, ref, useTemplateRef, watch } from 'vue'
 import AppLogViewer from '@/components/log/AppLogViewer.vue'
 import {
   closeRuntimeLogDialog,
@@ -7,85 +7,98 @@ import {
   runtimeLogDialogOpen,
 } from '@/composables/useRuntimeLogDialog'
 
-const logViewerRef = useTemplateRef<{ disconnect?: () => void }>('logViewerRef')
+const logViewerRef = useTemplateRef<InstanceType<typeof AppLogViewer>>('logViewerRef')
+const titleRef = useTemplateRef<HTMLElement>('titleRef')
+const session = ref(0)
 
-const dialogVisible = computed({
-  get: () => runtimeLogDialogOpen.value,
-  set: (value: boolean) => {
-    if (!value) {
-      closeRuntimeLogDialog()
-    }
+watch(
+  runtimeLogDialogOpen,
+  (isOpen) => {
+    // 重新打开时，即使上一次退场尚未结束，也使用独立的日志会话。
+    if (isOpen) session.value++
+    else logViewerRef.value?.stopForClose()
   },
-})
+  { flush: 'sync' },
+)
 
-const handleDialogClose = () => {
-  logViewerRef.value?.disconnect?.()
+const focusTitle = () => {
+  const title = titleRef.value
+  if (title && document.activeElement === title.closest('.el-dialog')) {
+    title.focus({ preventScroll: true })
+  }
 }
 
-const handleDialogClosed = () => {
+const restoreFocus = () => {
   void nextTick(() => {
-    if (runtimeLogDialogOpen.value) return
-    restoreRuntimeLogReturnFocus()
+    if (!runtimeLogDialogOpen.value) restoreRuntimeLogReturnFocus()
   })
 }
-
-watch(runtimeLogDialogOpen, (isOpen, wasOpen) => {
-  if (!isOpen && wasOpen) {
-    logViewerRef.value?.disconnect?.()
-  }
-})
 </script>
 
 <template>
   <el-dialog
-    v-model="dialogVisible"
-    title="运行日志"
+    :model-value="runtimeLogDialogOpen"
     class="log-dialog"
-    :fullscreen="true"
-    :close-on-click-modal="true"
-    :close-on-press-escape="true"
-    :show-close="true"
-    :destroy-on-close="true"
-    @close="handleDialogClose"
-    @closed="handleDialogClosed"
+    fullscreen
+    destroy-on-close
+    :close-on-click-modal="false"
+    :before-close="() => closeRuntimeLogDialog()"
+    transition="qms-runtime-log"
+    @opened="focusTitle"
+    @close-auto-focus="restoreFocus"
   >
-    <div class="log-dialog-content">
-      <AppLogViewer
-        v-if="dialogVisible"
-        ref="logViewerRef"
-        log-path="app.log"
-        :is-real-time="true"
-        fullscreen
-      />
-    </div>
+    <template #header="{ titleId, titleClass }">
+      <h2 :id="titleId" ref="titleRef" :class="titleClass" tabindex="-1">运行日志</h2>
+    </template>
+    <AppLogViewer
+      :key="session"
+      ref="logViewerRef"
+      log-path="app.log"
+      :is-real-time="true"
+      fullscreen
+    />
   </el-dialog>
 </template>
 
 <style scoped>
-.log-dialog-content {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
+:global(.qms-runtime-log-enter-active) {
+  transition: opacity var(--qms-duration-base) var(--qms-ease-out);
+}
+
+:global(.qms-runtime-log-leave-active) {
+  transition: opacity var(--qms-duration-fast) var(--qms-ease-out);
+  pointer-events: none;
+}
+
+:global(.qms-runtime-log-enter-from),
+:global(.qms-runtime-log-leave-to) {
+  opacity: 0;
+}
+
+h2 {
+  margin: 0;
 }
 
 :global(.el-dialog.is-fullscreen.log-dialog) {
+  --runtime-log-gutter: 16px;
   display: flex;
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
   max-height: 100dvh;
+  margin: 0;
   padding: 0;
   overflow: hidden;
   border: 0;
   border-radius: 0;
+  box-shadow: none;
 }
 
 :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__header) {
   flex: 0 0 auto;
-  padding: calc(12px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px))
-    12px max(20px, env(safe-area-inset-left, 0px));
+  padding: calc(12px + env(safe-area-inset-top, 0px))
+    max(var(--runtime-log-gutter), env(safe-area-inset-right, 0px)) 12px
+    max(var(--runtime-log-gutter), env(safe-area-inset-left, 0px));
   margin: 0;
   border-bottom: 1px solid var(--qms-hairline, var(--el-border-color-lighter));
 }
@@ -95,20 +108,32 @@ watch(runtimeLogDialogOpen, (isOpen, wasOpen) => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 12px max(16px, env(safe-area-inset-right, 0px))
-    calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  padding: 12px max(var(--runtime-log-gutter), env(safe-area-inset-right, 0px))
+    calc(12px + env(safe-area-inset-bottom, 0px))
+    max(var(--runtime-log-gutter), env(safe-area-inset-left, 0px));
   overflow: hidden;
 }
 
 @media (max-width: 768px) {
+  :global(.el-dialog.is-fullscreen.log-dialog) {
+    --runtime-log-gutter: 12px;
+  }
+
   :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__header) {
-    padding: calc(10px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px))
-      10px max(14px, env(safe-area-inset-left, 0px));
+    padding-block: calc(10px + env(safe-area-inset-top, 0px)) 10px;
   }
 
   :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__body) {
-    padding: 8px max(10px, env(safe-area-inset-right, 0px))
-      calc(10px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+    padding-block: 8px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  :global(.el-dialog.is-fullscreen.log-dialog .el-dialog__headerbtn) {
+    min-width: 44px;
+    min-height: 44px;
+    inset-block-start: env(safe-area-inset-top, 0px);
+    inset-inline-end: env(safe-area-inset-right, 0px);
   }
 }
 </style>

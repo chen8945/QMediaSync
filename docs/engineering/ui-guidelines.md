@@ -89,6 +89,7 @@
 ## 细节打磨规则
 
 - **频率预算与可打断非对称过渡**：高频（`>100次/日`）与键盘唤起动作（如 `QuickJumpPalette`、右键菜单）打开时应做到瞬时响应（`0ms` 或极短微过渡），标准交互反馈控制在 `<=300ms`；浮层遵循「进场从容（`180–240ms --qms-ease-out`）、退场干脆（`100–150ms` 同样使用强 `--qms-ease-out` 配更小位移，禁止慢起步 `ease-in`）」；锚定浮层（下拉/Popover/Tooltip）设置贴近触发边的 `transform-origin`、位移 `6–12px`、缩放起点 `0.95–0.98`（绝不 `scale(0)`）；共享过渡优先使用 CSS `transition` 保证随时可打断，退场开始即刻设 `pointer-events: none` 防遮挡点击，状态变更在点击当下同步生效（绝不依赖 `transitionend` 且禁止以锁变量阻断连点）；弹窗关闭时立即使在途读取结果失效，退场期间保留原有内容或加载占位的布局；入场 `@keyframes` 只声明 `from` 与 `both` 使终态不依赖动画；默认初始挂载状态不播放入场动画；路由切换 `<Transition name="qms-page">` 仅做纯 `opacity` 淡入，严禁对路由根节点施加 `transform`；新增复杂动效需在开发者工具放慢至 10–25% 逐帧排查。
+- **全屏运行日志**：使用 `el-dialog` 与 `100dvh`，全屏窗体直角、无描边和阴影，内部保留日志卡片分组。窄屏保持紧凑的筛选和工具栏，图标按钮通过透明命中区扩大点击范围。沿用 `180ms` 淡入、`120ms` 淡出及系统减弱动效规则。关闭时立即停止日志订阅和在途读取，保留当前正文或加载占位至退场结束，重开启动独立会话。全屏日志视口隔离滚动链，任务详情内嵌日志在滚动边界交还给页面。
 - **减弱动画、降透明与高对比度适配**：在 `@media (prefers-reduced-motion: reduce)` 下移除位移、缩放、弹跳与重排过渡，保留短时原地淡入及 `.el-icon.is-loading` / `.qms-spin` / `.el-loading-spinner .path` 的慢速旋转，持续传达后台进行中反馈（同时兼容纯 JS 动效如统计折线入场检测）；按需适配 `prefers-reduced-transparency` 与 `prefers-contrast: more`。
 - **深浅主题同步切换**：`setTheme()` 在支持且未开启减弱动画时使用 `document.startViewTransition` 整屏统一过渡（可按需采用圆形触发点双向扩散）；不支持 View Transitions 的浏览器在同步修改 `data-theme` 与 `.dark` 时临时禁用全页组件 `transition` 并在单帧后移除，防止各元素过渡时长不一产生半明半暗错位帧。
 - **零抖动微交互与意图延时**：

@@ -8,7 +8,7 @@
       <template #header>
         <div class="card-header">
           <div class="header-title-group">
-            <h2 class="card-title">日志查看器</h2>
+            <h2 v-if="!props.fullscreen" class="card-title">日志查看器</h2>
             <LogLevelFilter v-model="selectedLogLevels" />
           </div>
           <div class="header-actions">
@@ -19,7 +19,7 @@
               :download-disabled="!props.logPath.trim()"
               :compact="isMobile"
               @connect="connect"
-              @disconnect="stop"
+              @disconnect="stop()"
               @clear="clearLogs"
               @view="viewLogs"
               @download="downloadLogs"
@@ -202,10 +202,8 @@ const recovering = ref(false)
 const isConnected = computed(() => streamConnectionState.value === 'connected')
 const isSessionActive = computed(
   () =>
-    Boolean(stream.value) ||
     recovering.value ||
-    streamConnectionState.value === 'connecting' ||
-    streamConnectionState.value === 'reconnecting',
+    (streamConnectionState.value !== 'idle' && streamConnectionState.value !== 'unsupported'),
 )
 const loading = ref(false)
 const logsContainer = useTemplateRef<HTMLElement>('logsContainer')
@@ -257,11 +255,11 @@ let controller: AbortController | null = null
 let liveRequested = false
 let closedRecoveryAttempted = false
 
-const cancelRequest = () => {
+const cancelRequest = (preserveView = false) => {
   requestID++
   controller?.abort()
   controller = null
-  loading.value = false
+  if (!preserveView) loading.value = false
 }
 const cancelHistory = scrolling.cancel
 const addSystemLog = (message: string, level: LogEntry['level'] = 'info') => {
@@ -323,22 +321,26 @@ const loadInitialLogs = async (resetHistory = false): Promise<boolean> => {
     }
   }
 }
-const disconnect = (current = stream.value) => {
+const disconnect = (current = stream.value, preserveView = false) => {
   if (current && stream.value !== current) return
   stream.value = null
   unregisterStream?.()
   unregisterStream = null
   current?.close()
-  streamConnectionState.value = 'idle'
-  buffer.flush()
+  if (preserveView) {
+    buffer.discardPending()
+  } else {
+    streamConnectionState.value = 'idle'
+    buffer.flush()
+  }
 }
-const stop = () => {
+const stop = (preserveView = false) => {
   liveRequested = false
   recoveryID += 1
-  recovering.value = false
-  cancelRequest()
-  cancelHistory()
-  disconnect()
+  if (!preserveView) recovering.value = false
+  cancelRequest(preserveView)
+  cancelHistory(preserveView)
+  disconnect(stream.value, preserveView)
 }
 const recover = async (reset: boolean) => {
   if (recovering.value) return
@@ -535,7 +537,7 @@ const downloadLogs = () =>
     emptyMessage: '请输入日志文件路径',
     errorPrefix: '下载日志失败',
   })
-defineExpose({ disconnect: stop, refresh: loadInitialLogs })
+defineExpose({ stopForClose: () => stop(true), refresh: loadInitialLogs })
 </script>
 
 <style scoped>
@@ -594,6 +596,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
+  overscroll-behavior: contain;
 }
 
 .log-viewer-container.is-fullscreen .log-info {
@@ -655,7 +658,6 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   height: var(--log-viewer-height, calc(100dvh - 320px));
   overflow-y: auto;
   overflow-anchor: none;
-  overscroll-behavior: contain;
   background-color: var(--qms-code-pre-bg, var(--qms-bg-subtle, var(--el-fill-color-light)));
   font-family: var(--qms-font-mono);
   font-size: var(--qms-font-size-sub, 13px);
@@ -670,7 +672,7 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   display: flex;
   justify-content: center;
   pointer-events: none;
-  z-index: 2;
+  z-index: var(--qms-z-sticky);
 }
 
 .return-latest-pill {
@@ -879,6 +881,34 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
   }
 }
 
+@media (pointer: coarse), (max-width: 768px) {
+  .log-viewer-container.is-fullscreen .header-actions {
+    padding-block: 8px;
+  }
+
+  .log-viewer-container.is-fullscreen .header-actions :deep(.log-action-toolbar) {
+    row-gap: 18px;
+  }
+
+  .log-viewer-container.is-fullscreen .header-actions :deep(.el-button) {
+    position: relative;
+    min-width: 44px;
+  }
+
+  /* 扩大图标按钮命中区，保留紧凑工具栏的可见高度。 */
+  .log-viewer-container.is-fullscreen .header-actions :deep(.el-button)::after {
+    position: absolute;
+    inset: 50% 0 auto;
+    height: 44px;
+    transform: translateY(-50%);
+    content: '';
+  }
+
+  .log-viewer-container.is-fullscreen .return-latest-pill {
+    min-height: 44px;
+  }
+}
+
 /* 移动端适配 */
 @media (max-width: 768px) {
   .log-card :deep(.el-card__header) {
@@ -903,10 +933,6 @@ defineExpose({ disconnect: stop, refresh: loadInitialLogs })
     align-items: stretch;
     flex-direction: column;
     gap: 6px;
-  }
-
-  .log-viewer-container.is-fullscreen .card-title {
-    display: none;
   }
 
   .header-actions {

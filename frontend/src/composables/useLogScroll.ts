@@ -218,10 +218,12 @@ export function useLogScroll(
     observer = new ResizeObserver(handleContainerResize)
     syncContainerObserver()
   })
-  const cancel = () => {
+  let suspended = false
+  const cancel = (preserveView = false) => {
     controller?.abort()
     controller = null
-    historyLoading.value = false
+    if (preserveView) suspended = true
+    else historyLoading.value = false
   }
   const returnLatest = () => {
     cancel()
@@ -271,6 +273,7 @@ export function useLogScroll(
   }
   const load = async (direction: number) => {
     if (
+      suspended ||
       (loading.value && !logs.value.length && !history.value) ||
       historyLoading.value ||
       !levels.value.length
@@ -365,7 +368,7 @@ export function useLogScroll(
     if (!historyError.value && atEdge(direction)) void load(direction)
   }
   const handleScroll = () => {
-    if (!container.value || adjusting) return
+    if (!container.value || adjusting || suspended) return
     syncViewportHeight()
     const previous = top.value
     top.value = container.value.scrollTop
