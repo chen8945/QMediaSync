@@ -426,13 +426,68 @@ describe('AppConcurrencySettings 并发与限流', () => {
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
   })
 
-  it('校验最大等待间隔不能小于初始等待间隔，合法退避与次数上限可正常保存', async () => {
-    const { http, findFormItem, save } = await mountSettings()
+  it('校验最大等待间隔不能小于初始等待间隔，合法退避与次数上限可正常保存并实时展示生效摘要', async () => {
+    const { wrapper, http, findFormItem, save } = await mountSettings({
+      upload_rapid_wait_skip_upload: 0,
+    })
 
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：从 1 分钟起逐步拉长至 15 分钟重试，最多 5 次或 30 分钟（先到为准），未命中则正常上传',
+    )
+
+    // 固定间隔（maxInterval=0）+ 仅时长上限 + 跳过上传
+    findFormItem('最大等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    findFormItem('最大等待次数')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    findFormItem('等待结束后跳过真实上传')
+      .getComponent({ name: 'ElSwitch' })
+      .vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').classes()).not.toContain('is-warning')
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：每 1 分钟固定重试一次，最多等待 30 分钟，未命中则跳过上传',
+    )
+
+    // 固定间隔（maxInterval === interval）+ 仅次数上限 + 正常上传
+    findFormItem('最大等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 60)
+    findFormItem('等待超时')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    findFormItem('最大等待次数')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 4)
+    findFormItem('等待结束后跳过真实上传')
+      .getComponent({ name: 'ElSwitch' })
+      .vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：每 1 分钟固定重试一次，最多重试 4 次，未命中则正常上传',
+    )
+
+    // 异常空值触发告警摘要
+    findFormItem('初始等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', null)
+    await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').classes()).toContain('is-warning')
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe('当前生效：请填写有效的初始等待间隔')
+
+    findFormItem('初始等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 60)
     findFormItem('最大等待间隔')
       .getComponent({ name: 'ElInputNumber' })
       .vm.$emit('update:modelValue', 30)
     await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').classes()).toContain('is-warning')
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：最大等待间隔不能小于初始等待间隔',
+    )
     await save()
     expect(http.post).not.toHaveBeenCalled()
     expect(ElNotification.error).toHaveBeenLastCalledWith(
@@ -444,11 +499,33 @@ describe('AppConcurrencySettings 并发与限流', () => {
 
     findFormItem('最大等待间隔')
       .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    findFormItem('等待超时')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    findFormItem('最大等待次数')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 0)
+    await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').classes()).toContain('is-warning')
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：等待超时与最大次数均为 0，不会进入秒传等待',
+    )
+
+    findFormItem('最大等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
       .vm.$emit('update:modelValue', 600)
+    findFormItem('等待超时')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 1800)
     findFormItem('最大等待次数')
       .getComponent({ name: 'ElInputNumber' })
       .vm.$emit('update:modelValue', 8)
     await flushPromises()
+    expect(wrapper.get('.rapid-wait-summary').classes()).not.toContain('is-warning')
+    expect(wrapper.get('.rapid-wait-summary').text()).toBe(
+      '当前生效：从 1 分钟起逐步拉长至 10 分钟重试，最多 8 次或 30 分钟（先到为准），未命中则正常上传',
+    )
     await save()
     expect(http.post).toHaveBeenCalledTimes(1)
     expect(http.post.mock.calls[0]?.[1]).toMatchObject({

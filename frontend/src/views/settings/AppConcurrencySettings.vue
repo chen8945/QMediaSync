@@ -93,7 +93,7 @@
         <SettingRow
           label="启用秒传等待"
           prop="uploadRapidWaitEnabled"
-          description="上传初始化未命中秒传时，按配置重复尝试秒传，默认关闭"
+          description="无法立即秒传时，稍后再重试几次，默认关闭"
         >
           <el-switch
             v-model="formData.uploadRapidWaitEnabled"
@@ -108,7 +108,7 @@
           <SettingRow
             label="最小等待文件大小"
             prop="uploadRapidWaitMinSizeMiB"
-            description="小于该大小的文件不进入秒传等待，设置为 0 表示不限制"
+            description="小于该大小的文件直接上传，不等待；0 表示不限"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -132,7 +132,7 @@
           <SettingRow
             label="强制等待文件大小"
             prop="uploadRapidWaitForceSizeMiB"
-            description="达到该大小的文件忽略最小大小限制强制进入秒传等待，进入后仍遵循次数与时长上限；设置为 0 表示不启用"
+            description="达到该大小时忽略最小大小限制，仍按次数与时长上限等待；0 表示不启用"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -156,7 +156,7 @@
           <SettingRow
             label="初始等待间隔"
             prop="uploadRapidWaitIntervalSeconds"
-            description="未命中秒传时的初始重试间隔；当最大等待间隔大于该值时自动按 2 倍递增并叠加 ±10% 抖动"
+            description="首次重试前的等待时间；最大间隔更大时会自动拉长间隔"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -177,7 +177,7 @@
           <SettingRow
             label="最大等待间隔"
             prop="uploadRapidWaitMaxIntervalSeconds"
-            description="退避递增的封顶间隔；设置为 0 或等于初始等待间隔时保持固定间隔不递增"
+            description="重试间隔拉长的上限；0 或等于初始间隔时保持固定间隔"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -198,7 +198,7 @@
           <SettingRow
             label="等待超时"
             prop="uploadRapidWaitTimeoutSeconds"
-            description="最长等待时长，与最大等待次数先到先触发；设置为 0 表示不限时长，两者均设为 0 表示不等待"
+            description="最长等待时间，与最大次数先到为准；0 表示不限时长"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -219,7 +219,7 @@
           <SettingRow
             label="最大等待次数"
             prop="uploadRapidWaitMaxAttempts"
-            description="最多重复尝试秒传的次数（跨重启累计），与等待超时先到先触发；设置为 0 表示不限次数"
+            description="最多累计重试几次，与等待超时先到为准；0 表示不限次数"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -240,7 +240,7 @@
           <SettingRow
             label="等待结束后跳过真实上传"
             prop="uploadRapidWaitSkipUpload"
-            description="开启后，达到等待超时或最大次数仍未命中秒传时不会进入分片上传，该任务不会生成后续 STRM"
+            description="开启后，等完仍无法秒传时直接跳过，不上传也不生成 STRM"
           >
             <el-switch
               v-model="formData.uploadRapidWaitSkipUpload"
@@ -250,6 +250,15 @@
               :disabled="loading || !formData.uploadRapidWaitEnabled"
             />
           </SettingRow>
+
+          <p
+            class="rapid-wait-summary qms-tabular"
+            :class="{ 'is-warning': rapidWaitSummary.warning }"
+            role="status"
+            aria-live="polite"
+          >
+            {{ rapidWaitSummary.text }}
+          </p>
         </div>
       </SettingSection>
 
@@ -410,6 +419,7 @@ import {
   type LosslessMiBBaseline,
 } from '@/utils/fileSizeUtils'
 import { validateIntegerRange } from '@/utils/formValidation'
+import { formatDuration } from '@/utils/timeUtils'
 import { useHttpClient } from '@/http/client'
 import { parseHttpError } from '@/http/errors'
 import {
@@ -490,6 +500,71 @@ const minSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(
 const forceSizeBaseline = reactive<LosslessMiBBaseline>(createLosslessMiBBaseline(0))
 const minSizeExactHint = computed(() => formatExactBytesHint(minSizeBaseline))
 const forceSizeExactHint = computed(() => formatExactBytesHint(forceSizeBaseline))
+
+const rapidWaitSummary = computed<{ text: string; warning: boolean }>(() => {
+  const interval = formData.uploadRapidWaitIntervalSeconds
+  const maxInterval = formData.uploadRapidWaitMaxIntervalSeconds
+  const timeout = formData.uploadRapidWaitTimeoutSeconds
+  const maxAttempts = formData.uploadRapidWaitMaxAttempts
+
+  if (
+    typeof interval !== 'number' ||
+    !Number.isInteger(interval) ||
+    interval < RAPID_WAIT_LIMITS.intervalSeconds.min ||
+    interval > RAPID_WAIT_LIMITS.intervalSeconds.max
+  ) {
+    return { text: '当前生效：请填写有效的初始等待间隔', warning: true }
+  }
+  if (
+    typeof maxInterval !== 'number' ||
+    !Number.isInteger(maxInterval) ||
+    maxInterval < RAPID_WAIT_LIMITS.maxIntervalSeconds.min ||
+    maxInterval > RAPID_WAIT_LIMITS.maxIntervalSeconds.max
+  ) {
+    return { text: '当前生效：请填写有效的最大等待间隔', warning: true }
+  }
+  if (maxInterval > 0 && maxInterval < interval) {
+    return { text: '当前生效：最大等待间隔不能小于初始等待间隔', warning: true }
+  }
+  if (
+    typeof timeout !== 'number' ||
+    !Number.isInteger(timeout) ||
+    timeout < RAPID_WAIT_LIMITS.timeoutSeconds.min ||
+    timeout > RAPID_WAIT_LIMITS.timeoutSeconds.max ||
+    typeof maxAttempts !== 'number' ||
+    !Number.isInteger(maxAttempts) ||
+    maxAttempts < RAPID_WAIT_LIMITS.maxAttempts.min ||
+    maxAttempts > RAPID_WAIT_LIMITS.maxAttempts.max
+  ) {
+    return { text: '当前生效：请填写有效的等待超时与最大等待次数', warning: true }
+  }
+  if (timeout === 0 && maxAttempts === 0) {
+    return {
+      text: '当前生效：等待超时与最大次数均为 0，不会进入秒传等待',
+      warning: true,
+    }
+  }
+
+  const intervalText =
+    maxInterval > interval
+      ? `从 ${formatDuration(interval)}起逐步拉长至 ${formatDuration(maxInterval)}重试`
+      : `每 ${formatDuration(interval)}固定重试一次`
+
+  let limitText: string
+  if (timeout > 0 && maxAttempts > 0) {
+    limitText = `最多 ${maxAttempts} 次或 ${formatDuration(timeout)}（先到为准）`
+  } else if (timeout > 0) {
+    limitText = `最多等待 ${formatDuration(timeout)}`
+  } else {
+    limitText = `最多重试 ${maxAttempts} 次`
+  }
+
+  const endActionText = formData.uploadRapidWaitSkipUpload ? '未命中则跳过上传' : '未命中则正常上传'
+  return {
+    text: `当前生效：${intervalText}，${limitText}，${endActionText}`,
+    warning: false,
+  }
+})
 
 const {
   isDirty,
@@ -760,6 +835,48 @@ async function saveSettings() {
 </script>
 
 <style scoped>
+.rapid-wait-subfields {
+  position: relative;
+}
+
+.rapid-wait-subfields::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 1px;
+  background: var(--qms-hairline);
+}
+
+.rapid-wait-summary {
+  margin: 4px 20px 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--qms-border-subtle);
+  border-radius: var(--qms-radius-sm);
+  background: var(--qms-bg-grouped);
+  color: var(--qms-text-secondary);
+  font-size: var(--qms-font-size-caption);
+  line-height: 1.5;
+}
+
+.rapid-wait-summary.is-warning {
+  color: var(--qms-warning);
+  background: var(--qms-warning-soft);
+  border-color: var(--qms-warning-border);
+}
+
+@media (max-width: 768px) {
+  .rapid-wait-subfields::before {
+    left: 14px;
+    right: 14px;
+  }
+
+  .rapid-wait-summary {
+    margin: 4px 14px 12px;
+  }
+}
+
 .thread-usage-tips {
   margin-top: 20px;
 }

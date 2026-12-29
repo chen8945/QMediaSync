@@ -39,8 +39,10 @@ const restoreFocus = () => {
   <el-dialog
     :model-value="runtimeLogDialogOpen"
     class="log-dialog"
+    modal-class="qms-runtime-log-modal"
     fullscreen
     destroy-on-close
+    :lock-scroll="false"
     :close-on-click-modal="false"
     :before-close="() => closeRuntimeLogDialog()"
     transition="qms-runtime-log"
@@ -61,18 +63,75 @@ const restoreFocus = () => {
 </template>
 
 <style scoped>
-:global(.qms-runtime-log-enter-active) {
-  transition: opacity var(--qms-duration-base) var(--qms-ease-out);
+:global(.el-overlay.qms-runtime-log-modal) {
+  background-color: transparent;
+  overflow: hidden;
 }
 
-:global(.qms-runtime-log-leave-active) {
-  transition: opacity var(--qms-duration-fast) var(--qms-ease-out);
+:global(.el-overlay.qms-runtime-log-modal .el-overlay-dialog) {
+  overflow: hidden;
+}
+
+:global(.el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-active) {
+  transition: opacity 200ms var(--qms-ease-out);
+}
+
+:global(
+  .el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-active .el-dialog.is-fullscreen.log-dialog
+) {
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+:global(.el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-active) {
+  transition: opacity 130ms var(--qms-ease-out);
   pointer-events: none;
 }
 
-:global(.qms-runtime-log-enter-from),
-:global(.qms-runtime-log-leave-to) {
+:global(
+  .el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-active .el-dialog.is-fullscreen.log-dialog
+) {
+  transition: transform 130ms cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+
+:global(.el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-from),
+:global(.el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-to) {
   opacity: 0;
+}
+
+:global(
+  .el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-from .el-dialog.is-fullscreen.log-dialog
+) {
+  transform: translate3d(0, 12px, 0);
+}
+
+:global(
+  .el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-to .el-dialog.is-fullscreen.log-dialog
+) {
+  transform: translate3d(0, 8px, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(
+    .el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-active
+      .el-dialog.is-fullscreen.log-dialog
+  ),
+  :global(
+    .el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-active
+      .el-dialog.is-fullscreen.log-dialog
+  ) {
+    will-change: auto;
+  }
+
+  :global(
+    .el-overlay.qms-runtime-log-modal.qms-runtime-log-enter-from .el-dialog.is-fullscreen.log-dialog
+  ),
+  :global(
+    .el-overlay.qms-runtime-log-modal.qms-runtime-log-leave-to .el-dialog.is-fullscreen.log-dialog
+  ) {
+    transform: none;
+  }
 }
 
 h2 {
