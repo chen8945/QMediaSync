@@ -28,6 +28,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	RegisterHooks()
 	v115open.SetGlobalExecutorConfig(50, 6000, 360000)
 	os.Exit(m.Run())
 }

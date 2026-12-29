@@ -76,7 +76,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 
 - **存储与逻辑格式 v2**：备份文件固定写入 `ConfigDir/backups/backup_<manual|auto>_<时间>.zip`（Deflate 压缩，根目录 `manifest.json` + `tables/<模型名>.json` JSON Lines）。按 `models.AllTables` 持久化列导出（含 `json:"-"` 凭据，排除 `gorm:"-"`、`user_sessions`、`media_server_observed_evidence_indices`、`media_server_item_memberships` 与 `directory_operations`），导出在单一致读事务快照完成（PG 用 `REPEATABLE READ`；SQLite 用独立短生命周期只读 WAL 连接避免占锁业务单连接，仍受维护门禁约束）。
 - **权限、原子发布与启动清扫**：受管目录及临时文件在 Unix 设 `0700`/`0600` 并拒绝符号链接；先写临时文件同步关闭后不覆盖原子重命名发布。进程启动时在实例锁内清理命名遗留临时文件（不删正式 ZIP 或猜测未知目录）。
-- **保留策略与删除边界**：每次新备份导出前先按保留策略清理多余的 `completed` 本地记录与对应当前目录根层普通 ZIP（天数与 `N-1` 上限独立触发，按创建与 ID 倒序保留，但导出前强制至少保留最新 1 份 `completed` 备份以防 `max_count=1` 或全量过期时导出失败导致备份归零；新备份发布并落库为 `completed` 后再按准确 `max_count`/天数清理被取代的旧份）；手动删除 `backup_records` 与自动留存共护栏：历史路径不属于当前备份目录时仅删记录、不碰磁盘文件，也不按同名去删当前目录文件；当前目录内的嵌套路径、非 ZIP、符号链接或非普通文件拒删并保留记录；解除关联或手工复制的 ZIP 不受自动清理管理。
+- **保留策略与删除边界**：新备份发布并落库为 `completed` 后，按保留策略清理超出 `max_count` 或保留天数的既有 `completed` 本地记录与对应当前目录根层普通 ZIP（导出/压缩/发布/终态落库任一步失败时不删除任何既有备份，防止最后一份可恢复归档丢失；后置清理异常仅记录告警、不影响已完成的新备份）；手动删除 `backup_records` 与自动留存共护栏：历史路径不属于当前备份目录时仅删记录、不碰磁盘文件，也不按同名去删当前目录文件；当前目录内的嵌套路径、非 ZIP、符号链接或非普通文件拒删并保留记录；解除关联或手工复制的 ZIP 不受自动清理管理。
 - **密钥与配置分离**：ZIP **绝不包含** `config/` 与 `encryption.key`；跨机迁移须在启动前先就位原 `encryption.key`（恢复预检校验非空 TOTP 密文能否被已加载密钥解密，失败即在改库前报 `RESTORE_KEY_MISMATCH`）。
 
 ## 备份和恢复状态

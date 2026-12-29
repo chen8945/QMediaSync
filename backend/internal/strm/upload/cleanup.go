@@ -58,10 +58,6 @@ func lockUploadTaskCleanup(uploadTaskID uint) func() {
 	}
 }
 
-func init() {
-	models.SetDirectoryUploadPureUploadCleanupHook(CleanupSourceAfterPureUploadSuccess)
-}
-
 // CleanupSourceAfterStrmSuccess 在目录监控上传（及启用 STRM 时的 STRM 生成）成功后清理本地源文件。
 func CleanupSourceAfterStrmSuccess(uploadTaskID uint) error {
 	_, err := cleanupSourceAfterStrmSuccess(uploadTaskID)

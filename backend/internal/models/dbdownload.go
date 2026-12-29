@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -791,83 +792,96 @@ func normalizeQueuePagination(page, pageSize int, total int64) (offset64 int64, 
 	return offset64, int(min(int64(pageSize), total-offset64)), true
 }
 
+// withConsistentReadTx 在单读快照内执行多语句只读查询：
+// PostgreSQL 使用 REPEATABLE READ READ ONLY 零写锁固定快照，SQLite 使用只读延迟事务保持单连接快照一致。
+func withConsistentReadTx(ctx context.Context, conn *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if conn == nil {
+		return errors.New("数据库连接为空")
+	}
+	if isPostgresDB(conn) {
+		return conn.WithContext(ctx).Transaction(fn, &sql.TxOptions{
+			Isolation: sql.LevelRepeatableRead,
+			ReadOnly:  true,
+		})
+	}
+	return conn.WithContext(ctx).Transaction(fn)
+}
+
 // 查询下载队列任务列表
 func GetDownloadTaskList(ctx context.Context, status DownloadStatus, page, pageSize int) ([]*DbDownloadTask, int64, error) {
-	if status >= 0 {
-		var total int64
-		tx := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Where("status = ?", status)
-		if err := tx.Count(&total).Error; err != nil {
-			return nil, 0, err
+	var (
+		tasks []*DbDownloadTask
+		total int64
+	)
+	err := withConsistentReadTx(ctx, db.Db, func(tx *gorm.DB) error {
+		if status >= 0 {
+			if err := tx.Model(&DbDownloadTask{}).Where("status = ?", status).Count(&total).Error; err != nil {
+				return err
+			}
+			offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
+			if !ok {
+				tasks = []*DbDownloadTask{}
+				return nil
+			}
+			tasks = make([]*DbDownloadTask, 0, prealloc)
+			return tx.Model(&DbDownloadTask{}).
+				Where("status = ?", status).
+				Order("id DESC").
+				Limit(pageSize).
+				Offset(int(offset64)).
+				Find(&tasks).Error
+		}
+
+		if err := tx.Model(&DbDownloadTask{}).Count(&total).Error; err != nil {
+			return err
 		}
 		offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
 		if !ok {
-			return []*DbDownloadTask{}, total, nil
+			tasks = []*DbDownloadTask{}
+			return nil
 		}
-		tasks := make([]*DbDownloadTask, 0, prealloc)
-		if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
-			Where("status = ?", status).
-			Order("id DESC").
-			Limit(pageSize).
-			Offset(int(offset64)).
-			Find(&tasks).Error; err != nil {
-			return nil, 0, err
-		}
-		return tasks, total, nil
-	}
 
-	var total int64
-	if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	offset64, prealloc, ok := normalizeQueuePagination(page, pageSize, total)
-	if !ok {
-		return []*DbDownloadTask{}, total, nil
-	}
-
-	activeStatuses := []DownloadStatus{DownloadStatusDownloading}
-	var activeTotal int64
-	if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
-		Where("status IN ?", activeStatuses).
-		Count(&activeTotal).Error; err != nil {
-		return nil, 0, err
-	}
-
-	tasks := make([]*DbDownloadTask, 0, prealloc)
-	var activeIDs []uint
-	if offset64 < activeTotal {
-		var activeTasks []*DbDownloadTask
-		if err := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
+		activeStatuses := []DownloadStatus{DownloadStatusDownloading}
+		var activeTotal int64
+		if err := tx.Model(&DbDownloadTask{}).
 			Where("status IN ?", activeStatuses).
-			Order("id DESC").
-			Limit(pageSize).
-			Offset(int(offset64)).
-			Find(&activeTasks).Error; err != nil {
-			return nil, 0, err
+			Count(&activeTotal).Error; err != nil {
+			return err
 		}
-		tasks = append(tasks, activeTasks...)
-		if len(activeTasks) > 0 && len(tasks) < pageSize {
-			activeIDs = make([]uint, 0, len(activeTasks))
-			for _, task := range activeTasks {
-				activeIDs = append(activeIDs, task.ID)
+
+		tasks = make([]*DbDownloadTask, 0, prealloc)
+		if offset64 < activeTotal {
+			var activeTasks []*DbDownloadTask
+			if err := tx.Model(&DbDownloadTask{}).
+				Where("status IN ?", activeStatuses).
+				Order("id DESC").
+				Limit(pageSize).
+				Offset(int(offset64)).
+				Find(&activeTasks).Error; err != nil {
+				return err
 			}
+			tasks = append(tasks, activeTasks...)
 		}
-	}
 
-	if len(tasks) < pageSize {
-		need := pageSize - len(tasks)
-		restOffset := int(max(int64(0), offset64-activeTotal))
-		restQuery := db.Db.WithContext(ctx).Model(&DbDownloadTask{}).
-			Where("status NOT IN ?", activeStatuses)
-		if len(activeIDs) > 0 {
-			restQuery = restQuery.Where("id NOT IN ?", activeIDs)
+		if len(tasks) < pageSize {
+			need := pageSize - len(tasks)
+			restOffset := int(max(int64(0), offset64-activeTotal))
+			var restTasks []*DbDownloadTask
+			if err := tx.Model(&DbDownloadTask{}).
+				Where("status NOT IN ?", activeStatuses).
+				Order("id DESC").
+				Limit(need).
+				Offset(restOffset).
+				Find(&restTasks).Error; err != nil {
+				return err
+			}
+			tasks = append(tasks, restTasks...)
 		}
-		var restTasks []*DbDownloadTask
-		if err := restQuery.Order("id DESC").Limit(need).Offset(restOffset).Find(&restTasks).Error; err != nil {
-			return nil, 0, err
-		}
-		tasks = append(tasks, restTasks...)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-
 	return tasks, total, nil
 }
 

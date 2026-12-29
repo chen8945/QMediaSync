@@ -64,6 +64,7 @@ type FFprobeJson struct {
 const (
 	// DefaultFFprobeTimeout 在调用方未设置超时时限制单次 ffprobe 的最长执行耗时。
 	DefaultFFprobeTimeout = 30 * time.Second
+	ffprobeWaitDelay      = 2 * time.Second
 	ffprobeMaxStdoutBytes = 16 << 20
 	ffprobeMaxStderrBytes = 64 << 10
 )
@@ -141,8 +142,18 @@ func GetFFprobeJSONContext(ctx context.Context, target string, opts FFprobeOptio
 	stderr := &ffprobeLimitedBuffer{limit: ffprobeMaxStderrBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	cmd.WaitDelay = ffprobeWaitDelay
+	procCleanup := prepareFFprobeProcess(cmd)
 
-	if err := cmd.Run(); err != nil {
+	runErr := cmd.Start()
+	if runErr == nil {
+		procCleanup.attach(cmd)
+		runErr = cmd.Wait()
+	}
+	procCleanup.close()
+
+	if runErr != nil {
+		err := runErr
 		if ctxErr := runCtx.Err(); ctxErr != nil {
 			redactedErr := fmt.Errorf("执行 ffprobe 命令失败（target=%s）：%w", safeTarget, ctxErr)
 			if logger := currentLogger(); logger != nil {

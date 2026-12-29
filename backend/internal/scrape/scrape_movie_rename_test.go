@@ -16,6 +16,7 @@ import (
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
+	"qmediasync/internal/mediautil"
 	"qmediasync/internal/models"
 )
 
@@ -111,6 +112,10 @@ func runOtherOnlyRename(t *testing.T, nfoContent, folderTemplate, fileTemplate s
 	impl, err := NewMovieScrapeImpl(scrapePath, &CategoryState{}, context.Background(), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 命名模板用例仅验证 NFO 与模板整理逻辑，隔离宿主机 PATH 中的 ffprobe 进程。
+	impl.ffprobeFunc = func(context.Context, string, mediautil.FFprobeOptions) (*mediautil.FFprobeJson, error) {
+		return &mediautil.FFprobeJson{}, nil
 	}
 	t.Cleanup(func() { _ = impl.Close() })
 	if err := impl.Process(mediaFile); err != nil {

@@ -10,12 +10,8 @@ import (
 	"qmediasync/internal/models"
 )
 
-func init() {
-	RegisterHooks()
-}
-
 // RegisterHooks 向 models 注册由 internal/scrape 实现的重新刮削回调。
-// app/bootstrap.go 在启动期显式调用，同时 init() 完成幂等默认注册以保证独立测试开箱可用。
+// 由 app/bootstrap.go 在启动期统一装配，避免包导入产生进程级副作用。
 func RegisterHooks() {
 	models.RegisterReScrapeRunner(ReScrapeMediaFile)
 }

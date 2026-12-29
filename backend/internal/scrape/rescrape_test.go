@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	configsettings "qmediasync/internal/config/settings"
@@ -13,6 +14,12 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/models"
 )
+
+func TestMain(m *testing.M) {
+	RegisterHooks()
+	configsettings.RegisterModelHooks()
+	os.Exit(m.Run())
+}
 
 func TestReScrapeScopesByScrapePathAndGuardsEmptyTvshowPathId(t *testing.T) {
 	setupRenameTemplateTestDB(t)

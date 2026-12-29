@@ -2751,7 +2751,7 @@ func parseCompatTimestampStringToUnixMilli(raw string, fieldName string) (int64,
 	if isCompatDecimalIntString(s) {
 		return 0, fmt.Errorf("%w：%s 时间戳超出 int64 范围（%q）", ErrArchiveInvalid, fieldName, s)
 	}
-	if t, ok := parseCompatTimeLayout(s); ok {
+	if t, ok := helpers.ParseLegacyUTC8Time(s); ok {
 		return t.UTC().UnixMilli(), nil
 	}
 	return 0, nil
@@ -2825,48 +2825,8 @@ func parseCompatTimestampStringToUnixNano(raw string) int64 {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return compatUnixSecondsToNano(n)
 	}
-	if t, ok := parseCompatTimeLayout(s); ok {
+	if t, ok := helpers.ParseLegacyUTC8Time(s); ok {
 		return t.UnixNano()
 	}
 	return 0
-}
-
-func parseCompatTimeLayout(s string) (time.Time, bool) {
-	tzLayouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05.999999999-07:00",
-		"2006-01-02 15:04:05.999999999Z07:00",
-		"2006-01-02 15:04:05-07:00",
-		"2006-01-02 15:04:05.999999999-0700",
-		"2006-01-02 15:04:05-0700",
-		"2006-01-02 15:04:05.999999999 +0000 UTC",
-		"2006-01-02 15:04:05 +0000 UTC",
-		"2006-01-02 15:04:05.999999999 -0700 MST",
-		"2006-01-02 15:04:05 -0700 MST",
-	}
-	for _, layout := range tzLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return time.Time{}, false
-			}
-			return t, true
-		}
-	}
-	localLayouts := []string{
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, layout := range localLayouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return time.Time{}, false
-			}
-			return t, true
-		}
-	}
-	return time.Time{}, false
 }

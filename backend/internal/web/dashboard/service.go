@@ -150,20 +150,19 @@ func buildSummaryWithSections(ctx context.Context, conn *gorm.DB, now time.Time,
 		summary.UpcomingTasks = queryUpcomingTasksSummary(tx, now)
 	}
 	if wantSection(sections, SectionOnboarding) {
-		// 仅请求 onboarding 时在局部补查前置状态，避免污染未请求子块的响应值。
-		onboardingAccounts := summary.Accounts
-		if !wantSection(sections, SectionAccounts) {
-			onboardingAccounts = queryAccountsSummary(tx)
+		var accountsPtr *AccountsSummary
+		if wantSection(sections, SectionAccounts) {
+			accountsPtr = &summary.Accounts
 		}
-		onboardingSync := summary.Sync
-		if !wantSection(sections, SectionSync) {
-			onboardingSync = querySyncSummary(tx, cutoff24h)
+		var syncPtr *SyncSummary
+		if wantSection(sections, SectionSync) {
+			syncPtr = &summary.Sync
 		}
-		onboardingMediaLibrary := summary.MediaLibrary
-		if !wantSection(sections, SectionMediaLibrary) {
-			onboardingMediaLibrary = queryMediaLibrarySummary(tx)
+		var mediaLibraryPtr *MediaLibrarySummary
+		if wantSection(sections, SectionMediaLibrary) {
+			mediaLibraryPtr = &summary.MediaLibrary
 		}
-		summary.Onboarding = queryOnboardingSummary(tx, onboardingAccounts, onboardingSync, onboardingMediaLibrary)
+		summary.Onboarding = queryOnboardingSummary(tx, accountsPtr, syncPtr, mediaLibraryPtr)
 	}
 
 	return summary
@@ -943,35 +942,83 @@ func safeScrapePathTitle(sourcePath string, destPath string, id uint) string {
 	return fmt.Sprintf("刮削目录 #%d", id)
 }
 
-func queryOnboardingSummary(tx *gorm.DB, accounts AccountsSummary, syncSummary SyncSummary, mediaLibrary MediaLibrarySummary) OnboardingSummary {
+func queryOnboardingSummary(tx *gorm.DB, accounts *AccountsSummary, syncSummary *SyncSummary, mediaLibrary *MediaLibrarySummary) OnboardingSummary {
 	res := OnboardingSummary{}
-	if !accounts.Available || !syncSummary.Available || !mediaLibrary.Available {
-		return res
+
+	if accounts != nil {
+		if !accounts.Available {
+			return OnboardingSummary{}
+		}
+		res.HasAccount = accounts.Total > 0
+	} else {
+		var accountIDs []uint
+		if err := tx.Model(&models.Account{}).Select("id").Limit(1).Pluck("id", &accountIDs).Error; err != nil {
+			logDashboardQueryError("onboarding.accounts", err)
+			return OnboardingSummary{}
+		}
+		res.HasAccount = len(accountIDs) > 0
 	}
 
-	res.HasAccount = accounts.Total > 0
-	res.HasSyncPath = syncSummary.Total > 0
+	if syncSummary != nil {
+		if !syncSummary.Available {
+			return OnboardingSummary{}
+		}
+		res.HasSyncPath = syncSummary.Total > 0
+	} else {
+		var syncPathIDs []uint
+		if err := tx.Model(&models.SyncPath{}).Select("id").Limit(1).Pluck("id", &syncPathIDs).Error; err != nil {
+			logDashboardQueryError("onboarding.sync_paths", err)
+			return OnboardingSummary{}
+		}
+		res.HasSyncPath = len(syncPathIDs) > 0
+	}
 
-	hasStrmOrMediaLibrary := mediaLibrary.EmbyConfigured || mediaLibrary.JellyfinConfigured
+	var hasStrmOrMediaLibrary bool
+	if mediaLibrary != nil {
+		if !mediaLibrary.Available {
+			return OnboardingSummary{}
+		}
+		hasStrmOrMediaLibrary = mediaLibrary.EmbyConfigured || mediaLibrary.JellyfinConfigured
+	} else {
+		var mediaIDs []uint
+		if err := tx.Model(&models.MediaServerConfig{}).
+			Select("id").
+			Where(
+				"media_server_type IN ? AND enabled = ? AND server_url IS NOT NULL AND TRIM(server_url) <> '' AND api_key IS NOT NULL AND TRIM(api_key) <> ''",
+				[]models.MediaServerType{models.MediaServerEmby, models.MediaServerJellyfin},
+				true,
+			).
+			Limit(1).
+			Pluck("id", &mediaIDs).Error; err != nil {
+			logDashboardQueryError("onboarding.media_library", err)
+			return OnboardingSummary{}
+		}
+		hasStrmOrMediaLibrary = len(mediaIDs) > 0
+	}
+
 	if !hasStrmOrMediaLibrary {
-		var settingsCount int64
+		var settingsIDs []uint
 		if err := tx.Model(&models.Settings{}).
+			Select("id").
 			Where("strm_base_url IS NOT NULL AND TRIM(strm_base_url) <> ''").
-			Count(&settingsCount).Error; err != nil {
+			Limit(1).
+			Pluck("id", &settingsIDs).Error; err != nil {
 			logDashboardQueryError("onboarding.settings", err)
 			return OnboardingSummary{}
 		}
-		if settingsCount > 0 {
+		if len(settingsIDs) > 0 {
 			hasStrmOrMediaLibrary = true
 		} else {
-			var syncPathStrmCount int64
+			var syncPathStrmIDs []uint
 			if err := tx.Model(&models.SyncPath{}).
+				Select("id").
 				Where("strm_base_url IS NOT NULL AND TRIM(strm_base_url) <> ''").
-				Count(&syncPathStrmCount).Error; err != nil {
+				Limit(1).
+				Pluck("id", &syncPathStrmIDs).Error; err != nil {
 				logDashboardQueryError("onboarding.sync_path_strm", err)
 				return OnboardingSummary{}
 			}
-			hasStrmOrMediaLibrary = syncPathStrmCount > 0
+			hasStrmOrMediaLibrary = len(syncPathStrmIDs) > 0
 		}
 	}
 	res.HasStrmOrMediaLibrary = hasStrmOrMediaLibrary

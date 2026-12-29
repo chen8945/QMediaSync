@@ -301,3 +301,35 @@ func TestUnixSecondsToMillis(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLegacyUTC8Time(t *testing.T) {
+	origLocal := time.Local
+	t.Cleanup(func() { time.Local = origLocal })
+
+	for _, loc := range []*time.Location{
+		time.UTC,
+		time.FixedZone("EST", -5*3600),
+		time.FixedZone("EDT", -4*3600),
+	} {
+		time.Local = loc
+		// v74 无偏移时间串按历史固定 UTC+8 解释，不随目标进程 time.Local 偏移。
+		gotNaive, ok := ParseLegacyUTC8Time("2026-01-10 12:00:00")
+		if !ok {
+			t.Fatalf("loc=%v 解析无偏移旧时间失败", loc)
+		}
+		wantNaive := time.Date(2026, 1, 10, 4, 0, 0, 0, time.UTC)
+		if !gotNaive.Equal(wantNaive) {
+			t.Fatalf("loc=%v 无偏移时间 = %s，期望 %s", loc, gotNaive.UTC().Format(time.RFC3339), wantNaive.Format(time.RFC3339))
+		}
+
+		// 带显式时区偏移的格式按原偏移解析。
+		gotExplicit, ok := ParseLegacyUTC8Time("2026-01-10T12:00:00Z")
+		if !ok {
+			t.Fatalf("loc=%v 解析带偏移时间失败", loc)
+		}
+		wantExplicit := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+		if !gotExplicit.Equal(wantExplicit) {
+			t.Fatalf("loc=%v 带偏移时间 = %s，期望 %s", loc, gotExplicit.UTC().Format(time.RFC3339), wantExplicit.Format(time.RFC3339))
+		}
+	}
+}

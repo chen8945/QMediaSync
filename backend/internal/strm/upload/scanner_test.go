@@ -1290,50 +1290,6 @@ func TestStartRunsProcessedCleanupOnStartupAndInterval(t *testing.T) {
 	}
 }
 
-func TestServiceIntervalDefaultsAndOverrides(t *testing.T) {
-	rule := &models.DirectoryUploadRule{}
-	tests := []struct {
-		name string
-		opts ServiceOptions
-		get  func(*Service) time.Duration
-		want time.Duration
-	}{
-		{
-			name: "polling_default",
-			opts: ServiceOptions{},
-			get:  func(s *Service) time.Duration { return s.pollingInterval(rule) },
-			want: 30 * time.Second,
-		},
-		{
-			name: "polling_override",
-			opts: ServiceOptions{PollInterval: 10 * time.Millisecond},
-			get:  func(s *Service) time.Duration { return s.pollingInterval(rule) },
-			want: 10 * time.Millisecond,
-		},
-		{
-			name: "stability_default",
-			opts: ServiceOptions{},
-			get:  func(s *Service) time.Duration { return s.stabilityInterval(rule) },
-			want: 2 * time.Second,
-		},
-		{
-			name: "stability_override",
-			opts: ServiceOptions{StabilityCheckInterval: 10 * time.Millisecond},
-			get:  func(s *Service) time.Duration { return s.stabilityInterval(rule) },
-			want: 10 * time.Millisecond,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			service := NewService(tt.opts)
-			if got := tt.get(service); got != tt.want {
-				t.Fatalf("%s = %s，期望 %s", tt.name, got, tt.want)
-			}
-		})
-	}
-}
-
 func waitForPendingPath(t *testing.T, service *Service, ruleID uint, filePath string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)

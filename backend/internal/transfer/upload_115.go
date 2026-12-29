@@ -660,11 +660,18 @@ func prepare115UploadSession(task *models.DbUploadTask, info Upload115LocalFileI
 	session, err := models.GetUploadSessionByUploadTaskId(task.ID)
 	if err == nil {
 		if validateErr := session.ValidateLocalFile(signature); validateErr != nil {
-			helpers.V115Log.Warnf("本地文件签名变化，废弃 115 上传 checkpoint 并重新初始化：task_id=%d, reason=%v", task.ID, validateErr)
-			if err := restart115SessionForChangedLocalFile(task, session, info, validateErr); err != nil {
-				return nil, err
+			if tryUpgradeLegacySecondPrecisionSession(session, info) {
+				if err := session.Save(); err != nil {
+					return nil, fmt.Errorf("升级旧 115 上传会话签名失败：%w", err)
+				}
+				helpers.V115Log.Infof("已将旧整秒精度 115 上传会话升级为毫秒签名并继续续传：task_id=%d", task.ID)
+			} else {
+				helpers.V115Log.Warnf("本地文件签名变化，废弃 115 上传 checkpoint 并重新初始化：task_id=%d, reason=%v", task.ID, validateErr)
+				if err := restart115SessionForChangedLocalFile(task, session, info, validateErr); err != nil {
+					return nil, err
+				}
+				return session, nil
 			}
-			return session, nil
 		}
 		if session.ResumeState == models.UploadResumeStateSessionExpiredRestarted &&
 			session.Status == models.UploadSessionStatusInit &&
@@ -730,6 +737,27 @@ func prepare115UploadSession(task *models.DbUploadTask, info Upload115LocalFileI
 		"file_name":      info.FileName,
 	}).Error
 	return session, nil
+}
+
+// tryUpgradeLegacySecondPrecisionSession 兼容从 v74 迁移而来、缺少纳秒基准（末三位为 000）的 115 续传会话：
+// 仅当大小、全量 SHA1、前 128 KiB 摘要、同秒整千毫秒及旧签名串全部一致时，一次性原地升级为精确毫秒基准。
+func tryUpgradeLegacySecondPrecisionSession(session *models.UploadSession, info Upload115LocalFileInfo) bool {
+	if session == nil || session.LocalMtime <= 0 || session.LocalMtime%1000 != 0 || session.LocalMtime == info.LocalMtime {
+		return false
+	}
+	if session.FileSize != info.FileSize ||
+		session.FileSha1 == "" || session.FileSha1 != info.FileSha1 ||
+		session.Preid == "" || session.Preid != info.Preid ||
+		!helpers.SameSecondUnixMilli(session.LocalMtime, info.LocalMtime) {
+		return false
+	}
+	expectedLegacySig := fmt.Sprintf("%d:%d:%s:%s", session.FileSize, session.LocalMtime, session.FileSha1, session.Preid)
+	if session.LocalSignature != expectedLegacySig {
+		return false
+	}
+	session.LocalMtime = info.LocalMtime
+	session.LocalSignature = info.LocalSignature
+	return true
 }
 
 func restart115SessionForChangedLocalFile(task *models.DbUploadTask, session *models.UploadSession, info Upload115LocalFileInfo, cause error) error {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { realtimeSupported } from '@/composables/useRealtimeEvents'
 import {
   UPDATE_BADGE_RESUME_CHECK_INTERVAL_MS,
+  refreshSharedUpdateStatus,
   resetUpdateBadgeState,
   useUpdateBadge,
 } from '@/composables/useUpdateBadge'
@@ -284,6 +285,190 @@ describe('useUpdateBadge', () => {
     await flushPromises()
     expect(api.hasUpdateBadge.value).toBe(true)
     expect(api.updateStatus.value?.latest_version).toBe('v1.1.0')
+
+    wrapper.unmount()
+  })
+
+  it('强制刷新作废旧在途响应且不支持在线更新的环境不再切回前台补查', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', name: 'home', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    let call = 0
+    let resolveFirst!: () => void
+    const adapter = vi.fn(async (config) => {
+      call += 1
+      if (call === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFirst = resolve
+        })
+        return {
+          config,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: {
+            status: 200,
+            data: {
+              auto_check_enabled: true,
+              has_update: false,
+              latest_version: 'v1.0.0',
+              current_version: 'v1.0.0',
+              is_prerelease_current: false,
+              checked_at: 1700000000000,
+              online_update_supported: true,
+              auto_update_eligible: true,
+            },
+          },
+        }
+      }
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          status: 200,
+          data: {
+            auto_check_enabled: true,
+            has_update: false,
+            latest_version: 'v1.2.0',
+            current_version: 'v1.2.0',
+            is_prerelease_current: false,
+            checked_at: 1700000010000,
+            online_update_supported: false,
+            auto_update_eligible: false,
+          },
+        },
+      }
+    })
+    const http = axios.create({ adapter })
+
+    let api!: ReturnType<typeof useUpdateBadge>
+    const Host = defineComponent({
+      setup() {
+        api = useUpdateBadge()
+        return () => h('div')
+      },
+    })
+
+    authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+    const wrapper = mount(Host, {
+      global: { plugins: [pinia, router], provide: { [httpKey]: http } },
+    })
+    await flushPromises()
+    expect(call).toBe(1)
+
+    // 非强制并发刷新复用同一在途请求，不重复发出 HTTP 请求
+    const deduped = refreshSharedUpdateStatus(http)
+    expect(call).toBe(1)
+
+    // 强制刷新后先返回，较早的第一次响应迟到不得覆盖新状态
+    await refreshSharedUpdateStatus(http, { force: true })
+    expect(call).toBe(2)
+    expect(api.updateStatus.value?.latest_version).toBe('v1.2.0')
+    expect(api.updateStatus.value?.online_update_supported).toBe(false)
+
+    resolveFirst()
+    await deduped
+    await flushPromises()
+    expect(api.updateStatus.value?.latest_version).toBe('v1.2.0')
+    expect(api.updateStatus.value?.online_update_supported).toBe(false)
+
+    // online_update_supported=false（如飞牛环境）切回前台超过 1 小时也不再补查
+    const visibility: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    vi.advanceTimersByTime(UPDATE_BADGE_RESUME_CHECK_INTERVAL_MS + 1000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(call).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  it('同实例并发非强制刷新与跨调用方复用时首个页面卸载均不得静默丢弃有效响应', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', name: 'home', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    let call = 0
+    let resolveFirst!: () => void
+    let resolveSecond!: () => void
+    const adapter = vi.fn(async (config) => {
+      call += 1
+      const current = call
+      await new Promise<void>((resolve) => {
+        if (current === 1) resolveFirst = resolve
+        else resolveSecond = resolve
+      })
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          status: 200,
+          data: {
+            auto_check_enabled: true,
+            has_update: true,
+            latest_version: current === 1 ? 'v1.3.0' : 'v1.4.0',
+            current_version: 'v1.0.0',
+            is_prerelease_current: false,
+            checked_at: 1700000000000 + current * 1000,
+            online_update_supported: true,
+            auto_update_eligible: true,
+          },
+        },
+      }
+    })
+    const http = axios.create({ adapter })
+
+    let api!: ReturnType<typeof useUpdateBadge>
+    const Host = defineComponent({
+      setup() {
+        api = useUpdateBadge()
+        return () => h('div')
+      },
+    })
+
+    authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+    const wrapper = mount(Host, {
+      global: { plugins: [pinia, router], provide: { [httpKey]: http } },
+    })
+    await flushPromises()
+    expect(call).toBe(1)
+
+    // 场景 1：首次在途期间同实例再次非强制刷新（如重连/外部触发），复用在途请求且不得作废落库
+    const joinedSameInstance = api.refreshUpdateStatus()
+    expect(call).toBe(1)
+    resolveFirst()
+    await joinedSameInstance
+    await flushPromises()
+    expect(api.hasUpdateBadge.value).toBe(true)
+    expect(api.updateStatus.value?.latest_version).toBe('v1.3.0')
+
+    // 场景 2：页面先发起共享刷新，根壳复用后页面卸载，只要根壳仍活跃仍须落库
+    let pageMounted = true
+    const pageFetch = refreshSharedUpdateStatus(http, { isActive: () => pageMounted })
+    const shellJoined = api.refreshUpdateStatus()
+    expect(call).toBe(2)
+    pageMounted = false
+    resolveSecond()
+    await Promise.all([pageFetch, shellJoined])
+    await flushPromises()
+    expect(api.updateStatus.value?.latest_version).toBe('v1.4.0')
 
     wrapper.unmount()
   })

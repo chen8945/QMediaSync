@@ -167,18 +167,8 @@ func GetOrCreateBackupConfig() *BackupConfig {
 	return &config
 }
 
-func (s *BackupService) CleanupOldBackups() {
-	if err := s.cleanupOldBackups(false); err != nil {
-		helpers.AppLogger.Warnf("清理旧备份失败：%v", err)
-	}
-}
-
-// CleanupOldBackupsBeforeBackup 在导出前按保留策略清理，为即将生成的备份预留一个数量名额。
-func (s *BackupService) CleanupOldBackupsBeforeBackup() error {
-	return s.cleanupOldBackups(true)
-}
-
-func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
+// CleanupOldBackups 按保留策略清理超出数量上限或保留天数的已完成备份。
+func (s *BackupService) CleanupOldBackups() error {
 	config := s.GetBackupConfig()
 	if config == nil {
 		return nil
@@ -193,21 +183,12 @@ func (s *BackupService) cleanupOldBackups(reserveNewBackup bool) error {
 
 	now := helpers.NowUnixMilli()
 	retentionMs := int64(config.BackupRetention) * 24 * 60 * 60 * 1000
-	maxCount := config.BackupMaxCount
-	if reserveNewBackup && maxCount > 0 {
-		maxCount--
-	}
 
 	for i, record := range records {
-		// 导出前预清理至少保留最新 1 份 completed 备份，避免 max_count=1 或全量过期时
-		// 因新备份导出/压缩/发布失败导致系统归零；新备份落盘后再按精确策略清理旧份。
-		if reserveNewBackup && i == 0 {
-			continue
-		}
 		shouldDelete := false
 		reason := ""
 
-		if config.BackupMaxCount > 0 && i >= maxCount {
+		if config.BackupMaxCount > 0 && i >= config.BackupMaxCount {
 			shouldDelete = true
 			reason = "超过最大备份数量"
 		}
@@ -307,15 +288,27 @@ func (s *BackupService) deleteBackupFile(filePath string) error {
 }
 
 func (s *BackupService) GetBackupRecords(page, pageSize int, backupType string) ([]BackupRecord, int64, error) {
+	conn := s.db
+	if conn == nil {
+		conn = db.Db
+	}
 	var records []BackupRecord
 	var total int64
 
-	query := db.Db.Model(&BackupRecord{})
+	query := conn.Model(&BackupRecord{})
 	if backupType != "" && backupType != "all" {
 		query = query.Where("backup_type = ?", backupType)
 	}
 
-	query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		return []BackupRecord{}, total, nil
+	}
 
 	offset := (page - 1) * pageSize
 	if err := query.Order("created_at DESC, id DESC").
@@ -356,16 +349,3 @@ func (s *BackupService) SaveBackupConfig(config *BackupConfig) error {
 	s.configMu.Unlock()
 	return nil
 }
-
-// func (s *BackupService) UploadAndRestore(ctx context.Context, fileData []byte, fileName string) error {
-// 	tempPath := filepath.Join(s.backupDir, "upload_"+fileName)
-// 	if err := os.WriteFile(tempPath, fileData, 0644); err != nil {
-// 		return fmt.Errorf("保存上传文件失败：%v", err)
-// 	}
-
-// 	defer func() {
-// 		os.Remove(tempPath)
-// 	}()
-
-// 	return s.RestoreBackup(ctx, 0, tempPath)
-// }

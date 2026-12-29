@@ -1020,3 +1020,90 @@ func TestUpload115ReplaceConflictOverridesSkipUploadAfterRapidWaitTimeout(t *tes
 		t.Fatalf("期望继续进入真实 OSS 上传获取凭证，tokenCalls=%d err=%v result=%+v", tokenCalls, err, result)
 	}
 }
+
+func TestPrepare115UploadSessionUpgradesLegacySecondPrecisionSignature(t *testing.T) {
+	setupTransferTestDB(t)
+	localPath := filepath.Join(t.TempDir(), "legacy-movie.mkv")
+	if err := os.WriteFile(localPath, []byte("unchanged content for legacy checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subsecondTime := time.Date(2026, 6, 15, 12, 30, 45, 456_000_000, time.UTC)
+	if err := os.Chtimes(localPath, subsecondTime, subsecondTime); err != nil {
+		t.Fatal(err)
+	}
+	info, err := BuildUpload115LocalFileInfo(localPath, "legacy-movie.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.LocalMtime%1000 == 0 {
+		t.Skip("当前文件系统不支持亚秒 mtime 精度")
+	}
+
+	task := &models.DbUploadTask{
+		Source:         models.UploadSourceStrm,
+		SourceType:     models.SourceType115,
+		AccountId:      904,
+		FileName:       info.FileName,
+		LocalFullPath:  localPath,
+		RemotePathId:   "parent-904",
+		RemoteFullPath: "/remote/legacy-movie.mkv",
+		Status:         models.UploadStatusUploading,
+	}
+	if err := db.Db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	legacySecMs := (info.LocalMtime / 1000) * 1000
+	legacySig := fmt.Sprintf("%d:%d:%s:%s", info.FileSize, legacySecMs, info.FileSha1, info.Preid)
+	origSession := &models.UploadSession{
+		UploadTaskId:   task.ID,
+		AccountId:      task.AccountId,
+		LocalFullPath:  localPath,
+		FileName:       info.FileName,
+		FileSize:       info.FileSize,
+		LocalMtime:     legacySecMs,
+		LocalSignature: legacySig,
+		FileSha1:       info.FileSha1,
+		Preid:          info.Preid,
+		ParentFileId:   task.RemotePathId,
+		UploadId:       "oss-upload-id-904",
+		UploadedBytes:  1024,
+		UploadedParts:  1,
+		Status:         models.UploadSessionStatusMultipart,
+	}
+	if err := origSession.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := prepare115UploadSession(task, info)
+	if err != nil {
+		t.Fatalf("prepare115UploadSession 失败：%v", err)
+	}
+	if resumed.UploadId != "oss-upload-id-904" || resumed.UploadedParts != 1 || resumed.ResumeState != models.UploadResumeStateResumedSession {
+		t.Fatalf("应保留已有 OSS 断点继续续传：%+v", resumed)
+	}
+	if resumed.LocalMtime != info.LocalMtime || resumed.LocalSignature != info.LocalSignature {
+		t.Fatalf("会话签名未升级为精确毫秒：mtime=%d want=%d sig=%s", resumed.LocalMtime, info.LocalMtime, resumed.LocalSignature)
+	}
+
+	// 同秒但内容已变更（SHA1 不同）时仍必须废弃断点，绝不能误复用。
+	if err := os.WriteFile(localPath, []byte("MUTATED!! content for legacy checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(localPath, subsecondTime, subsecondTime); err != nil {
+		t.Fatal(err)
+	}
+	mutatedInfo, err := BuildUpload115LocalFileInfo(localPath, "legacy-movie.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tryUpgradeLegacySecondPrecisionSession(&models.UploadSession{
+		FileSize:       info.FileSize,
+		LocalMtime:     legacySecMs,
+		LocalSignature: legacySig,
+		FileSha1:       info.FileSha1,
+		Preid:          info.Preid,
+	}, mutatedInfo) {
+		t.Fatal("文件内容变化时严禁兼容升级旧整秒签名")
+	}
+}

@@ -16,14 +16,19 @@ import (
 
 	"qmediasync/internal/cloud/baidupan"
 	v115open "qmediasync/internal/cloud/v115/openapi"
+	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/db"
 	"qmediasync/internal/db/sqlite"
 	"qmediasync/internal/helpers"
 	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
+	"qmediasync/internal/transfer"
 )
 
 func TestMain(m *testing.M) {
+	RegisterOrchestrationHooks()
+	configsettings.RegisterModelHooks()
+	transfer.RegisterHooks()
 	// 合并后的 medialibrary/emby 包含大量本地 httptest 网盘替身单测；放宽测试进程内的 115/百度限速器，
 	// 避免默认 3 QPS 等待使单包测试超过 go test 默认 10m 超时。
 	v115open.SetGlobalExecutorConfig(100, 1_000_000, 1_000_000)

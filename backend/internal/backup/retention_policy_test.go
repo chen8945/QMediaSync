@@ -34,16 +34,16 @@ func testBackupRetentionPolicy(t *testing.T, setup func(*testing.T) *gorm.DB) {
 		keep      []bool
 	}{
 		{
-			name: "same_second_keeps_highest_ids_and_reserves_slot", maxCount: 3,
+			name: "same_second_keeps_highest_ids", maxCount: 2,
 			ages: []time.Duration{time.Hour, time.Hour, time.Hour, time.Hour},
 			keep: []bool{false, false, true, true},
 		},
 		{
-			name: "creation_time_precedes_id", maxCount: 2,
+			name: "creation_time_precedes_id", maxCount: 1,
 			ages: []time.Duration{time.Hour, 2 * time.Hour}, keep: []bool{true, false},
 		},
 		{
-			name: "maximum_one_preserves_newest_before_backup", maxCount: 1,
+			name: "maximum_one_keeps_newest", maxCount: 1,
 			ages: []time.Duration{time.Hour, 2 * time.Hour}, keep: []bool{true, false},
 		},
 		{
@@ -91,7 +91,7 @@ func testBackupRetentionPolicy(t *testing.T, setup func(*testing.T) *gorm.DB) {
 				untracked = append(untracked, path)
 			}
 
-			if err := service.CleanupOldBackupsBeforeBackup(); err != nil {
+			if err := service.CleanupOldBackups(); err != nil {
 				t.Fatal(err)
 			}
 			for i, record := range records {
@@ -234,7 +234,7 @@ func testBackupRetentionErrors(t *testing.T, setup func(*testing.T) *gorm.DB) {
 					t.Fatal(err)
 				}
 			}
-			err := service.CleanupOldBackupsBeforeBackup()
+			err := service.CleanupOldBackups()
 			if stage == "query" {
 				if removeErr := conn.Callback().Query().Remove("test:retention_query"); removeErr != nil {
 					t.Fatal(removeErr)
@@ -249,7 +249,7 @@ func testBackupRetentionErrors(t *testing.T, setup func(*testing.T) *gorm.DB) {
 					t.Fatalf("失败后应保留历史记录：got=%+v，want=%+v，err=%v", got, record, err)
 				}
 			}
-			// 导出前最新 1 份始终保留，且第一个候选失败后必须停止，不能继续删除后续仍可用的候选。
+			// 保留最新 1 份，且第一个候选失败后必须停止，不能继续删除后续仍可用的候选。
 			assertRetentionRecord(t, conn, newest, true)
 			assertRetentionRecord(t, conn, older, true)
 			if stage == "query" {
@@ -277,9 +277,13 @@ func TestBackupDeleteSafety(t *testing.T) {
 func TestBackupMaxCountOnePreservesPreviousOnExportFailureAndCleansAfterSuccess(t *testing.T) {
 	conn := setupBackupTest(t)
 	configureBackupRetention(t, 0, 1)
-	only := seedRetentionRecord(t, conn, "only.zip", models.BackupStatusCompleted, time.Now().Add(-time.Hour).UnixMilli())
+	validFallback := seedRetentionRecord(t, conn, "valid-fallback.zip", models.BackupStatusCompleted, time.Now().Add(-2*time.Hour).UnixMilli())
+	missingLatest := seedRetentionRecord(t, conn, "missing-latest.zip", models.BackupStatusCompleted, time.Now().Add(-time.Hour).UnixMilli())
+	if err := os.Remove(missingLatest.FilePath); err != nil {
+		t.Fatal(err)
+	}
 
-	// 1. 导出阶段失败时，max_count=1 绝不能把唯一旧备份提前删光。
+	// 1. 最新记录缺文件、次新可用且导出失败时，绝不能删掉唯一可恢复的次新归档。
 	const failCB = "test:backup_export_fail_for_max_count_one"
 	injected := errors.New("simulated export snapshot failure")
 	if err := conn.Callback().Query().Before("gorm:query").Register(failCB, func(tx *gorm.DB) {
@@ -294,13 +298,13 @@ func TestBackupMaxCountOnePreservesPreviousOnExportFailureAndCleansAfterSuccess(
 	if failErr == nil {
 		t.Fatal("注入导出失败后 Backup 必须返回错误")
 	}
-	assertRetentionRecord(t, conn, only, true)
+	assertRetentionRecord(t, conn, validFallback, true)
 
 	// 2. 导出并落库成功后，再按 max_count=1 清理旧备份，最终仅保留最新成功备份。
 	if err := Backup(models.BackupTypeManual, "export_ok"); err != nil {
 		t.Fatalf("正常备份应成功：%v", err)
 	}
-	assertRetentionRecord(t, conn, only, false)
+	assertRetentionRecord(t, conn, validFallback, false)
 	var completed []models.BackupRecord
 	if err := conn.Where("status = ?", models.BackupStatusCompleted).Find(&completed).Error; err != nil {
 		t.Fatal(err)

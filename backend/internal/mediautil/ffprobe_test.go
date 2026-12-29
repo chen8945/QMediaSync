@@ -32,6 +32,17 @@ func TestFFprobeHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(5 * time.Second)
 		os.Exit(0)
+	case "spawn_grandchild_sleep":
+		child := exec.Command(os.Args[0], "-test.run=^TestFFprobeHelperProcess$")
+		child.Env = append(os.Environ(), "QMS_FFPROBE_TEST_HELPER=1", "QMS_FFPROBE_TEST_MODE=sleep")
+		// 显式继承标准输出与标准错误，模拟 Windows Scoop shim 等包装器派生孙进程持有管道写端。
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		_ = child.Wait()
+		os.Exit(0)
 	case "bad_json":
 		_, _ = fmt.Fprint(os.Stdout, `{not-valid-json`)
 		os.Exit(0)
@@ -185,6 +196,25 @@ func TestGetFFprobeJSONContextTimeout(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("超时错误应保留 context.DeadlineExceeded，实际=%v", err)
+	}
+}
+
+func TestGetFFprobeJSONContextTimeoutDoesNotHangWithGrandchildHoldingPipes(t *testing.T) {
+	mockFFprobeCommand(t, "spawn_grandchild_sleep", nil, nil)
+	oldLogger := customLogger.Load()
+	SetLogger(nil)
+	t.Cleanup(func() { SetLogger(oldLogger) })
+
+	start := time.Now()
+	_, err := GetFFprobeJSONContext(context.Background(), "/media/slow.mkv", FFprobeOptions{
+		Timeout: 250 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("孙进程持有管道超时应返回 context.DeadlineExceeded，实际=%v", err)
+	}
+	if elapsed >= 4*time.Second {
+		t.Fatalf("超时后疑似卡在管道等待或未回收孙进程：elapsed=%s", elapsed)
 	}
 }
 

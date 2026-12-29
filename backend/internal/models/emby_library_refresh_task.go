@@ -1469,13 +1469,10 @@ func notifyEmbyRefreshDownloadTasksChangedBySyncPathTimesWithDB(tx *gorm.DB, syn
 		}
 	}
 
-	// 先完成全部只读计算，再按 id ASC 批量更新，避免持锁写库阶段穿插 SELECT。
-	type pendingRefreshUpdate struct {
-		id             uint
-		eventAt        int64
-		refreshAfterAt int64
-	}
-	updates := make([]pendingRefreshUpdate, 0, len(tasks))
+	// 先完成全部只读计算，再按真实事件时刻分组批量更新（同批下载通常归并为 1 条 UPDATE），
+	// 避免持锁写库阶段穿插 SELECT 并减少全局刷新锁持有期间的往返次数。
+	idsByEventAt := make(map[int64][]uint)
+	var eventTimes []int64
 	for i := range tasks {
 		task := &tasks[i]
 		serverType := refreshServerType(task.MediaServerType)
@@ -1503,36 +1500,42 @@ func notifyEmbyRefreshDownloadTasksChangedBySyncPathTimesWithDB(tx *gorm.DB, syn
 		if maxEventAt <= task.LastEventAt && refreshAfterAt <= task.RefreshAfterAt {
 			continue
 		}
-		updates = append(updates, pendingRefreshUpdate{
-			id:             task.ID,
-			eventAt:        maxEventAt,
-			refreshAfterAt: refreshAfterAt,
-		})
+		if _, exists := idsByEventAt[maxEventAt]; !exists {
+			eventTimes = append(eventTimes, maxEventAt)
+		}
+		idsByEventAt[maxEventAt] = append(idsByEventAt[maxEventAt], task.ID)
 	}
-	if len(updates) == 0 {
+	if len(eventTimes) == 0 {
 		return false, nil
 	}
+	slices.Sort(eventTimes)
 
 	changed := false
-	for _, u := range updates {
-		result := tx.Model(&EmbyLibraryRefreshTask{}).
-			Where(
-				"id = ? AND status = ? AND (last_event_at < ? OR refresh_after_at < ?)",
-				u.id,
-				EmbyLibraryRefreshStatusPending,
-				u.eventAt,
-				u.refreshAfterAt,
-			).
-			Updates(map[string]any{
-				"last_event_at":    gorm.Expr("CASE WHEN last_event_at < ? THEN ? ELSE last_event_at END", u.eventAt, u.eventAt),
-				"refresh_after_at": gorm.Expr("CASE WHEN refresh_after_at < ? THEN ? ELSE refresh_after_at END", u.refreshAfterAt, u.refreshAfterAt),
-				"last_checked_at":  int64(0),
-			})
-		if result.Error != nil {
-			return false, result.Error
-		}
-		if result.RowsAffected > 0 {
-			changed = true
+	const updateBatchSize = 500
+	for _, eventAt := range eventTimes {
+		refreshAfterAt := eventAt + DefaultEmbyRefreshDebounceMs
+		ids := idsByEventAt[eventAt]
+		for start := 0; start < len(ids); start += updateBatchSize {
+			end := min(start+updateBatchSize, len(ids))
+			result := tx.Model(&EmbyLibraryRefreshTask{}).
+				Where(
+					"id IN ? AND status = ? AND (last_event_at < ? OR refresh_after_at < ?)",
+					ids[start:end],
+					EmbyLibraryRefreshStatusPending,
+					eventAt,
+					refreshAfterAt,
+				).
+				Updates(map[string]any{
+					"last_event_at":    gorm.Expr("CASE WHEN last_event_at < ? THEN ? ELSE last_event_at END", eventAt, eventAt),
+					"refresh_after_at": gorm.Expr("CASE WHEN refresh_after_at < ? THEN ? ELSE refresh_after_at END", refreshAfterAt, refreshAfterAt),
+					"last_checked_at":  int64(0),
+				})
+			if result.Error != nil {
+				return false, result.Error
+			}
+			if result.RowsAffected > 0 {
+				changed = true
+			}
 		}
 	}
 	return changed, nil

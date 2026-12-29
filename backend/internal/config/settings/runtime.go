@@ -31,11 +31,8 @@ var (
 	SettingsGlobal = &models.Settings{}
 )
 
-func init() {
-	RegisterModelHooks()
-}
-
 // RegisterModelHooks 向 models 注册只读配置快照提供者，保持 models 对 config/* 零导入。
+// 由 app/bootstrap.go 在启动期统一装配，避免包导入产生进程级副作用。
 func RegisterModelHooks() {
 	models.SetStrmDefaultsProvider(currentStrmDefaultsForModel)
 	models.SetScrapeSettingsProvider(GetScrapeSettingsSnapshot)

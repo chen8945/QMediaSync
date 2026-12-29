@@ -56,7 +56,6 @@ import {
   fetchIsFnOS,
   fetchUpdateChannel,
   fetchUpdateSettings,
-  fetchUpdateStatus,
   saveUpdateSettings,
   updatePublicMessages,
   type UpdateChannelStatus,
@@ -82,7 +81,6 @@ const {
 } = useScopedSettingsFeedback(['update-settings'])
 const fnosGate = useActiveRequestGate()
 const channelGate = useActiveRequestGate()
-const statusGate = useActiveRequestGate()
 const settingsGate = useActiveRequestGate()
 
 const activeNames = ref<string[]>([])
@@ -91,8 +89,7 @@ const updateChannelStatus = ref<UpdateChannelStatus | null>(null)
 const channelLoading = shallowRef(false)
 
 const { versionInfo, versionLoading } = useVersion()
-const { updateStatus, captureUpdateStatusGeneration, syncUpdateStatusFromExternal } =
-  useUpdateBadgeState()
+const { updateStatus, refreshUpdateStatus } = useUpdateBadgeState()
 
 const {
   updateList,
@@ -271,22 +268,13 @@ onBeforeUnmount(() => {
   isMounted = false
 })
 
-const loadUpdateStatus = async () => {
-  const requestId = statusGate.next()
-  const statusGeneration = captureUpdateStatusGeneration()
-  try {
-    const status = await fetchUpdateStatus(http)
-    if (!statusGate.isCurrent(requestId) || !isMounted) return
-    syncUpdateStatusFromExternal(status, statusGeneration)
-  } catch (error) {
-    if (!statusGate.isCurrent(requestId) || !isMounted) return
-    const failure = parseHttpError(error, {
-      fallbackMessage: '获取版本状态摘要失败',
-      publicMessages: updatePublicMessages,
-    })
-    if (failure.shouldNotify) console.error('获取版本状态摘要失败', failure.diagnostics)
-  }
-}
+const loadUpdateStatus = (force = false) =>
+  refreshUpdateStatus(http, {
+    force,
+    isActive: () => isMounted,
+    fallbackMessage: '获取版本状态摘要失败',
+    publicMessages: updatePublicMessages,
+  })
 
 const loadUpdateSettings = async () => {
   if (settingsLoading.value) return
@@ -387,7 +375,7 @@ const saveUpdateSettingsConfig = async () => {
     if (settingsForm.auto_check_update) {
       await loadCronTimes()
     }
-    await loadUpdateStatus()
+    await loadUpdateStatus(true)
   } catch (error: unknown) {
     if (!isFeedbackActive()) return
     const parsed = parseHttpError(error, {
@@ -457,7 +445,7 @@ const loadUpdateChannel = async () => {
 
 const handleCheckUpdates = async () => {
   await loadUpdateList(true)
-  await Promise.all([loadUpdateChannel(), loadUpdateStatus()])
+  await Promise.all([loadUpdateChannel(), loadUpdateStatus(true)])
 }
 
 let refreshedChannelForCurrentDownload = false

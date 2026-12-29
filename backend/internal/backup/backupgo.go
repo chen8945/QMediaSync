@@ -67,10 +67,6 @@ func backup(backupType, reason string) (err error) {
 		}
 	}()
 	helpers.AppLogger.Infof("开始 %s 备份，备份记录 ID：%d", backupType, record.ID)
-	SetRunningResult("backup", "正在清理超过保留策略的旧备份", 0, 0, "")
-	if err := models.GetBackupService().CleanupOldBackupsBeforeBackup(); err != nil {
-		return fmt.Errorf("清理旧备份失败，未开始导出：%w", err)
-	}
 	tables, _, err := logicalTables(db.Db)
 	if err != nil {
 		return err
@@ -126,7 +122,9 @@ func backup(backupType, reason string) (err error) {
 	}
 	finalized = true
 	helpers.AppLogger.Infof("备份文件已生成：共 %d 张表，耗时 %s，文件大小 %s", totalTable, helpers.FormatDurationMs(record.DurationMs), helpers.FormatBytes(stat.Size()))
-	// 新备份已发布并入库为 completed，此时按精确保留策略清理预清理阶段保护的最新旧备份（如 max_count=1）。
-	models.GetBackupService().CleanupOldBackups()
+	// 新备份已发布并入库为 completed，此时再按精确保留策略清理旧备份，避免导出失败时误删既有可恢复归档。
+	if cleanupErr := models.GetBackupService().CleanupOldBackups(); cleanupErr != nil {
+		helpers.AppLogger.Warnf("备份完成后清理旧备份失败，已完成的新备份不受影响：%v", cleanupErr)
+	}
 	return nil
 }

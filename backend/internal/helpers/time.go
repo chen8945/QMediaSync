@@ -150,3 +150,48 @@ func UnixSecondsToMillis(sec int64) int64 {
 	}
 	return ms
 }
+
+// legacyV74Location 是 v74 及更早版本运行期固定使用的 UTC+8 时区。
+var legacyV74Location = time.FixedZone("CST", 8*3600)
+
+// ParseLegacyUTC8Time 解析 v74 历史时间字符串：带显式时区偏移的格式按原偏移解析，
+// 无时区偏移的格式固定按 v74 运行期时区（UTC+8）解析，避免跨时区迁移或归档恢复时发生时刻偏移。
+func ParseLegacyUTC8Time(s string) (time.Time, bool) {
+	tzLayouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999-0700",
+		"2006-01-02 15:04:05-0700",
+		"2006-01-02 15:04:05.999999999 +0000 UTC",
+		"2006-01-02 15:04:05 +0000 UTC",
+		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02 15:04:05 -0700 MST",
+	}
+	for _, layout := range tzLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
+				return time.Time{}, false
+			}
+			return t, true
+		}
+	}
+	localLayouts := []string{
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range localLayouts {
+		if t, err := time.ParseInLocation(layout, s, legacyV74Location); err == nil {
+			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
+				return time.Time{}, false
+			}
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}

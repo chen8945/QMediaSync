@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,6 +17,8 @@ import (
 	"qmediasync/internal/models"
 	"qmediasync/internal/transfer"
 )
+
+const directoryUploadReplaceDeleteTimeout = 30 * time.Second
 
 // HandleStableFileOptions 是处理稳定文件的内部选项。
 type HandleStableFileOptions struct {
@@ -209,8 +212,22 @@ func (service *Service) handleStableFile(ctx context.Context, rule *models.Direc
 				return nil
 			}
 			deleteTarget := remoteFileDeleteTarget(sourceType, remoteFile, remoteFilePath, fileName)
-			if err := remoteClient.DeleteFile(ctx, remoteDir.ID, deleteTarget); err != nil {
-				return fmt.Errorf("删除远端同名文件失败：%w", err)
+			// 不可逆远端删除不受规则热重载/删除触发的 ctx 取消截断，避免远端已删而丢回包错过后续脱离规则补传。
+			deleteCtx, cancelDelete := context.WithTimeout(context.WithoutCancel(ctx), directoryUploadReplaceDeleteTimeout)
+			deleteErr := remoteClient.DeleteFile(deleteCtx, remoteDir.ID, deleteTarget)
+			cancelDelete()
+			if deleteErr != nil {
+				if helpers.AppLogger != nil {
+					helpers.AppLogger.Warnf(
+						"[目录上传] 覆盖删除远端同名文件未确认成功（本地源文件未删除，待下次重扫或人工核查）：rule_id=%d path=%s remote_path=%s remote_file_id=%s err=%v",
+						rule.ID,
+						filePath,
+						remoteFilePath,
+						strings.TrimSpace(remoteFile.ID),
+						deleteErr,
+					)
+				}
+				return fmt.Errorf("删除远端同名文件失败：%w", deleteErr)
 			}
 			replacedRemote = true
 			task.ReplacedRemoteFileId = strings.TrimSpace(remoteFile.ID)

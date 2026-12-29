@@ -5,10 +5,6 @@ import (
 	"qmediasync/internal/models"
 )
 
-func init() {
-	RegisterOrchestrationHooks()
-}
-
 // NewClient 根据媒体服务器配置构造绑定预期产品类型的远端客户端。
 func NewClient(config *models.MediaServerConfig) *embyclientrestgo.Client {
 	if config == nil {
@@ -22,7 +18,7 @@ func NewClient(config *models.MediaServerConfig) *embyclientrestgo.Client {
 }
 
 // RegisterOrchestrationHooks 向 models 注册供下层包（models/transfer/syncstrm）调用的最小媒体库运行时回调。
-// init() 默认完成幂等注册以保证独立测试开箱可用。
+// 由 app/bootstrap.go 在启动期统一装配，避免包导入产生进程级副作用。
 func RegisterOrchestrationHooks() {
 	models.RegisterEmbyOrchestrationHooks(models.EmbyOrchestrationHooks{
 		DownloadMediaLibraryInfo:          ExecuteMediaLibraryDownload,

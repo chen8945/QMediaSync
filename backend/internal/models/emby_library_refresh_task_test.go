@@ -368,6 +368,7 @@ func TestNotifyEmbyRefreshDownloadTasksChangedBySyncPathTimesLockOrderAndNormali
 	}
 
 	var updateOrder []uint
+	var updateCalls int
 	var selectAfterUpdate bool
 	const queryCB = "test:emby_refresh_notify_no_select_after_update"
 	const updateCB = "test:emby_refresh_notify_capture_update_order"
@@ -382,13 +383,17 @@ func TestNotifyEmbyRefreshDownloadTasksChangedBySyncPathTimesLockOrderAndNormali
 		if tx.Statement == nil || tx.Statement.Table != (&EmbyLibraryRefreshTask{}).TableName() {
 			return
 		}
+		matched := false
 		for _, v := range tx.Statement.Vars {
 			if id, ok := v.(uint); ok {
 				if _, exists := knownIDs[id]; exists {
 					updateOrder = append(updateOrder, id)
-					break
+					matched = true
 				}
 			}
+		}
+		if matched {
+			updateCalls++
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -409,6 +414,9 @@ func TestNotifyEmbyRefreshDownloadTasksChangedBySyncPathTimesLockOrderAndNormali
 
 	if selectAfterUpdate {
 		t.Fatal("进入行锁 UPDATE 阶段后不应再穿插任何 SELECT 查询")
+	}
+	if updateCalls != 1 {
+		t.Fatalf("同时间戳待刷新任务应归并为 1 条批量 UPDATE，实际执行 %d 次", updateCalls)
 	}
 
 	// 在事务级串行锁保护下，写阶段不再穿插 SELECT，按简洁的 id ASC 顺序批量更新。

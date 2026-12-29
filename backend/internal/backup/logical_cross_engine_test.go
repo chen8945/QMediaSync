@@ -66,7 +66,7 @@ func TestLogicalBackupRestoreCrossEngine(t *testing.T) {
 				}
 			}
 			db.Db = source
-			// 备份服务配置在导出前初始化，保留策略也先于快照执行。
+			// 初始化备份服务默认配置，确保导出完成后按保留策略运行。
 			models.GetBackupService()
 			cleanup := seedEmbyCleanupBackup(t, source)
 			corruptEmbyCleanupBackupIndexes(t, source)

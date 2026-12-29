@@ -4534,7 +4534,7 @@ func parseLegacyTimestampStringToUnixNano(raw string) int64 {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return legacyUnixSecondsToNano(n)
 	}
-	if t, ok := parseLegacyTimeLayout(s); ok {
+	if t, ok := helpers.ParseLegacyUTC8Time(s); ok {
 		return t.UnixNano()
 	}
 	return 0
@@ -4550,53 +4550,11 @@ func parseLegacyTimestampStringToUnixMilli(tableName, colName, raw string) (int6
 	} else if errors.Is(err, strconv.ErrRange) {
 		return 0, fmt.Errorf("表 %s.%s 时间戳字符串 %q 超出 int64 范围，已中止升级", tableName, colName, s)
 	}
-	if t, ok := parseLegacyTimeLayout(s); ok {
+	if t, ok := helpers.ParseLegacyUTC8Time(s); ok {
 		if t.Unix() > v75MaxSafeUnixSec {
 			return 0, fmt.Errorf("表 %s.%s 时间戳值 %q 转毫秒将溢出 int64，已中止升级", tableName, colName, s)
 		}
 		return t.UTC().UnixMilli(), nil
 	}
 	return 0, nil
-}
-
-func parseLegacyTimeLayout(s string) (time.Time, bool) {
-	// 带时区格式优先使用 time.Parse
-	tzLayouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05.999999999-07:00",
-		"2006-01-02 15:04:05.999999999Z07:00",
-		"2006-01-02 15:04:05-07:00",
-		"2006-01-02 15:04:05.999999999-0700",
-		"2006-01-02 15:04:05-0700",
-		"2006-01-02 15:04:05.999999999 +0000 UTC",
-		"2006-01-02 15:04:05 +0000 UTC",
-		"2006-01-02 15:04:05.999999999 -0700 MST",
-		"2006-01-02 15:04:05 -0700 MST",
-	}
-	for _, layout := range tzLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return time.Time{}, false
-			}
-			return t, true
-		}
-	}
-	// 无时区格式按本地时区解析（与历史 scrape_paths.Format("2006-01-02 15:04:05") 一致）
-	localLayouts := []string{
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, layout := range localLayouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			if t.IsZero() || t.Year() <= 1 || t.Unix() < 0 {
-				return time.Time{}, false
-			}
-			return t, true
-		}
-	}
-	return time.Time{}, false
 }
