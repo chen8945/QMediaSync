@@ -338,6 +338,7 @@ func (task *DbUploadTask) RevertCancelledUploadTask() {
 	}
 	if result.RowsAffected != 0 {
 		task.Status, task.StartTime, task.EndTime, task.Error = UploadStatusPending, 0, 0, ""
+		task.UploadPhase = ""
 		publishUploadQueueChanged(task, "status_changed")
 	}
 }
@@ -368,6 +369,28 @@ func FindPendingUploadTasks(ctx context.Context, limit int, excluded []uint) ([]
 	}
 	hydrateUploadTaskQueueFields(tasks)
 	return tasks, nil
+}
+
+// ExistingUploadTaskIDs 返回给定任务 ID 中当前仍存在于数据库的集合（分批查询避免单次 IN 参数过大）。
+func ExistingUploadTaskIDs(ids []uint) (map[uint]struct{}, error) {
+	existing := make(map[uint]struct{}, len(ids))
+	if len(ids) == 0 || db.Db == nil {
+		return existing, nil
+	}
+	const batchSize = 500
+	for start := 0; start < len(ids); start += batchSize {
+		end := min(start+batchSize, len(ids))
+		var found []uint
+		if err := db.Db.Model(&DbUploadTask{}).
+			Where("id IN ?", ids[start:end]).
+			Pluck("id", &found).Error; err != nil {
+			return nil, err
+		}
+		for _, id := range found {
+			existing[id] = struct{}{}
+		}
+	}
+	return existing, nil
 }
 
 // GetAccountByIDContext 在指定上下文中按账号 ID 读取账号记录。

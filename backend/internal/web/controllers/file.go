@@ -58,6 +58,7 @@ func ClearPendingUploadTasks(ctx *gin.Context) {
 		httpapi.Failure(ctx, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "清除待上传任务失败", Cause: err})
 		return
 	}
+	transfer.PruneUploadRapidWaitCooldown()
 
 	// 返回结果
 	httpapi.Success(ctx, http.StatusOK, nil, "待上传任务已清除")

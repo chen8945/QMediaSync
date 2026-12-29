@@ -23,12 +23,21 @@ type uploadFinalizeBackoffState struct {
 	nextFinalizeAt time.Time
 }
 
+type uploadRapidWaitCooldownState struct {
+	nextAttemptAt time.Time
+	deadline      time.Time
+	hasTimeout    bool
+	isFinalProbe  bool
+}
+
 // UploadQueue 封装基于泛型 Queue[*models.DbUploadTask] 的持久化上传队列调度器。
 type UploadQueue struct {
 	*Queue[*models.DbUploadTask]
 
+	// 锁序约束：finalizeMu -> Queue.mu（Queue.mu 持锁期间从不调用外部回调，严格单向无环）。
 	finalizeMu          sync.Mutex
 	finalizeBackoff     map[uint]uploadFinalizeBackoffState
+	rapidWaitCooldown   map[uint]uploadRapidWaitCooldownState
 	finalizeWakeTimer   *time.Timer
 	finalizeWakeDone    chan struct{}
 	finalizeWakeTarget  time.Time
@@ -58,6 +67,7 @@ func NewUploadQueue(limit int) *UploadQueue {
 	}
 	uq := &UploadQueue{
 		finalizeBackoff:     make(map[uint]uploadFinalizeBackoffState),
+		rapidWaitCooldown:   make(map[uint]uploadRapidWaitCooldownState),
 		finalizeWakeStopped: true,
 		finalizeBackoffBase: defaultUploadFinalizeBackoffBase,
 		finalizeBackoffMax:  defaultUploadFinalizeBackoffMax,
@@ -93,7 +103,11 @@ func (uq *UploadQueue) executeTask(ctx context.Context, task *models.DbUploadTas
 	if task == nil || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
-	res := executeUploadTask(ctx, task)
+	res := executeUploadTaskWithRapidWait(ctx, task, uq)
+	if res.rapidWaitDeferred {
+		return
+	}
+	uq.clearRapidWaitCooldown(task.ID)
 	if !res.finalizeAttempted {
 		return
 	}
@@ -116,7 +130,7 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 	queryTime := uq.now()
 	if total == 0 {
 		if exclusions.IsEmpty() {
-			uq.pruneMissingDueFinalizeBackoff(queryTime, excluded, nil)
+			uq.pruneMissingDueBackoff(queryTime, excluded, nil)
 		}
 		uploading, err := models.GetUploadingCount(ctx)
 		if err != nil {
@@ -135,25 +149,25 @@ func (uq *UploadQueue) pendingTasks(ctx context.Context, limit int, excluded []u
 		return nil, nil
 	}
 	uq.ResetIdleRetry()
-	cooledDownSet := uq.cooledDownFinalizeSet(queryTime)
+	cooledFinalizeSet, cooledRapidWaitSet := uq.cooledDownBackoffSets(queryTime)
 	var tasks []*models.DbUploadTask
-	if len(cooledDownSet) <= uploadQueueStatus5BackoffSplitThreshold {
-		cooledDown := cooledDownFinalizeIDsFromSet(cooledDownSet)
+	if len(cooledFinalizeSet)+len(cooledRapidWaitSet) <= uploadQueueStatus5BackoffSplitThreshold {
+		cooledDown := cooledDownIDsFromSets(cooledFinalizeSet, cooledRapidWaitSet)
 		queryExcluded := mergeExcludedIDs(excluded, cooledDown)
 		if len(queryExcluded) <= uploadQueueStatus5BackoffSplitThreshold {
 			tasks, err = models.FindPendingUploadTasksExcluding(ctx, limit, queryExcluded, exclusions)
 		} else {
-			tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledDownSet, exclusions)
+			tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledFinalizeSet, cooledRapidWaitSet, exclusions)
 		}
 	} else {
-		tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledDownSet, exclusions)
+		tasks, err = uq.pendingTasksSplitByStatus(ctx, limit, excluded, cooledFinalizeSet, cooledRapidWaitSet, exclusions)
 	}
 	if err != nil {
 		helpers.AppLogger.Errorf("读取待上传任务失败：%v", err)
 		return nil, err
 	}
 	if len(tasks) < limit && exclusions.IsEmpty() {
-		uq.pruneMissingDueFinalizeBackoff(queryTime, excluded, tasks)
+		uq.pruneMissingDueBackoff(queryTime, excluded, tasks)
 	}
 	return tasks, nil
 }
@@ -162,66 +176,66 @@ func (uq *UploadQueue) pendingTasksSplitByStatus(
 	ctx context.Context,
 	limit int,
 	activeExcluded []uint,
-	cooledDownSet map[uint]struct{},
+	cooledFinalizeSet map[uint]struct{},
+	cooledRapidWaitSet map[uint]struct{},
 	exclusions models.TransferScopeExclusions,
 ) ([]*models.DbUploadTask, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	// 1. 优先读取健康 status=0 待上传任务，activeExcluded 仅包含在途 worker ID（<= UploadThreads），无 NOT IN 膨胀。
-	tasks, err := models.FindPendingUploadTasksByStatusWithScope(
-		ctx,
-		models.UploadStatusPending,
-		activeExcluded,
-		0,
-		limit,
-		exclusions,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if len(tasks) >= limit {
-		return tasks, nil
-	}
+	var tasks []*models.DbUploadTask
 
-	// 2. 仍有空余名额时，按主键游标分批扫描 status=5 待收尾任务，并在内存中过滤冷却中的任务 ID。
-	batchSize := max(limit*4, 64)
-	var afterID uint
-	for len(tasks) < limit {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		batch, err := models.FindPendingUploadTasksByStatusWithScope(
-			ctx,
-			models.UploadStatusRemoteCompletedPendingFinalize,
-			activeExcluded,
-			afterID,
-			batchSize,
-			exclusions,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for _, task := range batch {
-			if task == nil {
-				continue
+	// 1. 优先按主键游标扫描 status=0 待上传任务并在内存过滤秒传冷却 ID（未水合 upload_sessions，避免丢弃项冗余查库）。
+	scanStatus := func(status models.UploadStatus, cooledSet map[uint]struct{}) error {
+		batchSize := max(limit*4, 64)
+		var afterID uint
+		for len(tasks) < limit {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if _, cooled := cooledDownSet[task.ID]; cooled {
-				continue
+			batch, err := models.FindPendingUploadTasksByStatusRawWithScope(
+				ctx,
+				status,
+				activeExcluded,
+				afterID,
+				batchSize,
+				exclusions,
+			)
+			if err != nil {
+				return err
 			}
-			tasks = append(tasks, task)
-			if len(tasks) == limit {
+			if len(batch) == 0 {
 				break
 			}
+			for _, task := range batch {
+				if task == nil {
+					continue
+				}
+				if _, cooled := cooledSet[task.ID]; cooled {
+					continue
+				}
+				tasks = append(tasks, task)
+				if len(tasks) == limit {
+					break
+				}
+			}
+			if len(batch) < batchSize {
+				break
+			}
+			afterID = batch[len(batch)-1].ID
 		}
-		if len(batch) < batchSize {
-			break
-		}
-		afterID = batch[len(batch)-1].ID
+		return nil
 	}
+
+	if err := scanStatus(models.UploadStatusPending, cooledRapidWaitSet); err != nil {
+		return nil, err
+	}
+	if len(tasks) < limit {
+		if err := scanStatus(models.UploadStatusRemoteCompletedPendingFinalize, cooledFinalizeSet); err != nil {
+			return nil, err
+		}
+	}
+	models.HydrateUploadTaskQueueFields(tasks)
 	return tasks, nil
 }
 
@@ -288,81 +302,236 @@ func (uq *UploadQueue) clearFinalizeBackoff(taskID uint) {
 	uq.finalizeMu.Unlock()
 }
 
-// ClearFinalizeBackoff 清除全部待收尾退避状态并停止退避唤醒定时器。
+// ClearFinalizeBackoff 清除全部待收尾退避状态并按剩余秒传冷却重排唤醒定时器。
 func (uq *UploadQueue) ClearFinalizeBackoff() {
 	if uq == nil {
 		return
 	}
+	now := uq.now()
 	uq.finalizeMu.Lock()
 	clear(uq.finalizeBackoff)
-	done := uq.stopFinalizeWakeTimerLocked()
+	var done chan struct{}
+	if len(uq.rapidWaitCooldown) == 0 || uq.finalizeWakeStopped {
+		done = uq.stopFinalizeWakeTimerLocked()
+	} else {
+		uq.rescheduleFinalizeWakeLocked(now)
+	}
 	uq.finalizeMu.Unlock()
 	if done != nil {
 		<-done
 	}
 }
 
-func (uq *UploadQueue) cooledDownFinalizeSet(now time.Time) map[uint]struct{} {
+func (uq *UploadQueue) peekRapidWaitState(taskID uint) (uploadRapidWaitCooldownState, bool) {
+	if uq == nil || taskID == 0 {
+		return uploadRapidWaitCooldownState{}, false
+	}
+	uq.finalizeMu.Lock()
+	state, ok := uq.rapidWaitCooldown[taskID]
+	uq.finalizeMu.Unlock()
+	return state, ok
+}
+
+func (uq *UploadQueue) scheduleRapidWaitCooldown(taskID uint, state uploadRapidWaitCooldownState) {
+	_ = uq.scheduleRapidWaitCooldownIf(taskID, state, nil)
+}
+
+func (uq *UploadQueue) scheduleRapidWaitCooldownIf(taskID uint, state uploadRapidWaitCooldownState, allow func() bool) bool {
+	if uq == nil || taskID == 0 {
+		return false
+	}
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	if allow != nil && !allow() {
+		uq.finalizeMu.Unlock()
+		return false
+	}
+	if uq.rapidWaitCooldown == nil {
+		uq.rapidWaitCooldown = make(map[uint]uploadRapidWaitCooldownState)
+	}
+	uq.rapidWaitCooldown[taskID] = state
+	uq.rescheduleFinalizeWakeLocked(now)
+	uq.finalizeMu.Unlock()
+	return true
+}
+
+func (uq *UploadQueue) clearRapidWaitCooldown(taskID uint) {
+	if uq == nil || taskID == 0 {
+		return
+	}
+	uq.finalizeMu.Lock()
+	if _, exists := uq.rapidWaitCooldown[taskID]; !exists {
+		uq.finalizeMu.Unlock()
+		return
+	}
+	delete(uq.rapidWaitCooldown, taskID)
+	uq.rescheduleFinalizeWakeLocked(uq.now())
+	uq.finalizeMu.Unlock()
+}
+
+// ClearRapidWaitCooldown 清除全部内存秒传等待冷却状态并重排唤醒定时器（供队列重置使用）。
+func (uq *UploadQueue) ClearRapidWaitCooldown() {
 	if uq == nil {
-		return nil
+		return
+	}
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	clear(uq.rapidWaitCooldown)
+	var done chan struct{}
+	if len(uq.finalizeBackoff) == 0 || uq.finalizeWakeStopped {
+		done = uq.stopFinalizeWakeTimerLocked()
+	} else {
+		uq.rescheduleFinalizeWakeLocked(now)
+	}
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// PruneRapidWaitCooldown 按数据库存续状态精准裁剪内存秒传冷却表，仅清理已删除任务的残留项，
+// 保留未被删除的覆盖补传任务与在途任务的冷却进度。
+func (uq *UploadQueue) PruneRapidWaitCooldown() {
+	if uq == nil {
+		return
+	}
+	uq.finalizeMu.Lock()
+	if len(uq.rapidWaitCooldown) == 0 {
+		uq.finalizeMu.Unlock()
+		return
+	}
+	ids := make([]uint, 0, len(uq.rapidWaitCooldown))
+	for id := range uq.rapidWaitCooldown {
+		ids = append(ids, id)
+	}
+	uq.finalizeMu.Unlock()
+
+	existing, err := models.ExistingUploadTaskIDs(ids)
+	if err != nil {
+		helpers.AppLogger.Warnf("[上传队列] 裁剪秒传等待冷却表时查询任务失败：%v", err)
+		return
+	}
+
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	removed := false
+	for _, id := range ids {
+		if _, ok := existing[id]; !ok {
+			if _, present := uq.rapidWaitCooldown[id]; present {
+				delete(uq.rapidWaitCooldown, id)
+				removed = true
+			}
+		}
+	}
+	var done chan struct{}
+	if removed {
+		if (len(uq.finalizeBackoff) == 0 && len(uq.rapidWaitCooldown) == 0) || uq.finalizeWakeStopped {
+			done = uq.stopFinalizeWakeTimerLocked()
+		} else {
+			uq.rescheduleFinalizeWakeLocked(now)
+		}
+	}
+	uq.finalizeMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// WakeRapidWaitTasks 立即解除所有内存秒传冷却并唤醒上传队列（仅在用户热关闭秒传等待策略时调用）。
+func (uq *UploadQueue) WakeRapidWaitTasks() {
+	if uq == nil {
+		return
+	}
+	now := uq.now()
+	uq.finalizeMu.Lock()
+	hadCooldown := len(uq.rapidWaitCooldown) > 0
+	clear(uq.rapidWaitCooldown)
+	uq.rescheduleFinalizeWakeLocked(now)
+	uq.finalizeMu.Unlock()
+	if hadCooldown {
+		uq.Signal()
+	}
+}
+
+func (uq *UploadQueue) cooledDownBackoffSets(now time.Time) (map[uint]struct{}, map[uint]struct{}) {
+	if uq == nil {
+		return nil, nil
 	}
 	uq.finalizeMu.Lock()
 	defer uq.finalizeMu.Unlock()
-	if len(uq.finalizeBackoff) == 0 {
-		return nil
-	}
-	var set map[uint]struct{}
+	var finalizeSet map[uint]struct{}
 	for id, state := range uq.finalizeBackoff {
 		if now.Before(state.nextFinalizeAt) {
-			if set == nil {
-				set = make(map[uint]struct{}, len(uq.finalizeBackoff))
+			if finalizeSet == nil {
+				finalizeSet = make(map[uint]struct{}, len(uq.finalizeBackoff))
 			}
-			set[id] = struct{}{}
+			finalizeSet[id] = struct{}{}
 		}
 	}
-	return set
+	var rapidWaitSet map[uint]struct{}
+	for id, state := range uq.rapidWaitCooldown {
+		if now.Before(state.nextAttemptAt) {
+			if rapidWaitSet == nil {
+				rapidWaitSet = make(map[uint]struct{}, len(uq.rapidWaitCooldown))
+			}
+			rapidWaitSet[id] = struct{}{}
+		}
+	}
+	return finalizeSet, rapidWaitSet
 }
 
-func cooledDownFinalizeIDsFromSet(set map[uint]struct{}) []uint {
-	if len(set) == 0 {
+func cooledDownIDsFromSets(finalizeSet map[uint]struct{}, rapidWaitSet map[uint]struct{}) []uint {
+	total := len(finalizeSet) + len(rapidWaitSet)
+	if total == 0 {
 		return nil
 	}
-	ids := make([]uint, 0, len(set))
-	for id := range set {
+	ids := make([]uint, 0, total)
+	for id := range finalizeSet {
 		ids = append(ids, id)
+	}
+	for id := range rapidWaitSet {
+		if _, dup := finalizeSet[id]; !dup {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return ids
 }
 
-func (uq *UploadQueue) pruneMissingDueFinalizeBackoff(queryTime time.Time, reserved []uint, returned []*models.DbUploadTask) {
+func (uq *UploadQueue) pruneMissingDueBackoff(queryTime time.Time, reserved []uint, returned []*models.DbUploadTask) {
 	if uq == nil {
 		return
 	}
 	uq.finalizeMu.Lock()
-	if len(uq.finalizeBackoff) == 0 {
+	if len(uq.finalizeBackoff) == 0 && len(uq.rapidWaitCooldown) == 0 {
 		uq.finalizeMu.Unlock()
 		return
 	}
-	changed := false
-	for id, state := range uq.finalizeBackoff {
-		if queryTime.Before(state.nextFinalizeAt) {
-			continue
-		}
+	isPresent := func(id uint) bool {
 		if slices.Contains(reserved, id) {
-			continue
+			return true
 		}
-		found := false
 		for _, task := range returned {
 			if task != nil && task.ID == id {
-				found = true
-				break
+				return true
 			}
 		}
-		if !found {
-			delete(uq.finalizeBackoff, id)
-			changed = true
+		return false
+	}
+	changed := false
+	for id, state := range uq.finalizeBackoff {
+		if queryTime.Before(state.nextFinalizeAt) || isPresent(id) {
+			continue
 		}
+		delete(uq.finalizeBackoff, id)
+		changed = true
+	}
+	for id, state := range uq.rapidWaitCooldown {
+		if queryTime.Before(state.nextAttemptAt) || isPresent(id) {
+			continue
+		}
+		delete(uq.rapidWaitCooldown, id)
+		changed = true
 	}
 	if changed {
 		uq.rescheduleFinalizeWakeLocked(uq.now())
@@ -376,12 +545,30 @@ func (uq *UploadQueue) armFinalizeWakeTimer() {
 	}
 	now := uq.now()
 	uq.finalizeMu.Lock()
+	// 防 OnRunningChanged(true) 与并发 Stop()/Shutdown() 乱序：持锁后复核当前真实运行态，非运行态绝不重启定时器。
+	if !uq.IsRunning() {
+		uq.finalizeWakeStopped = true
+		done := uq.stopFinalizeWakeTimerLocked()
+		uq.finalizeMu.Unlock()
+		if done != nil {
+			<-done
+		}
+		return
+	}
 	uq.finalizeWakeStopped = false
 	hasDue := false
 	for _, state := range uq.finalizeBackoff {
 		if !now.Before(state.nextFinalizeAt) {
 			hasDue = true
 			break
+		}
+	}
+	if !hasDue {
+		for _, state := range uq.rapidWaitCooldown {
+			if !now.Before(state.nextAttemptAt) {
+				hasDue = true
+				break
+			}
 		}
 	}
 	uq.rescheduleFinalizeWakeLocked(now)
@@ -414,6 +601,13 @@ func (uq *UploadQueue) rescheduleFinalizeWakeLocked(now time.Time) {
 		if state.nextFinalizeAt.After(now) {
 			if earliest.IsZero() || state.nextFinalizeAt.Before(earliest) {
 				earliest = state.nextFinalizeAt
+			}
+		}
+	}
+	for _, state := range uq.rapidWaitCooldown {
+		if state.nextAttemptAt.After(now) {
+			if earliest.IsZero() || state.nextAttemptAt.Before(earliest) {
+				earliest = state.nextAttemptAt
 			}
 		}
 	}
@@ -491,7 +685,7 @@ func (uq *UploadQueue) Start() {
 	uq.Queue.Start()
 }
 
-// Stop 暂停新任务准入并停止待收尾退避唤醒定时器，同时清除内存退避记录以便重新启动后立即重试。
+// Stop 暂停新任务准入并停止唤醒定时器；清除待收尾退避以便恢复后重试，但保留秒传冷却进度防止短暂暂停提前烧掉秒传次数。
 func (uq *UploadQueue) Stop() {
 	if uq == nil {
 		return
@@ -507,7 +701,7 @@ func (uq *UploadQueue) Stop() {
 	uq.Queue.Stop()
 }
 
-// Shutdown 停机排空上传队列并彻底清理退避唤醒定时器与内存退避状态。
+// Shutdown 停机排空上传队列并彻底清理唤醒定时器与全部内存退避/冷却状态。
 func (uq *UploadQueue) Shutdown(ctx context.Context) error {
 	if uq == nil {
 		return nil
@@ -517,6 +711,7 @@ func (uq *UploadQueue) Shutdown(ctx context.Context) error {
 	uq.finalizeMu.Lock()
 	uq.finalizeWakeStopped = true
 	clear(uq.finalizeBackoff)
+	clear(uq.rapidWaitCooldown)
 	done := uq.stopFinalizeWakeTimerLocked()
 	uq.finalizeMu.Unlock()
 	if done != nil {
@@ -525,7 +720,7 @@ func (uq *UploadQueue) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// Reopen 在队列已排空后重新开放执行上下文，并重置待收尾退避状态。
+// Reopen 在队列已排空后重新开放执行上下文，并重置待收尾退避与秒传冷却状态。
 func (uq *UploadQueue) Reopen() error {
 	if uq == nil {
 		return nil
@@ -534,6 +729,7 @@ func (uq *UploadQueue) Reopen() error {
 		return err
 	}
 	uq.ClearFinalizeBackoff()
+	uq.ClearRapidWaitCooldown()
 	return nil
 }
 
@@ -612,4 +808,18 @@ func GetUploadConcurrency() int {
 		return uq.GetConcurrency()
 	}
 	return 0
+}
+
+// PruneUploadRapidWaitCooldown 精准裁剪全局上传队列中已删除任务的秒传等待冷却记录（供清空待上传任务联动）。
+func PruneUploadRapidWaitCooldown() {
+	if uq := DefaultUploadQueue; uq != nil {
+		uq.PruneRapidWaitCooldown()
+	}
+}
+
+// WakeUploadRapidWaitTasks 立即唤醒全局上传队列中处于秒传等待冷却的任务（供热关闭秒传等待策略联动）。
+func WakeUploadRapidWaitTasks() {
+	if uq := DefaultUploadQueue; uq != nil {
+		uq.WakeRapidWaitTasks()
+	}
 }

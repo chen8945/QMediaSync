@@ -32,14 +32,19 @@ var (
 type uploadTaskExecutionResult struct {
 	finalizeAttempted bool
 	finalizeErr       error
+	rapidWaitDeferred bool
 }
 
 // ExecuteUploadTask 执行单条持久化上传任务，覆盖待收尾恢复、多云盘上传执行与上传后 STRM 收尾。
 func ExecuteUploadTask(ctx context.Context, task *models.DbUploadTask) {
-	_ = executeUploadTask(ctx, task)
+	_ = executeUploadTaskWithRapidWait(ctx, task, nil)
 }
 
 func executeUploadTask(ctx context.Context, task *models.DbUploadTask) uploadTaskExecutionResult {
+	return executeUploadTaskWithRapidWait(ctx, task, nil)
+}
+
+func executeUploadTaskWithRapidWait(ctx context.Context, task *models.DbUploadTask, scheduler rapidWaitScheduler) uploadTaskExecutionResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -81,7 +86,14 @@ func executeUploadTask(ctx context.Context, task *models.DbUploadTask) uploadTas
 	}
 	switch task.SourceType {
 	case models.SourceType115:
-		if !Upload115File(ctx, task) {
+		ok, deferred := upload115FileWithScheduler(ctx, task, scheduler)
+		if deferred {
+			return uploadTaskExecutionResult{rapidWaitDeferred: true}
+		}
+		if scheduler != nil {
+			scheduler.clearRapidWaitCooldown(task.ID)
+		}
+		if !ok {
 			return uploadTaskExecutionResult{}
 		}
 	case models.SourceTypeOpenList:
@@ -155,23 +167,43 @@ func failUploadTaskIfNotCancelled(ctx context.Context, task *models.DbUploadTask
 
 // Upload115File 执行 115 网盘上传并在 STRM 来源下同步本地修改时间。
 func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
+	ok, _ := upload115FileWithScheduler(ctx, task, nil)
+	return ok
+}
+
+func upload115FileWithScheduler(ctx context.Context, task *models.DbUploadTask, scheduler rapidWaitScheduler) (bool, bool) {
 	if task == nil {
-		return false
+		return false, false
 	}
 	account := task.GetAccountContext(ctx)
 	if account == nil {
 		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %d 不存在", task.AccountId))
-		return false
+		return false, false
 	}
 	client := clients.Get115Client(account)
 	if client == nil {
 		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("账户 %s 115 客户端不存在", account.Name))
-		return false
+		return false, false
 	}
-	result, err := currentUpload115Runner.Upload(ctx, task, client)
+	var (
+		result Upload115TaskResult
+		err    error
+	)
+	if scheduler != nil {
+		if openRunner, ok := currentUpload115Runner.(Open115UploadRunner); ok {
+			result, err = openRunner.uploadWithScheduler(ctx, task, client, scheduler)
+		} else {
+			result, err = currentUpload115Runner.Upload(ctx, task, client)
+		}
+	} else {
+		result, err = currentUpload115Runner.Upload(ctx, task, client)
+	}
 	if err != nil {
 		failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("调用 115 上传 API 失败：%w", err))
-		return false
+		return false, false
+	}
+	if result.RapidWaitDeferred {
+		return false, true
 	}
 	ApplyUpload115TaskResult(task, result)
 	if task.Source == models.UploadSourceStrm {
@@ -179,11 +211,11 @@ func Upload115File(ctx context.Context, task *models.DbUploadTask) bool {
 			mtime := time.UnixMilli(result.CompletedMtime)
 			if err = os.Chtimes(task.LocalFullPath, mtime, mtime); err != nil {
 				failUploadTaskIfNotCancelled(ctx, task, fmt.Errorf("更新本地文件 %s 修改时间失败：%v", task.LocalFullPath, err))
-				return false
+				return false, false
 			}
 		}
 	}
-	return true
+	return true, false
 }
 
 // UploadBaiduPanFile 执行百度网盘流式分片上传并保存远端身份与修改时间。

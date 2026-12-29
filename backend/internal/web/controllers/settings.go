@@ -15,6 +15,7 @@ import (
 	"qmediasync/internal/models"
 	synccron "qmediasync/internal/scheduler/cron"
 	directoryupload "qmediasync/internal/strm/upload"
+	"qmediasync/internal/transfer"
 	"qmediasync/internal/updater/github"
 	"qmediasync/internal/validation"
 	"qmediasync/internal/web/requests"
@@ -254,6 +255,11 @@ func GetTransferProviders(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, transferProvidersResponse(configsettings.GetThreadSettingsSnapshot()), "获取网盘与传输策略成功")
 }
 
+func isRapidWaitEffectivelyEnabled(snap models.SettingThreadAndRapidWait) bool {
+	return snap.UploadRapidWaitEnabled == 1 &&
+		(snap.UploadRapidWaitTimeoutSeconds > 0 || snap.UploadRapidWaitMaxAttempts > 0)
+}
+
 // UpdateTransferProviders 更新网盘与传输策略配置（包含 115、OpenList 与百度网盘独立 QPS）。
 func UpdateTransferProviders(c *gin.Context) {
 	var req requests.UpdateThreadsRequest
@@ -265,6 +271,7 @@ func UpdateTransferProviders(c *gin.Context) {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
 		return
 	}
+	before := configsettings.GetThreadSettingsSnapshot()
 	warnings, err := configsettings.SaveThreadSettings(c.Request.Context(), req.ToUpdate())
 	if err != nil {
 		if _, ok := errors.AsType[validation.Error](err); ok {
@@ -274,7 +281,11 @@ func UpdateTransferProviders(c *gin.Context) {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新网盘与传输策略失败", Cause: err})
 		return
 	}
-	httpapi.Success(c, http.StatusOK, transferProvidersResponse(configsettings.GetThreadSettingsSnapshot()), "网盘与传输策略已更新", warnings...)
+	after := configsettings.GetThreadSettingsSnapshot()
+	if isRapidWaitEffectivelyEnabled(before) && !isRapidWaitEffectivelyEnabled(after) {
+		transfer.WakeUploadRapidWaitTasks()
+	}
+	httpapi.Success(c, http.StatusOK, transferProvidersResponse(after), "网盘与传输策略已更新", warnings...)
 }
 
 // AccessSecuritySettingsResponse 访问与代理安全设置响应。

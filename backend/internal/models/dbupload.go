@@ -378,6 +378,7 @@ func (task *DbUploadTask) complete() error {
 	}
 	task.Status = UploadStatusCompleted
 	task.EndTime = endTime
+	task.UploadPhase = ""
 	cleanupUploadSessionForTask(db.Db, task.ID)
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
@@ -404,6 +405,7 @@ func (task *DbUploadTask) MarkRemoteCompletedPendingFinalize() error {
 	}
 	task.Status = UploadStatusRemoteCompletedPendingFinalize
 	task.EndTime = endTime
+	task.UploadPhase = ""
 	publishUploadQueueChanged(task, "status_changed")
 	return nil
 }
@@ -426,6 +428,7 @@ func (task *DbUploadTask) claimRemoteCompletedFinalize(ctx context.Context) (boo
 	}
 	task.Status = UploadStatusRemoteCompletedFinalizing
 	task.Error = ""
+	task.UploadPhase = ""
 	publishUploadQueueChanged(task, "status_changed")
 	return true, nil
 }
@@ -455,6 +458,7 @@ func (task *DbUploadTask) revertRemoteCompletedFinalizing(err error) error {
 	if err != nil {
 		task.Error = safeErr
 	}
+	task.UploadPhase = ""
 	publishUploadQueueChanged(task, "status_changed")
 	return nil
 }
@@ -490,6 +494,7 @@ func (task *DbUploadTask) Fail(err error) {
 	task.Status = UploadStatusFailed
 	task.EndTime = endTime
 	task.Error = safeErr
+	task.UploadPhase = ""
 	clearUploadProgressThrottle(task.ID)
 	publishUploadQueueChanged(task, "status_changed")
 }
@@ -516,6 +521,7 @@ func (task *DbUploadTask) Cancel() {
 	}
 	task.Status = UploadStatusCancelled
 	task.EndTime = endTime
+	task.UploadPhase = ""
 	if task.SourceCleanupStatus == UploadSourceCleanupStatusPending {
 		task.SourceCleanupStatus = UploadSourceCleanupStatusNone
 	}
@@ -552,6 +558,7 @@ func (task *DbUploadTask) cancelWithError(err error) {
 	task.Status = UploadStatusCancelled
 	task.EndTime = endTime
 	task.Error = safeErr
+	task.UploadPhase = ""
 	if task.SourceCleanupStatus == UploadSourceCleanupStatusPending {
 		task.SourceCleanupStatus = UploadSourceCleanupStatusNone
 	}
@@ -654,12 +661,16 @@ func ClearPendingSourceCleanupForUploadTaskIfNoActiveStrm(uploadTaskID uint) err
 }
 
 func (task *DbUploadTask) claimPendingUpload(ctx context.Context) (bool, error) {
-	startTime := helpers.NowUnixMilli()
+	now := helpers.NowUnixMilli()
+	effectiveStart := now
+	if task.StartTime > 0 {
+		effectiveStart = task.StartTime
+	}
 	result := db.Db.WithContext(ctx).Model(&DbUploadTask{}).
 		Where("id = ? AND status = ?", task.ID, UploadStatusPending).
 		Updates(map[string]any{
 			"status":     UploadStatusUploading,
-			"started_at": startTime,
+			"started_at": gorm.Expr("CASE WHEN started_at > 0 THEN started_at ELSE ? END", now),
 		})
 	if result.Error != nil {
 		return false, result.Error
@@ -668,7 +679,40 @@ func (task *DbUploadTask) claimPendingUpload(ctx context.Context) (bool, error) 
 		return false, nil
 	}
 	task.Status = UploadStatusUploading
-	task.StartTime = startTime
+	task.StartTime = effectiveStart
+	task.UploadPhase = ""
+	publishUploadQueueChanged(task, "status_changed")
+	return true, nil
+}
+
+// ReturnToPendingForRapidWait 将进行中的 115 上传任务退回等待态以释放上传并发名额，保留秒传等待阶段与统计字段。
+// 严格要求当前数据库状态仍为 UploadStatusUploading，绝不复活已取消或已变更状态的任务，也不覆写 source_cleanup_* 列。
+func (task *DbUploadTask) ReturnToPendingForRapidWait(attempts int, waitUntil int64) (bool, error) {
+	if task == nil || task.ID == 0 {
+		return false, errors.New("上传任务为空")
+	}
+	result := db.Db.Model(&DbUploadTask{}).
+		Where("id = ? AND status = ?", task.ID, UploadStatusUploading).
+		Updates(map[string]any{
+			"status":              UploadStatusPending,
+			"rapid_wait_attempts": attempts,
+			"rapid_wait_until":    waitUntil,
+			"resume_state":        task.ResumeState,
+			"uploaded_bytes":      task.UploadedBytes,
+			"file_size":           task.FileSize,
+			"file_name":           task.FileName,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return false, nil
+	}
+	task.Status = UploadStatusPending
+	task.RapidWaitAttempts = attempts
+	task.RapidWaitUntil = waitUntil
+	task.UploadSpeedBytes = 0
+	task.UploadPhase = UploadPhaseRapidWaiting
 	publishUploadQueueChanged(task, "status_changed")
 	return true, nil
 }
@@ -1226,6 +1270,24 @@ func FindPendingUploadTasksByStatusWithScope(
 	limit int,
 	exclusions TransferScopeExclusions,
 ) ([]*DbUploadTask, error) {
+	tasks, err := FindPendingUploadTasksByStatusRawWithScope(ctx, status, excludedIDs, afterID, limit, exclusions)
+	if err != nil {
+		return nil, err
+	}
+	hydrateUploadTaskQueueFields(tasks)
+	return tasks, nil
+}
+
+// FindPendingUploadTasksByStatusRawWithScope 按单一状态、游标 ID 升序查询原始待处理上传任务（不水合 upload_sessions），
+// 供队列超阈值分批过滤冷却集合时避免对丢弃任务重复查库，最终仅对选中任务执行一次 HydrateUploadTaskQueueFields。
+func FindPendingUploadTasksByStatusRawWithScope(
+	ctx context.Context,
+	status UploadStatus,
+	excludedIDs []uint,
+	afterID uint,
+	limit int,
+	exclusions TransferScopeExclusions,
+) ([]*DbUploadTask, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -1246,7 +1308,6 @@ func FindPendingUploadTasksByStatusWithScope(
 	if err := query.Order("id ASC").Limit(limit).Find(&tasks).Error; err != nil {
 		return nil, err
 	}
-	hydrateUploadTaskQueueFields(tasks)
 	return tasks, nil
 }
 
@@ -1343,8 +1404,9 @@ func GetUploadTaskList(ctx context.Context, status UploadStatus, page, pageSize 
 
 func ClearPendingUploadTasks() error {
 	err := db.Db.Transaction(func(tx *gorm.DB) error {
+		// 保留已删除远端旧文件的覆盖补传任务（replaced_remote_file_id 非空），防止清空待上传导致远端缺失副本。
 		if err := tx.Model(&DbUploadTask{}).
-			Where("status = ?", UploadStatusPending).
+			Where("status = ? AND COALESCE(replaced_remote_file_id, '') = ''", UploadStatusPending).
 			Delete(&DbUploadTask{}).Error; err != nil {
 			return err
 		}

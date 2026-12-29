@@ -148,6 +148,79 @@ type RapidUploadWaitOutcome struct {
 	SkipUpload bool
 }
 
+// RapidUploadWaitStepPlan 描述单次秒传等待冷却的计划结果。
+type RapidUploadWaitStepPlan struct {
+	Wait          bool
+	StopReason    RapidUploadWaitStopReason
+	SkipUpload    bool
+	SleepDuration time.Duration
+	IsFinalProbe  bool
+}
+
+// RapidUploadWaitFinalProbeHeadroom 返回总超时上限下为末次 UploadInit 预留的请求时间窗。
+func RapidUploadWaitFinalProbeHeadroom(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return 0
+	}
+	return min(rapidWaitFinalProbeHeadroomMax, timeout/4)
+}
+
+// PlanNextRapidUploadWaitStep 基于当前累计次数与剩余预算计算下一次秒传等待冷却计划；
+// 供同步 WaitForRapidUpload 与非阻塞队列调度共用，确保两套路径的退避、抖动与预算边界完全一致。
+func PlanNextRapidUploadWaitStep(
+	policy RapidUploadWaitPolicy,
+	totalAttempts int,
+	remaining time.Duration,
+	hasTimeout bool,
+	jitterRatio float64,
+) RapidUploadWaitStepPlan {
+	if policy.MaxAttempts > 0 && totalAttempts >= policy.MaxAttempts {
+		return RapidUploadWaitStepPlan{
+			Wait:       false,
+			StopReason: RapidUploadWaitStopReasonMaxAttempts,
+			SkipUpload: policy.SkipUpload,
+		}
+	}
+	delay := nextRapidWaitDelay(policy, totalAttempts, jitterRatio)
+	sleepDuration := delay
+	isFinalProbe := false
+	if hasTimeout {
+		if remaining <= 0 {
+			return RapidUploadWaitStepPlan{
+				Wait:       false,
+				StopReason: RapidUploadWaitStopReasonTimeout,
+				SkipUpload: policy.SkipUpload,
+			}
+		}
+		headroom := RapidUploadWaitFinalProbeHeadroom(policy.Timeout)
+		// 末次探测预留单次 init 窗口（至多 15s 且不超过总超时的 1/4），既避免默认 1800s 丢掉第 5 次尝试，又防止睡满 0 预算发起无界请求。
+		if delay >= remaining-headroom {
+			isFinalProbe = true
+			sleepDuration = max(0, remaining-headroom)
+		}
+	}
+	return RapidUploadWaitStepPlan{
+		Wait:          true,
+		SleepDuration: sleepDuration,
+		IsFinalProbe:  isFinalProbe,
+	}
+}
+
+// DefaultRapidWaitJitterRatio 生成 [-1, 1] 对称随机抖动系数，供队列非阻塞等待复用。
+func DefaultRapidWaitJitterRatio() float64 {
+	return defaultRapidWaitJitterRatio()
+}
+
+// InvokeRapidWaitReinit 在可选总预算约束下执行单次秒传重试 init，返回结果、错误及是否由等待总预算触发超时。
+func InvokeRapidWaitReinit(
+	ctx context.Context,
+	remaining time.Duration,
+	hasTimeout bool,
+	reinit RapidUploadReinitFunc,
+) (*UploadInitResult, error, bool) {
+	return invokeRapidWaitReinit(ctx, remaining, hasTimeout, reinit)
+}
+
 // RapidUploadWaitOptions 提供秒传等待的跨重启已用次数与可观测/测试钩子。
 type RapidUploadWaitOptions struct {
 	InitialAttempts int
@@ -398,38 +471,25 @@ func WaitForRapidUpload(
 
 	hasTimeout := policy.Timeout > 0
 	var deadline time.Time
-	var finalProbeHeadroom time.Duration
 	if hasTimeout {
 		deadline = nowFn().Add(policy.Timeout)
-		finalProbeHeadroom = min(rapidWaitFinalProbeHeadroomMax, policy.Timeout/4)
 	}
 
 	for {
 		totalAttempts := initialAttempts + outcome.Attempts
-		if policy.MaxAttempts > 0 && totalAttempts >= policy.MaxAttempts {
+		var remaining time.Duration
+		if hasTimeout {
+			remaining = deadline.Sub(nowFn())
+		}
+		step := PlanNextRapidUploadWaitStep(policy, totalAttempts, remaining, hasTimeout, jitterFn())
+		if !step.Wait {
 			outcome.TimedOut = true
-			outcome.StopReason = RapidUploadWaitStopReasonMaxAttempts
-			outcome.SkipUpload = policy.SkipUpload
+			outcome.StopReason = step.StopReason
+			outcome.SkipUpload = step.SkipUpload
 			return outcome, nil
 		}
-
-		delay := nextRapidWaitDelay(policy, totalAttempts, jitterFn())
-		sleepDuration := delay
-		isFinalProbe := false
-		if hasTimeout {
-			remaining := deadline.Sub(nowFn())
-			if remaining <= 0 {
-				outcome.TimedOut = true
-				outcome.StopReason = RapidUploadWaitStopReasonTimeout
-				outcome.SkipUpload = policy.SkipUpload
-				return outcome, nil
-			}
-			// 末次探测预留单次 init 窗口（至多 15s 且不超过总超时的 1/4），既避免默认 1800s 丢掉第 5 次尝试，又防止睡满 0 预算发起无界请求。
-			if delay >= remaining-finalProbeHeadroom {
-				isFinalProbe = true
-				sleepDuration = max(0, remaining-finalProbeHeadroom)
-			}
-		}
+		sleepDuration := step.SleepDuration
+		isFinalProbe := step.IsFinalProbe
 
 		if sleepDuration > 0 {
 			if err := sleepFn(ctx, sleepDuration); err != nil {
