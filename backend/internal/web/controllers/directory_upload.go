@@ -115,6 +115,36 @@ func GetDirectoryUpload(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, view, "获取目录监控规则详情成功")
 }
 
+var directoryUploadReloadWaitTimeout = 2 * time.Second
+
+func reloadDirectoryUploadRuleWithTimeout(
+	reqCtx context.Context,
+	ruleID uint,
+	logAction string,
+	failWarning string,
+	pendingWarning string,
+) []string {
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	waitCtx, cancel := context.WithTimeout(reqCtx, directoryUploadReloadWaitTimeout)
+	defer cancel()
+	completed, err := directoryupload.ReloadRuleWithWait(waitCtx, ruleID)
+	if err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Warnf("目录监控规则 %d %s，但即时热重载失败：%v", ruleID, logAction, err)
+		}
+		return []string{failWarning}
+	}
+	if !completed {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Infof("目录监控规则 %d %s，后台任务仍在清理或初始化中，已转入后台继续热重载", ruleID, logAction)
+		}
+		return []string{pendingWarning}
+	}
+	return nil
+}
+
 // CreateDirectoryUpload 创建绑定或独立的目录监控规则（POST /api/directory-uploads）。
 func CreateDirectoryUpload(c *gin.Context) {
 	var req requests.SaveDirectoryUploadRequest
@@ -133,13 +163,13 @@ func CreateDirectoryUpload(c *gin.Context) {
 		return
 	}
 
-	var warnings []string
-	if err := directoryupload.ReloadRule(rule.ID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 已创建，但即时热重载失败：%v", rule.ID, err)
-		}
-		warnings = append(warnings, "目录监控规则已保存，但热加载失败，请稍后重试")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		rule.ID,
+		"已创建",
+		"目录监控规则已保存，但热加载失败，请稍后重试",
+		"目录监控规则已保存，后台正在完成热加载",
+	)
 	c.Header("Location", fmt.Sprintf("/api/directory-uploads/%d", rule.ID))
 	view := buildDirectoryUploadRuleView(rule, directoryUploadRuntimeStatusMap())
 	httpapi.Success(c, http.StatusCreated, view, "目录监控规则已创建", warnings...)
@@ -173,13 +203,13 @@ func UpdateDirectoryUpload(c *gin.Context) {
 		return
 	}
 
-	var warnings []string
-	if err := directoryupload.ReloadRule(rule.ID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 已更新，但即时热重载失败：%v", rule.ID, err)
-		}
-		warnings = append(warnings, "目录监控规则已保存，但热加载失败，请稍后重试")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		rule.ID,
+		"已更新",
+		"目录监控规则已保存，但热加载失败，请稍后重试",
+		"目录监控规则已保存，后台正在停止旧监控任务并应用变更",
+	)
 	view := buildDirectoryUploadRuleView(rule, directoryUploadRuntimeStatusMap())
 	httpapi.Success(c, http.StatusOK, view, "目录监控规则已更新", warnings...)
 }
@@ -210,13 +240,13 @@ func SetDirectoryUploadEnabled(c *gin.Context) {
 		return
 	}
 
-	var warnings []string
-	if err := directoryupload.ReloadRule(updated.ID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 启用状态已更新，但即时热重载失败：%v", updated.ID, err)
-		}
-		warnings = append(warnings, "目录监控状态已保存，但热加载失败，请稍后重试")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		updated.ID,
+		"启用状态已更新",
+		"目录监控状态已保存，但热加载失败，请稍后重试",
+		"目录监控状态已保存，后台正在完成状态切换",
+	)
 	message := "已停用目录监控规则"
 	if updated.Enabled {
 		message = "已启用目录监控规则"
@@ -235,13 +265,13 @@ func DeleteDirectoryUpload(c *gin.Context) {
 		writeDirectoryUploadLookupError(c, err, "删除目录监控规则失败")
 		return
 	}
-	var warnings []string
-	if err := directoryupload.ReloadRule(ruleID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 已删除，但停止运行实例失败：%v", ruleID, err)
-		}
-		warnings = append(warnings, "目录监控规则已删除，但清理后台监控实例失败")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		ruleID,
+		"已删除",
+		"目录监控规则已删除，但清理后台监控实例失败",
+		"目录监控规则已删除，后台正在清理残留监控任务",
+	)
 	httpapi.Success(c, http.StatusOK, gin.H{"id": ruleID}, "目录监控规则已删除", warnings...)
 }
 
@@ -266,13 +296,13 @@ func BindDirectoryUpload(c *gin.Context) {
 		writeDirectoryUploadSaveError(c, err, "绑定同步目录失败")
 		return
 	}
-	var warnings []string
-	if err := directoryupload.ReloadRule(ruleID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 已绑定同步目录 %d，但热重载失败：%v", ruleID, req.SyncPathID, err)
-		}
-		warnings = append(warnings, "已绑定同步目录，但热加载失败，请稍后重试")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		ruleID,
+		fmt.Sprintf("已绑定同步目录 %d", req.SyncPathID),
+		"已绑定同步目录，但热加载失败，请稍后重试",
+		"已绑定同步目录，后台正在完成热加载",
+	)
 	view := buildDirectoryUploadRuleView(updated, directoryUploadRuntimeStatusMap())
 	httpapi.Success(c, http.StatusOK, view, "已绑定到同步目录", warnings...)
 }
@@ -288,13 +318,13 @@ func UnbindDirectoryUpload(c *gin.Context) {
 		writeDirectoryUploadLookupError(c, err, "解绑同步目录失败")
 		return
 	}
-	var warnings []string
-	if err := directoryupload.ReloadRule(ruleID); err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Warnf("目录监控规则 %d 已解绑，但热重载失败：%v", ruleID, err)
-		}
-		warnings = append(warnings, "已解绑同步目录，但热加载失败，请稍后重试")
-	}
+	warnings := reloadDirectoryUploadRuleWithTimeout(
+		c.Request.Context(),
+		ruleID,
+		"已解绑",
+		"已解绑同步目录，但热加载失败，请稍后重试",
+		"已解绑同步目录，后台正在完成热加载",
+	)
 	view := buildDirectoryUploadRuleView(updated, directoryUploadRuntimeStatusMap())
 	httpapi.Success(c, http.StatusOK, view, "已解绑为独立目录监控规则", warnings...)
 }

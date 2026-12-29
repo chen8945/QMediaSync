@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -385,14 +387,18 @@ func TestWaitForRapidUpload(t *testing.T) {
 		}
 	})
 
-	t.Run("固定间隔末次休眠裁剪至剩余超时且不加抖动", func(t *testing.T) {
+	t.Run("固定间隔末次休眠预留探测窗且不加抖动", func(t *testing.T) {
 		nowFn, sleepFn, sleeps := newVirtualClock()
+		var observedBudget time.Duration
 		outcome, err := WaitForRapidUpload(
 			t.Context(),
 			first,
 			RapidUploadWaitPolicy{Enabled: true, Timeout: 1500 * time.Millisecond, Interval: time.Second, MaxInterval: 0},
 			1024,
-			func(context.Context) (*UploadInitResult, error) {
+			func(reinitCtx context.Context) (*UploadInitResult, error) {
+				if dl, ok := reinitCtx.Deadline(); ok {
+					observedBudget = time.Until(dl)
+				}
 				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
 			},
 			RapidUploadWaitOptions{
@@ -407,14 +413,130 @@ func TestWaitForRapidUpload(t *testing.T) {
 		if !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonTimeout || outcome.Attempts != 2 {
 			t.Fatalf("超时结果 = %+v", outcome)
 		}
-		want := []time.Duration{time.Second, 500 * time.Millisecond}
-		if len(*sleeps) != len(want) {
-			t.Fatalf("sleep 次数 = %d，期望 %d，sleeps=%v", len(*sleeps), len(want), *sleeps)
+		if len(*sleeps) != 2 || (*sleeps)[0] != time.Second || (*sleeps)[1] <= 0 || (*sleeps)[1] >= 500*time.Millisecond {
+			t.Fatalf("固定间隔应首轮无抖动 1s、末轮裁剪并留出探测窗，sleeps=%v", *sleeps)
 		}
-		for i := range want {
-			if (*sleeps)[i] != want[i] {
-				t.Fatalf("第 %d 次 sleep = %s，期望 %s，sleeps=%v", i+1, (*sleeps)[i], want[i], *sleeps)
-			}
+		if observedBudget <= 0 {
+			t.Fatalf("末次探测应保留正剩余预算，实际=%s", observedBudget)
+		}
+	})
+
+	t.Run("默认 1800s 与 5 次配置预留末次探测窗不丢第 5 次尝试", func(t *testing.T) {
+		now := time.Unix(1_700_000_000, 0)
+		start := now
+		var sleeps []time.Duration
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{
+				Enabled:     true,
+				Interval:    60 * time.Second,
+				MaxInterval: 900 * time.Second,
+				Timeout:     1800 * time.Second,
+				MaxAttempts: 5,
+			},
+			1024,
+			func(reinitCtx context.Context) (*UploadInitResult, error) {
+				if _, ok := reinitCtx.Deadline(); !ok {
+					t.Fatal("有总超时上限时 reinitCtx 必须携带截止时间")
+				}
+				now = now.Add(500 * time.Millisecond)
+				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
+			},
+			RapidUploadWaitOptions{
+				Now: func() time.Time { return now },
+				Sleep: func(_ context.Context, d time.Duration) error {
+					sleeps = append(sleeps, d)
+					now = now.Add(d)
+					return nil
+				},
+				JitterRatio: func() float64 { return 0 },
+			},
+		)
+		if err != nil {
+			t.Fatalf("默认配置等待秒传不应失败：%v", err)
+		}
+		if outcome.Attempts != 5 || !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonMaxAttempts {
+			t.Fatalf("默认配置应完整完成 5 次探测：outcome=%+v sleeps=%v", outcome, sleeps)
+		}
+		if elapsed := now.Sub(start); elapsed > 1800*time.Second {
+			t.Fatalf("总耗时超出 1800s 上限：elapsed=%s", elapsed)
+		}
+		if len(sleeps) != 5 || sleeps[4] <= 0 || sleeps[4] >= 900*time.Second {
+			t.Fatalf("第 5 档应按剩余预算裁剪休眠并留出探测窗：sleeps=%v", sleeps)
+		}
+	})
+
+	t.Run("慢回包受剩余总预算约束并在耗尽时保留上次有效结果", func(t *testing.T) {
+		started := time.Now()
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{
+				Enabled:    true,
+				Interval:   15 * time.Millisecond,
+				Timeout:    60 * time.Millisecond,
+				SkipUpload: true,
+			},
+			1024,
+			func(reinitCtx context.Context) (*UploadInitResult, error) {
+				<-reinitCtx.Done()
+				return nil, reinitCtx.Err()
+			},
+			RapidUploadWaitOptions{},
+		)
+		elapsed := time.Since(started)
+		if err != nil {
+			t.Fatalf("等待预算耗尽应平稳返回超时结果而非错误：%v", err)
+		}
+		if !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonTimeout || !outcome.SkipUpload {
+			t.Fatalf("预算耗尽结果异常：%+v", outcome)
+		}
+		if outcome.Result != first {
+			t.Fatalf("预算耗尽时应保留上次有效调度结果：got=%+v want=%+v", outcome.Result, first)
+		}
+		if elapsed > 500*time.Millisecond {
+			t.Fatalf("总等待时间未被预算约束：elapsed=%s", elapsed)
+		}
+	})
+
+	t.Run("区分父上下文取消与预算充足时的单次网络超时", func(t *testing.T) {
+		nowFn, sleepFn, _ := newVirtualClock()
+
+		// 1. 总预算仍充足（1800s），reinit 返回自身网络超时（reinitCtx 未到期）应作为错误返回
+		_, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{Enabled: true, Interval: 60 * time.Second, Timeout: 1800 * time.Second, SkipUpload: true},
+			1024,
+			func(reinitCtx context.Context) (*UploadInitResult, error) {
+				if reinitCtx.Err() != nil {
+					t.Fatalf("总预算充足时 reinitCtx 不应过期：%v", reinitCtx.Err())
+				}
+				return nil, fmt.Errorf("单次 HTTP 请求超时：%w", context.DeadlineExceeded)
+			},
+			RapidUploadWaitOptions{Now: nowFn, Sleep: sleepFn},
+		)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("预算充足时的单次网络超时应返回错误，实际 err=%v", err)
+		}
+
+		// 2. 父 ctx 主动取消时即使同时触发 reinitCtx 取消也必须返回 context.Canceled（不得误判为正常超时跳过或继续上传）
+		parentCtx, cancelParent := context.WithCancel(t.Context())
+		outcome, err := WaitForRapidUpload(
+			parentCtx,
+			first,
+			RapidUploadWaitPolicy{Enabled: true, Interval: 10 * time.Millisecond, Timeout: 2 * time.Second, SkipUpload: true},
+			1024,
+			func(reinitCtx context.Context) (*UploadInitResult, error) {
+				cancelParent()
+				<-reinitCtx.Done()
+				return nil, reinitCtx.Err()
+			},
+			RapidUploadWaitOptions{Now: nowFn, Sleep: sleepFn},
+		)
+		if !errors.Is(err, context.Canceled) || outcome.TimedOut {
+			t.Fatalf("父 ctx 取消应优先返回 context.Canceled 且不标记 TimedOut：err=%v outcome=%+v", err, outcome)
 		}
 	})
 

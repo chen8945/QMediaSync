@@ -100,9 +100,9 @@ type Service struct {
 	cleanupInterval        time.Duration
 	missingSourceTTL       time.Duration
 
-	reloadMu       sync.Mutex
 	pollingSlotSeq atomic.Uint64
 	dirCache       *remoteDirCache
+	opsWG          sync.WaitGroup
 
 	mutex                     sync.Mutex
 	stopped                   bool
@@ -112,6 +112,8 @@ type Service struct {
 	lastRecentlyQueuedCleanup time.Time
 	recentlyQueuedSweepAtLen  int
 	ruleMatchers              map[uint]*ruleExtensionMatcher
+	ruleReloads               map[uint]*ruleReloadState
+	globalExtGen              uint64
 	runtimes                  []*RuleRuntime
 	loadedRules               []directoryUploadRuleConfig
 	runContext                context.Context
@@ -120,6 +122,18 @@ type Service struct {
 	mux                       *watchMultiplexer
 	cleanupCancel             context.CancelFunc
 	cleanupDone               chan struct{}
+}
+
+type ruleReloadWaiter struct {
+	targetGen uint64
+	done      chan error
+}
+
+type ruleReloadState struct {
+	running      bool
+	requestedGen uint64
+	completedGen uint64
+	waiters      []ruleReloadWaiter
 }
 
 // NewService 创建目录监控上传服务。
@@ -151,6 +165,7 @@ func NewService(options ServiceOptions) *Service {
 		processed:              make(map[string]processedFile),
 		recentlyQueued:         make(map[string]processedFile),
 		ruleMatchers:           make(map[uint]*ruleExtensionMatcher),
+		ruleReloads:            make(map[uint]*ruleReloadState),
 	}
 	service.scanExecutor = newScanExecutor(service.ScanSubtree)
 	return service

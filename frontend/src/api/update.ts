@@ -17,6 +17,7 @@ export interface UpdateInfo {
 
 export interface UpdateStatusSummary {
   auto_check_enabled: boolean
+  check_supported?: boolean
   has_update: boolean
   latest_version: string
   current_version: string
@@ -84,6 +85,7 @@ export function isValidUpdateStatusSummary(raw: unknown): raw is UpdateStatusSum
   const record = raw as Record<string, unknown>
   return (
     typeof record.auto_check_enabled === 'boolean' &&
+    (record.check_supported === undefined || typeof record.check_supported === 'boolean') &&
     typeof record.has_update === 'boolean' &&
     typeof record.latest_version === 'string' &&
     typeof record.current_version === 'string' &&

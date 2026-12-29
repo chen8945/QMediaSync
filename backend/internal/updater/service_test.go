@@ -1678,6 +1678,17 @@ func TestServiceBackgroundCheckSingleflightCooldownAndBetaAutoUpdateGuard(t *tes
 			if sum.OnlineUpdateSupported || sum.AutoUpdateEligible {
 				t.Fatalf("不可写 systemd 环境 StatusSummary 应报告不支持在线更新：%+v", sum)
 			}
+			if !sum.CheckSupported || !sum.AutoCheckEnabled {
+				t.Fatalf("不可写 systemd 非飞牛环境仍应支持版本检查与自动检查角标：%+v", sum)
+			}
+
+			oldFnOS := helpers.IsFnOS
+			helpers.IsFnOS = true
+			fnosSum := readOnlySvc.StatusSummary(true)
+			helpers.IsFnOS = oldFnOS
+			if fnosSum.CheckSupported || fnosSum.AutoCheckEnabled || fnosSum.OnlineUpdateSupported {
+				t.Fatalf("飞牛环境 StatusSummary 应同时关闭版本检查、自动检查与在线安装：%+v", fnosSum)
+			}
 
 			baseCtx, baseCancel := context.WithCancel(t.Context())
 			baseCancel()

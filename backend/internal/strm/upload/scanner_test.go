@@ -1799,3 +1799,231 @@ func TestPollingStartupBaselineFailureRecoversWithoutMassUpload(t *testing.T) {
 		}
 	})
 }
+
+func TestReloadRuleWithWaitReturnsBeforeBlockedStopAndDoesNotBlockOtherRules(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+
+	monitorA := t.TempDir()
+	monitorB := t.TempDir()
+	writeFileWithMtime(t, filepath.Join(monitorA, "a.mkv"), []byte("movie-a"), time.Unix(500, 0))
+	writeFileWithMtime(t, filepath.Join(monitorB, "b.mkv"), []byte("movie-b"), time.Unix(500, 0))
+
+	syncPath, ruleA := createDirectoryUploadRuleForTest(t, monitorA)
+	ruleA.WatchMode = models.DirectoryUploadWatchModePolling
+	ruleA.StartupScanEnabled = true
+	if err := db.Db.Save(ruleA).Error; err != nil {
+		t.Fatalf("保存 ruleA 失败: %v", err)
+	}
+	ruleB := &models.DirectoryUploadRule{
+		SyncPathId:               models.UintPtr(syncPath.ID),
+		AccountId:                syncPath.AccountId,
+		SourceType:               models.SourceType115,
+		Enabled:                  false,
+		MonitorPath:              monitorB,
+		RemoteRootPath:           "/remote/b",
+		RemoteRootId:             "remote-b",
+		Recursive:                true,
+		WatchMode:                models.DirectoryUploadWatchModePolling,
+		StartupScanEnabled:       false,
+		ProcessedCacheTTLSeconds: 600,
+		OverwriteMode:            models.DirectoryUploadOverwriteSkipSame,
+	}
+	if err := db.Db.Create(ruleB).Error; err != nil {
+		t.Fatalf("创建 ruleB 失败: %v", err)
+	}
+
+	walkAEntered := make(chan struct{})
+	releaseWalkA := make(chan struct{})
+	var enterAOnce sync.Once
+	previousWalk := walkDirectory
+	t.Cleanup(func() { walkDirectory = previousWalk })
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		if filepath.Clean(root) == filepath.Clean(monitorA) {
+			enterAOnce.Do(func() { close(walkAEntered) })
+			<-releaseWalkA
+		}
+		return previousWalk(root, fn)
+	}
+
+	service := NewService(ServiceOptions{
+		PollInterval:           time.Hour,
+		StabilityCheckInterval: time.Hour,
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseWalkA:
+		default:
+			close(releaseWalkA)
+		}
+		service.Stop()
+	})
+
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("启动服务失败: %v", err)
+	}
+	select {
+	case <-walkAEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 ruleA 扫描阻塞超时")
+	}
+
+	// 停用 ruleA 时旧运行时的 scanExecutor.WaitRule 会卡在 walkA 上；
+	// ReloadRuleWithWait 应在短超时内立刻返回 (false, nil) 转后台收敛，不拖垮 HTTP。
+	if _, err := models.SetDirectoryUploadRuleEnabled(ruleA.ID, false); err != nil {
+		t.Fatalf("停用 ruleA 失败: %v", err)
+	}
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	completed, err := service.ReloadRuleWithWait(waitCtx, ruleA.ID)
+	cancelWait()
+	if err != nil {
+		t.Fatalf("ruleA 有界等待不应返回错误: %v", err)
+	}
+	if completed {
+		t.Fatal("ruleA 停止正被在途扫描阻塞，有界等待应返回 completed=false 转后台继续收敛")
+	}
+
+	// ruleA 后台仍在等旧任务退出期间，无关规则 ruleB 的热重载必须立即成功，绝不被跨规则锁阻塞。
+	if _, err := models.SetDirectoryUploadRuleEnabled(ruleB.ID, true); err != nil {
+		t.Fatalf("启用 ruleB 失败: %v", err)
+	}
+	ruleBCtx, cancelRuleB := context.WithTimeout(context.Background(), 2*time.Second)
+	bCompleted, bErr := service.ReloadRuleWithWait(ruleBCtx, ruleB.ID)
+	cancelRuleB()
+	if bErr != nil || !bCompleted {
+		t.Fatalf("无关规则 ruleB 热重载被阻塞或失败: completed=%v err=%v", bCompleted, bErr)
+	}
+
+	// 同一规则 ruleA 在后台重载未完成时再次变更并触发重载，应单飞合并并在放行后按最新 DB 状态（重新启用）收敛。
+	ruleA.StartupScanEnabled = false
+	ruleA.Enabled = true
+	if err := db.Db.Save(ruleA).Error; err != nil {
+		t.Fatalf("重新启用 ruleA 失败: %v", err)
+	}
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- service.ReloadRule(ruleA.ID)
+	}()
+
+	close(releaseWalkA)
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("ruleA 合并重载最终收敛失败: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("放行后 ruleA 合并重载未收敛")
+	}
+
+	rtA, _, existsA := service.findRuleEntry(ruleA.ID)
+	rtB, _, existsB := service.findRuleEntry(ruleB.ID)
+	if !existsA || rtA == nil || !existsB || rtB == nil {
+		t.Fatalf("最终 ruleA/ruleB 均应处于运行态: existsA=%v rtA=%v existsB=%v rtB=%v", existsA, rtA != nil, existsB, rtB != nil)
+	}
+}
+
+func TestOnGlobalExtensionsChangedConvergesDuringInflightRuleReload(t *testing.T) {
+	setupDirectoryUploadServiceTestDB(t)
+
+	prevSettings := configsettings.SettingsGlobal
+	initial := models.Settings{
+		VideoExt:    `[".mkv"]`,
+		VideoExtArr: []string{".mkv"},
+		MetaExt:     `[".nfo"]`,
+		MetaExtArr:  []string{".nfo"},
+	}
+	configsettings.SettingsGlobal = &initial
+	configsettings.PublishSettingsSnapshot(initial)
+	t.Cleanup(func() {
+		configsettings.SettingsGlobal = prevSettings
+		if prevSettings != nil {
+			configsettings.PublishSettingsSnapshot(*prevSettings)
+		}
+	})
+
+	monitorPath := t.TempDir()
+	writeFileWithMtime(t, filepath.Join(monitorPath, "a.mkv"), []byte("movie"), time.Unix(500, 0))
+	_, rule := createDirectoryUploadRuleForTest(t, monitorPath)
+	rule.WatchMode = models.DirectoryUploadWatchModePolling
+	rule.StartupScanEnabled = true
+	if err := db.Db.Save(rule).Error; err != nil {
+		t.Fatalf("保存规则失败: %v", err)
+	}
+
+	walkEntered := make(chan struct{})
+	releaseWalk := make(chan struct{})
+	var enterOnce sync.Once
+	previousWalk := walkDirectory
+	t.Cleanup(func() { walkDirectory = previousWalk })
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		enterOnce.Do(func() { close(walkEntered) })
+		<-releaseWalk
+		return previousWalk(root, fn)
+	}
+
+	service := NewService(ServiceOptions{
+		PollInterval:           time.Hour,
+		StabilityCheckInterval: time.Hour,
+	})
+	t.Cleanup(func() {
+		select {
+		case <-releaseWalk:
+		default:
+			close(releaseWalk)
+		}
+		service.Stop()
+	})
+
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("启动服务失败: %v", err)
+	}
+	select {
+	case <-walkEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待启动扫描进入阻塞超时")
+	}
+
+	// 修改规则并触发单规则热重载，使其卡在旧运行时 rt.Stop() 上（已从 service.runtimes 摘除）。
+	rule.StartupScanEnabled = false
+	if err := db.Db.Save(rule).Error; err != nil {
+		t.Fatalf("更新规则失败: %v", err)
+	}
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	completed, err := service.ReloadRuleWithWait(waitCtx, rule.ID)
+	cancelWait()
+	if err != nil || completed {
+		t.Fatalf("预期在途重载先转后台：completed=%v err=%v", completed, err)
+	}
+
+	// 在规则重载阻塞窗口内更新全局扩展名新增 .mp4 并调用 OnGlobalExtensionsChanged。
+	updated := models.Settings{
+		VideoExt:    `[".mkv",".mp4"]`,
+		VideoExtArr: []string{".mkv", ".mp4"},
+		MetaExt:     `[".nfo"]`,
+		MetaExtArr:  []string{".nfo"},
+	}
+	configsettings.SettingsGlobal = &updated
+	configsettings.PublishSettingsSnapshot(updated)
+	if err := service.OnGlobalExtensionsChanged(); err != nil {
+		t.Fatalf("OnGlobalExtensionsChanged 失败: %v", err)
+	}
+
+	// 放行旧扫描后，在途重载 worker 必须因 requestedGen 抬高而再收敛一轮，最终 matcher 与 loadedRules 均含 .mp4。
+	close(releaseWalk)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, cfg, exists := service.findRuleEntry(rule.ID)
+		service.mutex.Lock()
+		matcher := service.ruleMatchers[rule.ID]
+		reloading := service.ruleReloads[rule.ID] != nil
+		service.mutex.Unlock()
+		if exists && !reloading && matcher != nil &&
+			slices.Contains(cfg.extensions, ".mp4") &&
+			slices.Contains(matcher.sortedExts, ".mp4") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("放行后全局扩展名未收敛到最新值：exists=%v reloading=%v cfgExts=%v matcher=%v", exists, reloading, cfg.extensions, matcher)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

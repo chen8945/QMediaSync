@@ -43,7 +43,7 @@
 |手动触发扫描|`POST /api/directory-uploads/:id/scan`|`200`|补偿扫描（10 分钟超时）返回 `{rule_id, accepted}`；未启用返回 `409 / DIRECTORY_UPLOAD_DISABLED`|
 |按同步目录触发扫描|`POST /api/directory-upload/sync-paths/:sync_path_id/scan`|`200` / `202`|批量触发名下已启用规则补偿扫描（10 分钟超时，支持 `Prefer: respond-async`）；无启用规则返回 `409 / DIRECTORY_UPLOAD_DISABLED`|
 
-上述接口均挂载于受保护 `/api` 路由组（Cookie 会话需 CSRF 校验，API Key 支持 `X-API-Key` 或 `?api_key=`，见 [认证与浏览器会话](../architecture/authentication-sessions.md)）。写接口可带 `Idempotency-Key` 请求头。
+上述接口均挂载于受保护 `/api` 路由组（Cookie 会话需 CSRF 校验，API Key 支持 `X-API-Key` 或 `?api_key=`，见 [认证与浏览器会话](../architecture/authentication-sessions.md)）。写接口可带 `Idempotency-Key` 请求头；规则创建/更新/启停/删除/绑定/解绑落库后触发按 `ruleID` 单飞合并的热重载并最多同步等待 `2s`，若因旧任务慢网盘删除或大目录基线扫描尚未完成则立即返回成功并通过 `warnings` 提示后台继续收敛。
 
 ## 请求体规范
 

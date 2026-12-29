@@ -166,6 +166,7 @@ type ReleaseVersion struct {
 // UpdateStatusSummary 描述供侧栏角标与页面摘要使用的轻量更新状态。
 type UpdateStatusSummary struct {
 	AutoCheckEnabled      bool   `json:"auto_check_enabled"`
+	CheckSupported        bool   `json:"check_supported"`
 	HasUpdate             bool   `json:"has_update"`
 	LatestVersion         string `json:"latest_version"`
 	CurrentVersion        string `json:"current_version"`
@@ -643,6 +644,7 @@ func (s *Service) cachedOnlineUpdateSupported() bool {
 func (s *Service) StatusSummary(autoCheckEnabled bool) UpdateStatusSummary {
 	currentVer := s.currentVersion()
 	isPre := IsPrereleaseVersion(currentVer)
+	checkSupported := !s.isFnOSEnv()
 	onlineSupported := s.cachedOnlineUpdateSupported()
 
 	s.checkMu.Lock()
@@ -651,11 +653,12 @@ func (s *Service) StatusSummary(autoCheckEnabled bool) UpdateStatusSummary {
 	s.checkMu.Unlock()
 
 	hasUpdate := false
-	if !s.isFnOSEnv() && latestVer != "" {
+	if checkSupported && latestVer != "" {
 		hasUpdate = IsUpgradeAvailable(currentVer, latestVer)
 	}
 	return UpdateStatusSummary{
-		AutoCheckEnabled:      autoCheckEnabled,
+		AutoCheckEnabled:      autoCheckEnabled && checkSupported,
+		CheckSupported:        checkSupported,
 		HasUpdate:             hasUpdate,
 		LatestVersion:         latestVer,
 		CurrentVersion:        currentVer,

@@ -53,6 +53,14 @@ class MockEventSource {
     this.listeners.get(type)?.forEach((listener) => listener(message))
   }
 
+  triggerReconnect() {
+    this.onopen?.()
+    this.readyState = MockEventSource.CONNECTING
+    this.onerror?.()
+    this.readyState = MockEventSource.OPEN
+    this.onopen?.()
+  }
+
   close() {
     this.closed = true
     this.readyState = MockEventSource.CLOSED
@@ -289,7 +297,7 @@ describe('useUpdateBadge', () => {
     wrapper.unmount()
   })
 
-  it('强制刷新作废旧在途响应且不支持在线更新的环境不再切回前台补查', async () => {
+  it('强制刷新作废旧在途响应且不支持版本检查的环境不再补查', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const authStore = useAuthStore(pinia)
@@ -336,7 +344,8 @@ describe('useUpdateBadge', () => {
         data: {
           status: 200,
           data: {
-            auto_check_enabled: true,
+            auto_check_enabled: false,
+            check_supported: false,
             has_update: false,
             latest_version: 'v1.2.0',
             current_version: 'v1.2.0',
@@ -373,21 +382,98 @@ describe('useUpdateBadge', () => {
     await refreshSharedUpdateStatus(http, { force: true })
     expect(call).toBe(2)
     expect(api.updateStatus.value?.latest_version).toBe('v1.2.0')
+    expect(api.updateStatus.value?.check_supported).toBe(false)
     expect(api.updateStatus.value?.online_update_supported).toBe(false)
 
     resolveFirst()
     await deduped
     await flushPromises()
     expect(api.updateStatus.value?.latest_version).toBe('v1.2.0')
-    expect(api.updateStatus.value?.online_update_supported).toBe(false)
+    expect(api.updateStatus.value?.check_supported).toBe(false)
 
-    // online_update_supported=false（如飞牛环境）切回前台超过 1 小时也不再补查
+    // check_supported=false（飞牛环境）切回前台超过 1 小时或 SSE 重连均不再补查
     const visibility: DocumentVisibilityState = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
     vi.advanceTimersByTime(UPDATE_BADGE_RESUME_CHECK_INTERVAL_MS + 1000)
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
     expect(call).toBe(2)
+
+    const source = MockEventSource.instances.at(-1)
+    source?.triggerReconnect()
+    await flushPromises()
+    expect(call).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  it('非飞牛只读部署（online_update_supported=false 但 check_supported=true）切回前台与 SSE 重连仍会补查更新角标', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', name: 'home', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    let call = 0
+    const adapter = vi.fn(async (config) => {
+      call += 1
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: {
+          status: 200,
+          data: {
+            auto_check_enabled: true,
+            check_supported: true,
+            has_update: call >= 2,
+            latest_version: call >= 2 ? 'v2.0.0' : 'v1.0.0',
+            current_version: 'v1.0.0',
+            is_prerelease_current: false,
+            checked_at: 1700000000000 + call * 1000,
+            online_update_supported: false,
+            auto_update_eligible: false,
+          },
+        },
+      }
+    })
+    const http = axios.create({ adapter })
+
+    let api!: ReturnType<typeof useUpdateBadge>
+    const Host = defineComponent({
+      setup() {
+        api = useUpdateBadge()
+        return () => h('div')
+      },
+    })
+
+    authStore.login({ user: { id: '1', username: 'admin' }, csrfToken: 'csrf' })
+    const wrapper = mount(Host, {
+      global: { plugins: [pinia, router], provide: { [httpKey]: http } },
+    })
+    await flushPromises()
+    expect(call).toBe(1)
+    expect(api.hasUpdateBadge.value).toBe(false)
+
+    // 切回前台满 1 小时应照常补查并点亮新版本角标
+    const visibility: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    vi.advanceTimersByTime(UPDATE_BADGE_RESUME_CHECK_INTERVAL_MS + 1000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(call).toBe(2)
+    expect(api.hasUpdateBadge.value).toBe(true)
+
+    // SSE 断线重连后也应补查一次状态摘要
+    const source = MockEventSource.instances.at(-1)
+    source?.triggerReconnect()
+    await flushPromises()
+    expect(call).toBe(3)
 
     wrapper.unmount()
   })

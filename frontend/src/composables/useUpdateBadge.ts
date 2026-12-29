@@ -133,7 +133,7 @@ export function useUpdateBadgeState() {
  * 在应用根壳层订阅版本更新状态：
  * 1. 已认证且非隔离路由时拉取一次轻量状态摘要；
  * 2. 订阅 SSE `update_status_changed` 实时更新角标；
- * 3. 在支持在线更新且开启自动检查时，切回前台且距上次请求 >= 1 小时低频补查一次，不启用前端轮询定时器。
+ * 3. 在支持版本检查且开启自动检查时，切回前台且距上次请求 >= 1 小时低频补查一次，不启用前端轮询定时器。
  */
 export function useUpdateBadge() {
   const route = useRoute()
@@ -163,9 +163,9 @@ export function useUpdateBadge() {
     if (!gate.isActive() || !isActiveContext()) {
       return
     }
-    // 飞牛等不支持在线更新的环境或已关闭自动检查时，不再重复切回前台补查。
+    // 飞牛等不支持版本检查的环境或已关闭自动检查时，不再重复切回前台补查。
     if (
-      updateStatusState.value?.online_update_supported === false ||
+      updateStatusState.value?.check_supported === false ||
       updateStatusState.value?.auto_check_enabled === false
     ) {
       return
@@ -193,7 +193,7 @@ export function useUpdateBadge() {
           if (
             gate.isActive() &&
             isActiveContext() &&
-            updateStatusState.value?.online_update_supported !== false
+            updateStatusState.value?.check_supported !== false
           ) {
             void refreshUpdateStatus()
           }

@@ -204,8 +204,6 @@ func (service *Service) startRules(ctx context.Context, rules []directoryUploadR
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	service.reloadMu.Lock()
-	defer service.reloadMu.Unlock()
 
 	service.mutex.Lock()
 	if service.stopped {
@@ -216,7 +214,9 @@ func (service *Service) startRules(ctx context.Context, rules []directoryUploadR
 	runCtx, stopCancel := context.WithCancel(ctx)
 	service.runContext = runCtx
 	service.stopCancel = stopCancel
+	service.opsWG.Add(1)
 	service.mutex.Unlock()
+	defer service.opsWG.Done()
 	if oldCancel != nil {
 		oldCancel()
 	}
@@ -283,17 +283,132 @@ func (service *Service) Reload() error {
 
 // ReloadRule 仅按规则 ID 增量重载单条目录监控规则，不影响其他运行中的规则。
 func (service *Service) ReloadRule(ruleID uint) error {
+	_, err := service.ReloadRuleWithWait(context.Background(), ruleID)
+	return err
+}
+
+// ReloadRuleWithWait 按规则 ID 触发单飞合并重载，并在 waitCtx 超时前等待结果；
+// 超时仅结束当前等待并返回 (false, nil)，后台重载协程继续按最新数据库状态完成收敛，避免慢网盘删除或大目录扫描拖垮 HTTP 请求。
+func (service *Service) ReloadRuleWithWait(waitCtx context.Context, ruleID uint) (bool, error) {
 	if service == nil {
-		return errors.New("目录上传服务为空")
+		return false, errors.New("目录上传服务为空")
 	}
 	if ruleID == 0 {
-		return errors.New("目录监控规则 ID 无效")
+		return false, errors.New("目录监控规则 ID 无效")
 	}
-	service.reloadMu.Lock()
-	defer service.reloadMu.Unlock()
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
 
-	runCtx, ok := service.activeRunContext()
-	if !ok {
+	waitCh := make(chan error, 1)
+
+	service.mutex.Lock()
+	if service.stopped {
+		service.mutex.Unlock()
+		return true, context.Canceled
+	}
+	if service.runContext == nil {
+		runCtx, stopCancel := context.WithCancel(context.Background())
+		service.runContext = runCtx
+		service.stopCancel = stopCancel
+	}
+	if err := service.runContext.Err(); err != nil {
+		service.mutex.Unlock()
+		return true, err
+	}
+	if service.ruleReloads == nil {
+		service.ruleReloads = make(map[uint]*ruleReloadState)
+	}
+	state := service.ruleReloads[ruleID]
+	if state == nil {
+		state = &ruleReloadState{}
+		service.ruleReloads[ruleID] = state
+	}
+	state.requestedGen++
+	targetGen := state.requestedGen
+	state.waiters = append(state.waiters, ruleReloadWaiter{
+		targetGen: targetGen,
+		done:      waitCh,
+	})
+	shouldStart := !state.running
+	if shouldStart {
+		state.running = true
+		service.opsWG.Add(1)
+	}
+	service.mutex.Unlock()
+
+	if shouldStart {
+		go service.runRuleReloadWorker(ruleID, state)
+	}
+
+	select {
+	case err := <-waitCh:
+		return true, err
+	case <-waitCtx.Done():
+		select {
+		case err := <-waitCh:
+			return true, err
+		default:
+		}
+		return false, nil
+	}
+}
+
+func (service *Service) runRuleReloadWorker(ruleID uint, state *ruleReloadState) {
+	defer service.opsWG.Done()
+	for {
+		service.mutex.Lock()
+		if service.stopped || state.completedGen >= state.requestedGen {
+			var pendingErr error
+			if service.stopped {
+				pendingErr = context.Canceled
+			}
+			remaining := state.waiters
+			state.waiters = nil
+			state.running = false
+			if service.ruleReloads[ruleID] == state {
+				delete(service.ruleReloads, ruleID)
+			}
+			service.mutex.Unlock()
+			for _, waiter := range remaining {
+				waiter.done <- pendingErr
+			}
+			return
+		}
+		gen := state.requestedGen
+		runCtx := service.runContext
+		service.mutex.Unlock()
+
+		err := service.reconcileRuleFromDB(runCtx, ruleID)
+
+		service.mutex.Lock()
+		state.completedGen = gen
+		var ready []ruleReloadWaiter
+		if len(state.waiters) > 0 {
+			kept := state.waiters[:0]
+			for _, waiter := range state.waiters {
+				if waiter.targetGen <= gen {
+					ready = append(ready, waiter)
+					continue
+				}
+				kept = append(kept, waiter)
+			}
+			if len(kept) == 0 {
+				state.waiters = nil
+			} else {
+				state.waiters = kept
+			}
+		}
+		service.mutex.Unlock()
+
+		for _, waiter := range ready {
+			waiter.done <- err
+		}
+	}
+}
+
+func (service *Service) reconcileRuleFromDB(runCtx context.Context, ruleID uint) error {
+	if service.isStopped() {
 		return context.Canceled
 	}
 	if err := runCtx.Err(); err != nil {
@@ -366,8 +481,6 @@ func (service *Service) diffReload(rules []directoryUploadRuleConfig) error {
 	if service == nil {
 		return errors.New("目录上传服务为空")
 	}
-	service.reloadMu.Lock()
-	defer service.reloadMu.Unlock()
 
 	runCtx, ok := service.activeRunContext()
 	if !ok {
@@ -382,35 +495,40 @@ func (service *Service) diffReload(rules []directoryUploadRuleConfig) error {
 	currentLoaded := append([]directoryUploadRuleConfig(nil), service.loadedRules...)
 	service.mutex.Unlock()
 
-	loadedByID := make(map[uint]directoryUploadRuleConfig, len(currentLoaded))
-	for _, loaded := range currentLoaded {
-		loadedByID[loaded.rule.ID] = loaded
+	desiredIDs := make(map[uint]struct{}, len(rules))
+	for _, cfg := range rules {
+		desiredIDs[cfg.rule.ID] = struct{}{}
 	}
-	runtimeByID := make(map[uint]*RuleRuntime, len(currentRuntimes))
+
+	removedSet := make(map[uint]struct{})
 	for _, rt := range currentRuntimes {
 		if rt != nil {
-			runtimeByID[rt.RuleID] = rt
+			if _, ok := desiredIDs[rt.RuleID]; !ok {
+				removedSet[rt.RuleID] = struct{}{}
+			}
+		}
+	}
+	for _, loaded := range currentLoaded {
+		if _, ok := desiredIDs[loaded.rule.ID]; !ok {
+			removedSet[loaded.rule.ID] = struct{}{}
+		}
+	}
+	removedIDs := make([]uint, 0, len(removedSet))
+	for id := range removedSet {
+		removedIDs = append(removedIDs, id)
+	}
+	slices.Sort(removedIDs)
+
+	// 1. 先移除已删除或已禁用的规则（按 ruleID 单飞协调，避免与同路径新规则临时重叠）。
+	for _, ruleID := range removedIDs {
+		if err := service.ReloadRule(ruleID); err != nil {
+			if service.isStopped() || errors.Is(err, context.Canceled) {
+				return context.Canceled
+			}
 		}
 	}
 
-	desiredByID := make(map[uint]directoryUploadRuleConfig, len(rules))
-	for _, cfg := range rules {
-		desiredByID[cfg.rule.ID] = cfg.snapshot()
-	}
-
-	// 1. 移除已删除或已禁用的规则（不触碰其他规则）。
-	for ruleID := range runtimeByID {
-		if _, ok := desiredByID[ruleID]; !ok {
-			service.removeRuleRuntimeLocked(ruleID, true)
-		}
-	}
-	for ruleID := range loadedByID {
-		if _, ok := desiredByID[ruleID]; !ok {
-			service.removeRuleRuntimeLocked(ruleID, true)
-		}
-	}
-
-	// 2. 逐条比对：未变更且健康的保留原运行时；变更或异常的重启动该条；新增的直接启动。
+	// 2. 逐条协调目标启用规则（未变更且健康在 reconcileRuleFromDB 内零开销跳过）。
 	var reloadErr error
 	for _, cfg := range rules {
 		if service.isStopped() {
@@ -419,48 +537,12 @@ func (service *Service) diffReload(rules []directoryUploadRuleConfig) error {
 		if err := runCtx.Err(); err != nil {
 			return err
 		}
-		ruleID := cfg.rule.ID
-		desiredSnap := desiredByID[ruleID]
-		existingRT := runtimeByID[ruleID]
-		existingCfg, hasLoaded := loadedByID[ruleID]
-
-		if hasLoaded && existingRT != nil &&
-			reflect.DeepEqual(desiredSnap, existingCfg) &&
-			existingRT.status().LastError == "" {
-			continue
-		}
-
-		if existingRT != nil || hasLoaded {
-			clearPending := !hasLoaded || existingCfg.rule.MonitorPath != desiredSnap.rule.MonitorPath
-			service.removeRuleRuntimeLocked(ruleID, clearPending)
-		}
-		if service.isStopped() {
-			return context.Canceled
-		}
-		if err := runCtx.Err(); err != nil {
-			return err
-		}
-
-		ruleCopy := cfg.rule
-		runtime, err := service.StartRule(runCtx, &ruleCopy)
-		if err != nil {
-			helpers.AppLogger.Warnf("[目录上传] 启动规则 %d 失败：%v", ruleCopy.ID, err)
-			reloadErr = errors.Join(reloadErr, fmt.Errorf("启动目录监控规则 %d 失败：%w", ruleCopy.ID, err))
-			continue
-		}
-		service.mutex.Lock()
-		if service.stopped || runCtx.Err() != nil {
-			service.mutex.Unlock()
-			runtime.Stop()
-			service.deleteRuleMatcher(ruleCopy.ID)
-			if err := runCtx.Err(); err != nil {
-				return err
+		if err := service.ReloadRule(cfg.rule.ID); err != nil {
+			if service.isStopped() || errors.Is(err, context.Canceled) {
+				return context.Canceled
 			}
-			return context.Canceled
+			reloadErr = errors.Join(reloadErr, err)
 		}
-		service.runtimes = append(service.runtimes, runtime)
-		service.loadedRules = append(service.loadedRules, desiredSnap)
-		service.mutex.Unlock()
 	}
 	return reloadErr
 }
@@ -470,8 +552,6 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 	if service == nil {
 		return nil
 	}
-	service.reloadMu.Lock()
-	defer service.reloadMu.Unlock()
 
 	type activeTarget struct {
 		ruleID       uint
@@ -485,6 +565,17 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 		service.mutex.Unlock()
 		return nil
 	}
+	service.opsWG.Add(1)
+	service.globalExtGen++
+	myGen := service.globalExtGen
+	reloadingIDs := make(map[uint]struct{}, len(service.ruleReloads))
+	for ruleID, state := range service.ruleReloads {
+		if state != nil && state.running {
+			// 在途单规则重载已读取旧全局扩展名快照，抬高 requestedGen 令其在当前轮结束后再按最新配置收敛一次。
+			state.requestedGen++
+			reloadingIDs[ruleID] = struct{}{}
+		}
+	}
 	loadedByID := make(map[uint]directoryUploadRuleConfig, len(service.loadedRules))
 	for _, cfg := range service.loadedRules {
 		loadedByID[cfg.rule.ID] = cfg
@@ -492,6 +583,9 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 	targets := make([]activeTarget, 0, len(service.runtimes))
 	for _, rt := range service.runtimes {
 		if rt == nil {
+			continue
+		}
+		if _, reloading := reloadingIDs[rt.RuleID]; reloading {
 			continue
 		}
 		var ruleCopy models.DirectoryUploadRule
@@ -515,6 +609,7 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 		})
 	}
 	service.mutex.Unlock()
+	defer service.opsWG.Done()
 
 	for _, target := range targets {
 		if service.isStopped() {
@@ -528,10 +623,26 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 		if service.isStopped() {
 			return nil
 		}
-		matcher := service.setRuleMatcher(&target.rule, syncPath)
+		matcher := buildRuleExtensionMatcher(&target.rule, syncPath)
 		service.mutex.Lock()
 		stopped := service.stopped
-		if !stopped {
+		stillActive := false
+		if !stopped && service.globalExtGen == myGen {
+			state := service.ruleReloads[target.ruleID]
+			if state == nil || !state.running {
+				for _, rt := range service.runtimes {
+					if rt == target.runtime {
+						stillActive = true
+						break
+					}
+				}
+			}
+		}
+		if stillActive {
+			if service.ruleMatchers == nil {
+				service.ruleMatchers = make(map[uint]*ruleExtensionMatcher)
+			}
+			service.ruleMatchers[target.ruleID] = matcher
 			for i := range service.loadedRules {
 				if service.loadedRules[i].rule.ID == target.ruleID {
 					service.loadedRules[i].extensions = slices.Clone(matcher.sortedExts)
@@ -542,6 +653,9 @@ func (service *Service) OnGlobalExtensionsChanged() error {
 		service.mutex.Unlock()
 		if stopped {
 			return nil
+		}
+		if !stillActive {
+			continue
 		}
 
 		if slices.Equal(target.previousExts, matcher.sortedExts) {
@@ -637,17 +751,18 @@ func (service *Service) Stop() {
 	if service == nil {
 		return
 	}
-	// 先立即取消内部运行上下文并置停止标志，打断正在推进的 StartRule/ReloadRule/OnGlobalExtensionsChanged，
-	// 再获取 reloadMu 串行等待在途重载彻底退出后统一回收全部运行时与共享资源。
+	// 先立即取消内部运行上下文并置停止标志，打断在途的 StartRule/ReloadRule/OnGlobalExtensionsChanged，
+	// 无锁等待全部在途重载与刷新协程排空后，再统一回收剩余运行时与共享资源。
 	service.beginStop()
+	service.opsWG.Wait()
 
-	service.reloadMu.Lock()
 	service.mutex.Lock()
 	service.stopped = true
 	runtimes := append([]*RuleRuntime(nil), service.runtimes...)
 	service.runtimes = nil
 	service.loadedRules = nil
 	clear(service.ruleMatchers)
+	clear(service.ruleReloads)
 	extraCleanupCancel := service.cleanupCancel
 	cleanupDone := service.cleanupDone
 	scanExecutor := service.scanExecutor
@@ -656,7 +771,6 @@ func (service *Service) Stop() {
 	service.cleanupCancel = nil
 	service.cleanupDone = nil
 	service.mutex.Unlock()
-	service.reloadMu.Unlock()
 
 	if extraCleanupCancel != nil {
 		extraCleanupCancel()
@@ -1079,16 +1193,22 @@ func ReloadDirectoryUploadServiceWithError() error {
 
 // ReloadRule 按规则 ID 增量重载全局目录监控服务中的单条规则。
 func ReloadRule(ruleID uint) error {
+	_, err := ReloadRuleWithWait(context.Background(), ruleID)
+	return err
+}
+
+// ReloadRuleWithWait 按规则 ID 触发全局目录监控服务的单飞合并重载，并在 waitCtx 到期前等待结果。
+func ReloadRuleWithWait(waitCtx context.Context, ruleID uint) (bool, error) {
 	if ruleID == 0 {
-		return errors.New("目录监控规则 ID 无效")
+		return false, errors.New("目录监控规则 ID 无效")
 	}
 	globalService.Lock()
 	service := globalService.service
 	globalService.Unlock()
 	if service == nil {
-		return nil
+		return true, nil
 	}
-	return service.ReloadRule(ruleID)
+	return service.ReloadRuleWithWait(waitCtx, ruleID)
 }
 
 // ReloadDirectoryUploadRule 是 ReloadRule 的兼容别名。
