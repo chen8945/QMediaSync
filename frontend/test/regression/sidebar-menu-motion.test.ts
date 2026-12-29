@@ -156,7 +156,6 @@ describe('移动端侧边栏闭合态可访问性', () => {
       props: {
         isMobile: true,
         isMenuOpen: false,
-        isDark: false,
         username: 'admin',
       },
       global: {

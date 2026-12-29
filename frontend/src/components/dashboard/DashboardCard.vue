@@ -132,6 +132,7 @@ const trimmedSubtitle = computed(() => props.subtitle.trim())
 
 :where(.qms-dashboard-card__title) {
   margin: 0;
+  font-family: var(--qms-font-display, var(--qms-font-sans));
   font-size: var(--qms-font-size-card-title, 15px);
   font-weight: 600;
   line-height: 1.3;

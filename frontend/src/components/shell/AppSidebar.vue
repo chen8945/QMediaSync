@@ -41,12 +41,25 @@
         :aria-expanded="themePanelOpen"
         @click="handleThemeButtonClick"
       >
-        <Transition name="qms-theme-icon" mode="out-in">
-          <el-icon :key="isDark ? 'dark' : 'light'" :size="16" aria-hidden="true">
-            <Sunny v-if="isDark" />
-            <Moon v-else />
-          </el-icon>
-        </Transition>
+        <svg
+          class="qms-sidebar-palette-icon"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.85"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H13a2 2 0 0 1 0-4h3.5A4.5 4.5 0 0 0 21 7.5 9 9 0 0 0 12 3Z"
+          />
+          <circle cx="7.5" cy="10.5" r="1.25" fill="var(--qms-brand)" stroke="none" />
+          <circle cx="10.5" cy="7.5" r="1.15" fill="currentColor" stroke="none" />
+          <circle cx="15" cy="7.8" r="1.15" fill="currentColor" stroke="none" />
+        </svg>
       </button>
     </div>
 
@@ -200,7 +213,7 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ButtonInstance, MenuInstance } from 'element-plus'
-import { Document, Moon, QuestionFilled, Sunny, User } from '@element-plus/icons-vue'
+import { Document, QuestionFilled, User } from '@element-plus/icons-vue'
 import BrandLogoMark from '@/components/common/BrandLogoMark.vue'
 import { getIconComponent } from '@/components/common/iconRegistry'
 import type { PageMeta } from '@/router/pageMeta'
@@ -209,7 +222,6 @@ const props = withDefaults(
   defineProps<{
     isMobile: boolean
     isMenuOpen: boolean
-    isDark: boolean
     themePanelOpen?: boolean
     username: string
     loggingOut?: boolean
@@ -667,21 +679,8 @@ defineExpose({ focusNavigation, containsElement, closeLogoutIfOpen })
   inset: -3px;
 }
 
-.qms-theme-icon-enter-active,
-.qms-theme-icon-leave-active {
-  transition:
-    opacity var(--qms-duration-instant, 80ms) var(--qms-ease-out, ease),
-    transform var(--qms-duration-fast, 120ms) var(--qms-ease-out, ease);
-}
-
-.qms-theme-icon-enter-from {
-  opacity: 0;
-  transform: rotate(-30deg) scale(0.8);
-}
-
-.qms-theme-icon-leave-to {
-  opacity: 0;
-  transform: rotate(30deg) scale(0.8);
+.qms-sidebar-palette-icon {
+  display: block;
 }
 
 @media (hover: hover) {
@@ -858,9 +857,27 @@ defineExpose({ focusNavigation, containsElement, closeLogoutIfOpen })
 }
 
 .el-aside .el-menu-item.is-active {
-  background-color: var(--qms-bg-active, rgba(0, 102, 204, 0.1));
-  color: var(--qms-brand, var(--el-color-primary));
+  background-color: var(--qms-nav-active-bg, var(--qms-bg-active, rgba(0, 102, 204, 0.1)));
+  color: var(--qms-nav-active-fg, var(--qms-brand, var(--el-color-primary)));
+  box-shadow: var(--qms-nav-active-ring, none);
   font-weight: 600;
+}
+
+.el-aside .el-menu-item.is-active .qms-menu-badge {
+  background: var(
+    --qms-nav-active-badge-bg,
+    var(--qms-success-soft, var(--el-color-success-light-9))
+  );
+  color: var(--qms-nav-active-badge-fg, var(--qms-success, var(--el-color-success)));
+  border-color: var(
+    --qms-nav-active-badge-border,
+    var(--qms-success-border, var(--el-color-success-light-7))
+  );
+}
+
+.el-aside .el-menu-item.is-active:hover {
+  background-color: var(--qms-nav-active-bg, var(--qms-bg-active, rgba(0, 102, 204, 0.1)));
+  color: var(--qms-nav-active-fg, var(--qms-brand, var(--el-color-primary)));
 }
 
 .el-aside.is-menu-scrolling .el-menu-vertical {

@@ -1,4 +1,5 @@
 import { createRouter, type RouteLocationGeneric, type RouteRecordRaw } from 'vue-router'
+import LoginRouteLoading from '@/components/auth/LoginRouteLoading.vue'
 import { createQMediaSyncHashHistory } from './history'
 import { createAsyncRouteComponent } from './asyncRoute'
 import { useAuthStore } from '@/stores/auth'
@@ -12,7 +13,9 @@ import { closeRegisteredSettingsNotifications } from '@/utils/settingsFeedbackRe
 import type { PageMeta } from './pageMeta'
 
 const AppHome = createAsyncRouteComponent('AppHome', () => import('@/views/dashboard/AppHome.vue'))
-const AppLogin = createAsyncRouteComponent('AppLogin', () => import('@/views/auth/AppLogin.vue'))
+const AppLogin = createAsyncRouteComponent('AppLogin', () => import('@/views/auth/AppLogin.vue'), {
+  loadingComponent: LoginRouteLoading,
+})
 const AppAccountSecuritySettings = createAsyncRouteComponent(
   'AppAccountSecuritySettings',
   () => import('@/views/settings/AppAccountSecuritySettings.vue'),

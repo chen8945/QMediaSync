@@ -3,7 +3,7 @@ import { computed, nextTick, onUnmounted, ref, useId, useTemplateRef, watch } fr
 import { useRouter } from 'vue-router'
 import { Check, Close } from '@element-plus/icons-vue'
 import { useAppearance } from '@/composables/useAppearance'
-import type { ThemeTransitionOrigin } from '@/theme/appearance'
+import { resolveThemeTransitionOrigin } from '@/theme/appearance'
 import {
   resolveContrastingInk,
   resolvePreviewBrandColor,
@@ -36,7 +36,6 @@ const {
 } = useAppearance()
 
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
-const scrimRef = useTemplateRef<HTMLElement>('scrimRef')
 const firstFocusRef = useTemplateRef<HTMLButtonElement>('firstFocusRef')
 const accentButtonsRef = useTemplateRef<HTMLButtonElement[]>('accentButtonsRef')
 const panelUid = useId()
@@ -71,19 +70,6 @@ const updateDesktopPosition = () => {
   desktopPos.value = { top, left }
 }
 
-const resolveClickOrigin = (event?: MouseEvent): ThemeTransitionOrigin | undefined => {
-  if (!event) return undefined
-  if (event.clientX || event.clientY) {
-    return { x: event.clientX, y: event.clientY }
-  }
-  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-  }
-  return undefined
-}
-
 const getAccentSwatchColor = (accent: AccentDefinition): string => {
   if (accent.id === 'theme') {
     return resolvedTheme.value.preview.brand
@@ -95,7 +81,7 @@ const getAccentCheckColor = (accent: AccentDefinition): string =>
   resolveContrastingInk(getAccentSwatchColor(accent))
 
 const handleQuickMode = (mode: 'light' | 'dark' | 'system', event?: MouseEvent) => {
-  const origin = resolveClickOrigin(event)
+  const origin = resolveThemeTransitionOrigin(event)
   if (mode === 'system') {
     setTheme('system', origin)
     return
@@ -104,7 +90,7 @@ const handleQuickMode = (mode: 'light' | 'dark' | 'system', event?: MouseEvent) 
 }
 
 const handleQuickSelectTheme = (themeId: BuiltinThemeId, event?: MouseEvent) => {
-  setTheme(themeId, resolveClickOrigin(event))
+  setTheme(themeId, resolveThemeTransitionOrigin(event))
 }
 
 const handleAccentKeydown = (event: KeyboardEvent, index: number) => {
@@ -163,15 +149,28 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 const handlePointerDown = (event: PointerEvent) => {
-  if (!props.open) return
+  // 移动端底抽屉由全屏遮罩 @click.self 负责外部关闭，避免 View Transitions 期间命中 html 误关面板。
+  if (!props.open || props.isMobile) return
   const target = event.target as Node | null
+  if (target && (panelRef.value?.contains(target) || props.anchorEl?.contains(target))) {
+    return
+  }
   if (
-    target &&
-    (panelRef.value?.contains(target) ||
-      scrimRef.value?.contains(target) ||
-      props.anchorEl?.contains(target))
+    (target === document || target === document.documentElement) &&
+    document.documentElement.classList.contains('qms-theme-switching')
   ) {
     return
+  }
+  if (panelRef.value && (event.clientX || event.clientY)) {
+    const rect = panelRef.value.getBoundingClientRect()
+    if (
+      event.clientX >= rect.left &&
+      event.clientX <= rect.right &&
+      event.clientY >= rect.top &&
+      event.clientY <= rect.bottom
+    ) {
+      return
+    }
   }
   emit('close', false)
 }
@@ -218,10 +217,9 @@ onUnmounted(detachListeners)
     <Transition name="qms-fade">
       <div
         v-if="open && isMobile"
-        ref="scrimRef"
         class="qms-theme-panel-scrim"
         aria-hidden="true"
-        @click="emit('close', true)"
+        @click.self="emit('close', true)"
       />
     </Transition>
 
@@ -388,6 +386,7 @@ onUnmounted(detachListeners)
   border-radius: var(--qms-radius-popover, 14px);
   background: var(--qms-bg-elevated, var(--qms-bg-surface));
   box-shadow: var(--qms-shadow-pop);
+  transform-origin: top left;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -402,6 +401,7 @@ onUnmounted(detachListeners)
   width: 100%;
   max-width: 100%;
   max-height: 82dvh;
+  transform-origin: bottom center;
   padding: 16px max(16px, env(safe-area-inset-right, 0px))
     calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
   border-radius: var(--qms-radius-card, 18px) var(--qms-radius-card, 18px) 0 0;

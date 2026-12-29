@@ -14,7 +14,6 @@
           ref="sidebarRef"
           :is-mobile="isMobile"
           :is-menu-open="isMenuOpen"
-          :is-dark="isDark"
           :theme-panel-open="themePanelOpen"
           :username="authStore.user?.username || ''"
           :logging-out="authStore.isLoggingOut"
@@ -95,7 +94,6 @@ import AppSidebar from '@/components/shell/AppSidebar.vue'
 import DirectoryOperations from '@/components/shell/DirectoryOperations.vue'
 import RealtimeStatusBanner from '@/components/shell/RealtimeStatusBanner.vue'
 import SafeThemeBanner from '@/components/shell/SafeThemeBanner.vue'
-import { useAppearance } from '@/composables/useAppearance'
 import { backupDialogActive } from '@/composables/useBackupDialogSignal'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useGlobalTaskActivity } from '@/composables/useGlobalTaskActivity'
@@ -133,7 +131,6 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const { isMobile } = useDeviceType()
-const { isDark } = useAppearance()
 provideMobileHeaderTarget()
 const isMenuOpen = ref(false)
 const themePanelMounted = ref(false)
@@ -392,6 +389,8 @@ const handleLogout = async () => {
   min-height: 0;
   padding: 24px 28px;
   background-color: var(--qms-bg-canvas, var(--el-bg-color-page));
+  background-image: var(--qms-canvas-art, none);
+  background-size: var(--qms-canvas-art-size, 100% 100%);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;

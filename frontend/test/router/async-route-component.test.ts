@@ -63,6 +63,32 @@ describe('createAsyncRouteComponent', () => {
     wrapper.unmount()
   })
 
+  it('支持通过 options.loadingComponent 覆盖默认列表骨架占位', async () => {
+    const deferred = createDeferred<Component>()
+    const CustomLoading = defineComponent({
+      template: '<div data-testid="custom-route-loading">自定义占位</div>',
+    })
+    const { router, wrapper } = createHarness(
+      createAsyncRouteComponent('LoginLikePage', () => deferred.promise, {
+        loadingComponent: CustomLoading,
+      }),
+      '登录',
+    )
+
+    await router.push('/')
+    await router.isReady()
+    await router.push('/target')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="route-loading"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="custom-route-loading"]').text()).toBe('自定义占位')
+
+    deferred.resolve(defineComponent({ template: '<div data-testid="loaded-login">表单</div>' }))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="loaded-login"]').text()).toBe('表单')
+    wrapper.unmount()
+  })
+
   it('在页面模块加载失败时显示重新加载操作', async () => {
     const { router, wrapper } = createHarness(
       createAsyncRouteComponent('FailedRoutePage', () =>

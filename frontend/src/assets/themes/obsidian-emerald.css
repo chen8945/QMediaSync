@@ -107,4 +107,21 @@ html[data-theme='obsidian-emerald'] {
   --qms-code-bg: #1c2e28;
   --qms-code-pre-bg: #0d1613;
   --qms-chart-grid: rgba(167, 243, 208, 0.1);
+
+  --qms-radius-card: 10px;
+  --qms-radius-inner: 8px;
+  --qms-radius-control: 6px;
+  --qms-tile-icon-shape: 5px;
+  --qms-card-border-color: rgba(52, 211, 153, 0.26);
+  --qms-font-metric: var(--qms-font-mono);
+  --qms-display-tracking: -0.03em;
+  --qms-canvas-art:
+    linear-gradient(rgba(167, 243, 208, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(167, 243, 208, 0.045) 1px, transparent 1px);
+  --qms-canvas-art-size: 30px 30px;
+  --qms-tile-bg: linear-gradient(160deg, #132821 0%, #0e1c18 100%);
+  --qms-tile-rim: inset 0 1px 0 rgba(167, 243, 208, 0.16);
+  --qms-nav-active-bg: var(--qms-brand-soft);
+  --qms-nav-active-fg: var(--qms-brand);
+  --qms-nav-active-ring: inset 0 0 0 1px var(--qms-brand-border);
 }

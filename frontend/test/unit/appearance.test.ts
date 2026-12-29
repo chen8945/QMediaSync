@@ -803,10 +803,24 @@ describe('外观与主题引擎 (appearance)', () => {
       expect(startViewTransition).not.toHaveBeenCalled()
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
 
-      // 传入点击坐标时走 View Transitions
+      // 传入点击坐标时走 View Transitions，并在抓屏前挂载 qms-theme-switching、结束后释放
+      let switchingDuringCallback = false
+      startViewTransition.mockImplementationOnce((cb: () => void) => {
+        switchingDuringCallback = document.documentElement.classList.contains('qms-theme-switching')
+        cb()
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: Promise.resolve(),
+          skipTransition,
+        }
+      })
       setTheme('starlight', { x: 120, y: 80 })
       expect(startViewTransition).toHaveBeenCalledTimes(1)
+      expect(switchingDuringCallback).toBe(true)
       expect(document.documentElement.getAttribute('data-theme')).toBe('starlight')
+      await flushPromises()
+      expect(document.documentElement.classList.contains('qms-theme-switching')).toBe(false)
 
       // prefers-reduced-motion: reduce 时跳过 startViewTransition
       reduceMotion = true
@@ -830,11 +844,22 @@ describe('外观与主题引擎 (appearance)', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('light')
       expect(unhandledRejections).toHaveLength(0)
 
-      // 连续快速触发主题切换时跳过前一次未完成的 ViewTransition 避免竞态
+      // 连续快速触发主题切换或切换强调色时跳过前一次未完成的 ViewTransition 避免竞态，且 setAccent 直接瞬切不占用全屏过渡
+      const { setAccent } = useAppearance()
+      skipTransition.mockClear()
       setTheme('studio-paper', { x: 80, y: 60 })
       setTheme('obsidian-emerald', { x: 100, y: 100 })
-      expect(skipTransition).toHaveBeenCalled()
+      expect(skipTransition).toHaveBeenCalledTimes(1)
       expect(document.documentElement.getAttribute('data-theme')).toBe('obsidian-emerald')
+
+      const vtCallsBeforeAccent = startViewTransition.mock.calls.length
+      setAccent('emerald')
+      expect(skipTransition).toHaveBeenCalledTimes(2)
+      expect(startViewTransition).toHaveBeenCalledTimes(vtCallsBeforeAccent)
+      expect(document.documentElement.getAttribute('data-accent')).toBe('emerald')
+      setAccent('amber')
+      expect(startViewTransition).toHaveBeenCalledTimes(vtCallsBeforeAccent)
+      expect(document.documentElement.getAttribute('data-accent')).toBe('amber')
 
       // startViewTransition 抛错时安全回退直写 DOM
       startViewTransition.mockImplementationOnce(() => {

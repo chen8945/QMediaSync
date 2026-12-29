@@ -10,9 +10,7 @@ export type AccentPreference = 'theme' | AccentId
 
 interface ThemePreviewPalette {
   canvas: string
-  sidebar: string
   surface: string
-  elevated: string
   border: string
   brand: string
   ink: string
@@ -23,9 +21,12 @@ export interface ThemeDefinition {
   label: string
   badge: string
   description: string
+  traits: string
+  bannerShape: string
+  sampleFont: 'sans' | 'serif' | 'mono'
   colorScheme: ColorScheme
-  /** [画布, 卡片, 品牌色]，供预览色卡与缩略窗使用 */
-  swatches: [string, string, string]
+  /** [画布, 卡片, 品牌色, 辅色]，供预览色卡与缩略窗使用 */
+  swatches: [string, string, string, string]
   preview: ThemePreviewPalette
 }
 
@@ -48,13 +49,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '晴空浅色',
     badge: '默认',
     description: '冷白通透配经典苹果蓝，日常清晰耐看',
+    traits: '20px 柔角 · 轻蓝柔光 · 无衬线',
+    bannerShape: '14px',
+    sampleFont: 'sans',
     colorScheme: 'light',
-    swatches: ['#f5f5f7', '#ffffff', '#005ec2'],
+    swatches: ['#f5f5f7', '#ffffff', '#005ec2', '#086c7a'],
     preview: {
       canvas: '#f5f5f7',
-      sidebar: '#efeff4',
       surface: '#ffffff',
-      elevated: '#ffffff',
       border: 'rgba(0, 0, 0, 0.08)',
       brand: '#005ec2',
       ink: '#1d1d1f',
@@ -65,13 +67,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '午夜深邃',
     badge: '暗黑',
     description: '中性纯炭暗色配亮蓝，夜间查看不刺眼',
+    traits: '18px 圆角 · 实心导航 · 顶边亮线',
+    bannerShape: '12px',
+    sampleFont: 'sans',
     colorScheme: 'dark',
-    swatches: ['#0f0f11', '#1c1c1e', '#52a6ff'],
+    swatches: ['#0f0f11', '#1c1c1e', '#52a6ff', '#64d2ff'],
     preview: {
       canvas: '#0f0f11',
-      sidebar: '#161618',
       surface: '#1c1c1e',
-      elevated: '#242427',
       border: 'rgba(255, 255, 255, 0.1)',
       brand: '#52a6ff',
       ink: '#f5f5f7',
@@ -82,13 +85,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '星光暖瓷',
     badge: '护眼',
     description: '深暖沙侧栏配暖纸瓷白与松石绿，久看柔和',
+    traits: '22px/6px 非对称圆角 · 衬线大字 · 宣纸纹',
+    bannerShape: '16px 4px',
+    sampleFont: 'serif',
     colorScheme: 'light',
-    swatches: ['#f4efe6', '#fcfaf5', '#0f685c'],
+    swatches: ['#f4efe6', '#fcfaf5', '#0f685c', '#d9822b'],
     preview: {
       canvas: '#f4efe6',
-      sidebar: '#e6dfd3',
       surface: '#fcfaf5',
-      elevated: '#ffffff',
       border: 'rgba(62, 50, 34, 0.14)',
       brand: '#0f685c',
       ink: '#1e1a15',
@@ -99,13 +103,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '墨玉森绿',
     badge: '深绿',
     description: '深林墨玉底配清透翡翠绿，层次分明不发蓝',
+    traits: '10px 精密角 · 工程网格底 · 等宽仪表数字',
+    bannerShape: '8px',
+    sampleFont: 'mono',
     colorScheme: 'dark',
-    swatches: ['#0a110f', '#14211d', '#34d399'],
+    swatches: ['#0a110f', '#14211d', '#34d399', '#2dd4bf'],
     preview: {
       canvas: '#0a110f',
-      sidebar: '#0f1916',
       surface: '#14211d',
-      elevated: '#1d2f29',
       border: 'rgba(167, 243, 208, 0.16)',
       brand: '#34d399',
       ink: '#eef7f3',
@@ -116,13 +121,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '素笺石墨',
     badge: '极简',
     description: '无色偏纸灰底配深石墨单色，专注数据与日志',
+    traits: '4px 瑞士直角 · 1.5px 细黑框 · 零阴影',
+    bannerShape: '3px',
+    sampleFont: 'sans',
     colorScheme: 'light',
-    swatches: ['#f3f2f0', '#ffffff', '#27272a'],
+    swatches: ['#f3f2f0', '#ffffff', '#27272a', '#0f685c'],
     preview: {
       canvas: '#f3f2f0',
-      sidebar: '#e5e5e3',
       surface: '#ffffff',
-      elevated: '#ffffff',
       border: 'rgba(24, 24, 27, 0.14)',
       brand: '#27272a',
       ink: '#18181b',
@@ -133,13 +139,14 @@ export const BUILTIN_THEMES: readonly ThemeDefinition[] = [
     label: '暗房琥珀',
     badge: '影院',
     description: '深焙暖炭底配琥珀金与暖灰浮层，契合影音暗房',
+    traits: '12px 切角 · 暖金细框 · 标题衬线/指标等宽',
+    bannerShape: '8px',
+    sampleFont: 'mono',
     colorScheme: 'dark',
-    swatches: ['#0e0c0a', '#1c1714', '#f0a83e'],
+    swatches: ['#0e0c0a', '#1c1714', '#f0a83e', '#d97706'],
     preview: {
       canvas: '#0e0c0a',
-      sidebar: '#16120f',
       surface: '#1c1714',
-      elevated: '#28211c',
       border: 'rgba(255, 226, 189, 0.15)',
       brand: '#f0a83e',
       ink: '#f6f1ea',

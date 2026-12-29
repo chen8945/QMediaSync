@@ -86,14 +86,32 @@ html[data-theme='studio-paper'] {
   --qms-switch-off: #d4d4d0;
   --qms-switch-on: #22a06b;
 
-  --qms-shadow-card: 0 1px 2px rgba(24, 24, 27, 0.045);
-  --qms-shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
-  --qms-card-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --qms-shadow-pop: 0 12px 32px rgba(24, 24, 27, 0.14), 0 0 0 1px rgba(24, 24, 27, 0.1);
+  --qms-shadow-card: none;
+  --qms-shadow-sm: none;
+  --qms-card-bevel: none;
+  --qms-shadow-pop: 0 12px 32px rgba(24, 24, 27, 0.14), 0 0 0 1px rgba(24, 24, 27, 0.12);
   --qms-segmented-thumb-shadow:
     0 1px 2px rgba(24, 24, 27, 0.12), 0 0 0 0.5px rgba(24, 24, 27, 0.08);
 
   --qms-code-bg: #e7e6e2;
   --qms-code-pre-bg: #f1f0ec;
   --qms-chart-grid: rgba(24, 24, 27, 0.1);
+
+  --qms-radius-card: 4px;
+  --qms-radius-inner: 4px;
+  --qms-radius-control: 4px;
+  --qms-radius-sm: 3px;
+  --qms-tile-icon-shape: 3px;
+  --qms-tile-icon-border: rgba(24, 24, 27, 0.18);
+  --qms-border-width: 1.5px;
+  --qms-card-border-color: rgba(24, 24, 27, 0.24);
+  --qms-canvas-art: radial-gradient(rgba(24, 24, 27, 0.095) 1px, transparent 1px);
+  --qms-canvas-art-size: 18px 18px;
+  --qms-tile-bg: #ffffff;
+  --qms-tile-rim: none;
+  --qms-nav-active-bg: var(--qms-brand-solid);
+  --qms-nav-active-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-bg: transparent;
+  --qms-nav-active-badge-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-border: color-mix(in srgb, var(--qms-on-brand) 62%, transparent);
 }

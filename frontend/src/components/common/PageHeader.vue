@@ -182,10 +182,12 @@ const headerClasses = computed(() => [
 .qms-page-header__title {
   margin: 0;
   color: var(--qms-text-primary, var(--el-text-color-primary));
+  font-family: var(--qms-font-display, var(--qms-font-sans));
   font-size: var(--qms-font-size-page-title, 20px);
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-weight: var(--qms-display-weight, 600);
+  letter-spacing: var(--qms-display-tracking, -0.015em);
   line-height: 1.3;
+  text-wrap: balance;
   overflow-wrap: anywhere;
 }
 

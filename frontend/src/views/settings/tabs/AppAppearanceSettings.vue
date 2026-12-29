@@ -12,6 +12,7 @@ import SettingsDirtyBar from '@/components/common/SettingsDirtyBar.vue'
 import SettingsFeedbackAlert, {
   type SettingsFeedback,
 } from '@/components/common/SettingsFeedbackAlert.vue'
+import ThemeSceneArtwork from '@/components/common/ThemeSceneArtwork.vue'
 import { useAppearance, useSafeThemeActions } from '@/composables/useAppearance'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useSettingsDirty } from '@/composables/useSettingsDirty'
@@ -19,7 +20,7 @@ import {
   formatCustomCssByteSize,
   getCustomCssByteLength,
   MAX_CUSTOM_CSS_BYTES,
-  type ThemeTransitionOrigin,
+  resolveThemeTransitionOrigin,
 } from '@/theme/appearance'
 import {
   resolveContrastingInk,
@@ -172,6 +173,12 @@ const handleSelectAccent = (accentId: AccentPreference) => {
   setAccent(accentId)
 }
 
+const getSampleFontFamily = (sampleFont: ThemeDefinition['sampleFont']): string => {
+  if (sampleFont === 'serif') return 'var(--qms-font-serif)'
+  if (sampleFont === 'mono') return 'var(--qms-font-mono)'
+  return 'var(--qms-font-sans)'
+}
+
 const handleAccentKeydown = (event: KeyboardEvent, index: number) => {
   const total = accents.length
   let nextIndex = -1
@@ -192,22 +199,9 @@ const handleAccentKeydown = (event: KeyboardEvent, index: number) => {
   accentButtonsRef.value?.[nextIndex]?.focus()
 }
 
-const resolveClickOrigin = (event?: MouseEvent): ThemeTransitionOrigin | undefined => {
-  if (!event) return undefined
-  if (event.clientX || event.clientY) {
-    return { x: event.clientX, y: event.clientY }
-  }
-  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  if (el) {
-    const rect = el.getBoundingClientRect()
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-  }
-  return undefined
-}
-
 const handleSelectTheme = (themeId: BuiltinThemeId, event?: MouseEvent) => {
   const wasFollowSystem = followSystem.value
-  setTheme(themeId, resolveClickOrigin(event))
+  setTheme(themeId, resolveThemeTransitionOrigin(event))
   if (wasFollowSystem) {
     const label = themes.find((item) => item.id === themeId)?.label ?? themeId
     ElMessage.info(`已关闭跟随系统，固定为「${label}」`)
@@ -330,7 +324,7 @@ const handleExitSafeMode = () => {
       <section class="appearance-section">
         <h2 class="qms-setting-group__title">主题配色</h2>
 
-        <div class="theme-grid">
+        <div class="theme-grid" :class="{ 'is-mobile-gallery': checkIsMobile }">
           <button
             v-for="theme in themes"
             :key="theme.id"
@@ -343,68 +337,66 @@ const handleExitSafeMode = () => {
           >
             <div
               class="theme-preview"
-              :style="{ background: theme.preview.canvas, borderColor: theme.preview.border }"
+              :data-stage-theme="theme.id"
+              :style="{ borderRadius: theme.bannerShape }"
               aria-hidden="true"
             >
+              <div class="theme-preview__art">
+                <ThemeSceneArtwork
+                  :theme-id="theme.id"
+                  :layout="checkIsMobile ? 'stage' : 'banner'"
+                />
+              </div>
               <span v-if="isThemeCardSelected(theme.id)" class="theme-card-check">
                 <el-icon :size="12"><Check /></el-icon>
               </span>
               <div
-                class="theme-preview-sidebar"
+                class="theme-preview__sample"
                 :style="{
-                  background: theme.preview.sidebar,
-                  borderRightColor: theme.preview.border,
+                  background: theme.preview.surface,
+                  color: theme.preview.ink,
+                  borderColor: theme.preview.border,
+                  borderRadius: theme.bannerShape,
                 }"
               >
+                <span class="theme-preview__sample-label">同步目录</span>
                 <span
-                  class="preview-bar is-accent"
+                  class="theme-preview__sample-num qms-tabular"
+                  :style="{ fontFamily: getSampleFontFamily(theme.sampleFont) }"
+                >
+                  4,820
+                </span>
+                <span
+                  class="theme-preview__sample-bar"
                   :style="{ background: getThemePreviewBrand(theme) }"
                 />
-                <span class="preview-bar is-line" :style="{ background: theme.preview.ink }" />
-                <span class="preview-bar is-short" :style="{ background: theme.preview.ink }" />
-              </div>
-              <div class="theme-preview-main">
-                <div
-                  class="preview-mini-card"
-                  :style="{
-                    background: theme.preview.surface,
-                    borderColor: theme.preview.border,
-                  }"
-                >
-                  <span
-                    class="preview-bar is-brand-line"
-                    :style="{ background: getThemePreviewBrand(theme) }"
-                  />
-                  <span class="preview-bar is-muted" :style="{ background: theme.preview.ink }" />
-                </div>
-                <div
-                  class="preview-mini-card is-elevated"
-                  :style="{
-                    background: theme.preview.elevated,
-                    borderColor: theme.preview.border,
-                  }"
-                >
-                  <span class="preview-bar is-mid" :style="{ background: theme.preview.ink }" />
-                  <span
-                    class="preview-mini-chip"
-                    :style="{ background: getThemePreviewBrand(theme) }"
-                  />
-                </div>
               </div>
             </div>
 
             <div class="theme-card-head">
               <span class="theme-card-label">{{ theme.label }}</span>
-              <el-tag
-                size="small"
-                round
-                :type="isThemeCardSelected(theme.id) ? 'primary' : 'info'"
-                effect="light"
-              >
-                {{ getThemeCardBadge(theme.id, theme.badge) }}
-              </el-tag>
+              <div class="theme-card-meta-right">
+                <span class="theme-card-swatches" aria-hidden="true">
+                  <i
+                    v-for="(swatch, idx) in theme.swatches"
+                    :key="`${theme.id}-sw-${idx}`"
+                    :style="{
+                      background: idx === 2 ? getThemePreviewBrand(theme) : swatch,
+                    }"
+                  />
+                </span>
+                <el-tag
+                  size="small"
+                  round
+                  :type="isThemeCardSelected(theme.id) ? 'primary' : 'info'"
+                  effect="light"
+                >
+                  {{ getThemeCardBadge(theme.id, theme.badge) }}
+                </el-tag>
+              </div>
             </div>
 
+            <div class="theme-card-traits">{{ theme.traits }}</div>
             <p class="theme-card-desc">{{ theme.description }}</p>
           </button>
         </div>
@@ -565,9 +557,15 @@ const handleExitSafeMode = () => {
               </span>
             </div>
             <div class="qms-grouped-row">
-              <span class="token-hint-label">圆角与布局</span>
+              <span class="token-hint-label">圆角与形状</span>
               <span class="token-hint-value qms-mono">
-                --qms-radius-card · --qms-radius-inner · --qms-sidebar-width
+                --qms-radius-card · --qms-card-shape · --qms-tile-shape · --qms-sidebar-width
+              </span>
+            </div>
+            <div class="qms-grouped-row">
+              <span class="token-hint-label">字族与材质</span>
+              <span class="token-hint-value qms-mono">
+                --qms-font-display · --qms-font-metric · --qms-canvas-art · --qms-nav-active-bg
               </span>
             </div>
             <div class="qms-grouped-row">
@@ -640,7 +638,9 @@ const handleExitSafeMode = () => {
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, auto);
+  grid-auto-flow: column;
   gap: 14px;
 }
 
@@ -648,7 +648,8 @@ const handleExitSafeMode = () => {
   display: flex;
   flex-direction: column;
   width: 100%;
-  padding: 14px;
+  min-width: 0;
+  padding: 12px;
   text-align: left;
   cursor: pointer;
   border-width: 2px;
@@ -661,30 +662,97 @@ const handleExitSafeMode = () => {
 
 @media (hover: hover) {
   .theme-card:hover:not(:active) {
-    transform: translateY(-1px);
+    transform: translateY(-2px);
   }
 }
 
 .theme-card.is-selected {
   border-color: var(--qms-brand);
+  background: color-mix(in srgb, var(--qms-brand-soft) 55%, var(--qms-bg-surface));
 }
 
 .theme-preview {
   position: relative;
   display: flex;
-  height: 78px;
-  border-radius: var(--qms-radius-inner);
+  align-items: center;
+  width: 100%;
+  min-height: 88px;
+  aspect-ratio: 5 / 2;
+  padding: 10px 12px;
   border: 1px solid var(--qms-border-subtle);
+  background: var(--preview-stage-bg);
   overflow: hidden;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+
+.theme-preview[data-stage-theme='light'] {
+  --preview-stage-bg: linear-gradient(155deg, #e7f1ff 0%, #dceafc 52%, #edf3fa 100%);
+}
+
+.theme-preview[data-stage-theme='dark'] {
+  --preview-stage-bg: linear-gradient(155deg, #0d1322 0%, #111829 55%, #0c0e14 100%);
+}
+
+.theme-preview[data-stage-theme='starlight'] {
+  --preview-stage-bg: linear-gradient(150deg, #ede5d6 0%, #f5efe3 52%, #e4ece6 100%);
+}
+
+.theme-preview[data-stage-theme='obsidian-emerald'] {
+  --preview-stage-bg: linear-gradient(155deg, #071511 0%, #0d231c 56%, #08120f 100%);
+}
+
+.theme-preview[data-stage-theme='studio-paper'] {
+  --preview-stage-bg: #ebeae6;
+}
+
+.theme-preview[data-stage-theme='cinema-amber'] {
+  --preview-stage-bg: linear-gradient(155deg, #1b130d 0%, #26190f 48%, #100c09 100%);
+}
+
+.theme-preview__art {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.theme-preview__sample {
+  position: relative;
+  z-index: 1;
+  width: 56%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: var(--qms-shadow-sm);
+}
+
+.theme-preview__sample-label {
+  font-size: 10px;
+  line-height: 1.2;
+  opacity: 0.65;
+}
+
+.theme-preview__sample-num {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.theme-preview__sample-bar {
+  display: block;
+  height: 4px;
+  width: 72%;
+  border-radius: var(--qms-radius-pill);
 }
 
 .theme-card-check {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 20px;
-  height: 20px;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
   border-radius: var(--qms-radius-pill);
   background: var(--qms-brand-solid, var(--qms-brand));
   color: var(--qms-on-brand, #ffffff);
@@ -702,93 +770,33 @@ const handleExitSafeMode = () => {
   }
 }
 
-.theme-preview-sidebar {
-  width: 56px;
-  padding: 8px;
+.theme-card-head {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.theme-card-meta-right {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  border-right: 1px solid var(--qms-hairline);
   flex-shrink: 0;
 }
 
-.theme-preview-main {
-  flex: 1;
-  padding: 10px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.preview-mini-card {
-  border-radius: 8px;
-  padding: 7px;
-  border: 1px solid transparent;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
-  box-shadow: var(--qms-shadow-sm);
-}
-
-.preview-mini-card.is-elevated {
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
-}
-
-.preview-bar {
-  display: block;
-  max-width: 100%;
-  border-radius: var(--qms-radius-pill);
-}
-
-.preview-bar.is-accent {
-  height: 8px;
-  width: 28px;
-}
-
-.preview-bar.is-line {
-  height: 5px;
-  width: 32px;
-  opacity: 0.34;
-}
-
-.preview-bar.is-short {
-  height: 5px;
-  width: 22px;
-  opacity: 0.22;
-}
-
-.preview-bar.is-brand-line {
-  height: 6px;
-  width: 42px;
-  opacity: 0.9;
-}
-
-.preview-bar.is-mid {
-  height: 6px;
-  width: 34px;
-  opacity: 0.36;
-}
-
-.preview-bar.is-muted {
-  height: 5px;
-  width: 52px;
-  opacity: 0.22;
-}
-
-.preview-mini-chip {
-  display: block;
-  height: 10px;
-  width: 24px;
-  border-radius: var(--qms-radius-pill);
-  opacity: 0.88;
-}
-
-.theme-card-head {
-  display: flex;
+.theme-card-swatches {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 3px;
+}
+
+.theme-card-swatches i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.3);
 }
 
 .theme-card-label {
@@ -801,10 +809,18 @@ const handleExitSafeMode = () => {
   color: var(--qms-brand);
 }
 
+.theme-card-traits {
+  margin-top: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--qms-brand);
+}
+
 .theme-card-desc {
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   font-size: var(--qms-font-size-caption, 12.5px);
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--qms-text-secondary);
 }
 
@@ -960,6 +976,40 @@ const handleExitSafeMode = () => {
   word-break: break-word;
 }
 
+.theme-grid.is-mobile-gallery .theme-preview {
+  min-height: 0;
+  aspect-ratio: 2 / 1;
+  padding: 4px 8px;
+  margin-bottom: 8px;
+}
+
+.theme-grid.is-mobile-gallery .theme-preview[data-stage-theme='obsidian-emerald'] {
+  --preview-stage-bg:
+    radial-gradient(rgba(167, 243, 208, 0.14) 1px, transparent 1px) 0 0 / 16px 16px,
+    linear-gradient(155deg, #071511 0%, #0d231c 56%, #08120f 100%);
+}
+
+.theme-grid.is-mobile-gallery .theme-preview[data-stage-theme='studio-paper'] {
+  --preview-stage-bg:
+    linear-gradient(to right, rgba(24, 24, 27, 0.065) 1px, transparent 1px) 0 0 / 20px 20px,
+    linear-gradient(to bottom, rgba(24, 24, 27, 0.065) 1px, transparent 1px) 0 0 / 20px 20px,
+    #ebeae6;
+}
+
+.theme-grid.is-mobile-gallery .theme-preview__sample,
+.theme-grid.is-mobile-gallery .theme-card-swatches,
+.theme-grid.is-mobile-gallery .theme-card-traits {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  .theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+    grid-auto-flow: row;
+  }
+}
+
 @media (max-width: 768px) {
   .appearance-content {
     gap: 16px;
@@ -970,37 +1020,37 @@ const handleExitSafeMode = () => {
   }
 
   .theme-card {
-    padding: 10px;
+    padding: 9px;
   }
 
-  .theme-preview {
-    height: 58px;
-    margin-bottom: 8px;
+  .theme-card-check {
+    top: 6px;
+    right: 6px;
+    width: 20px;
+    height: 20px;
   }
 
-  .theme-preview-sidebar {
-    width: 34px;
-    padding: 6px;
-    gap: 4px;
+  .theme-card-head {
+    gap: 4px 6px;
   }
 
-  .theme-preview-main {
-    padding: 6px;
-    gap: 5px;
+  .theme-card-label {
+    font-size: 13.5px;
   }
 
-  .preview-mini-card {
-    padding: 5px;
-    gap: 4px;
+  .theme-card-desc {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.45;
   }
 
   .accent-option {
-    min-width: 38px;
-    min-height: 38px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .accent-option.is-theme-auto {
-    padding: 6px 12px 6px 8px;
+    padding: 6px 14px 6px 10px;
   }
 
   .token-hints .qms-grouped-row {
@@ -1019,12 +1069,15 @@ const handleExitSafeMode = () => {
     min-width: 44px;
     min-height: 44px;
   }
+
+  .accent-option.is-theme-auto {
+    padding: 6px 14px 6px 10px;
+  }
 }
 
 @media (max-width: 480px) {
-  .theme-card-head {
-    flex-wrap: wrap;
-    gap: 4px;
+  .theme-grid {
+    gap: 8px;
   }
 
   .theme-card-label {
@@ -1033,7 +1086,18 @@ const handleExitSafeMode = () => {
 
   .theme-card-desc {
     font-size: 11.5px;
-    line-height: 1.4;
+  }
+
+  .accent-picker {
+    display: grid;
+    grid-template-columns: repeat(5, 44px);
+    row-gap: 10px;
+    column-gap: clamp(4px, 2.5vw, 10px);
+  }
+
+  .accent-option.is-theme-auto {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 }
 </style>

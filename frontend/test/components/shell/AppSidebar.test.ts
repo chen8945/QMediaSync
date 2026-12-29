@@ -89,7 +89,6 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
       props: {
         isMobile: false,
         isMenuOpen: false,
-        isDark: false,
         username: 'admin',
         hasUpdate: true,
       },
@@ -340,7 +339,6 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
       props: {
         isMobile: true,
         isMenuOpen: true,
-        isDark: false,
         username: 'admin',
         loggingOut: false,
       },
@@ -379,7 +377,6 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
         props: {
           isMobile: false,
           isMenuOpen: false,
-          isDark: false,
           username: 'admin',
           loggingOut: false,
         },
@@ -523,7 +520,6 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
       props: {
         isMobile: true,
         isMenuOpen: true,
-        isDark: false,
         username: 'admin',
       },
       global: {
@@ -668,6 +664,11 @@ describe('App 侧栏菜单图标与移动顶栏无障碍', () => {
     await wrapper.get('[aria-label="打开用户菜单"]').trigger('click')
     await wrapper.get('[data-testid="mobile-menu-appearance"]').trigger('click')
     await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.body.querySelector('.qms-theme-panel.is-mobile-sheet')).not.toBeNull()
+
+    // 移动端过渡期间 pointerdown 命中根节点不会误关底抽屉，只有点击遮罩才关闭
+    document.documentElement.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await flushPromises()
     expect(document.body.querySelector('.qms-theme-panel.is-mobile-sheet')).not.toBeNull()
 

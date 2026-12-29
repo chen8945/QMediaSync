@@ -311,12 +311,15 @@ const tiles = computed<OverviewTile[]>(() => {
   justify-content: space-between;
   gap: 4px;
   min-width: 0;
-  min-height: 80px;
-  padding: 10px 13px;
+  min-height: 82px;
+  padding: 11px 13px;
   text-align: left;
   cursor: pointer;
   font: inherit;
   color: inherit;
+  background: var(--qms-tile-bg, var(--qms-bg-surface));
+  border-radius: var(--qms-tile-shape, var(--qms-radius-inner));
+  box-shadow: var(--qms-shadow-sm), var(--qms-tile-rim, var(--qms-card-bevel, none));
   transition:
     transform var(--qms-duration-instant, 80ms) var(--qms-ease-out),
     border-color var(--qms-duration-fast, 120ms) var(--qms-ease-out),
@@ -325,8 +328,7 @@ const tiles = computed<OverviewTile[]>(() => {
 
 @media (hover: hover) {
   .overview-tile:hover {
-    border-color: var(--qms-border-default, var(--el-border-color));
-    background-color: var(--qms-bg-subtle, var(--el-fill-color-lighter));
+    border-color: var(--qms-brand-border, var(--qms-border-default, var(--el-border-color)));
   }
 }
 
@@ -376,7 +378,8 @@ const tiles = computed<OverviewTile[]>(() => {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--qms-radius-sm, 6px);
+  border-radius: var(--qms-tile-icon-shape, var(--qms-radius-sm, 6px));
+  border: 1px solid var(--qms-tile-icon-border, transparent);
   font-size: 13px;
   flex-shrink: 0;
   background: var(--qms-bg-grouped, var(--el-fill-color-light));
@@ -412,14 +415,16 @@ const tiles = computed<OverviewTile[]>(() => {
 }
 
 .tile-value {
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  font-family: var(--qms-font-metric, var(--qms-font-sans));
+  font-size: 22px;
+  font-weight: var(--qms-display-weight, 700);
+  line-height: 1.18;
+  letter-spacing: var(--qms-display-tracking, -0.02em);
   color: var(--qms-text-primary, var(--el-text-color-primary));
 }
 
 .tile-value.is-status-text {
+  font-family: var(--qms-font-sans);
   display: inline-flex;
   align-items: center;
   align-self: center;
@@ -454,6 +459,7 @@ const tiles = computed<OverviewTile[]>(() => {
 }
 
 .tile-value.is-unavailable {
+  font-family: var(--qms-font-sans);
   align-self: center;
   font-size: var(--qms-font-size-caption, 12.5px);
   font-weight: 500;
@@ -496,7 +502,7 @@ const tiles = computed<OverviewTile[]>(() => {
   }
 
   .tile-value {
-    font-size: 16px;
+    font-size: 18px;
   }
 
   .overview-tile:last-child {

@@ -101,10 +101,32 @@ html[data-theme='cinema-amber'] {
 
   --qms-shadow-card: 0 4px 22px rgba(0, 0, 0, 0.5);
   --qms-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36);
-  --qms-card-bevel: inset 0 1px 0 rgba(255, 220, 175, 0.09);
+  --qms-card-bevel: inset 0 1px 0 rgba(253, 230, 138, 0.14);
   --qms-shadow-pop: 0 20px 44px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 220, 175, 0.18);
 
   --qms-code-bg: #29211b;
   --qms-code-pre-bg: #130f0c;
   --qms-chart-grid: rgba(255, 226, 189, 0.1);
+
+  --qms-radius-card: 12px;
+  --qms-radius-inner: 9px;
+  --qms-radius-control: 7px;
+  --qms-tile-icon-shape: 6px;
+  --qms-card-border-color: rgba(240, 168, 62, 0.28);
+  --qms-font-display: var(--qms-font-serif);
+  --qms-font-metric: var(--qms-font-mono);
+  --qms-display-weight: 700;
+  --qms-display-tracking: -0.02em;
+  --qms-canvas-art: radial-gradient(
+    ellipse 65% 42% at 86% 0%,
+    rgba(240, 168, 62, 0.12),
+    transparent 58%
+  );
+  --qms-tile-bg: linear-gradient(155deg, #241b14 0%, #17120e 100%);
+  --qms-tile-rim: inset 0 1px 0 rgba(253, 230, 138, 0.18);
+  --qms-nav-active-bg: var(--qms-brand-solid);
+  --qms-nav-active-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-bg: transparent;
+  --qms-nav-active-badge-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-border: color-mix(in srgb, var(--qms-on-brand) 62%, transparent);
 }

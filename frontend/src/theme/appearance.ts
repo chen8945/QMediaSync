@@ -368,6 +368,9 @@ const cancelActiveViewTransition = (): void => {
     }
     activeViewTransition = null
   }
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('qms-theme-switching')
+  }
 }
 
 const getCurrentConfig = (): AppearanceConfig => ({
@@ -483,6 +486,7 @@ const applyHydratedConfig = (config: AppearanceConfig | null): void => {
 
 export function initAppearance(adapter?: AppearanceStorageAdapter): void {
   detachListeners()
+  cancelPendingThemeSwitchFrame()
   cancelActiveViewTransition()
   initEpoch += 1
   const currentEpoch = initEpoch
@@ -570,6 +574,7 @@ const prefersReducedMotion = (): boolean => {
 
 const applyThemeInstantWithoutFlicker = (): void => {
   if (typeof document === 'undefined') return
+  cancelActiveViewTransition()
   cancelPendingThemeSwitchFrame()
   const root = document.documentElement
   root.classList.add('qms-theme-switching')
@@ -589,8 +594,24 @@ export interface ThemeTransitionOrigin {
   y: number
 }
 
+export function resolveThemeTransitionOrigin(
+  event?: MouseEvent,
+): ThemeTransitionOrigin | undefined {
+  if (!event) return undefined
+  if (event.clientX || event.clientY) {
+    return { x: event.clientX, y: event.clientY }
+  }
+  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  }
+  return undefined
+}
+
 const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
   if (typeof document === 'undefined' || prefersReducedMotion()) {
+    cancelPendingThemeSwitchFrame()
     cancelActiveViewTransition()
     applyThemeToDom()
     return
@@ -601,8 +622,18 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
     applyThemeInstantWithoutFlicker()
     return
   }
+  cancelPendingThemeSwitchFrame()
   cancelActiveViewTransition()
   const currentTransitionEpoch = viewTransitionEpoch
+  const root = document.documentElement
+  const releaseSwitchingGuard = () => {
+    if (currentTransitionEpoch === viewTransitionEpoch) {
+      activeViewTransition = null
+      root.classList.remove('qms-theme-switching')
+    }
+  }
+  // 抓屏前临时禁用组件零散过渡，防止半明半暗错位帧混入 View Transitions 新快照。
+  root.classList.add('qms-theme-switching')
   try {
     const transition = startViewTransition.call(document, () => {
       applyThemeToDom()
@@ -616,7 +647,7 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
               currentTransitionEpoch !== viewTransitionEpoch ||
               !origin ||
               typeof window === 'undefined' ||
-              typeof document.documentElement.animate !== 'function'
+              typeof root.animate !== 'function'
             ) {
               return
             }
@@ -626,7 +657,7 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
               Math.max(x, window.innerWidth - x),
               Math.max(y, window.innerHeight - y),
             )
-            document.documentElement.animate(
+            root.animate(
               {
                 clipPath: [
                   `circle(0px at ${x}px ${y}px)`,
@@ -648,15 +679,15 @@ const applyThemeWithTransition = (origin?: ThemeTransitionOrigin): void => {
       if (isPromiseLike(transition.finished)) {
         void Promise.resolve(transition.finished)
           .catch(() => undefined)
-          .finally(() => {
-            if (currentTransitionEpoch === viewTransitionEpoch) {
-              activeViewTransition = null
-            }
-          })
+          .finally(releaseSwitchingGuard)
+      } else {
+        releaseSwitchingGuard()
       }
+    } else {
+      releaseSwitchingGuard()
     }
   } catch {
-    activeViewTransition = null
+    releaseSwitchingGuard()
     applyThemeInstantWithoutFlicker()
   }
 }

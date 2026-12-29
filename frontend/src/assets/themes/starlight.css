@@ -96,4 +96,27 @@ html[data-theme='starlight'] {
   --qms-code-bg: #e9e2d6;
   --qms-code-pre-bg: #f3eee4;
   --qms-chart-grid: rgba(62, 50, 34, 0.11);
+
+  --qms-radius-card: 14px;
+  --qms-radius-inner: 10px;
+  --qms-radius-control: 8px;
+  --qms-card-shape: 22px 6px;
+  --qms-tile-shape: 16px 5px;
+  --qms-tile-icon-shape: 999px;
+  --qms-card-border-color: rgba(62, 50, 34, 0.18);
+  --qms-font-display: var(--qms-font-serif);
+  --qms-font-metric: var(--qms-font-serif);
+  --qms-display-weight: 700;
+  --qms-display-tracking: -0.01em;
+  --qms-canvas-art:
+    radial-gradient(ellipse 65% 45% at 92% 0%, rgba(15, 104, 92, 0.075), transparent 58%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(90, 76, 56, 0.025) 0px,
+      rgba(90, 76, 56, 0.025) 1px,
+      transparent 1px,
+      transparent 26px
+    );
+  --qms-tile-bg: linear-gradient(150deg, #fffdf8 0%, #f4ede0 100%);
+  --qms-tile-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }

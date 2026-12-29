@@ -138,6 +138,10 @@ const handleSubmit = async () => {
   margin-bottom: 24px;
 }
 
+.login-form .el-form-item:last-child {
+  margin-bottom: 0;
+}
+
 .login-button {
   width: 100%;
   height: var(--qms-control-height-cta, 40px);
@@ -147,22 +151,12 @@ const handleSubmit = async () => {
 
 @media (max-width: 768px) {
   .login-form .el-form-item {
-    margin-bottom: 16px;
+    margin-bottom: 22px;
   }
 
   .login-button {
     min-height: 44px;
     font-size: 14px;
-  }
-}
-
-@media (max-width: 480px) {
-  .login-form .el-form-item {
-    margin-bottom: 14px;
-  }
-
-  .login-button {
-    min-height: 44px;
   }
 }
 </style>

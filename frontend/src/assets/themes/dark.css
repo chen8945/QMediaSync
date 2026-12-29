@@ -107,4 +107,19 @@ html[data-theme='dark'] {
   --qms-code-bg: #2c2c2e;
   --qms-code-pre-bg: #141416;
   --qms-chart-grid: rgba(255, 255, 255, 0.08);
+
+  --qms-radius-card: 18px;
+  --qms-radius-inner: 14px;
+  --qms-tile-icon-shape: 999px;
+  --qms-card-border-color: rgba(140, 195, 255, 0.14);
+  --qms-canvas-art:
+    radial-gradient(ellipse 58% 42% at 90% 0%, rgba(82, 166, 255, 0.1), transparent 58%),
+    radial-gradient(ellipse 42% 34% at 8% 100%, rgba(155, 153, 255, 0.06), transparent 56%);
+  --qms-tile-bg: linear-gradient(160deg, #1b2230 0%, #16181f 100%);
+  --qms-tile-rim: inset 0 1px 0 rgba(180, 216, 255, 0.14);
+  --qms-nav-active-bg: var(--qms-brand-solid);
+  --qms-nav-active-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-bg: transparent;
+  --qms-nav-active-badge-fg: var(--qms-on-brand);
+  --qms-nav-active-badge-border: color-mix(in srgb, var(--qms-on-brand) 62%, transparent);
 }

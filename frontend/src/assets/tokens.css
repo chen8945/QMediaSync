@@ -11,8 +11,15 @@
   --qms-font-sans:
     -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --qms-font-serif:
+    'Baskerville', 'Cambria', 'Palatino Linotype', 'Songti SC', 'Noto Serif SC',
+    'Source Han Serif SC', 'PingFang SC', 'Microsoft YaHei', serif;
   --qms-font-mono:
     ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --qms-font-display: var(--qms-font-sans);
+  --qms-font-metric: var(--qms-font-sans);
+  --qms-display-weight: 600;
+  --qms-display-tracking: -0.02em;
 
   /* 语义字号与控件尺度（桌面基准；移动端于 <=768px 统一收紧，保持跨组件字号一致） */
   --qms-font-size-page-title: 20px;
@@ -148,13 +155,30 @@
   --qms-radius-xs: 4px;
   --qms-radius-sm: 6px;
   --qms-radius-control: 10px;
-  --qms-radius-inner: 12px;
+  --qms-radius-inner: 14px;
   --qms-radius-popover: 14px;
-  --qms-radius-card: 18px;
+  --qms-radius-card: 20px;
   --qms-radius-pill: 999px;
   --qms-radius-xl: var(--qms-radius-card);
   --qms-radius-lg: var(--qms-radius-inner);
   --qms-radius-md: var(--qms-radius-control);
+
+  /* 主题人格结构与静态材质 Token（各主题按需覆盖，保持 :where()/低特异性便于自定义 CSS 覆写） */
+  --qms-card-shape: var(--qms-radius-card);
+  --qms-tile-shape: var(--qms-radius-inner);
+  --qms-tile-icon-shape: 10px;
+  --qms-tile-icon-border: transparent;
+  --qms-border-width: 1px;
+  --qms-card-border-color: var(--qms-border-subtle);
+  --qms-canvas-art:
+    radial-gradient(ellipse 62% 46% at 88% 0%, rgba(0, 112, 243, 0.08), transparent 60%),
+    radial-gradient(ellipse 46% 38% at 10% 100%, rgba(8, 108, 122, 0.05), transparent 56%);
+  --qms-canvas-art-size: 100% 100%;
+  --qms-tile-bg: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+  --qms-tile-rim: var(--qms-card-bevel);
+  --qms-nav-active-bg: var(--qms-bg-active);
+  --qms-nav-active-fg: var(--qms-brand);
+  --qms-nav-active-ring: none;
 
   /* 动效时长与缓动（克制 80-240ms，仅用于合成层与颜色过渡） */
   --qms-duration-instant: 80ms;
@@ -1584,15 +1608,15 @@ html[data-theme] {
  * ========================================================================= */
 .qms-card {
   background: var(--qms-bg-surface);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-card);
+  border: var(--qms-border-width, 1px) solid var(--qms-card-border-color, var(--qms-border-subtle));
+  border-radius: var(--qms-card-shape, var(--qms-radius-card));
   box-shadow: var(--qms-shadow-card), var(--qms-card-bevel, none);
 }
 
 .qms-card-sm {
   background: var(--qms-bg-surface);
-  border: 1px solid var(--qms-border-subtle);
-  border-radius: var(--qms-radius-inner);
+  border: var(--qms-border-width, 1px) solid var(--qms-card-border-color, var(--qms-border-subtle));
+  border-radius: var(--qms-tile-shape, var(--qms-radius-inner));
   box-shadow: var(--qms-shadow-sm), var(--qms-card-bevel, none);
 }
 
@@ -2161,7 +2185,7 @@ html[data-theme] {
 }
 
 .qms-tabular {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .qms-mono {
@@ -2599,7 +2623,7 @@ button,
   user-select: none;
 }
 
-/* 非 View Transitions 浏览器切主题单帧停过渡，防止各组件时长不一产生半明半暗错位帧 */
+/* 切主题单帧及 View Transitions 抓屏期间停用组件零散过渡，防止各组件时长不一产生半明半暗错位帧 */
 html.qms-theme-switching,
 html.qms-theme-switching *,
 html.qms-theme-switching *::before,
