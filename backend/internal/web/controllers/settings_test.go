@@ -952,6 +952,19 @@ func TestCanonicalDomainSettingsAPIsHotApply(t *testing.T) {
 		if resp.Data.BaiduPanApiQPS != 7 || resp.Data.UploadThreads != 3 || resp.Data.OpenlistRetryDelaySeconds != 45 {
 			t.Fatalf("GET /setting/transfer-providers mismatch: %+v", resp.Data)
 		}
+
+		// 部分更新仅调大初始等待间隔使之大于库内已存最大间隔（900s），应返回 HTTP 400 + INVALID_REQUEST + field_errors。
+		badRec := doJSON(http.MethodPost, "/setting/transfer-providers", `{"download_threads":2,"upload_threads":3,"file_detail_threads":4,"openlist_qps":5,"openlist_retry":2,"openlist_retry_delay_seconds":45,"file_list_page_size":500,"upload_rapid_wait_interval_seconds":1200}`)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("部分更新违反 max_interval >= interval 应返回 400，实际 %d %s", badRec.Code, badRec.Body)
+		}
+		var errResp httpapi.APIResponse[any]
+		if err := json.Unmarshal(badRec.Body.Bytes(), &errResp); err != nil {
+			t.Fatal(err)
+		}
+		if errResp.ErrorCode != "INVALID_REQUEST" || len(errResp.FieldErrors) != 1 || errResp.FieldErrors[0].Field != "upload_rapid_wait_max_interval_seconds" {
+			t.Fatalf("部分更新 400 响应格式异常：%+v", errResp)
+		}
 	})
 
 	t.Run("access-security hot-publishes trusted_proxies and supports explicit empty slice", func(t *testing.T) {

@@ -48,6 +48,8 @@ export interface TransferProviderSettings {
   upload_rapid_wait_enabled: 0 | 1
   upload_rapid_wait_timeout_seconds: number
   upload_rapid_wait_interval_seconds: number
+  upload_rapid_wait_max_interval_seconds: number
+  upload_rapid_wait_max_attempts: number
   upload_rapid_wait_min_size: number
   upload_rapid_wait_force_size: number
   upload_rapid_wait_skip_upload: 0 | 1
@@ -60,6 +62,8 @@ export type TransferProviderSettingsPayload = Omit<
   | 'upload_rapid_wait_enabled'
   | 'upload_rapid_wait_timeout_seconds'
   | 'upload_rapid_wait_interval_seconds'
+  | 'upload_rapid_wait_max_interval_seconds'
+  | 'upload_rapid_wait_max_attempts'
   | 'upload_rapid_wait_min_size'
   | 'upload_rapid_wait_force_size'
   | 'upload_rapid_wait_skip_upload'
@@ -72,6 +76,8 @@ export type TransferProviderSettingsPayload = Omit<
       | 'upload_rapid_wait_enabled'
       | 'upload_rapid_wait_timeout_seconds'
       | 'upload_rapid_wait_interval_seconds'
+      | 'upload_rapid_wait_max_interval_seconds'
+      | 'upload_rapid_wait_max_attempts'
       | 'upload_rapid_wait_min_size'
       | 'upload_rapid_wait_force_size'
       | 'upload_rapid_wait_skip_upload'
@@ -137,7 +143,11 @@ export const systemSettingsPublicMessages: Readonly<Record<string, string>> = {
   'url_validity_check_timeout_seconds：取值超出允许范围': 'URL 有效性检查超时必须在 1 到 9 秒之间',
   'upload_rapid_wait_enabled：不是允许的取值': '秒传等待设置无效',
   'upload_rapid_wait_timeout_seconds：取值超出允许范围': '秒传等待超时必须在 0 到 86400 秒之间',
-  'upload_rapid_wait_interval_seconds：取值超出允许范围': '秒传等待间隔必须在 1 到 3600 秒之间',
+  'upload_rapid_wait_interval_seconds：取值超出允许范围': '初始等待间隔必须在 1 到 3600 秒之间',
+  'upload_rapid_wait_max_interval_seconds：取值超出允许范围': '最大等待间隔必须在 0 到 3600 秒之间',
+  'upload_rapid_wait_max_interval_seconds：不能小于初始等待间隔':
+    '最大等待间隔不能小于初始等待间隔',
+  'upload_rapid_wait_max_attempts：取值超出允许范围': '最大等待次数必须在 0 到 1000 次之间',
   'upload_rapid_wait_min_size：取值超出允许范围': '秒传等待最小文件大小不能小于 0',
   'upload_rapid_wait_force_size：取值超出允许范围': '强制等待文件大小不能小于 0',
   'upload_rapid_wait_skip_upload：不是允许的取值': '秒传等待跳过上传设置无效',

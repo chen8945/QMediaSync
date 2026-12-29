@@ -271,11 +271,22 @@ func TestOpenClient_UploadResumeReturnsOpenAPIError(t *testing.T) {
 
 func TestWaitForRapidUpload(t *testing.T) {
 	first := &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-1"}
+	newVirtualClock := func() (func() time.Time, func(context.Context, time.Duration) error, *[]time.Duration) {
+		now := time.Unix(1_700_000_000, 0)
+		var sleeps []time.Duration
+		return func() time.Time { return now }, func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			now = now.Add(d)
+			return nil
+		}, &sleeps
+	}
 
 	t.Run("等待命中秒传", func(t *testing.T) {
+		nowFn, sleepFn, _ := newVirtualClock()
 		calls := 0
+		var observedAttempts []int
 		outcome, err := WaitForRapidUpload(
-			context.Background(),
+			t.Context(),
 			first,
 			RapidUploadWaitPolicy{Enabled: true, Timeout: 2 * time.Second, Interval: time.Second},
 			1024,
@@ -286,20 +297,57 @@ func TestWaitForRapidUpload(t *testing.T) {
 				}
 				return &UploadInitResult{Status: UploadInitStatusRapidUploaded, FileId: "file-1"}, nil
 			},
-			func(context.Context, time.Duration) error { return nil },
+			RapidUploadWaitOptions{
+				Now:   nowFn,
+				Sleep: sleepFn,
+				OnAttempt: func(totalAttempts int) {
+					observedAttempts = append(observedAttempts, totalAttempts)
+				},
+			},
 		)
 		if err != nil {
 			t.Fatalf("等待秒传失败：%v", err)
 		}
-		if outcome.Result.FileId != "file-1" || outcome.Attempts != 2 || outcome.TimedOut {
+		if outcome.Result.FileId != "file-1" || outcome.Attempts != 2 || outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonNone {
 			t.Fatalf("等待结果 = %+v", outcome)
+		}
+		if len(observedAttempts) != 1 || observedAttempts[0] != 1 {
+			t.Fatalf("OnAttempt 应仅在继续等待的轮次回调：got=%v，期望 [1]", observedAttempts)
 		}
 	})
 
-	t.Run("小于最小大小时不等待", func(t *testing.T) {
+	t.Run("reinit 返回 nil 结果时直接报错且不计次不回调", func(t *testing.T) {
+		nowFn, sleepFn, _ := newVirtualClock()
+		onAttemptCalls := 0
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{Enabled: true, Timeout: 2 * time.Second, Interval: time.Second},
+			1024,
+			func(context.Context) (*UploadInitResult, error) {
+				return nil, nil
+			},
+			RapidUploadWaitOptions{
+				Now:   nowFn,
+				Sleep: sleepFn,
+				OnAttempt: func(int) {
+					onAttemptCalls++
+				},
+			},
+		)
+		if err == nil {
+			t.Fatal("reinit 返回 nil 结果时应返回错误")
+		}
+		if outcome.Attempts != 0 || onAttemptCalls != 0 || outcome.Result != first {
+			t.Fatalf("nil 结果不应计次或覆盖结果：outcome=%+v onAttemptCalls=%d", outcome, onAttemptCalls)
+		}
+	})
+
+	t.Run("小于最小大小且未达强制大小时不等待", func(t *testing.T) {
+		nowFn, sleepFn, _ := newVirtualClock()
 		calls := 0
 		outcome, err := WaitForRapidUpload(
-			context.Background(),
+			t.Context(),
 			first,
 			RapidUploadWaitPolicy{Enabled: true, Timeout: 2 * time.Second, Interval: time.Second, MinSize: 10 * 1024},
 			1024,
@@ -307,7 +355,7 @@ func TestWaitForRapidUpload(t *testing.T) {
 				calls++
 				return &UploadInitResult{Status: UploadInitStatusRapidUploaded, FileId: "file-1"}, nil
 			},
-			func(context.Context, time.Duration) error { return nil },
+			RapidUploadWaitOptions{Now: nowFn, Sleep: sleepFn},
 		)
 		if err != nil {
 			t.Fatalf("等待秒传失败：%v", err)
@@ -318,53 +366,199 @@ func TestWaitForRapidUpload(t *testing.T) {
 	})
 
 	t.Run("超时后按配置跳过真实上传", func(t *testing.T) {
+		nowFn, sleepFn, _ := newVirtualClock()
 		outcome, err := WaitForRapidUpload(
-			context.Background(),
+			t.Context(),
 			first,
 			RapidUploadWaitPolicy{Enabled: true, Timeout: time.Second, Interval: time.Second, SkipUpload: true},
 			1024,
 			func(context.Context) (*UploadInitResult, error) {
 				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
 			},
-			func(context.Context, time.Duration) error { return nil },
+			RapidUploadWaitOptions{Now: nowFn, Sleep: sleepFn},
 		)
 		if err != nil {
 			t.Fatalf("等待秒传失败：%v", err)
 		}
-		if !outcome.TimedOut || !outcome.SkipUpload || outcome.Attempts != 1 {
+		if !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonTimeout || !outcome.SkipUpload || outcome.Attempts != 1 {
 			t.Fatalf("超时结果 = %+v", outcome)
 		}
 	})
 
-	t.Run("等待时长不超过剩余超时", func(t *testing.T) {
-		var sleeps []time.Duration
+	t.Run("固定间隔末次休眠裁剪至剩余超时且不加抖动", func(t *testing.T) {
+		nowFn, sleepFn, sleeps := newVirtualClock()
 		outcome, err := WaitForRapidUpload(
-			context.Background(),
+			t.Context(),
 			first,
-			RapidUploadWaitPolicy{Enabled: true, Timeout: 1500 * time.Millisecond, Interval: time.Second},
+			RapidUploadWaitPolicy{Enabled: true, Timeout: 1500 * time.Millisecond, Interval: time.Second, MaxInterval: 0},
 			1024,
 			func(context.Context) (*UploadInitResult, error) {
 				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
 			},
-			func(_ context.Context, d time.Duration) error {
-				sleeps = append(sleeps, d)
-				return nil
+			RapidUploadWaitOptions{
+				Now:         nowFn,
+				Sleep:       sleepFn,
+				JitterRatio: func() float64 { return 1.0 },
 			},
 		)
 		if err != nil {
 			t.Fatalf("等待秒传失败：%v", err)
 		}
-		if !outcome.TimedOut || outcome.Attempts != 2 {
+		if !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonTimeout || outcome.Attempts != 2 {
 			t.Fatalf("超时结果 = %+v", outcome)
 		}
 		want := []time.Duration{time.Second, 500 * time.Millisecond}
-		if len(sleeps) != len(want) {
-			t.Fatalf("sleep 次数 = %d，期望 %d，sleeps=%v", len(sleeps), len(want), sleeps)
+		if len(*sleeps) != len(want) {
+			t.Fatalf("sleep 次数 = %d，期望 %d，sleeps=%v", len(*sleeps), len(want), *sleeps)
 		}
 		for i := range want {
-			if sleeps[i] != want[i] {
-				t.Fatalf("第 %d 次 sleep = %s，期望 %s，sleeps=%v", i+1, sleeps[i], want[i], sleeps)
+			if (*sleeps)[i] != want[i] {
+				t.Fatalf("第 %d 次 sleep = %s，期望 %s，sleeps=%v", i+1, (*sleeps)[i], want[i], *sleeps)
 			}
+		}
+	})
+
+	t.Run("有界 2x 退避与对称抖动及双上限次数先到", func(t *testing.T) {
+		nowFn, sleepFn, sleeps := newVirtualClock()
+		// 60s -> 120s -> 240s -> 480s -> 900s，叠加 -10% 抖动：54s, 108s, 216s, 432s, 810s（合计 1620s < 1800s，次数先到）
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{
+				Enabled:     true,
+				Interval:    60 * time.Second,
+				MaxInterval: 900 * time.Second,
+				Timeout:     1800 * time.Second,
+				MaxAttempts: 5,
+				SkipUpload:  true,
+			},
+			1024,
+			func(context.Context) (*UploadInitResult, error) {
+				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
+			},
+			RapidUploadWaitOptions{
+				Now:         nowFn,
+				Sleep:       sleepFn,
+				JitterRatio: func() float64 { return -1.0 },
+			},
+		)
+		if err != nil {
+			t.Fatalf("等待秒传失败：%v", err)
+		}
+		if !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonMaxAttempts || !outcome.SkipUpload || outcome.Attempts != 5 {
+			t.Fatalf("次数先到结果异常：%+v", outcome)
+		}
+		want := []time.Duration{
+			54 * time.Second,
+			108 * time.Second,
+			216 * time.Second,
+			432 * time.Second,
+			810 * time.Second,
+		}
+		if len(*sleeps) != len(want) {
+			t.Fatalf("sleep 次数 = %d，期望 %d，sleeps=%v", len(*sleeps), len(want), *sleeps)
+		}
+		for i := range want {
+			if (*sleeps)[i] != want[i] {
+				t.Fatalf("第 %d 次 sleep = %s，期望 %s，sleeps=%v", i+1, (*sleeps)[i], want[i], *sleeps)
+			}
+		}
+	})
+
+	t.Run("真实耗时（含限流冷却）触发超时先到不再多发 init", func(t *testing.T) {
+		now := time.Unix(1_700_000_000, 0)
+		var sleeps []time.Duration
+		calls := 0
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{
+				Enabled:     true,
+				Interval:    60 * time.Second,
+				MaxInterval: 900 * time.Second,
+				Timeout:     180 * time.Second,
+				MaxAttempts: 5,
+			},
+			1024,
+			func(context.Context) (*UploadInitResult, error) {
+				calls++
+				// 模拟第 1 次 reinit 遭遇 115 限流冷却耗时 130s，加上 60s sleep 已超 180s 超时
+				now = now.Add(130 * time.Second)
+				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
+			},
+			RapidUploadWaitOptions{
+				Now: func() time.Time { return now },
+				Sleep: func(_ context.Context, d time.Duration) error {
+					sleeps = append(sleeps, d)
+					now = now.Add(d)
+					return nil
+				},
+				JitterRatio: func() float64 { return 0 },
+			},
+		)
+		if err != nil {
+			t.Fatalf("等待秒传失败：%v", err)
+		}
+		if calls != 1 || len(sleeps) != 1 || !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonTimeout {
+			t.Fatalf("真实耗时耗尽超时应立即停止：calls=%d sleeps=%v outcome=%+v", calls, sleeps, outcome)
+		}
+	})
+
+	t.Run("纯按次数模式与跨重启扣减预算及退避档位接续", func(t *testing.T) {
+		nowFn, sleepFn, sleeps := newVirtualClock()
+		calls := 0
+		// 历史已尝试 2 次，最大 4 次，Timeout=0 -> 仅再执行第 3、4 档（240s, 480s）
+		outcome, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{
+				Enabled:     true,
+				Interval:    60 * time.Second,
+				MaxInterval: 900 * time.Second,
+				Timeout:     0,
+				MaxAttempts: 4,
+				SkipUpload:  true,
+			},
+			1024,
+			func(context.Context) (*UploadInitResult, error) {
+				calls++
+				return &UploadInitResult{Status: UploadInitStatusNeedUpload, PickCode: "pick-2"}, nil
+			},
+			RapidUploadWaitOptions{
+				InitialAttempts: 2,
+				Now:             nowFn,
+				Sleep:           sleepFn,
+				JitterRatio:     func() float64 { return 0 },
+			},
+		)
+		if err != nil {
+			t.Fatalf("等待秒传失败：%v", err)
+		}
+		if calls != 2 || outcome.Attempts != 2 || !outcome.TimedOut || outcome.StopReason != RapidUploadWaitStopReasonMaxAttempts || !outcome.SkipUpload {
+			t.Fatalf("跨重启扣减结果异常：calls=%d outcome=%+v", calls, outcome)
+		}
+		if len(*sleeps) != 2 || (*sleeps)[0] != 240*time.Second || (*sleeps)[1] != 480*time.Second {
+			t.Fatalf("退避档位接续异常：sleeps=%v，期望 [4m0s 8m0s]", *sleeps)
+		}
+
+		// 若历史次数已达上限，应零 reinit 立即结束等待
+		exhaustedCalls := 0
+		exhausted, err := WaitForRapidUpload(
+			t.Context(),
+			first,
+			RapidUploadWaitPolicy{Enabled: true, Interval: 60 * time.Second, MaxAttempts: 4, SkipUpload: true},
+			1024,
+			func(context.Context) (*UploadInitResult, error) {
+				exhaustedCalls++
+				return &UploadInitResult{Status: UploadInitStatusNeedUpload}, nil
+			},
+			RapidUploadWaitOptions{InitialAttempts: 4, Now: nowFn, Sleep: sleepFn},
+		)
+		if err != nil {
+			t.Fatalf("已达上限不应返回错误：%v", err)
+		}
+		if exhaustedCalls != 0 || exhausted.Attempts != 0 || !exhausted.TimedOut || exhausted.StopReason != RapidUploadWaitStopReasonMaxAttempts || !exhausted.SkipUpload {
+			t.Fatalf("已达上限应立即结束：calls=%d outcome=%+v", exhaustedCalls, exhausted)
 		}
 	})
 
@@ -374,6 +568,7 @@ func TestWaitForRapidUpload(t *testing.T) {
 			UploadInitStatusNeedSign,
 			UploadInitStatusSignRejected,
 		} {
+			nowFn, sleepFn, _ := newVirtualClock()
 			calls := 0
 			outcome, err := WaitForRapidUpload(
 				t.Context(),
@@ -384,7 +579,7 @@ func TestWaitForRapidUpload(t *testing.T) {
 					calls++
 					return &UploadInitResult{Status: status, SignKey: "k", SignCheck: "0-1"}, nil
 				},
-				func(context.Context, time.Duration) error { return nil },
+				RapidUploadWaitOptions{Now: nowFn, Sleep: sleepFn},
 			)
 			if err != nil {
 				t.Fatalf("status=%d 不应返回内部错误：%v", status, err)

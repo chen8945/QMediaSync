@@ -221,6 +221,27 @@ func TestSettingsSlowCommitKeepsReadersAndPreservesOmittedFields(t *testing.T) {
 	if before.UploadThreads == current.UploadThreads {
 		t.Fatal("旧操作快照被改变")
 	}
+	// 部分更新仅调大初始等待间隔超过已存最大等待间隔时，应在写入拥有者内合并校验拒绝落库。
+	badInterval := 1200
+	if _, err := SaveThreadSettings(context.Background(), ThreadSettingsUpdate{
+		SettingThreads:                 current.SettingThreads,
+		UploadRapidWaitIntervalSeconds: &badInterval,
+	}); err == nil {
+		t.Fatal("部分更新导致 max_interval < interval 时应被拒绝")
+	}
+	if got := GetThreadSettingsSnapshot(); got.UploadRapidWaitIntervalSeconds != current.UploadRapidWaitIntervalSeconds {
+		t.Fatalf("非法部分更新不应污染快照：got=%d want=%d", got.UploadRapidWaitIntervalSeconds, current.UploadRapidWaitIntervalSeconds)
+	}
+	// 校验 configruntime 默认快照与 models.DefaultV75Settings() 秒传等待默认值完全一致。
+	defaultModel := models.DefaultV75Settings()
+	defaultTransfer := configruntime.DefaultAppSettingsSnapshot().Transfer
+	if defaultTransfer.UploadRapidWaitTimeoutSeconds != defaultModel.UploadRapidWaitTimeoutSeconds ||
+		defaultTransfer.UploadRapidWaitIntervalSeconds != defaultModel.UploadRapidWaitIntervalSeconds ||
+		defaultTransfer.UploadRapidWaitMaxIntervalSeconds != defaultModel.UploadRapidWaitMaxIntervalSeconds ||
+		defaultTransfer.UploadRapidWaitMaxAttempts != defaultModel.UploadRapidWaitMaxAttempts {
+		t.Fatalf("DefaultAppSettingsSnapshot 秒传等待默认值与 DefaultV75Settings 不一致：runtime=%+v model=%+v",
+			defaultTransfer, defaultModel.SettingUploadRapidWait)
+	}
 }
 
 func TestSettingsCancellationBeforeCommitKeepsSnapshot(t *testing.T) {

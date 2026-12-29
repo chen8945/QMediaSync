@@ -18,8 +18,10 @@ const existingSettings = {
   baidupan_api_qps: 3,
   file_list_page_size: 1000,
   upload_rapid_wait_enabled: 1,
-  upload_rapid_wait_timeout_seconds: 120,
-  upload_rapid_wait_interval_seconds: 30,
+  upload_rapid_wait_timeout_seconds: 1800,
+  upload_rapid_wait_interval_seconds: 60,
+  upload_rapid_wait_max_interval_seconds: 900,
+  upload_rapid_wait_max_attempts: 5,
   upload_rapid_wait_min_size: 100 * 1024 * 1024,
   upload_rapid_wait_force_size: 500 * 1024 * 1024,
   upload_rapid_wait_skip_upload: 1,
@@ -422,5 +424,37 @@ describe('AppConcurrencySettings 并发与限流', () => {
       upload_rapid_wait_force_size: 1048577,
     })
     expect(wrapper.find('.qms-dirty-bar').exists()).toBe(false)
+  })
+
+  it('校验最大等待间隔不能小于初始等待间隔，合法退避与次数上限可正常保存', async () => {
+    const { http, findFormItem, save } = await mountSettings()
+
+    findFormItem('最大等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 30)
+    await flushPromises()
+    await save()
+    expect(http.post).not.toHaveBeenCalled()
+    expect(ElNotification.error).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '保存失败',
+        message: '最大等待间隔不能小于初始等待间隔',
+      }),
+    )
+
+    findFormItem('最大等待间隔')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 600)
+    findFormItem('最大等待次数')
+      .getComponent({ name: 'ElInputNumber' })
+      .vm.$emit('update:modelValue', 8)
+    await flushPromises()
+    await save()
+    expect(http.post).toHaveBeenCalledTimes(1)
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({
+      upload_rapid_wait_interval_seconds: 60,
+      upload_rapid_wait_max_interval_seconds: 600,
+      upload_rapid_wait_max_attempts: 8,
+    })
   })
 })

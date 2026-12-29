@@ -80,22 +80,24 @@ func (r ValidateCronRequest) NormalizedCronExpression() string {
 
 // UpdateThreadsRequest 更新线程与网盘传输策略配置请求。
 type UpdateThreadsRequest struct {
-	DownloadThreads                int    `form:"download_threads" json:"download_threads"`
-	UploadThreads                  *int   `form:"upload_threads" json:"upload_threads"`
-	FileDetailThreads              int    `form:"file_detail_threads" json:"file_detail_threads"`
-	OpenlistQPS                    int    `form:"openlist_qps" json:"openlist_qps"`
-	OpenlistRetry                  int    `form:"openlist_retry" json:"openlist_retry"`
-	OpenlistRetryDelaySeconds      int    `form:"openlist_retry_delay_seconds" json:"openlist_retry_delay_seconds"`
-	BaiduPanApiQPS                 *int   `form:"baidupan_api_qps" json:"baidupan_api_qps"`
-	FileListPageSize               int    `form:"file_list_page_size" json:"file_list_page_size"`
-	UploadRapidWaitEnabled         *int   `form:"upload_rapid_wait_enabled" json:"upload_rapid_wait_enabled"`
-	UploadRapidWaitTimeoutSeconds  *int   `form:"upload_rapid_wait_timeout_seconds" json:"upload_rapid_wait_timeout_seconds"`
-	UploadRapidWaitIntervalSeconds *int   `form:"upload_rapid_wait_interval_seconds" json:"upload_rapid_wait_interval_seconds"`
-	UploadRapidWaitMinSize         *int64 `form:"upload_rapid_wait_min_size" json:"upload_rapid_wait_min_size"`
-	UploadRapidWaitForceSize       *int64 `form:"upload_rapid_wait_force_size" json:"upload_rapid_wait_force_size"`
-	UploadRapidWaitSkipUpload      *int   `form:"upload_rapid_wait_skip_upload" json:"upload_rapid_wait_skip_upload"`
-	URLValidityCheckEnabled        *int   `form:"url_validity_check_enabled" json:"url_validity_check_enabled"`
-	URLValidityCheckTimeoutSeconds *int   `form:"url_validity_check_timeout_seconds" json:"url_validity_check_timeout_seconds"`
+	DownloadThreads                   int    `form:"download_threads" json:"download_threads"`
+	UploadThreads                     *int   `form:"upload_threads" json:"upload_threads"`
+	FileDetailThreads                 int    `form:"file_detail_threads" json:"file_detail_threads"`
+	OpenlistQPS                       int    `form:"openlist_qps" json:"openlist_qps"`
+	OpenlistRetry                     int    `form:"openlist_retry" json:"openlist_retry"`
+	OpenlistRetryDelaySeconds         int    `form:"openlist_retry_delay_seconds" json:"openlist_retry_delay_seconds"`
+	BaiduPanApiQPS                    *int   `form:"baidupan_api_qps" json:"baidupan_api_qps"`
+	FileListPageSize                  int    `form:"file_list_page_size" json:"file_list_page_size"`
+	UploadRapidWaitEnabled            *int   `form:"upload_rapid_wait_enabled" json:"upload_rapid_wait_enabled"`
+	UploadRapidWaitTimeoutSeconds     *int   `form:"upload_rapid_wait_timeout_seconds" json:"upload_rapid_wait_timeout_seconds"`
+	UploadRapidWaitIntervalSeconds    *int   `form:"upload_rapid_wait_interval_seconds" json:"upload_rapid_wait_interval_seconds"`
+	UploadRapidWaitMaxIntervalSeconds *int   `form:"upload_rapid_wait_max_interval_seconds" json:"upload_rapid_wait_max_interval_seconds"`
+	UploadRapidWaitMaxAttempts        *int   `form:"upload_rapid_wait_max_attempts" json:"upload_rapid_wait_max_attempts"`
+	UploadRapidWaitMinSize            *int64 `form:"upload_rapid_wait_min_size" json:"upload_rapid_wait_min_size"`
+	UploadRapidWaitForceSize          *int64 `form:"upload_rapid_wait_force_size" json:"upload_rapid_wait_force_size"`
+	UploadRapidWaitSkipUpload         *int   `form:"upload_rapid_wait_skip_upload" json:"upload_rapid_wait_skip_upload"`
+	URLValidityCheckEnabled           *int   `form:"url_validity_check_enabled" json:"url_validity_check_enabled"`
+	URLValidityCheckTimeoutSeconds    *int   `form:"url_validity_check_timeout_seconds" json:"url_validity_check_timeout_seconds"`
 }
 
 // Validate 校验线程与网盘传输策略配置请求。
@@ -143,6 +145,21 @@ func (r UpdateThreadsRequest) Validate() error {
 			return err
 		}
 	}
+	if r.UploadRapidWaitMaxIntervalSeconds != nil {
+		if err := validation.RangeInt("upload_rapid_wait_max_interval_seconds", *r.UploadRapidWaitMaxIntervalSeconds, 0, 3600); err != nil {
+			return err
+		}
+	}
+	if r.UploadRapidWaitIntervalSeconds != nil && r.UploadRapidWaitMaxIntervalSeconds != nil {
+		if err := models.ValidateRapidWaitIntervalBounds(*r.UploadRapidWaitIntervalSeconds, *r.UploadRapidWaitMaxIntervalSeconds); err != nil {
+			return err
+		}
+	}
+	if r.UploadRapidWaitMaxAttempts != nil {
+		if err := validation.RangeInt("upload_rapid_wait_max_attempts", *r.UploadRapidWaitMaxAttempts, 0, 1000); err != nil {
+			return err
+		}
+	}
 	if r.UploadRapidWaitMinSize != nil {
 		if err := validation.RangeInt64("upload_rapid_wait_min_size", *r.UploadRapidWaitMinSize, 0, math.MaxInt64); err != nil {
 			return err
@@ -183,16 +200,18 @@ func (r UpdateThreadsRequest) ToUpdate() configsettings.ThreadSettingsUpdate {
 			DownloadThreads: r.DownloadThreads, FileDetailThreads: r.FileDetailThreads,
 			OpenlistQPS: r.OpenlistQPS, OpenlistRetry: r.OpenlistRetry, OpenlistRetryDelaySeconds: r.OpenlistRetryDelaySeconds, FileListPageSize: r.FileListPageSize,
 		},
-		UploadConcurrency:              r.UploadThreads,
-		BaiduPanApiQPS:                 r.BaiduPanApiQPS,
-		UploadRapidWaitEnabled:         r.UploadRapidWaitEnabled,
-		UploadRapidWaitTimeoutSeconds:  r.UploadRapidWaitTimeoutSeconds,
-		UploadRapidWaitIntervalSeconds: r.UploadRapidWaitIntervalSeconds,
-		UploadRapidWaitMinSize:         r.UploadRapidWaitMinSize,
-		UploadRapidWaitForceSize:       r.UploadRapidWaitForceSize,
-		UploadRapidWaitSkipUpload:      r.UploadRapidWaitSkipUpload,
-		URLValidityCheckEnabled:        r.URLValidityCheckEnabled,
-		URLValidityCheckTimeoutSeconds: r.URLValidityCheckTimeoutSeconds,
+		UploadConcurrency:                 r.UploadThreads,
+		BaiduPanApiQPS:                    r.BaiduPanApiQPS,
+		UploadRapidWaitEnabled:            r.UploadRapidWaitEnabled,
+		UploadRapidWaitTimeoutSeconds:     r.UploadRapidWaitTimeoutSeconds,
+		UploadRapidWaitIntervalSeconds:    r.UploadRapidWaitIntervalSeconds,
+		UploadRapidWaitMaxIntervalSeconds: r.UploadRapidWaitMaxIntervalSeconds,
+		UploadRapidWaitMaxAttempts:        r.UploadRapidWaitMaxAttempts,
+		UploadRapidWaitMinSize:            r.UploadRapidWaitMinSize,
+		UploadRapidWaitForceSize:          r.UploadRapidWaitForceSize,
+		UploadRapidWaitSkipUpload:         r.UploadRapidWaitSkipUpload,
+		URLValidityCheckEnabled:           r.URLValidityCheckEnabled,
+		URLValidityCheckTimeoutSeconds:    r.URLValidityCheckTimeoutSeconds,
 	}
 }
 

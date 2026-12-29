@@ -392,7 +392,7 @@ STRM 正则输入的语法预检：
 
 后端返回的 `upload_phase`、`upload_result` 和 `source_cleanup_status` 保持机器值，前端在这里统一映射为用户可读文案；例如上传状态 `5` 对应的 `remote_completed_pending_finalize` 显示为“等待完成处理”，状态 `6` 对应的 `remote_completed_finalizing` 显示为“正在完成处理”。不要把展示文案回写到接口字段或数据库字段。
 
-完成态中 `uploaded_bytes=0` 可能表示后端未跟踪字节数，后端快照中的 `progress_percent=0` 也可能只是同一未知值的序列化结果；前端因此保持完整文件大小和 100% 进度的兼容回退。`skipped_after_rapid_wait` 是明确的例外：它表示秒传等待超时后按配置跳过真实上传，进度和已上传大小固定显示为零，不能按完成态回退为完整上传。
+完成态中 `uploaded_bytes=0` 可能表示后端未跟踪字节数，后端快照中的 `progress_percent=0` 也可能只是同一未知值的序列化结果；前端因此保持完整文件大小和 100% 进度的兼容回退。`skipped_after_rapid_wait` 是明确的例外：它表示秒传等待结束（超时或达到最大尝试次数）后按配置跳过真实上传，进度和已上传大小固定显示为零，不能按完成态回退为完整上传。
 
 ## timeUtils.ts
 

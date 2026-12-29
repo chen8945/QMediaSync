@@ -819,7 +819,7 @@ describe.each([
   })
 
   if (queue === 'upload') {
-    it('仅 progress 与 source_cleanup_changed 走局部合并，其他原因触发权威快照刷新', async () => {
+    it('仅 progress、phase_changed 与 source_cleanup_changed 走局部合并，其他原因触发权威快照刷新', async () => {
       const state = setup()
       await flushPromises()
       const baselineGets = state.calls('get').length
@@ -834,6 +834,17 @@ describe.each([
       await flushPromises()
       expect(state.calls('get')).toHaveLength(baselineGets)
       expect(state.wrapper.get('.queue-rows').text()).toContain('pending.mkv:1:')
+
+      // phase_changed 事件：非节流局部合并阶段与显式 0 清零等待字段，不发额外列表请求
+      mocks.events.get('upload_queue_changed')!.event({
+        reason: 'phase_changed',
+        task_id: '1',
+        upload_phase: 'rapid_waiting',
+        rapid_wait_attempts: 0,
+        rapid_wait_until: 0,
+      })
+      await flushPromises()
+      expect(state.calls('get')).toHaveLength(baselineGets)
 
       // source_cleanup_changed 事件：局部合并源文件清理字段，不发额外列表请求
       mocks.events.get('upload_queue_changed')!.event({

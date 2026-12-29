@@ -206,20 +206,22 @@ func UpdatePlaybackSettings(c *gin.Context) {
 
 // TransferProvidersResponse 网盘与传输策略响应。
 type TransferProvidersResponse struct {
-	DownloadThreads                int   `json:"download_threads"`
-	UploadThreads                  int   `json:"upload_threads"`
-	FileDetailThreads              int   `json:"file_detail_threads"`
-	OpenlistQPS                    int   `json:"openlist_qps"`
-	OpenlistRetry                  int   `json:"openlist_retry"`
-	OpenlistRetryDelaySeconds      int   `json:"openlist_retry_delay_seconds"`
-	BaiduPanApiQPS                 int   `json:"baidupan_api_qps"`
-	FileListPageSize               int   `json:"file_list_page_size"`
-	UploadRapidWaitEnabled         int   `json:"upload_rapid_wait_enabled"`
-	UploadRapidWaitTimeoutSeconds  int   `json:"upload_rapid_wait_timeout_seconds"`
-	UploadRapidWaitIntervalSeconds int   `json:"upload_rapid_wait_interval_seconds"`
-	UploadRapidWaitMinSize         int64 `json:"upload_rapid_wait_min_size"`
-	UploadRapidWaitForceSize       int64 `json:"upload_rapid_wait_force_size"`
-	UploadRapidWaitSkipUpload      int   `json:"upload_rapid_wait_skip_upload"`
+	DownloadThreads                   int   `json:"download_threads"`
+	UploadThreads                     int   `json:"upload_threads"`
+	FileDetailThreads                 int   `json:"file_detail_threads"`
+	OpenlistQPS                       int   `json:"openlist_qps"`
+	OpenlistRetry                     int   `json:"openlist_retry"`
+	OpenlistRetryDelaySeconds         int   `json:"openlist_retry_delay_seconds"`
+	BaiduPanApiQPS                    int   `json:"baidupan_api_qps"`
+	FileListPageSize                  int   `json:"file_list_page_size"`
+	UploadRapidWaitEnabled            int   `json:"upload_rapid_wait_enabled"`
+	UploadRapidWaitTimeoutSeconds     int   `json:"upload_rapid_wait_timeout_seconds"`
+	UploadRapidWaitIntervalSeconds    int   `json:"upload_rapid_wait_interval_seconds"`
+	UploadRapidWaitMaxIntervalSeconds int   `json:"upload_rapid_wait_max_interval_seconds"`
+	UploadRapidWaitMaxAttempts        int   `json:"upload_rapid_wait_max_attempts"`
+	UploadRapidWaitMinSize            int64 `json:"upload_rapid_wait_min_size"`
+	UploadRapidWaitForceSize          int64 `json:"upload_rapid_wait_force_size"`
+	UploadRapidWaitSkipUpload         int   `json:"upload_rapid_wait_skip_upload"`
 }
 
 func transferProvidersResponse(snap models.SettingThreadAndRapidWait) TransferProvidersResponse {
@@ -228,20 +230,22 @@ func transferProvidersResponse(snap models.SettingThreadAndRapidWait) TransferPr
 		baiduQPS = models.DefaultBaiduPanApiQPS
 	}
 	return TransferProvidersResponse{
-		DownloadThreads:                snap.DownloadThreads,
-		UploadThreads:                  snap.UploadThreads,
-		FileDetailThreads:              snap.FileDetailThreads,
-		OpenlistQPS:                    snap.OpenlistQPS,
-		OpenlistRetry:                  snap.OpenlistRetry,
-		OpenlistRetryDelaySeconds:      snap.OpenlistRetryDelaySeconds,
-		BaiduPanApiQPS:                 baiduQPS,
-		FileListPageSize:               snap.GetFileListPageSize(),
-		UploadRapidWaitEnabled:         snap.UploadRapidWaitEnabled,
-		UploadRapidWaitTimeoutSeconds:  snap.UploadRapidWaitTimeoutSeconds,
-		UploadRapidWaitIntervalSeconds: snap.UploadRapidWaitIntervalSeconds,
-		UploadRapidWaitMinSize:         snap.UploadRapidWaitMinSize,
-		UploadRapidWaitForceSize:       snap.UploadRapidWaitForceSize,
-		UploadRapidWaitSkipUpload:      snap.UploadRapidWaitSkipUpload,
+		DownloadThreads:                   snap.DownloadThreads,
+		UploadThreads:                     snap.UploadThreads,
+		FileDetailThreads:                 snap.FileDetailThreads,
+		OpenlistQPS:                       snap.OpenlistQPS,
+		OpenlistRetry:                     snap.OpenlistRetry,
+		OpenlistRetryDelaySeconds:         snap.OpenlistRetryDelaySeconds,
+		BaiduPanApiQPS:                    baiduQPS,
+		FileListPageSize:                  snap.GetFileListPageSize(),
+		UploadRapidWaitEnabled:            snap.UploadRapidWaitEnabled,
+		UploadRapidWaitTimeoutSeconds:     snap.UploadRapidWaitTimeoutSeconds,
+		UploadRapidWaitIntervalSeconds:    snap.UploadRapidWaitIntervalSeconds,
+		UploadRapidWaitMaxIntervalSeconds: snap.UploadRapidWaitMaxIntervalSeconds,
+		UploadRapidWaitMaxAttempts:        snap.UploadRapidWaitMaxAttempts,
+		UploadRapidWaitMinSize:            snap.UploadRapidWaitMinSize,
+		UploadRapidWaitForceSize:          snap.UploadRapidWaitForceSize,
+		UploadRapidWaitSkipUpload:         snap.UploadRapidWaitSkipUpload,
 	}
 }
 
@@ -263,6 +267,10 @@ func UpdateTransferProviders(c *gin.Context) {
 	}
 	warnings, err := configsettings.SaveThreadSettings(c.Request.Context(), req.ToUpdate())
 	if err != nil {
+		if _, ok := errors.AsType[validation.Error](err); ok {
+			httpapi.Failure(c, http.StatusBadRequest, httpapi.InvalidRequest(err))
+			return
+		}
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "更新网盘与传输策略失败", Cause: err})
 		return
 	}

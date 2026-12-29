@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -112,14 +114,27 @@ type UploadCompleteResult struct {
 	Mtime    int64
 }
 
+// RapidUploadWaitStopReason 表示秒传等待因达到预算上限而结束的原因。
+type RapidUploadWaitStopReason string
+
+const (
+	RapidUploadWaitStopReasonNone        RapidUploadWaitStopReason = ""
+	RapidUploadWaitStopReasonTimeout     RapidUploadWaitStopReason = "timeout"
+	RapidUploadWaitStopReasonMaxAttempts RapidUploadWaitStopReason = "max_attempts"
+
+	rapidWaitJitterFraction = 0.1
+)
+
 // RapidUploadWaitPolicy 是秒传等待策略。
 type RapidUploadWaitPolicy struct {
-	Enabled    bool
-	Timeout    time.Duration
-	Interval   time.Duration
-	MinSize    int64
-	ForceSize  int64
-	SkipUpload bool
+	Enabled     bool
+	Timeout     time.Duration // <= 0 表示不限时长
+	Interval    time.Duration // 初始等待间隔
+	MaxInterval time.Duration // <= 0 或 <= Interval 表示固定间隔；> Interval 表示有界 2x 退避 ±10% 抖动
+	MaxAttempts int           // <= 0 表示不限次数（跨重启累计上限）
+	MinSize     int64
+	ForceSize   int64
+	SkipUpload  bool
 }
 
 // RapidUploadWaitOutcome 是秒传等待结果。
@@ -127,7 +142,17 @@ type RapidUploadWaitOutcome struct {
 	Result     *UploadInitResult
 	Attempts   int
 	TimedOut   bool
+	StopReason RapidUploadWaitStopReason
 	SkipUpload bool
+}
+
+// RapidUploadWaitOptions 提供秒传等待的跨重启已用次数与可观测/测试钩子。
+type RapidUploadWaitOptions struct {
+	InitialAttempts int
+	OnAttempt       func(totalAttempts int)
+	Now             func() time.Time
+	Sleep           RapidUploadSleepFunc
+	JitterRatio     func() float64
 }
 
 // RapidUploadReinitFunc 是等待秒传期间重复 init 的函数。
@@ -343,34 +368,90 @@ func WaitForRapidUpload(
 	policy RapidUploadWaitPolicy,
 	fileSize int64,
 	reinit RapidUploadReinitFunc,
-	sleep RapidUploadSleepFunc,
+	opts RapidUploadWaitOptions,
 ) (RapidUploadWaitOutcome, error) {
 	outcome := RapidUploadWaitOutcome{Result: firstResult}
 	if !ShouldWaitForRapidUpload(firstResult, policy, fileSize) {
 		return outcome, nil
 	}
-	if sleep == nil {
-		sleep = sleepWithTimer
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
 	}
-	attempts := rapidWaitAttempts(policy.Timeout, policy.Interval)
-	for i := range attempts {
-		sleepDuration := rapidWaitSleepDuration(policy.Timeout, policy.Interval, i)
-		if err := sleep(ctx, sleepDuration); err != nil {
+	sleepFn := opts.Sleep
+	if sleepFn == nil {
+		sleepFn = sleepWithTimer
+	}
+	jitterFn := opts.JitterRatio
+	if jitterFn == nil {
+		jitterFn = defaultRapidWaitJitterRatio
+	}
+	initialAttempts := max(opts.InitialAttempts, 0)
+	if policy.MaxAttempts > 0 && initialAttempts >= policy.MaxAttempts {
+		outcome.TimedOut = true
+		outcome.StopReason = RapidUploadWaitStopReasonMaxAttempts
+		outcome.SkipUpload = policy.SkipUpload
+		return outcome, nil
+	}
+
+	hasTimeout := policy.Timeout > 0
+	var deadline time.Time
+	if hasTimeout {
+		deadline = nowFn().Add(policy.Timeout)
+	}
+
+	for {
+		totalAttempts := initialAttempts + outcome.Attempts
+		if policy.MaxAttempts > 0 && totalAttempts >= policy.MaxAttempts {
+			outcome.TimedOut = true
+			outcome.StopReason = RapidUploadWaitStopReasonMaxAttempts
+			outcome.SkipUpload = policy.SkipUpload
+			return outcome, nil
+		}
+		var remaining time.Duration
+		if hasTimeout {
+			remaining = deadline.Sub(nowFn())
+			if remaining <= 0 {
+				outcome.TimedOut = true
+				outcome.StopReason = RapidUploadWaitStopReasonTimeout
+				outcome.SkipUpload = policy.SkipUpload
+				return outcome, nil
+			}
+		}
+
+		sleepDuration := nextRapidWaitDelay(policy, totalAttempts, remaining, hasTimeout, jitterFn())
+		if err := sleepFn(ctx, sleepDuration); err != nil {
 			return outcome, err
 		}
 		result, err := reinit(ctx)
 		if err != nil {
 			return outcome, err
 		}
-		outcome.Result = result
-		outcome.Attempts++
 		if result == nil {
 			return outcome, errors.New("115 上传初始化返回空结果")
 		}
+		outcome.Result = result
+		outcome.Attempts++
 		switch result.Status {
 		case UploadInitStatusRapidUploaded:
 			return outcome, nil
 		case UploadInitStatusNeedUpload:
+			nextTotal := initialAttempts + outcome.Attempts
+			if policy.MaxAttempts > 0 && nextTotal >= policy.MaxAttempts {
+				outcome.TimedOut = true
+				outcome.StopReason = RapidUploadWaitStopReasonMaxAttempts
+				outcome.SkipUpload = policy.SkipUpload
+				return outcome, nil
+			}
+			if hasTimeout && deadline.Sub(nowFn()) <= 0 {
+				outcome.TimedOut = true
+				outcome.StopReason = RapidUploadWaitStopReasonTimeout
+				outcome.SkipUpload = policy.SkipUpload
+				return outcome, nil
+			}
+			if opts.OnAttempt != nil {
+				opts.OnAttempt(nextTotal)
+			}
 			continue
 		case UploadInitStatusSignFailed, UploadInitStatusNeedSign, UploadInitStatusSignRejected:
 			return outcome, nil
@@ -378,9 +459,6 @@ func WaitForRapidUpload(
 			return outcome, nil
 		}
 	}
-	outcome.TimedOut = true
-	outcome.SkipUpload = policy.SkipUpload
-	return outcome, nil
 }
 
 // ShouldWaitForRapidUpload 判断初始化结果在当前策略与文件大小下是否应进入秒传等待。
@@ -388,36 +466,55 @@ func ShouldWaitForRapidUpload(result *UploadInitResult, policy RapidUploadWaitPo
 	if result == nil || result.Status != UploadInitStatusNeedUpload {
 		return false
 	}
-	if !policy.Enabled || policy.Timeout <= 0 || policy.Interval <= 0 {
+	if !policy.Enabled || policy.Interval <= 0 {
+		return false
+	}
+	if policy.Timeout <= 0 && policy.MaxAttempts <= 0 {
 		return false
 	}
 	forceWait := policy.ForceSize > 0 && fileSize >= policy.ForceSize
 	if !forceWait && policy.MinSize > 0 && fileSize < policy.MinSize {
 		return false
 	}
-	return rapidWaitAttempts(policy.Timeout, policy.Interval) > 0
+	return true
 }
 
-func rapidWaitAttempts(timeout time.Duration, interval time.Duration) int {
-	if timeout <= 0 || interval <= 0 {
-		return 0
-	}
-	attempts := int(timeout / interval)
-	if timeout%interval != 0 {
-		attempts++
-	}
-	return attempts
+func defaultRapidWaitJitterRatio() float64 {
+	return rand.Float64()*2 - 1
 }
 
-func rapidWaitSleepDuration(timeout time.Duration, interval time.Duration, attempt int) time.Duration {
-	remaining := timeout - time.Duration(attempt)*interval
-	if remaining <= 0 {
-		return 0
+func nextRapidWaitDelay(
+	policy RapidUploadWaitPolicy,
+	attemptIndex int,
+	remaining time.Duration,
+	hasTimeout bool,
+	jitterRatio float64,
+) time.Duration {
+	delay := policy.Interval
+	if policy.MaxInterval > policy.Interval {
+		base := policy.Interval
+		for range max(attemptIndex, 0) {
+			if base >= policy.MaxInterval/2 {
+				base = policy.MaxInterval
+				break
+			}
+			base *= 2
+		}
+		clampedJitter := max(-1.0, min(1.0, jitterRatio))
+		delay = time.Duration(math.Round(float64(base) * (1.0 + rapidWaitJitterFraction*clampedJitter)))
+		// 生产配置下限保底 1s（Interval=1s 时首档不低于 1s），同时兼容毫秒级单测间隔。
+		minDelay := min(time.Second, policy.Interval)
+		delay = max(minDelay, min(policy.MaxInterval, delay))
 	}
-	if remaining < interval {
-		return remaining
+	if hasTimeout {
+		if remaining <= 0 {
+			return 0
+		}
+		if delay > remaining {
+			delay = remaining
+		}
 	}
-	return interval
+	return delay
 }
 
 func sleepWithTimer(ctx context.Context, d time.Duration) error {

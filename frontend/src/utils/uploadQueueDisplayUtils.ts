@@ -11,6 +11,7 @@ export interface UploadQueueDisplayTask {
   upload_phase?: string
   upload_result?: string
   resume_state?: string
+  rapid_wait_attempts?: number
   rapid_wait_until?: number
   total_parts?: number
   uploaded_parts?: number
@@ -30,6 +31,7 @@ export interface UploadQueuePatch {
   upload_phase?: string
   upload_result?: string
   resume_state?: string
+  rapid_wait_attempts?: number
   rapid_wait_until?: number
   total_parts?: number
   uploaded_parts?: number
@@ -68,7 +70,7 @@ const resultLabelMap: Record<string, string> = {
   rapid_upload: '秒传成功',
   multipart_uploaded: '上传完成',
   remote_exists: '远端已存在',
-  skipped_after_rapid_wait: '秒传等待超时，已跳过上传',
+  skipped_after_rapid_wait: '秒传等待已结束，已跳过上传',
   unknown: '',
 }
 
@@ -270,6 +272,9 @@ export const applyUploadQueuePatch = <T extends UploadQueueDisplayTask>(
   }
   if (patch.resume_state !== undefined) {
     row.resume_state = patch.resume_state
+  }
+  if (patch.rapid_wait_attempts !== undefined) {
+    row.rapid_wait_attempts = patch.rapid_wait_attempts
   }
   if (patch.rapid_wait_until !== undefined) {
     row.rapid_wait_until = patch.rapid_wait_until

@@ -934,6 +934,41 @@ func TestPublishUploadQueueChangedIncludesSourceDeletedAt(t *testing.T) {
 	if got, ok := fields["source_deleted_at"].(float64); !ok || got != 1_700_000_000 {
 		t.Fatalf("source_deleted_at = %#v，期望 1700000000", fields["source_deleted_at"])
 	}
+	if got, ok := fields["rapid_wait_attempts"].(float64); !ok || got != 0 {
+		t.Fatalf("rapid_wait_attempts 应显式序列化为 0 以清零前端残留：%#v", fields["rapid_wait_attempts"])
+	}
+	if got, ok := fields["rapid_wait_until"].(float64); !ok || got != 0 {
+		t.Fatalf("rapid_wait_until 应显式序列化为 0 以清零前端残留：%#v", fields["rapid_wait_until"])
+	}
+}
+
+func TestResolveLegacyV74RapidWaitSettings(t *testing.T) {
+	tests := []struct {
+		name            string
+		enabled         int
+		interval        int
+		timeout         int
+		wantTimeout     int
+		wantMaxInterval int
+		wantMaxAttempts int
+	}{
+		{name: "未开启且原超时为 0 补全套默认", enabled: 0, interval: 60, timeout: 0, wantTimeout: 1800, wantMaxInterval: 900, wantMaxAttempts: 5},
+		{name: "已开启且原超时为 0 保持双 0 不等待语义", enabled: 1, interval: 60, timeout: 0, wantTimeout: 0, wantMaxInterval: 900, wantMaxAttempts: 0},
+		{name: "自定义超时保留原值", enabled: 0, interval: 60, timeout: 600, wantTimeout: 600, wantMaxInterval: 900, wantMaxAttempts: 5},
+		{name: "旧初始间隔大于 900 时最大间隔回落为 0 保持固定间隔", enabled: 1, interval: 1200, timeout: 3600, wantTimeout: 3600, wantMaxInterval: 0, wantMaxAttempts: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotTimeout, gotMaxInterval, gotMaxAttempts := ResolveLegacyV74RapidWaitSettings(tt.enabled, tt.interval, tt.timeout)
+			if gotTimeout != tt.wantTimeout || gotMaxInterval != tt.wantMaxInterval || gotMaxAttempts != tt.wantMaxAttempts {
+				t.Fatalf("ResolveLegacyV74RapidWaitSettings(%d,%d,%d) = (%d,%d,%d)，期望 (%d,%d,%d)",
+					tt.enabled, tt.interval, tt.timeout,
+					gotTimeout, gotMaxInterval, gotMaxAttempts,
+					tt.wantTimeout, tt.wantMaxInterval, tt.wantMaxAttempts,
+				)
+			}
+		})
+	}
 }
 
 func TestUploadTaskCleanupsDeleteParentBeforeOrphanSessionsAndKeepActiveCheckpoints(t *testing.T) {

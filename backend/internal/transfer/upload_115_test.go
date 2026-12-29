@@ -783,7 +783,7 @@ func TestUpload115RapidWaitReinitDoesNotResendStaleSignCredentials(t *testing.T)
 
 	policy := v115open.RapidUploadWaitPolicy{
 		Enabled:  true,
-		Timeout:  50 * time.Millisecond,
+		Timeout:  500 * time.Millisecond,
 		Interval: 10 * time.Millisecond,
 	}
 	result, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, policy)
@@ -922,7 +922,7 @@ func TestUpload115RapidWaitReinitHandlesNeedSignAndFinishesRapidUpload(t *testin
 
 	policy := v115open.RapidUploadWaitPolicy{
 		Enabled:  true,
-		Timeout:  50 * time.Millisecond,
+		Timeout:  500 * time.Millisecond,
 		Interval: 10 * time.Millisecond,
 	}
 	result, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, policy)

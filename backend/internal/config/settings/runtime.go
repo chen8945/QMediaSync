@@ -320,6 +320,12 @@ func GetThreadSettingsSnapshot() models.SettingThreadAndRapidWait {
 		SettingThreads: models.SettingThreads{
 			UploadThreads: models.DefaultUploadThreads,
 		},
+		SettingUploadRapidWait: models.SettingUploadRapidWait{
+			UploadRapidWaitTimeoutSeconds:     models.DefaultUploadRapidWaitTimeoutSeconds,
+			UploadRapidWaitIntervalSeconds:    models.DefaultUploadRapidWaitIntervalSeconds,
+			UploadRapidWaitMaxIntervalSeconds: models.DefaultUploadRapidWaitMaxIntervalSeconds,
+			UploadRapidWaitMaxAttempts:        models.DefaultUploadRapidWaitMaxAttempts,
+		},
 		SettingURLValidityCheck: models.SettingURLValidityCheck{
 			URLValidityCheckEnabled:        models.DefaultURLValidityCheckEnabled,
 			URLValidityCheckTimeoutSeconds: models.DefaultURLValidityCheckTimeoutSeconds,
@@ -403,16 +409,18 @@ func LoadScrapeSettings() *models.ScrapeSettings {
 // ThreadSettingsUpdate 保留可选字段的省略信息，进入写入序列后合并最新值。
 type ThreadSettingsUpdate struct {
 	models.SettingThreads
-	UploadConcurrency              *int
-	BaiduPanApiQPS                 *int
-	UploadRapidWaitEnabled         *int
-	UploadRapidWaitTimeoutSeconds  *int
-	UploadRapidWaitIntervalSeconds *int
-	UploadRapidWaitMinSize         *int64
-	UploadRapidWaitForceSize       *int64
-	UploadRapidWaitSkipUpload      *int
-	URLValidityCheckEnabled        *int
-	URLValidityCheckTimeoutSeconds *int
+	UploadConcurrency                 *int
+	BaiduPanApiQPS                    *int
+	UploadRapidWaitEnabled            *int
+	UploadRapidWaitTimeoutSeconds     *int
+	UploadRapidWaitIntervalSeconds    *int
+	UploadRapidWaitMaxIntervalSeconds *int
+	UploadRapidWaitMaxAttempts        *int
+	UploadRapidWaitMinSize            *int64
+	UploadRapidWaitForceSize          *int64
+	UploadRapidWaitSkipUpload         *int
+	URLValidityCheckEnabled           *int
+	URLValidityCheckTimeoutSeconds    *int
 }
 
 // Merge 在同一写入拥有者内保留当前已提交的可选字段。
@@ -440,6 +448,12 @@ func (update ThreadSettingsUpdate) Merge(current models.SettingThreadAndRapidWai
 	}
 	if update.UploadRapidWaitIntervalSeconds != nil {
 		current.UploadRapidWaitIntervalSeconds = *update.UploadRapidWaitIntervalSeconds
+	}
+	if update.UploadRapidWaitMaxIntervalSeconds != nil {
+		current.UploadRapidWaitMaxIntervalSeconds = *update.UploadRapidWaitMaxIntervalSeconds
+	}
+	if update.UploadRapidWaitMaxAttempts != nil {
+		current.UploadRapidWaitMaxAttempts = *update.UploadRapidWaitMaxAttempts
 	}
 	if update.UploadRapidWaitMinSize != nil {
 		current.UploadRapidWaitMinSize = *update.UploadRapidWaitMinSize
@@ -801,6 +815,13 @@ func applySettingsCommand(ctx context.Context, command settingsCommand) settings
 			model = &models.Settings{BaseModel: models.BaseModel{ID: next.SettingsID}}
 		case settingsSaveThreads:
 			next.Threads = command.threads.Merge(next.Threads)
+			if err := models.ValidateRapidWaitIntervalBounds(
+				next.Threads.UploadRapidWaitIntervalSeconds,
+				next.Threads.UploadRapidWaitMaxIntervalSeconds,
+			); err != nil {
+				result = settingsCommandResult{err: err}
+				return result.err
+			}
 			update = next.Threads.ToMap()
 			model = &models.Settings{BaseModel: models.BaseModel{ID: next.SettingsID}}
 		}

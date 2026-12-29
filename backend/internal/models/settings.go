@@ -14,19 +14,24 @@ import (
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/logging"
 	"qmediasync/internal/providers/tmdb"
+	"qmediasync/internal/validation"
 )
 
 const (
-	DefaultUploadThreads                  = 1
-	MaxUploadThreads                      = 10
-	MinBaiduPanApiQPS                     = 1
-	MaxBaiduPanApiQPS                     = 10
-	DefaultBaiduPanApiQPS                 = 3
-	DefaultURLValidityCheckEnabled        = 1
-	DefaultURLValidityCheckTimeoutSeconds = 3
-	MaxURLValidityCheckTimeoutSeconds     = 9
-	DEFAULT_LOCAL_MAX_THREADS             = 5
-	DefaultUpdateCheckCron                = "0 5 * * *"
+	DefaultUploadThreads                     = 1
+	MaxUploadThreads                         = 10
+	MinBaiduPanApiQPS                        = 1
+	MaxBaiduPanApiQPS                        = 10
+	DefaultBaiduPanApiQPS                    = 3
+	DefaultUploadRapidWaitIntervalSeconds    = 60
+	DefaultUploadRapidWaitMaxIntervalSeconds = 900
+	DefaultUploadRapidWaitTimeoutSeconds     = 1800
+	DefaultUploadRapidWaitMaxAttempts        = 5
+	DefaultURLValidityCheckEnabled           = 1
+	DefaultURLValidityCheckTimeoutSeconds    = 3
+	MaxURLValidityCheckTimeoutSeconds        = 9
+	DEFAULT_LOCAL_MAX_THREADS                = 5
+	DefaultUpdateCheckCron                   = "0 5 * * *"
 )
 
 var defaultTrustedProxyCIDRs = []string{
@@ -113,12 +118,41 @@ func (s SyncPathStrm) DecodeArr(isSetting bool) *SyncPathStrm {
 }
 
 type SettingUploadRapidWait struct {
-	UploadRapidWaitEnabled         int   `form:"upload_rapid_wait_enabled" json:"upload_rapid_wait_enabled" gorm:"default:0"`                    // 是否启用秒传等待
-	UploadRapidWaitTimeoutSeconds  int   `form:"upload_rapid_wait_timeout_seconds" json:"upload_rapid_wait_timeout_seconds" gorm:"default:0"`    // 秒传等待最大时长，单位秒
-	UploadRapidWaitIntervalSeconds int   `form:"upload_rapid_wait_interval_seconds" json:"upload_rapid_wait_interval_seconds" gorm:"default:60"` // 秒传等待重试间隔，单位秒
-	UploadRapidWaitMinSize         int64 `form:"upload_rapid_wait_min_size" json:"upload_rapid_wait_min_size" gorm:"default:0"`                  // 启用秒传等待的最小文件大小
-	UploadRapidWaitForceSize       int64 `form:"upload_rapid_wait_force_size" json:"upload_rapid_wait_force_size" gorm:"default:0"`              // 强制等待到超时的文件大小阈值
-	UploadRapidWaitSkipUpload      int   `form:"upload_rapid_wait_skip_upload" json:"upload_rapid_wait_skip_upload" gorm:"default:0"`            // 等待超时后是否跳过真实上传
+	UploadRapidWaitEnabled            int   `form:"upload_rapid_wait_enabled" json:"upload_rapid_wait_enabled" gorm:"default:0"`                             // 是否启用秒传等待
+	UploadRapidWaitTimeoutSeconds     int   `form:"upload_rapid_wait_timeout_seconds" json:"upload_rapid_wait_timeout_seconds" gorm:"default:1800"`          // 秒传等待最大时长，单位秒（0 表示不限时长）
+	UploadRapidWaitIntervalSeconds    int   `form:"upload_rapid_wait_interval_seconds" json:"upload_rapid_wait_interval_seconds" gorm:"default:60"`          // 秒传等待初始重试间隔，单位秒
+	UploadRapidWaitMaxIntervalSeconds int   `form:"upload_rapid_wait_max_interval_seconds" json:"upload_rapid_wait_max_interval_seconds" gorm:"default:900"` // 秒传等待最大重试间隔，单位秒（0 或等于初始间隔表示固定间隔）
+	UploadRapidWaitMaxAttempts        int   `form:"upload_rapid_wait_max_attempts" json:"upload_rapid_wait_max_attempts" gorm:"default:5"`                   // 秒传等待最大尝试次数（0 表示不限次数）
+	UploadRapidWaitMinSize            int64 `form:"upload_rapid_wait_min_size" json:"upload_rapid_wait_min_size" gorm:"default:0"`                           // 启用秒传等待的最小文件大小
+	UploadRapidWaitForceSize          int64 `form:"upload_rapid_wait_force_size" json:"upload_rapid_wait_force_size" gorm:"default:0"`                       // 强制进入秒传等待的文件大小阈值
+	UploadRapidWaitSkipUpload         int   `form:"upload_rapid_wait_skip_upload" json:"upload_rapid_wait_skip_upload" gorm:"default:0"`                     // 等待结束后是否跳过真实上传
+}
+
+// ResolveLegacyV74RapidWaitSettings 将 v74 settings 行中的秒传等待字段归一化为 v75 默认语义。
+// 新增两列默认补 900s / 5 次；若旧行初始间隔已大于 900s，最大间隔回落为 0 维持原固定间隔；
+// 未开启秒传等待且旧超时为 0 时补 1800s；已开启且旧超时为 0 时将最大次数置 0 以保持原「不等待」语义。
+func ResolveLegacyV74RapidWaitSettings(enabled, intervalSeconds, timeoutSeconds int) (resolvedTimeout, maxInterval, maxAttempts int) {
+	resolvedTimeout = timeoutSeconds
+	if enabled == 0 && timeoutSeconds == 0 {
+		resolvedTimeout = DefaultUploadRapidWaitTimeoutSeconds
+	}
+	maxInterval = DefaultUploadRapidWaitMaxIntervalSeconds
+	if intervalSeconds > maxInterval {
+		maxInterval = 0
+	}
+	maxAttempts = DefaultUploadRapidWaitMaxAttempts
+	if enabled != 0 && timeoutSeconds == 0 {
+		maxAttempts = 0
+	}
+	return resolvedTimeout, maxInterval, maxAttempts
+}
+
+// ValidateRapidWaitIntervalBounds 校验秒传等待最大间隔与初始间隔的跨字段约束。
+func ValidateRapidWaitIntervalBounds(intervalSeconds, maxIntervalSeconds int) error {
+	if maxIntervalSeconds > 0 && maxIntervalSeconds < intervalSeconds {
+		return validation.New("upload_rapid_wait_max_interval_seconds", "不能小于初始等待间隔")
+	}
+	return nil
 }
 
 type SettingURLValidityCheck struct {
@@ -188,7 +222,10 @@ func DefaultV75Settings() Settings {
 		},
 		SettingStrm: strm,
 		SettingUploadRapidWait: SettingUploadRapidWait{
-			UploadRapidWaitIntervalSeconds: 60,
+			UploadRapidWaitTimeoutSeconds:     DefaultUploadRapidWaitTimeoutSeconds,
+			UploadRapidWaitIntervalSeconds:    DefaultUploadRapidWaitIntervalSeconds,
+			UploadRapidWaitMaxIntervalSeconds: DefaultUploadRapidWaitMaxIntervalSeconds,
+			UploadRapidWaitMaxAttempts:        DefaultUploadRapidWaitMaxAttempts,
 		},
 		SettingURLValidityCheck: SettingURLValidityCheck{
 			URLValidityCheckEnabled:        DefaultURLValidityCheckEnabled,
@@ -295,12 +332,14 @@ func (s SettingStrm) ToMap(isDb bool, isSetting bool) map[string]any {
 
 func (s SettingUploadRapidWait) ToMap() map[string]any {
 	return map[string]any{
-		"upload_rapid_wait_enabled":          s.UploadRapidWaitEnabled,
-		"upload_rapid_wait_timeout_seconds":  s.UploadRapidWaitTimeoutSeconds,
-		"upload_rapid_wait_interval_seconds": s.UploadRapidWaitIntervalSeconds,
-		"upload_rapid_wait_min_size":         s.UploadRapidWaitMinSize,
-		"upload_rapid_wait_force_size":       s.UploadRapidWaitForceSize,
-		"upload_rapid_wait_skip_upload":      s.UploadRapidWaitSkipUpload,
+		"upload_rapid_wait_enabled":              s.UploadRapidWaitEnabled,
+		"upload_rapid_wait_timeout_seconds":      s.UploadRapidWaitTimeoutSeconds,
+		"upload_rapid_wait_interval_seconds":     s.UploadRapidWaitIntervalSeconds,
+		"upload_rapid_wait_max_interval_seconds": s.UploadRapidWaitMaxIntervalSeconds,
+		"upload_rapid_wait_max_attempts":         s.UploadRapidWaitMaxAttempts,
+		"upload_rapid_wait_min_size":             s.UploadRapidWaitMinSize,
+		"upload_rapid_wait_force_size":           s.UploadRapidWaitForceSize,
+		"upload_rapid_wait_skip_upload":          s.UploadRapidWaitSkipUpload,
 	}
 }
 

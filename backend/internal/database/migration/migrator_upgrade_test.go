@@ -2294,6 +2294,10 @@ func TestMigratorV74ToV75SchemaAndDefaultEquivalenceSQLite(t *testing.T) {
 		freshSettings.LogMaxBackups != upgradedSettings.LogMaxBackups ||
 		freshSettings.LogMaxAgeDays != upgradedSettings.LogMaxAgeDays ||
 		freshSettings.BaiduPanApiQPS != upgradedSettings.BaiduPanApiQPS ||
+		freshSettings.UploadRapidWaitTimeoutSeconds != upgradedSettings.UploadRapidWaitTimeoutSeconds ||
+		freshSettings.UploadRapidWaitIntervalSeconds != upgradedSettings.UploadRapidWaitIntervalSeconds ||
+		freshSettings.UploadRapidWaitMaxIntervalSeconds != upgradedSettings.UploadRapidWaitMaxIntervalSeconds ||
+		freshSettings.UploadRapidWaitMaxAttempts != upgradedSettings.UploadRapidWaitMaxAttempts ||
 		freshSettings.TrustedProxiesJSON != upgradedSettings.TrustedProxiesJSON ||
 		freshSettings.AutoCheckUpdate != upgradedSettings.AutoCheckUpdate ||
 		freshSettings.AutoUpdate != upgradedSettings.AutoUpdate ||

@@ -14,7 +14,9 @@ export const DEFAULT_BAIDUPAN_API_QPS = 3
 
 export const RAPID_WAIT_LIMITS = {
   intervalSeconds: { min: 1, max: 3600 },
+  maxIntervalSeconds: { min: 0, max: 3600 },
   timeoutSeconds: { min: 0, max: 86400 },
+  maxAttempts: { min: 0, max: 1000 },
 } as const
 
 export const BACKUP_LIMITS = {

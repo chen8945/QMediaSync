@@ -104,21 +104,23 @@ func TestCronRequestNormalized(t *testing.T) {
 
 func TestUpdateThreadsRequestValidate(t *testing.T) {
 	valid := UpdateThreadsRequest{
-		DownloadThreads:                1,
-		UploadThreads:                  new(1),
-		FileDetailThreads:              2,
-		OpenlistQPS:                    2,
-		OpenlistRetry:                  1,
-		OpenlistRetryDelaySeconds:      30,
-		FileListPageSize:               1150,
-		UploadRapidWaitEnabled:         new(1),
-		UploadRapidWaitTimeoutSeconds:  new(600),
-		UploadRapidWaitIntervalSeconds: new(60),
-		UploadRapidWaitMinSize:         new(int64(1073741824)),
-		UploadRapidWaitForceSize:       new(int64(5368709120)),
-		UploadRapidWaitSkipUpload:      new(0),
-		URLValidityCheckEnabled:        new(1),
-		URLValidityCheckTimeoutSeconds: new(3),
+		DownloadThreads:                   1,
+		UploadThreads:                     new(1),
+		FileDetailThreads:                 2,
+		OpenlistQPS:                       2,
+		OpenlistRetry:                     1,
+		OpenlistRetryDelaySeconds:         30,
+		FileListPageSize:                  1150,
+		UploadRapidWaitEnabled:            new(1),
+		UploadRapidWaitTimeoutSeconds:     new(1800),
+		UploadRapidWaitIntervalSeconds:    new(60),
+		UploadRapidWaitMaxIntervalSeconds: new(900),
+		UploadRapidWaitMaxAttempts:        new(5),
+		UploadRapidWaitMinSize:            new(int64(1073741824)),
+		UploadRapidWaitForceSize:          new(int64(5368709120)),
+		UploadRapidWaitSkipUpload:         new(0),
+		URLValidityCheckEnabled:           new(1),
+		URLValidityCheckTimeoutSeconds:    new(3),
 	}
 
 	tests := []struct {
@@ -139,6 +141,12 @@ func TestUpdateThreadsRequestValidate(t *testing.T) {
 		{name: "分页数量大于 1150 失败", mutate: func(r *UpdateThreadsRequest) { r.FileListPageSize = 1151 }, wantErr: true},
 		{name: "秒传等待开关非法失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitEnabled = new(2) }, wantErr: true},
 		{name: "秒传等待间隔小于 1 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitIntervalSeconds = new(0) }, wantErr: true},
+		{name: "秒传最大等待间隔允许 0（固定间隔）", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxIntervalSeconds = new(0) }},
+		{name: "秒传最大等待间隔等于初始间隔通过", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxIntervalSeconds = new(60) }},
+		{name: "秒传最大等待间隔小于初始间隔失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxIntervalSeconds = new(30) }, wantErr: true},
+		{name: "秒传最大等待间隔大于 3600 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxIntervalSeconds = new(3601) }, wantErr: true},
+		{name: "秒传最大等待次数允许 0", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxAttempts = new(0) }},
+		{name: "秒传最大等待次数大于 1000 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMaxAttempts = new(1001) }, wantErr: true},
 		{name: "秒传等待超时小于 0 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitTimeoutSeconds = new(-1) }, wantErr: true},
 		{name: "秒传等待最小大小小于 0 失败", mutate: func(r *UpdateThreadsRequest) { r.UploadRapidWaitMinSize = new(int64(-1)) }, wantErr: true},
 		{name: "URL 有效性检查开关非法失败", mutate: func(r *UpdateThreadsRequest) { r.URLValidityCheckEnabled = new(2) }, wantErr: true},
@@ -162,21 +170,23 @@ func TestUpdateThreadsRequestValidate(t *testing.T) {
 
 func TestUpdateThreadsRequestToModelIncludesRapidWaitPolicy(t *testing.T) {
 	req := UpdateThreadsRequest{
-		DownloadThreads:                1,
-		UploadThreads:                  new(3),
-		FileDetailThreads:              3,
-		OpenlistQPS:                    2,
-		OpenlistRetry:                  1,
-		OpenlistRetryDelaySeconds:      30,
-		FileListPageSize:               1150,
-		UploadRapidWaitEnabled:         new(1),
-		UploadRapidWaitTimeoutSeconds:  new(900),
-		UploadRapidWaitIntervalSeconds: new(30),
-		UploadRapidWaitMinSize:         new(int64(1024)),
-		UploadRapidWaitForceSize:       new(int64(2048)),
-		UploadRapidWaitSkipUpload:      new(1),
-		URLValidityCheckEnabled:        new(0),
-		URLValidityCheckTimeoutSeconds: new(9),
+		DownloadThreads:                   1,
+		UploadThreads:                     new(3),
+		FileDetailThreads:                 3,
+		OpenlistQPS:                       2,
+		OpenlistRetry:                     1,
+		OpenlistRetryDelaySeconds:         30,
+		FileListPageSize:                  1150,
+		UploadRapidWaitEnabled:            new(1),
+		UploadRapidWaitTimeoutSeconds:     new(1800),
+		UploadRapidWaitIntervalSeconds:    new(30),
+		UploadRapidWaitMaxIntervalSeconds: new(900),
+		UploadRapidWaitMaxAttempts:        new(5),
+		UploadRapidWaitMinSize:            new(int64(1024)),
+		UploadRapidWaitForceSize:          new(int64(2048)),
+		UploadRapidWaitSkipUpload:         new(1),
+		URLValidityCheckEnabled:           new(0),
+		URLValidityCheckTimeoutSeconds:    new(9),
 	}
 
 	got := req.ToUpdate().Merge(models.SettingThreadAndRapidWait{})
@@ -190,11 +200,17 @@ func TestUpdateThreadsRequestToModelIncludesRapidWaitPolicy(t *testing.T) {
 	if got.UploadRapidWaitEnabled != 1 {
 		t.Fatalf("UploadRapidWaitEnabled = %d，期望 1", got.UploadRapidWaitEnabled)
 	}
-	if got.UploadRapidWaitTimeoutSeconds != 900 {
-		t.Fatalf("UploadRapidWaitTimeoutSeconds = %d，期望 900", got.UploadRapidWaitTimeoutSeconds)
+	if got.UploadRapidWaitTimeoutSeconds != 1800 {
+		t.Fatalf("UploadRapidWaitTimeoutSeconds = %d，期望 1800", got.UploadRapidWaitTimeoutSeconds)
 	}
 	if got.UploadRapidWaitIntervalSeconds != 30 {
 		t.Fatalf("UploadRapidWaitIntervalSeconds = %d，期望 30", got.UploadRapidWaitIntervalSeconds)
+	}
+	if got.UploadRapidWaitMaxIntervalSeconds != 900 {
+		t.Fatalf("UploadRapidWaitMaxIntervalSeconds = %d，期望 900", got.UploadRapidWaitMaxIntervalSeconds)
+	}
+	if got.UploadRapidWaitMaxAttempts != 5 {
+		t.Fatalf("UploadRapidWaitMaxAttempts = %d，期望 5", got.UploadRapidWaitMaxAttempts)
 	}
 	if got.UploadRapidWaitMinSize != 1024 {
 		t.Fatalf("UploadRapidWaitMinSize = %d，期望 1024", got.UploadRapidWaitMinSize)
@@ -223,12 +239,14 @@ func TestUpdateThreadsRequestToModelKeepsOptionalPoliciesWhenOmitted(t *testing.
 		FileListPageSize:          1150,
 	}
 	base := models.SettingUploadRapidWait{
-		UploadRapidWaitEnabled:         1,
-		UploadRapidWaitTimeoutSeconds:  900,
-		UploadRapidWaitIntervalSeconds: 30,
-		UploadRapidWaitMinSize:         1024,
-		UploadRapidWaitForceSize:       2048,
-		UploadRapidWaitSkipUpload:      1,
+		UploadRapidWaitEnabled:            1,
+		UploadRapidWaitTimeoutSeconds:     1800,
+		UploadRapidWaitIntervalSeconds:    30,
+		UploadRapidWaitMaxIntervalSeconds: 900,
+		UploadRapidWaitMaxAttempts:        5,
+		UploadRapidWaitMinSize:            1024,
+		UploadRapidWaitForceSize:          2048,
+		UploadRapidWaitSkipUpload:         1,
 	}
 	baseURLValidityCheck := models.SettingURLValidityCheck{
 		URLValidityCheckEnabled:        0,

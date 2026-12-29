@@ -236,7 +236,10 @@ func publishUploadQueueChanged(task *DbUploadTask, reason string) {
 		payload.UploadPhase = task.UploadPhase
 		payload.UploadResult = string(task.UploadResult)
 		payload.ResumeState = string(task.ResumeState)
-		payload.RapidWaitUntil = task.RapidWaitUntil
+		rapidWaitAttempts := task.RapidWaitAttempts
+		rapidWaitUntil := task.RapidWaitUntil
+		payload.RapidWaitAttempts = &rapidWaitAttempts
+		payload.RapidWaitUntil = &rapidWaitUntil
 		payload.TotalParts = task.TotalParts
 		payload.UploadedParts = task.UploadedParts
 		if task.Source == UploadSourceDirectoryMonitor {

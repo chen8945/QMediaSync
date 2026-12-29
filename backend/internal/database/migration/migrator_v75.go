@@ -2139,6 +2139,14 @@ func migrateV74ToV75SQLite(tx *gorm.DB, inputs v75PreTxInputs) error {
 		dst["auto_check_update"] = b.AutoCheckUpdate
 		dst["auto_update"] = b.AutoUpdate
 		dst["update_check_cron"] = b.UpdateCheckCron
+		resolvedTimeout, maxInterval, maxAttempts := models.ResolveLegacyV74RapidWaitSettings(
+			int(toInt64(old["upload_rapid_wait_enabled"])),
+			int(toInt64(old["upload_rapid_wait_interval_seconds"])),
+			int(toInt64(old["upload_rapid_wait_timeout_seconds"])),
+		)
+		dst["upload_rapid_wait_timeout_seconds"] = int64(resolvedTimeout)
+		dst["upload_rapid_wait_max_interval_seconds"] = int64(maxInterval)
+		dst["upload_rapid_wait_max_attempts"] = int64(maxAttempts)
 		return nil
 	}); err != nil {
 		return err
@@ -3099,6 +3107,8 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 		}
 		for _, field := range []string{
 			"BaiduPanApiQPS", "GithubMirrorURL",
+			"UploadRapidWaitEnabled", "UploadRapidWaitTimeoutSeconds", "UploadRapidWaitIntervalSeconds",
+			"UploadRapidWaitMaxIntervalSeconds", "UploadRapidWaitMaxAttempts",
 			"LogLevel", "LogMaxSizeBytes", "LogMaxBackups", "LogMaxAgeDays",
 			"TrustedOriginsJSON", "TrustedProxiesJSON",
 			"AutoCheckUpdate", "AutoUpdate", "UpdateCheckCron",
@@ -3107,6 +3117,14 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 				if err := tx.Migrator().AddColumn(&models.Settings{}, field); err != nil {
 					return fmt.Errorf("添加 settings.%s 失败：%w", field, err)
 				}
+			}
+		}
+		if tx.Migrator().HasColumn("settings", "upload_rapid_wait_timeout_seconds") {
+			if err := tx.Exec(fmt.Sprintf(
+				`ALTER TABLE settings ALTER COLUMN upload_rapid_wait_timeout_seconds SET DEFAULT %d`,
+				models.DefaultUploadRapidWaitTimeoutSeconds,
+			)).Error; err != nil {
+				return fmt.Errorf("更新 settings.upload_rapid_wait_timeout_seconds 默认值失败：%w", err)
 			}
 		}
 		if tx.Migrator().HasColumn("settings", "min_video_size_bytes") {
@@ -3150,6 +3168,27 @@ func migrateV74ToV75Postgres(tx *gorm.DB, inputs v75PreTxInputs) error {
 			"update_check_cron":    b.UpdateCheckCron,
 		}).Error; err != nil {
 			return fmt.Errorf("回填 settings 新增配置列失败：%w", err)
+		}
+		if err := tx.Exec(`
+			UPDATE settings SET
+				upload_rapid_wait_timeout_seconds = CASE
+					WHEN COALESCE(upload_rapid_wait_enabled, 0) = 0 AND COALESCE(upload_rapid_wait_timeout_seconds, 0) = 0 THEN ?
+					ELSE COALESCE(upload_rapid_wait_timeout_seconds, 0)
+				END,
+				upload_rapid_wait_max_interval_seconds = CASE
+					WHEN COALESCE(upload_rapid_wait_interval_seconds, 0) > ? THEN 0
+					ELSE ?
+				END,
+				upload_rapid_wait_max_attempts = CASE
+					WHEN COALESCE(upload_rapid_wait_enabled, 0) <> 0 AND COALESCE(upload_rapid_wait_timeout_seconds, 0) = 0 THEN 0
+					ELSE ?
+				END`,
+			models.DefaultUploadRapidWaitTimeoutSeconds,
+			models.DefaultUploadRapidWaitMaxIntervalSeconds,
+			models.DefaultUploadRapidWaitMaxIntervalSeconds,
+			models.DefaultUploadRapidWaitMaxAttempts,
+		).Error; err != nil {
+			return fmt.Errorf("回填 settings 秒传等待默认配置失败：%w", err)
 		}
 		if hasOldLogMaxSizeMB {
 			if !inputs.legacyCfg.HasMaxSizeMB {

@@ -1210,6 +1210,14 @@ func v74ToV75RowTransform(
 			dst["auto_check_update"] = defaultSettings.AutoCheckUpdate
 			dst["auto_update"] = defaultSettings.AutoUpdate
 			dst["update_check_cron"] = defaultSettings.UpdateCheckCron
+			resolvedTimeout, maxInterval, maxAttempts := models.ResolveLegacyV74RapidWaitSettings(
+				int(compatToInt64(old["upload_rapid_wait_enabled"])),
+				int(compatToInt64(old["upload_rapid_wait_interval_seconds"])),
+				int(compatToInt64(old["upload_rapid_wait_timeout_seconds"])),
+			)
+			dst["upload_rapid_wait_timeout_seconds"] = int64(resolvedTimeout)
+			dst["upload_rapid_wait_max_interval_seconds"] = int64(maxInterval)
+			dst["upload_rapid_wait_max_attempts"] = int64(maxAttempts)
 			return nil
 		}
 	case "syncs":

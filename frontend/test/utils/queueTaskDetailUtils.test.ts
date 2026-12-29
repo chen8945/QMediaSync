@@ -367,6 +367,24 @@ describe('queueTaskDetailUtils', () => {
     )
     expect(openListFields.map((field) => field.label)).not.toContain('PickCode')
 
+    // 纯按次数模式（rapid_wait_until=0）：展示实时尝试次数但隐藏截止时间
+    const attemptOnlyFields = getFields(
+      buildUploadTaskDetailGroups(
+        createUploadTask({
+          source_type: '115',
+          upload_phase: 'rapid_waiting',
+          rapid_wait_attempts: 2,
+          rapid_wait_until: 0,
+        }),
+      ),
+    )
+    expect(attemptOnlyFields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: '秒传等待尝试次数', value: '2 次' }),
+      ]),
+    )
+    expect(attemptOnlyFields.map((field) => field.label)).not.toContain('秒传等待截止时间')
+
     const otherFields = getFields(
       buildUploadTaskDetailGroups(
         createUploadTask({

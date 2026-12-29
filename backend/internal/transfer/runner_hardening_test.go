@@ -209,15 +209,18 @@ func TestUpload115RapidWaitGuardAndClearsRapidWaitUntil(t *testing.T) {
 			Interval: 5 * time.Second,
 			MinSize:  1024,
 		}
-		if shouldWaitForRapidUpload(initResult, policy, 100) {
+		if v115open.ShouldWaitForRapidUpload(initResult, policy, 100) {
 			t.Fatal("文件小于 MinSize 且未达 ForceSize 时不应进入 rapid_waiting")
 		}
 		policy.ForceSize = 100
-		if !shouldWaitForRapidUpload(initResult, policy, 100) {
+		if !v115open.ShouldWaitForRapidUpload(initResult, policy, 100) {
 			t.Fatal("文件达到 ForceSize 时应允许进入 rapid_waiting")
 		}
-		if shouldWaitForRapidUpload(initResult, v115open.RapidUploadWaitPolicy{Enabled: true, Timeout: 0, Interval: 5 * time.Second}, 2048) {
-			t.Fatal("Timeout <= 0 时不应进入 rapid_waiting")
+		if v115open.ShouldWaitForRapidUpload(initResult, v115open.RapidUploadWaitPolicy{Enabled: true, Timeout: 0, MaxAttempts: 0, Interval: 5 * time.Second}, 2048) {
+			t.Fatal("Timeout <= 0 且 MaxAttempts <= 0 时不应进入 rapid_waiting")
+		}
+		if !v115open.ShouldWaitForRapidUpload(initResult, v115open.RapidUploadWaitPolicy{Enabled: true, Timeout: 0, MaxAttempts: 3, Interval: 5 * time.Second}, 2048) {
+			t.Fatal("纯按次数模式（Timeout == 0 且 MaxAttempts > 0）应允许进入 rapid_waiting")
 		}
 	})
 
@@ -303,6 +306,283 @@ func TestUpload115RapidWaitGuardAndClearsRapidWaitUntil(t *testing.T) {
 					t.Fatalf("退出秒传等待后 task.RapidWaitUntil 应清零：mem=%d db=%d", task.RapidWaitUntil, storedTask.RapidWaitUntil)
 				}
 			})
+		}
+	})
+
+	t.Run("counts_attempts_across_restart_in_attempt_only_mode_and_publishes_live_phase_events", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+
+		localFile := filepath.Join(t.TempDir(), "movie.mkv")
+		if err := os.WriteFile(localFile, []byte("rapid-wait-restart-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := BuildUpload115LocalFileInfo(localFile, "movie.mkv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := &models.DbUploadTask{
+			Source:        models.UploadSourceDirectoryMonitor,
+			SourceType:    models.SourceType115,
+			LocalFullPath: localFile,
+			RemotePathId:  "cid-root",
+			FileName:      "movie.mkv",
+			FileSize:      info.FileSize,
+			Status:        models.UploadStatusUploading,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		session := &models.UploadSession{
+			UploadTaskId:      task.ID,
+			Status:            models.UploadSessionStatusRapidWaiting,
+			RapidWaitAttempts: 1, // 模拟重启前已完成 1 次等待重试
+		}
+		if err := session.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		events, unsubscribe := realtime.GlobalEventHub.Subscribe(16)
+		defer unsubscribe()
+
+		var initCalls atomic.Int32
+		var observedMidDBAttempts int
+		client := v115open.NewClient(9, "", "test-token", "")
+		client.SetTransport(upload115StubTransport(func(r *http.Request) (*http.Response, error) {
+			call := initCalls.Add(1)
+			if call == 3 {
+				// 第 2 次等待重试前，确认第 1 次重试后的 OnAttempt 已把累计次数 2 实时落盘。
+				var midTask models.DbUploadTask
+				if dbErr := db.Db.First(&midTask, task.ID).Error; dbErr == nil {
+					observedMidDBAttempts = midTask.RapidWaitAttempts
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"state":true,"data":{"status":1,"pick_code":"pc-1","bucket":"b","object":"o","target":"U_1_0"}}`)),
+				Request:    r,
+			}, nil
+		}))
+
+		// 纯按次数模式（Timeout=0, MaxAttempts=3），历史已试 1 次，本次仅应多发 2 次 reinit（含入场共 3 次）并跳过上传，且 RapidWaitUntil 保持 0。
+		policy := v115open.RapidUploadWaitPolicy{
+			Enabled:     true,
+			Timeout:     0,
+			Interval:    5 * time.Millisecond,
+			MaxAttempts: 3,
+			SkipUpload:  true,
+		}
+		runner := Open115UploadRunner{}
+		res, err := runner.uploadByInit(t.Context(), task, client, session, info, policy)
+		if err != nil || res.UploadResult != models.UploadResultSkippedAfterRapidWait {
+			t.Fatalf("期望跨重启扣减后达最大次数跳过：res=%+v err=%v", res, err)
+		}
+		if got := initCalls.Load(); got != 3 {
+			t.Fatalf("init 调用次数 = %d，期望 3（1 次入场 + 2 次剩余预算重试）", got)
+		}
+		if observedMidDBAttempts != 2 {
+			t.Fatalf("等待中途实时落盘 rapid_wait_attempts = %d，期望 2", observedMidDBAttempts)
+		}
+		var sawPhaseWithMidAttempt bool
+		for len(events) > 0 {
+			ev := <-events
+			if payload, ok := ev.Data.(realtime.QueueChangedPayload); ok &&
+				payload.TaskID == task.ID &&
+				payload.Reason == "phase_changed" &&
+				payload.UploadPhase == models.UploadPhaseRapidWaiting &&
+				payload.RapidWaitAttempts != nil && *payload.RapidWaitAttempts == 2 &&
+				payload.RapidWaitUntil != nil && *payload.RapidWaitUntil == 0 {
+				sawPhaseWithMidAttempt = true
+			}
+		}
+		if !sawPhaseWithMidAttempt {
+			t.Fatal("未收到非节流 phase_changed 事件携带实时 rapid_wait_attempts=2 与 rapid_wait_until=0")
+		}
+		var storedTask models.DbUploadTask
+		if err := db.Db.First(&storedTask, task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if storedTask.RapidWaitAttempts != 3 || storedTask.RapidWaitUntil != 0 {
+			t.Fatalf("任务等待状态异常：attempts=%d until=%d，期望 3 / 0", storedTask.RapidWaitAttempts, storedTask.RapidWaitUntil)
+		}
+		var storedSession models.UploadSession
+		if err := db.Db.First(&storedSession, session.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if storedSession.Status == models.UploadSessionStatusRapidWaiting {
+			t.Fatalf("退出秒传等待后 session.Status 不应残留 rapid_waiting：%s", storedSession.Status)
+		}
+	})
+
+	t.Run("replace_conflict_forces_upload_when_max_attempts_exhausted_and_resets_session_on_error_or_cancel", func(t *testing.T) {
+		setupUpload115ProcessedTestDB(t)
+
+		localFile := filepath.Join(t.TempDir(), "conflict.mkv")
+		if err := os.WriteFile(localFile, []byte("replace-conflict-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		info, err := BuildUpload115LocalFileInfo(localFile, "conflict.mkv")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 覆盖冲突已删远端旧文件且历史次数已达上限（alreadyExhausted）：绝不跳过上传，也不重复 init，直接进入真实分片上传取 token。
+		task := &models.DbUploadTask{
+			Source:               models.UploadSourceDirectoryMonitor,
+			SourceType:           models.SourceType115,
+			LocalFullPath:        localFile,
+			RemotePathId:         "cid-root",
+			ReplacedRemoteFileId: "old-remote-file-id",
+			FileName:             "conflict.mkv",
+			FileSize:             info.FileSize,
+			Status:               models.UploadStatusUploading,
+		}
+		if err := db.Db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		session := &models.UploadSession{
+			UploadTaskId:      task.ID,
+			Status:            models.UploadSessionStatusInit,
+			RapidWaitAttempts: 5,
+		}
+		if err := session.Save(); err != nil {
+			t.Fatal(err)
+		}
+		var conflictInitCalls, tokenCalls atomic.Int32
+		client := v115open.NewClient(9, "", "test-token", "")
+		client.SetTransport(upload115StubTransport(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/open/upload/init":
+				conflictInitCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"state":true,"data":{"status":1,"pick_code":"pc-1","bucket":"b","object":"o","target":"U_1_0"}}`)),
+					Request:    r,
+				}, nil
+			case "/open/upload/get_token":
+				tokenCalls.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"state":false,"code":500,"message":"stop_at_real_upload"}`)),
+					Request:    r,
+				}, nil
+			default:
+				return nil, fmt.Errorf("意外请求：%s", r.URL.Path)
+			}
+		}))
+
+		res, err := (Open115UploadRunner{}).uploadByInit(t.Context(), task, client, session, info, v115open.RapidUploadWaitPolicy{
+			Enabled:     true,
+			Timeout:     0,
+			Interval:    5 * time.Millisecond,
+			MaxAttempts: 5,
+			SkipUpload:  true,
+		})
+		if err == nil || tokenCalls.Load() != 1 || conflictInitCalls.Load() != 1 || res.UploadResult == models.UploadResultSkippedAfterRapidWait {
+			t.Fatalf("覆盖冲突达最大次数应零重试直接进入真实上传：initCalls=%d tokenCalls=%d res=%+v err=%v",
+				conflictInitCalls.Load(), tokenCalls.Load(), res, err)
+		}
+
+		// 2. 等待期间非取消错误应将 session.Status 置为 failed，避免列表误水合为「等待秒传」。
+		failTask := &models.DbUploadTask{
+			Source:        models.UploadSourceDirectoryMonitor,
+			SourceType:    models.SourceType115,
+			LocalFullPath: localFile,
+			RemotePathId:  "cid-root",
+			FileName:      "fail.mkv",
+			FileSize:      info.FileSize,
+			Status:        models.UploadStatusUploading,
+		}
+		if err := db.Db.Create(failTask).Error; err != nil {
+			t.Fatal(err)
+		}
+		failSession := &models.UploadSession{UploadTaskId: failTask.ID, Status: models.UploadSessionStatusInit}
+		if err := failSession.Save(); err != nil {
+			t.Fatal(err)
+		}
+		var failCalls atomic.Int32
+		failClient := v115open.NewClient(9, "", "test-token", "")
+		failClient.SetTransport(upload115StubTransport(func(r *http.Request) (*http.Response, error) {
+			if failCalls.Add(1) == 1 {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"state":true,"data":{"status":1,"pick_code":"pc-1","bucket":"b","object":"o","target":"U_1_0"}}`)),
+					Request:    r,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"state":false,"code":403,"message":"forbidden"}`)),
+				Request:    r,
+			}, nil
+		}))
+		_, err = (Open115UploadRunner{}).uploadByInit(t.Context(), failTask, failClient, failSession, info, v115open.RapidUploadWaitPolicy{
+			Enabled:     true,
+			Timeout:     5 * time.Second,
+			Interval:    5 * time.Millisecond,
+			MaxAttempts: 3,
+		})
+		if err == nil {
+			t.Fatal("等待期间上游返回 403 应返回错误")
+		}
+		if failSession.Status != models.UploadSessionStatusFailed {
+			t.Fatalf("非取消错误后 session.Status = %s，期望 failed", failSession.Status)
+		}
+
+		// 3. 等待期间收到签名拒绝（status=8，WaitForRapidUpload 无错返回）也必须将 session.Status 置为 failed，不残留 rapid_waiting。
+		signTask := &models.DbUploadTask{
+			Source:        models.UploadSourceDirectoryMonitor,
+			SourceType:    models.SourceType115,
+			LocalFullPath: localFile,
+			RemotePathId:  "cid-root",
+			FileName:      "sign-reject.mkv",
+			FileSize:      info.FileSize,
+			Status:        models.UploadStatusUploading,
+		}
+		if err := db.Db.Create(signTask).Error; err != nil {
+			t.Fatal(err)
+		}
+		signSession := &models.UploadSession{UploadTaskId: signTask.ID, Status: models.UploadSessionStatusInit}
+		if err := signSession.Save(); err != nil {
+			t.Fatal(err)
+		}
+		var signCalls atomic.Int32
+		signClient := v115open.NewClient(9, "", "test-token", "")
+		signClient.SetTransport(upload115StubTransport(func(r *http.Request) (*http.Response, error) {
+			if signCalls.Add(1) == 1 {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"state":true,"data":{"status":1,"pick_code":"pc-1","bucket":"b","object":"o","target":"U_1_0"}}`)),
+					Request:    r,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"state":true,"data":{"status":8}}`)),
+				Request:    r,
+			}, nil
+		}))
+		_, err = (Open115UploadRunner{}).uploadByInit(t.Context(), signTask, signClient, signSession, info, v115open.RapidUploadWaitPolicy{
+			Enabled:     true,
+			Timeout:     5 * time.Second,
+			Interval:    5 * time.Millisecond,
+			MaxAttempts: 3,
+		})
+		if err == nil {
+			t.Fatal("等待期间收到签名拒绝应返回错误")
+		}
+		var storedSignSession models.UploadSession
+		if err := db.Db.First(&storedSignSession, signSession.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if storedSignSession.Status != models.UploadSessionStatusFailed {
+			t.Fatalf("签名拒绝后 session.Status = %s，期望 failed", storedSignSession.Status)
 		}
 	})
 }

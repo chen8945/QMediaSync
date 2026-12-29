@@ -160,20 +160,22 @@ type PlaybackSnapshot struct {
 
 // TransferSnapshot 表示上传下载并发与秒传等待策略的不可变快照。
 type TransferSnapshot struct {
-	DownloadThreads                int
-	UploadThreads                  int
-	FileDetailThreads              int
-	OpenlistQPS                    int
-	OpenlistRetry                  int
-	OpenlistRetryDelaySeconds      int
-	BaiduPanAPIQPS                 int
-	FileListPageSize               int
-	UploadRapidWaitEnabled         bool
-	UploadRapidWaitTimeoutSeconds  int
-	UploadRapidWaitIntervalSeconds int
-	UploadRapidWaitMinSize         int64
-	UploadRapidWaitForceSize       int64
-	UploadRapidWaitSkipUpload      bool
+	DownloadThreads                   int
+	UploadThreads                     int
+	FileDetailThreads                 int
+	OpenlistQPS                       int
+	OpenlistRetry                     int
+	OpenlistRetryDelaySeconds         int
+	BaiduPanAPIQPS                    int
+	FileListPageSize                  int
+	UploadRapidWaitEnabled            bool
+	UploadRapidWaitTimeoutSeconds     int
+	UploadRapidWaitIntervalSeconds    int
+	UploadRapidWaitMaxIntervalSeconds int
+	UploadRapidWaitMaxAttempts        int
+	UploadRapidWaitMinSize            int64
+	UploadRapidWaitForceSize          int64
+	UploadRapidWaitSkipUpload         bool
 }
 
 // AdvancedSnapshot 表示外部网络地址的不可变快照。
@@ -244,15 +246,18 @@ func DefaultAppSettingsSnapshot() AppSettingsSnapshot {
 			URLValidityCheckTimeoutSeconds: 3,
 		},
 		Transfer: TransferSnapshot{
-			DownloadThreads:                1,
-			UploadThreads:                  1,
-			FileDetailThreads:              3,
-			OpenlistQPS:                    3,
-			OpenlistRetry:                  1,
-			OpenlistRetryDelaySeconds:      60,
-			BaiduPanAPIQPS:                 3,
-			FileListPageSize:               1150,
-			UploadRapidWaitIntervalSeconds: 60,
+			DownloadThreads:                   1,
+			UploadThreads:                     1,
+			FileDetailThreads:                 3,
+			OpenlistQPS:                       3,
+			OpenlistRetry:                     1,
+			OpenlistRetryDelaySeconds:         60,
+			BaiduPanAPIQPS:                    3,
+			FileListPageSize:                  1150,
+			UploadRapidWaitTimeoutSeconds:     1800,
+			UploadRapidWaitIntervalSeconds:    60,
+			UploadRapidWaitMaxIntervalSeconds: 900,
+			UploadRapidWaitMaxAttempts:        5,
 		},
 		Advanced: AdvancedSnapshot{},
 		UpdatePolicy: UpdatePolicySnapshot{

@@ -48,8 +48,10 @@ const threadSettings = {
   baidupan_api_qps: 3,
   file_list_page_size: 1000,
   upload_rapid_wait_enabled: 0,
-  upload_rapid_wait_timeout_seconds: 0,
+  upload_rapid_wait_timeout_seconds: 1800,
   upload_rapid_wait_interval_seconds: 60,
+  upload_rapid_wait_max_interval_seconds: 900,
+  upload_rapid_wait_max_attempts: 5,
   upload_rapid_wait_min_size: 0,
   upload_rapid_wait_force_size: 0,
   upload_rapid_wait_skip_upload: 0,
@@ -714,8 +716,10 @@ describe('并发与限流数值校验', () => {
     const fullThreadSettings = {
       ...threadSettings,
       upload_rapid_wait_enabled: 1,
-      upload_rapid_wait_timeout_seconds: 120,
-      upload_rapid_wait_interval_seconds: 30,
+      upload_rapid_wait_timeout_seconds: 1800,
+      upload_rapid_wait_interval_seconds: 60,
+      upload_rapid_wait_max_interval_seconds: 900,
+      upload_rapid_wait_max_attempts: 5,
       upload_rapid_wait_min_size: 100 * 1024 * 1024,
       upload_rapid_wait_force_size: 500 * 1024 * 1024,
       upload_rapid_wait_skip_upload: 0,
@@ -727,8 +731,8 @@ describe('并发与限流数值校验', () => {
     )
 
     const numberInputs = wrapper.findAllComponents({ name: 'ElInputNumber' })
-    expect(numberInputs).toHaveLength(12)
-    expect(numberInputs.filter((control) => control.props('precision') === 0)).toHaveLength(10)
+    expect(numberInputs).toHaveLength(14)
+    expect(numberInputs.filter((control) => control.props('precision') === 0)).toHaveLength(12)
 
     const cases = [
       {
@@ -736,8 +740,10 @@ describe('并发与限流数值校验', () => {
         expectedError: '百度网盘接口每秒请求数量必须是整数',
       },
       { label: '最小等待文件大小', expectedError: '最小等待文件大小必须是大于等于 0 的有效数字' },
-      { label: '等待间隔', expectedError: '等待间隔必须是整数' },
+      { label: '初始等待间隔', expectedError: '初始等待间隔必须是整数' },
+      { label: '最大等待间隔', expectedError: '最大等待间隔必须是整数' },
       { label: '等待超时', expectedError: '等待超时必须是整数' },
+      { label: '最大等待次数', expectedError: '最大等待次数必须是整数' },
       { label: '同时下载任务数量', expectedError: '同时下载任务数量必须是整数' },
       {
         label: '文件列表每页查询数量',

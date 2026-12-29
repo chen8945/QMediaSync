@@ -132,7 +132,7 @@
           <SettingRow
             label="强制等待文件大小"
             prop="uploadRapidWaitForceSizeMiB"
-            description="达到该大小的文件会等待到超时，设置为 0 表示不启用强制等待"
+            description="达到该大小的文件忽略最小大小限制强制进入秒传等待，进入后仍遵循次数与时长上限；设置为 0 表示不启用"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -154,14 +154,14 @@
           </SettingRow>
 
           <SettingRow
-            label="等待间隔"
+            label="初始等待间隔"
             prop="uploadRapidWaitIntervalSeconds"
-            description="未命中秒传时每隔多少秒重试一次，间隔越短越快发现秒传，接口请求也会更多"
+            description="未命中秒传时的初始重试间隔；当最大等待间隔大于该值时自动按 2 倍递增并叠加 ±10% 抖动"
           >
             <div class="setting-number-control">
               <el-input-number
                 v-model="formData.uploadRapidWaitIntervalSeconds"
-                aria-label="等待间隔（秒）"
+                aria-label="初始等待间隔（秒）"
                 :min="RAPID_WAIT_LIMITS.intervalSeconds.min"
                 :max="RAPID_WAIT_LIMITS.intervalSeconds.max"
                 :step="10"
@@ -175,9 +175,30 @@
           </SettingRow>
 
           <SettingRow
+            label="最大等待间隔"
+            prop="uploadRapidWaitMaxIntervalSeconds"
+            description="退避递增的封顶间隔；设置为 0 或等于初始等待间隔时保持固定间隔不递增"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitMaxIntervalSeconds"
+                aria-label="最大等待间隔（秒）"
+                :min="RAPID_WAIT_LIMITS.maxIntervalSeconds.min"
+                :max="RAPID_WAIT_LIMITS.maxIntervalSeconds.max"
+                :step="60"
+                :precision="0"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+              />
+              <span class="field-unit">秒</span>
+            </div>
+          </SettingRow>
+
+          <SettingRow
             label="等待超时"
             prop="uploadRapidWaitTimeoutSeconds"
-            description="最长等待时间，到点即停止等待；设置为 0 表示不等待，未命中秒传时直接进入真实上传"
+            description="最长等待时长，与最大等待次数先到先触发；设置为 0 表示不限时长，两者均设为 0 表示不等待"
           >
             <div class="setting-number-control">
               <el-input-number
@@ -196,13 +217,34 @@
           </SettingRow>
 
           <SettingRow
-            label="超时后跳过真实上传"
+            label="最大等待次数"
+            prop="uploadRapidWaitMaxAttempts"
+            description="最多重复尝试秒传的次数（跨重启累计），与等待超时先到先触发；设置为 0 表示不限次数"
+          >
+            <div class="setting-number-control">
+              <el-input-number
+                v-model="formData.uploadRapidWaitMaxAttempts"
+                aria-label="最大等待次数（次）"
+                :min="RAPID_WAIT_LIMITS.maxAttempts.min"
+                :max="RAPID_WAIT_LIMITS.maxAttempts.max"
+                :step="1"
+                :precision="0"
+                :disabled="loading || !formData.uploadRapidWaitEnabled"
+                controls-position="right"
+                class="setting-number-input qms-tabular"
+              />
+              <span class="field-unit">次</span>
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label="等待结束后跳过真实上传"
             prop="uploadRapidWaitSkipUpload"
-            description="开启后，秒传等待超时不会进入分片上传，该任务不会生成后续 STRM"
+            description="开启后，达到等待超时或最大次数仍未命中秒传时不会进入分片上传，该任务不会生成后续 STRM"
           >
             <el-switch
               v-model="formData.uploadRapidWaitSkipUpload"
-              aria-label="超时后跳过真实上传"
+              aria-label="等待结束后跳过真实上传"
               :active-value="true"
               :inactive-value="false"
               :disabled="loading || !formData.uploadRapidWaitEnabled"
@@ -403,6 +445,8 @@ interface TransferFormState {
   uploadRapidWaitEnabled: boolean
   uploadRapidWaitTimeoutSeconds: OptionalNumber
   uploadRapidWaitIntervalSeconds: OptionalNumber
+  uploadRapidWaitMaxIntervalSeconds: OptionalNumber
+  uploadRapidWaitMaxAttempts: OptionalNumber
   uploadRapidWaitMinSizeMiB: OptionalNumber
   uploadRapidWaitForceSizeMiB: OptionalNumber
   uploadRapidWaitSkipUpload: boolean
@@ -427,8 +471,10 @@ const formData = reactive<TransferFormState>({
   baiduPanApiQPS: DEFAULT_BAIDUPAN_API_QPS,
   fileListPageSize: 1150,
   uploadRapidWaitEnabled: false,
-  uploadRapidWaitTimeoutSeconds: 0,
+  uploadRapidWaitTimeoutSeconds: 1800,
   uploadRapidWaitIntervalSeconds: 60,
+  uploadRapidWaitMaxIntervalSeconds: 900,
+  uploadRapidWaitMaxAttempts: 5,
   uploadRapidWaitMinSizeMiB: 0,
   uploadRapidWaitForceSizeMiB: 0,
   uploadRapidWaitSkipUpload: false,
@@ -481,8 +527,10 @@ const applyTransferResponse = (settings: TransferProviderSettings) => {
   formData.baiduPanApiQPS = settings.baidupan_api_qps || DEFAULT_BAIDUPAN_API_QPS
   formData.fileListPageSize = settings.file_list_page_size || 1150
   formData.uploadRapidWaitEnabled = settings.upload_rapid_wait_enabled === 1
-  formData.uploadRapidWaitTimeoutSeconds = settings.upload_rapid_wait_timeout_seconds || 0
+  formData.uploadRapidWaitTimeoutSeconds = settings.upload_rapid_wait_timeout_seconds ?? 0
   formData.uploadRapidWaitIntervalSeconds = settings.upload_rapid_wait_interval_seconds || 60
+  formData.uploadRapidWaitMaxIntervalSeconds = settings.upload_rapid_wait_max_interval_seconds ?? 0
+  formData.uploadRapidWaitMaxAttempts = settings.upload_rapid_wait_max_attempts ?? 0
   Object.assign(minSizeBaseline, createLosslessMiBBaseline(settings.upload_rapid_wait_min_size))
   Object.assign(forceSizeBaseline, createLosslessMiBBaseline(settings.upload_rapid_wait_force_size))
   formData.uploadRapidWaitMinSizeMiB = minSizeBaseline.displayMiB
@@ -603,17 +651,35 @@ function buildValidatedTransferPayload():
       formData.uploadRapidWaitIntervalSeconds,
       RAPID_WAIT_LIMITS.intervalSeconds.min,
       RAPID_WAIT_LIMITS.intervalSeconds.max,
-      '等待间隔',
+      '初始等待间隔',
+    ) ??
+    validateIntegerRange(
+      formData.uploadRapidWaitMaxIntervalSeconds,
+      RAPID_WAIT_LIMITS.maxIntervalSeconds.min,
+      RAPID_WAIT_LIMITS.maxIntervalSeconds.max,
+      '最大等待间隔',
     ) ??
     validateIntegerRange(
       formData.uploadRapidWaitTimeoutSeconds,
       RAPID_WAIT_LIMITS.timeoutSeconds.min,
       RAPID_WAIT_LIMITS.timeoutSeconds.max,
       '等待超时',
+    ) ??
+    validateIntegerRange(
+      formData.uploadRapidWaitMaxAttempts,
+      RAPID_WAIT_LIMITS.maxAttempts.min,
+      RAPID_WAIT_LIMITS.maxAttempts.max,
+      '最大等待次数',
     )
 
   if (error) {
     return { error }
+  }
+
+  const intervalSeconds = formData.uploadRapidWaitIntervalSeconds as number
+  const maxIntervalSeconds = formData.uploadRapidWaitMaxIntervalSeconds as number
+  if (maxIntervalSeconds > 0 && maxIntervalSeconds < intervalSeconds) {
+    return { error: '最大等待间隔不能小于初始等待间隔' }
   }
 
   return {
@@ -628,7 +694,9 @@ function buildValidatedTransferPayload():
       file_list_page_size: formData.fileListPageSize as number,
       upload_rapid_wait_enabled: formData.uploadRapidWaitEnabled ? 1 : 0,
       upload_rapid_wait_timeout_seconds: formData.uploadRapidWaitTimeoutSeconds as number,
-      upload_rapid_wait_interval_seconds: formData.uploadRapidWaitIntervalSeconds as number,
+      upload_rapid_wait_interval_seconds: intervalSeconds,
+      upload_rapid_wait_max_interval_seconds: maxIntervalSeconds,
+      upload_rapid_wait_max_attempts: formData.uploadRapidWaitMaxAttempts as number,
       upload_rapid_wait_min_size: resolveLosslessBytes(
         minSizeBaseline,
         formData.uploadRapidWaitMinSizeMiB,

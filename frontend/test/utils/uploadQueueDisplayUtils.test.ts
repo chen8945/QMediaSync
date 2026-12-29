@@ -45,7 +45,7 @@ describe('uploadQueueDisplayUtils', () => {
     expect(getUploadResultLabel({ upload_result: 'remote_exists' })).toBe('远端已存在')
     expect(getUploadResultLabel({ upload_result: 'multipart_uploaded' })).toBe('上传完成')
     expect(getUploadResultLabel({ upload_result: 'skipped_after_rapid_wait' })).toBe(
-      '秒传等待超时，已跳过上传',
+      '秒传等待已结束，已跳过上传',
     )
   })
 
@@ -183,7 +183,9 @@ describe('uploadQueueDisplayUtils', () => {
       uploaded_bytes: 50,
       progress_percent: 50,
       upload_speed_bytes: 1024,
-      upload_phase: 'multipart_uploading',
+      upload_phase: 'rapid_waiting',
+      rapid_wait_attempts: 3,
+      rapid_wait_until: 1_700_000_060_000,
     })
 
     expect(patched).toBe(true)
@@ -191,9 +193,25 @@ describe('uploadQueueDisplayUtils', () => {
       uploaded_bytes: 50,
       progress_percent: 50,
       upload_speed_bytes: 1024,
-      upload_phase: 'multipart_uploading',
+      upload_phase: 'rapid_waiting',
+      rapid_wait_attempts: 3,
+      rapid_wait_until: 1_700_000_060_000,
     })
     expect(rows[1].uploaded_bytes).toBe(0)
+
+    // 显式下发 0 必须能清零已残留的尝试次数与截止时间（纯按次数模式或文件变更重置会话）
+    expect(
+      applyUploadQueuePatch(rows, {
+        task_id: 7,
+        upload_phase: 'rapid_waiting',
+        rapid_wait_attempts: 0,
+        rapid_wait_until: 0,
+      }),
+    ).toBe(true)
+    expect(rows[0]).toMatchObject({
+      rapid_wait_attempts: 0,
+      rapid_wait_until: 0,
+    })
   })
 
   it('局部合并目录监控源文件清理状态 patch 并清空旧错误', () => {

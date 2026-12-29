@@ -50,7 +50,8 @@ type QueueChangedPayload struct {
 	UploadPhase         string  `json:"upload_phase,omitempty"`
 	UploadResult        string  `json:"upload_result,omitempty"`
 	ResumeState         string  `json:"resume_state,omitempty"`
-	RapidWaitUntil      int64   `json:"rapid_wait_until,omitempty"`
+	RapidWaitAttempts   *int    `json:"rapid_wait_attempts,omitempty"`
+	RapidWaitUntil      *int64  `json:"rapid_wait_until,omitempty"`
 	TotalParts          int     `json:"total_parts,omitempty"`
 	UploadedParts       int     `json:"uploaded_parts,omitempty"`
 	SourceCleanupStatus string  `json:"source_cleanup_status,omitempty"`
