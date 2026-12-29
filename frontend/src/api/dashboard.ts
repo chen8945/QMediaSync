@@ -12,9 +12,10 @@ export interface Announcement {
 
 export interface HourlyStat {
   hour_ts: number
+  hour_local: string
   total_requests: number
   throttled_requests: number
-  avg_duration: number
+  avg_duration: number | null
 }
 
 export interface HourlyStatsData {
@@ -30,7 +31,7 @@ export interface DailyStat {
   date: string
   total_requests: number
   throttled_requests: number
-  avg_duration: number
+  avg_duration: number | null
 }
 
 export interface DailyStatsData {
@@ -177,13 +178,6 @@ export interface DashboardSummary {
   onboarding: DashboardOnboardingSummary
 }
 
-const formatLocalDateParam = (date: Date): string => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 export async function fetchAnnouncements(http: AxiosInstance): Promise<Announcement[]> {
   return (
     unwrapResponse(await http.get<APIResponse<Announcement[] | null>>(`${SERVER_URL}/announce`))
@@ -214,37 +208,22 @@ export async function fetchHourlyStats(
   signal?: AbortSignal,
 ): Promise<HourlyStatsData | null> {
   return unwrapResponse(
-    await http.get<APIResponse<HourlyStatsData | null>>(
-      `${SERVER_URL}/115/stats/hourly`,
-      signal ? { signal } : undefined,
-    ),
+    await http.get<APIResponse<HourlyStatsData | null>>(`${SERVER_URL}/115/stats/hourly`, {
+      params: { range: '24h' },
+      signal,
+    }),
   ).data
 }
 
 export async function fetchDailyRequestStats(
   http: AxiosInstance,
-  days?: number,
   signal?: AbortSignal,
 ): Promise<DailyStatsData | null> {
-  let params: { start_date: string; end_date: string } | undefined
-  if (typeof days === 'number' && Number.isFinite(days) && days > 0) {
-    const endDate = new Date()
-    const startDate = new Date(endDate)
-    startDate.setDate(endDate.getDate() - Math.max(0, Math.floor(days) - 1))
-    params = {
-      start_date: formatLocalDateParam(startDate),
-      end_date: formatLocalDateParam(endDate),
-    }
-  }
-  const config =
-    params || signal
-      ? {
-          ...(params ? { params } : {}),
-          ...(signal ? { signal } : {}),
-        }
-      : undefined
   return unwrapResponse(
-    await http.get<APIResponse<DailyStatsData | null>>(`${SERVER_URL}/115/stats/daily`, config),
+    await http.get<APIResponse<DailyStatsData | null>>(`${SERVER_URL}/115/stats/daily`, {
+      params: { range: '7d' },
+      signal,
+    }),
   ).data
 }
 

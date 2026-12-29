@@ -17,6 +17,7 @@
 | **飞牛 FPK** | 飞牛 fnOS 原生应用 | 平台共享目录下的 `config/`（路径由 `TRIM_*` 注入） |
 
 - **启动清理与目录保护**：正常启动取得 `.qmediasync.lock` 后、后台与 HTTP 启动前自动清理备份命名临时文件（保留正式 ZIP、配置与未知目录）。`config.yaml`、SQLite、密钥、日志与备份均位于配置目录，升级或迁机必须完整保留；旧内嵌 PG 状态见 [旧内嵌数据库](database.md#旧内嵌数据库)。全平台发布包均为纯 Go `CGO_ENABLED=0` 构建（`modernc.org/sqlite`、`internal/platform` 与标准库 HTTP/SSE）。
+- **运行时区**遵循进程运行环境。Linux 原生及容器进程优先使用 `TZ`，未设置时读取环境内的 `/etc/localtime`，Windows 使用系统时区。官方 Docker 镜像默认 `TZ=Asia/Shanghai`，可在部署时覆盖。Cron、按日统计及服务端生成的本地时间文本使用此时区。升级前若计划任务依赖北京时间，请确认服务的运行时区。数据库中的 Unix 毫秒时间戳仍代表绝对时刻。
 - **默认端口与 TLS 证书**：默认暴露 HTTP `12333`（Web）、HTTPS `12332`（Web）、HTTP `8095`（Emby 302）、HTTPS `8094`（Emby 302）；飞牛反代按需使用固定 HTTP `9005` / HTTPS `9006`（默认关闭）。仅当 `helpers.ResolveTLSCertPair()` 找到成对 `server.crt`/`server.key` 时才开启对应 HTTPS 监听；已有 HTTPS 端口的证书热重载（`CertReloader`）与 Emby 302 热生效设置见 [配置、密钥与日志](configuration.md)。
 
 ## Docker

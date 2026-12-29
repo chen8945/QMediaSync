@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
 
@@ -39,7 +41,8 @@ func logFailure(c *gin.Context, response APIResponse[any], cause error, secrets 
 	if response.Status == http.StatusServiceUnavailable && (response.ErrorCode == "DATABASE_MAINTENANCE" || cause == nil) {
 		internalFailure = false
 	}
-	if internalFailure || writeFailed {
+	clientCanceled := errors.Is(cause, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
+	if !clientCanceled && (internalFailure || writeFailed) {
 		level = helpers.LogLevelError
 	}
 	const format = "API 请求失败 instance=%s method=%s path=%q status=%d error_code=%s cause=%q"

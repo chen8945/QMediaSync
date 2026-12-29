@@ -44,6 +44,8 @@
 | 同步目录自定义 Cron | `enable_cron=true` 且 `sync_paths.cron` 非空 | 由 `SyncCron` 独立注册并入队 |
 | `POST /api/sync/manual` | 临时目录（`is_file=false`）或单文件（`is_file=true`） | 目录以临时任务进入来源队列；单文件以 `source=manual` 直接入队 `StrmGenerationPipeline` |
 
+普通 Cron 表达式按[服务端运行时区](../operations/deployment.md#部署选择与持久化边界)解释。
+
 - **互斥与代次隔离**：STRM 与刮削均执行全局／自定义 Cron 互斥（配置自定义表达式的目录由自定义 Cron 管理，全局跳过）；保存配置先完整读取校验再按代次发布，未变条目保留下次执行时间，非定时字段修改不推迟 `@every` 计划，应用失败通过 `warnings` 反馈而不回滚已提交数据。
 - **任务调度正交性**：媒体库 Cron（`scheduler/cron/media_library.go`）拥有独立的 Emby/Jellyfin 固定 EntryID，普通保存仅重载本端且不取消在途同步；全局整点维护同时清理请求统计并调用 `playback.CleanupStaleScheduled` 执行 115 多端播放维护（不创建 `sync` 记录，关闭开关即跳过，细节见 [115 多端播放链路](playback-and-preload.md#115-多端播放链路)）；媒体刷新与 Webhook 由 [媒体库同步](emby-library-sync.md) 独立执行。
 

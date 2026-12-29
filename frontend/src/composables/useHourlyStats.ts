@@ -13,8 +13,6 @@ export type { DailyStat, DailyStatsData, HourlyStat, HourlyStatsData } from '@/a
 
 export type RequestStatsRange = '24h' | '7d'
 
-const DAILY_STATS_RANGE_DAYS = 7
-
 export function useHourlyStats() {
   const http = useHttpClient()
   const requestGate = useActiveRequestGate()
@@ -60,7 +58,7 @@ export function useHourlyStats() {
         hourlyStats.value = result
         hasLoadedByRange['24h'] = true
       } else {
-        const result = await fetchDailyRequestStats(http, DAILY_STATS_RANGE_DAYS, controller.signal)
+        const result = await fetchDailyRequestStats(http, controller.signal)
         if (!requestGate.isCurrent(requestId)) return
         dailyStats.value = result
         hasLoadedByRange['7d'] = true

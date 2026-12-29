@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HourlyStatsChart from '@/components/dashboard/HourlyStatsChart.vue'
 import type { HourlyStatsData } from '@/api/dashboard'
 import { httpKey } from '@/http/client'
-import { formatDateTime } from '@/utils/timeUtils'
 
 enableAutoUnmount(afterEach)
-const start = 1795996800000
+const start = Date.UTC(2026, 10, 30, 18)
+const firstHour = '2026-11-30 23:30:00'
+const secondHour = '2026-12-01 00:30:00'
 const data = (hours: HourlyStatsData['hourly_stats']): HourlyStatsData => ({
   start_date: '2026-11-30',
   end_date: '2026-12-01',
@@ -17,8 +18,20 @@ const data = (hours: HourlyStatsData['hourly_stats']): HourlyStatsData => ({
   query_time_range_days: 1,
 })
 const hours = [
-  { hour_ts: start, total_requests: 12, throttled_requests: 2, avg_duration: 80.4 },
-  { hour_ts: start + 3600000, total_requests: 40, throttled_requests: 6, avg_duration: 200 },
+  {
+    hour_ts: start,
+    hour_local: '2026-11-30T23:30:00+05:30',
+    total_requests: 12,
+    throttled_requests: 2,
+    avg_duration: 80.4,
+  },
+  {
+    hour_ts: start + 3600000,
+    hour_local: '2026-12-01T00:30:00+05:30',
+    total_requests: 40,
+    throttled_requests: 6,
+    avg_duration: 200,
+  },
 ]
 const response = (value: HourlyStatsData | null) => ({
   status: 200,
@@ -87,13 +100,13 @@ describe('首页小时趋势', () => {
     const { wrapper } = await render()
     const plot = wrapper.get('.chart-plot[role="group"]')
     await plot.trigger('keydown', { key: 'ArrowRight' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     await plot.trigger('keydown', { key: 'End' })
     const detail = wrapper.get('[aria-live="polite"]')
-    expect(detail.get('time').text()).toBe(formatDateTime(hours[1]!.hour_ts))
+    expect(detail.get('time').text()).toBe(secondHour)
     expect(detail.findAll('dd').map((item) => item.text())).toEqual(['40 次', '6 次', '200 ms'])
     await plot.trigger('keydown', { key: 'ArrowLeft' })
-    expect(detail.get('time').text()).toBe(formatDateTime(start))
+    expect(detail.get('time').text()).toBe(firstHour)
     await plot.trigger('keydown', { key: 'Home' })
     await plot.trigger('keydown', { key: 'ArrowLeft' })
     expect(detail.findAll('dd')[2]!.text()).toBe('80.4 ms')
@@ -115,12 +128,12 @@ describe('首页小时趋势', () => {
     const svg = wrapper.get('svg[role="img"]')
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
     await flushAnimationFrame()
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     await svg.trigger('pointerleave', { pointerType: 'mouse' })
     expect(wrapper.find('time').exists()).toBe(false)
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'touch' })
     await svg.trigger('pointerleave', { pointerType: 'touch' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
   })
 
   it('鼠标 pointermove 使用 rAF 节流合并同帧读取，并在移出或卸载时取消待执行帧', async () => {
@@ -161,7 +174,7 @@ describe('首页小时趋势', () => {
     firstCallback(16)
     await nextTick()
     expect(rectSpy).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
 
     // 同一帧内移动后立刻移出图表，应取消尚未执行的 rAF，不复活悬停态
     await svg.trigger('pointermove', { clientX: 80, pointerType: 'mouse' })
@@ -233,7 +246,7 @@ describe('首页小时趋势', () => {
     reject(new Error('offline'))
     await flushPromises()
     expect(wrapper.find('svg[role="img"]').exists()).toBe(true)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
     expect(refresh.attributes('disabled')).toBeUndefined()
     get.mockResolvedValueOnce(response(null))
     await refresh.trigger('click')
@@ -256,17 +269,17 @@ describe('首页小时趋势', () => {
 
     const svg = wrapper.get('svg[role="img"]')
     await svg.trigger('pointerdown', { clientX: 80, pointerType: 'mouse' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
 
     // 锁定态下鼠标滑过其他柱条或移出图表不改变已锁定读数
     await svg.trigger('pointermove', { clientX: 240, pointerType: 'mouse' })
     await svg.trigger('pointerleave', { pointerType: 'mouse' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
 
     // 点击其他柱条切换锁定，再次点击同一柱条解除锁定
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
     await svg.trigger('pointerdown', { clientX: 240, pointerType: 'mouse' })
     expect(wrapper.find('time').exists()).toBe(false)
     expect(wrapper.find('.chart-detail').exists()).toBe(true)
@@ -283,7 +296,7 @@ describe('首页小时趋势', () => {
 
     const svg = wrapper.get('svg[role="img"]')
     await svg.trigger('pointerdown', { clientX: 80, pointerType: 'mouse' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
 
     const requestBars = wrapper.findAll('rect.requests.bar')
     expect(requestBars[0]!.classes()).toContain('is-active')
@@ -291,7 +304,7 @@ describe('首页小时趋势', () => {
 
     // 切换图例或点击刷新导致图表失焦时，保留已锁定读数
     await plot.trigger('blur')
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
 
     // Escape 仍可显式清除锁定态
@@ -356,7 +369,12 @@ describe('首页小时趋势', () => {
       total_requests: 3500,
       total_throttled: 12,
       daily_stats: [
-        { date: '2026-11-30', total_requests: 1500, throttled_requests: 5, avg_duration: 110.5 },
+        { date: '2026-11-25', total_requests: 0, throttled_requests: 0, avg_duration: null },
+        { date: '2026-11-26', total_requests: 500, throttled_requests: 1, avg_duration: 125 },
+        { date: '2026-11-27', total_requests: 0, throttled_requests: 0, avg_duration: null },
+        { date: '2026-11-28', total_requests: 0, throttled_requests: 0, avg_duration: null },
+        { date: '2026-11-29', total_requests: 1000, throttled_requests: 4, avg_duration: 110.5 },
+        { date: '2026-11-30', total_requests: 0, throttled_requests: 0, avg_duration: null },
         { date: '2026-12-01', total_requests: 2000, throttled_requests: 7, avg_duration: 95.2 },
       ],
       query_time_range_days: 6,
@@ -377,13 +395,28 @@ describe('首页小时趋势', () => {
 
     expect(get).toHaveBeenCalledTimes(2)
     expect(get.mock.calls[1]?.[0]).toBe('/api/115/stats/daily')
-    expect(get.mock.calls[1]?.[1]?.params).toEqual({
-      start_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-      end_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-    })
+    expect(get.mock.calls[0]?.[1]?.params).toEqual({ range: '24h' })
+    expect(get.mock.calls[1]?.[1]?.params).toEqual({ range: '7d' })
     expect(wrapper.get('h2').text()).toBe('7 天请求趋势')
     expect(wrapper.get('[aria-label="请求汇总"]').text()).toContain('3,500')
-    expect(wrapper.findAll('rect.requests')).toHaveLength(2)
+    expect(wrapper.findAll('rect.requests')).toHaveLength(3)
+    const dots = wrapper.findAll('.trend-dot')
+    expect(dots).toHaveLength(3)
+    const [before, after] = dots
+      .slice(1)
+      .map((dot) => `${dot.attributes('cx')},${dot.attributes('cy')}`)
+    expect(wrapper.get('path.trend-gap').attributes('d')).toBe(`M${before} L${after}`)
+    expect(wrapper.find('.trend-line').exists()).toBe(false)
+    expect(wrapper.find('.trend-area').exists()).toBe(false)
+
+    const plot = wrapper.get('.chart-plot[role="group"]')
+    await plot.trigger('keydown', { key: 'Home' })
+    expect(wrapper.get('time').text()).toBe('2026-11-25')
+    expect(wrapper.get('dd.duration').text()).toBe('—')
+    await plot.trigger('keydown', { key: 'End' })
+    await plot.trigger('keydown', { key: 'ArrowLeft' })
+    expect(wrapper.get('time').text()).toBe('2026-11-30')
+    expect(wrapper.get('dd.duration').text()).toBe('—')
 
     await wrapper.get('.chart-plot[role="group"]').trigger('keydown', { key: 'End' })
     expect(wrapper.get('time').text()).toBe('2026-12-01')
@@ -530,7 +563,7 @@ describe('首页小时趋势', () => {
     await nextTick()
     expect(touchLock.defaultPrevented).toBe(false)
     expect(document.activeElement).not.toBe(plotEl)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
 
     // 再次触屏点按同一柱条：仍不阻断默认事件、立即失焦并解除锁定
@@ -559,7 +592,7 @@ describe('首页小时趋势', () => {
     await nextTick()
     expect(penLock.defaultPrevented).toBe(false)
     expect(document.activeElement).not.toBe(plotEl)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
     expect(wrapper.get('.chart-detail-lock').text()).toBe('已锁定 · 再点取消')
 
     // 触屏点按未触发 focus 后结束点击，不污染后续键盘 Tab 直接聚焦与方向键导航
@@ -577,7 +610,7 @@ describe('首页小时趋势', () => {
     await nextTick()
     expect(document.activeElement).toBe(plotEl)
     await plot.trigger('keydown', { key: 'ArrowRight' })
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+    expect(wrapper.get('time').text()).toBe(firstHour)
     plotEl.blur()
     await nextTick()
 
@@ -593,7 +626,7 @@ describe('首页小时趋势', () => {
     await nextTick()
     expect(mouseLock.defaultPrevented).toBe(false)
     expect(document.activeElement).toBe(plotEl)
-    expect(wrapper.get('time').text()).toBe(formatDateTime(start + 3600000))
+    expect(wrapper.get('time').text()).toBe(secondHour)
   })
 
   it('非鼠标指针在 pointercancel、无 click 的 pointerup 与 pointerleave 后不吞掉后续键盘焦点', async () => {
@@ -721,7 +754,7 @@ describe('首页小时趋势', () => {
         }),
       )
       await nextTick()
-      expect(wrapper.get('time').text()).toBe(formatDateTime(start))
+      expect(wrapper.get('time').text()).toBe(firstHour)
       await vi.advanceTimersByTimeAsync(400)
       plotEl.focus()
       await nextTick()

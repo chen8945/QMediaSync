@@ -17,7 +17,7 @@ QMediaSync 支持 SQLite 与 PostgreSQL（默认 PostgreSQL；程序二进制与
 | **SQLite** | 纯 Go `modernc.org/sqlite` + 内置方言 `internal/db/sqlite`（已移除 `glebarez/go-sqlite`） | `sqlite.NormalizeDSN` 保留 `file:` 编码并补默认 `_time_format=sqlite` 与 `_pragma=busy_timeout(5000)`；主连接 `InitSqlite3` 设 `WAL`、`synchronous=NORMAL`、`busy_timeout=10000`；新建文件库预设 `0600`。**业务连接池固定单连接（`MaxOpenConns=1`/`MaxIdleConns=1`）**，故写事务内禁止通过全局 `db.Db` 发新查询（须用 `tx` 防死锁）。`sync_files` 批量更新按 `32` 行 `CASE WHEN` 提交；初始化执行 `PRAGMA optimize=0x10002`。 |
 | **PostgreSQL** | 统一 `pgx` `database/sql` 驱动（覆盖启动、建库、探测与管理员恢复） | 连接池按 `config.yaml` 的 `maxOpenConns`/`maxIdleConns`（默认 `25`）配置；`BuildPostgresDSN` 显式启用 `default_query_exec_mode=cache_statement` 与 `statement_cache_capacity=512`（每物理连接 LRU 缓存预编译语句，GORM 保持 `PrepareStmt: false` 避免全局 `PreparedStmtDB` 锁竞争与 DDL／恢复重建表后 `0A000` 计划缓存失效）；`sync_files` 批量更新使用 `FROM unnest(...)`（每批 `≤ 256` 行）。 |
 
-双库均开启 GORM `SkipDefaultTransaction: true` 并忽略 `ErrRecordNotFound` 日志（保留真实 SQL 错误与 `>200ms` 慢查询）；`OpenMaintenanceSQL` 预建连接器并按需懒初始化维护等待通道，常态零额外通道／闭包分配并支持 `db.UnwrapDriverConn` 透传原生连接。
+双库均开启 GORM `SkipDefaultTransaction: true`。SQL 日志忽略 `ErrRecordNotFound`，查询错误链匹配 `context.Canceled` 且调用方上下文也已取消时，跳过该次 SQL 诊断。真实 SQL 错误、超时和 `>200ms` 慢查询仍按日志规则记录。`OpenMaintenanceSQL` 预建连接器并按需懒初始化维护等待通道，常态零额外通道／闭包分配并支持 `db.UnwrapDriverConn` 透传原生连接。
 
 - **首次初始化（`InitDB()`）**：仅当 `models.AllTables` 注册的全部 54 张表及遗留 `v74` 旧表名均不存在时，在一个事务内建表、建索引、初始化默认设置／分类／`media_server_configs`（`backup_configs` 由 `models.GetOrCreateBackupConfig()` 按需懒初始化）并写 `migrator.schema_version = 75`（失败整体回滚并停机；缺少版本表或版本异常拒绝猜测修复）。
 - **启动迁移（`migration.Migrate()`）**：

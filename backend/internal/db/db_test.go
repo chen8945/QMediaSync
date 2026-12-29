@@ -194,6 +194,49 @@ func TestSQLiteQueryLogging(t *testing.T) {
 	}
 }
 
+func TestDatabaseLoggerIgnoresCallerCanceled(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "sql-cancel-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = output
+	t.Cleanup(func() { os.Stdout = previous; _ = output.Close() })
+
+	conn := InitSqlite3(filepath.Join(t.TempDir(), "cancel-logging.db"))
+	pool, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := conn.WithContext(canceledCtx).Exec("SELECT 1").Error; !errors.Is(err, context.Canceled) {
+		t.Fatalf("期望返回 context.Canceled，实际为：%v", err)
+	}
+	if err := conn.Debug().WithContext(canceledCtx).Exec("SELECT 2").Error; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Debug 模式下期望返回 context.Canceled，实际为：%v", err)
+	}
+	data, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "context canceled") || strings.Contains(string(data), "SELECT 1") || strings.Contains(string(data), "SELECT 2") {
+		t.Fatalf("调用方取消仍输出了 SQL 日志：%s", data)
+	}
+
+	// 调用方上下文未取消时，内部返回 context.Canceled 仍应记录。
+	newDatabaseLogger().Trace(t.Context(), time.Now(), func() (string, int64) { return "SELECT internal_cancel_probe", 0 }, context.Canceled)
+	data, err = os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "internal_cancel_probe") || !strings.Contains(string(data), "db_test.go:") {
+		t.Fatalf("非调用方取消未记录或调用方位置丢失：%s", data)
+	}
+}
+
 type slowExecConnPool struct {
 	gorm.ConnPool
 	delay time.Duration

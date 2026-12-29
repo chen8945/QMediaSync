@@ -108,11 +108,6 @@ func configureInitialAdminSetup() error {
 	return nil
 }
 
-func initTimeZone() {
-	cstZone := time.FixedZone("CST", 8*3600)
-	time.Local = cstZone
-}
-
 // registerCrossLayerHooks 在启动早期统一注册跨层领域回调，保持 models 包零反向依赖。
 func registerCrossLayerHooks() {
 	mediautil.SetLoggerProvider(func() *logging.QLogger { return helpers.AppLogger })
@@ -296,7 +291,6 @@ func initEnv() bool {
 	// 将版本写入 helper
 	helpers.Version = build.Version
 	helpers.ReleaseDate = build.PublishDate
-	initTimeZone() // 设置东 8 区
 	// getDataAndConfigDir 仅读取进程环境中的系统目录变量，必须先于 .env 加载以确定最终 ConfigDir。
 	if err := getDataAndConfigDir(); err != nil {
 		log.Printf("初始化配置目录失败：%v", err)

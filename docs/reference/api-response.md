@@ -90,6 +90,7 @@ HTTP 状态与正文 `status` 一致。`httpapi` 通过 Go 错误链匹配 senti
 - **任务与应用反馈**：异步操作 `202` 仅表持久受理（见 [后台目录操作](sync-path-api.md#后台目录操作)）；查询失败任务仍返回 HTTP `200`（失败保留于 `data.status`/`data.error_code`）；提交后本地应用失败返回成功 + 顶层 `warnings`（不自动回滚/重提）；部分受理/部分失败在错误包络保留 `data.accepted/items` 或 `data.deleted_ids/failures`（不透传内部对象）；STRM `request_id`/`task_ids`/`results` 不被 `instance` 替代。
 - **集中写出与响应流安全**：`internal/httpapi` 在写头前序列化 JSON，编码失败且可写时返回安全 `500`；已发送部分内容或原生流/下载出错不追加第二段 JSON（仍可补写诊断日志）；`HEAD` 仅提交状态与响应头；`OPTIONS` 经 CORS 握手后终止链条。
 - **诊断关联（`/request-errors/<24 位随机标识>`）**：不提供公开查询接口、不接收客户端自定义 `instance`；仅记录方法、安全路径、状态、`error_code` 与脱敏内部原因，绝不转储 Query/Request/Response/Cookie/Token（日志脱敏规则见 [日志行为与脱敏](../operations/configuration.md#日志行为与脱敏)）。
+- 请求上下文已取消且错误链匹配 `context.Canceled` 时，API 失败诊断按 `INFO` 记录，即使响应写出同时失败。此分类仅用于日志级别，诊断仍记录接口选择的 HTTP 状态和 `error_code`。内部取消、超时及其他故障继续按常规错误规则分级。
 - **Panic 恢复与跨端脱敏**：普通 JSON API 恢复器将 panic 类型、描述与 goroutine 调用栈放入内部 Cause 记一次 `ERROR` 关联同一 `instance`（不进公开正文）；非 JSON 请求（非 `/api/*`、原生流或 `HEAD`）同样由恢复器捕获并调用 `c.Abort()`，经 `AppLogger` 记录脱敏 Cause（未初始化时回退标准日志），并在响应尚未写出时返回 `500`。115 QR/OAuth 失败诊断同时使用账号旧凭据与本次新 Token 脱敏；OpenList 验证失败通过 `OpenListVerificationError` 附带候选及刷新过程中出现的 `Secrets` 交由公共诊断脱敏（不猜旧缓存）。诊断沿用 QLogger 等级过滤（拒绝 `Info`、故障 `Error`、`Debug` 补充细节）；首次建库向导早于 AppLogger 时回退标准启动日志。
 
 ## 前端消费、不变量与验证

@@ -89,6 +89,7 @@
 ## 115 运行参数
 
 - **接口监控统计**：`GET /api/115/queue/stats` 的实时 `qps_count` 直接读取进程内 100ms 环形时间桶、`qps_limit` 取自当前 `QueueExecutor` 配置，QPM/QPH 与长窗口统计及趋势图仍来自 `request_stats` 表；115 请求完成后经容量 `2048` 内存有界队列由固定 worker 每 `256` 条或 `500ms` 批量落库（不返回 `RETURNING id`；PG 在单短事务内设 `SET LOCAL synchronous_commit = off` 并经 `unnest(...)` 批量写入，SQLite 执行多行 `VALUES` 插入；超负荷仅丢非关键统计并记录丢弃数，不阻塞主链路），关闭前尽量刷盘。
+- **请求趋势**：统计时区取自[服务端运行环境](deployment.md#部署选择与持久化边界)。`GET /api/115/stats/hourly?range=24h` 返回最近 24 个按 UTC 整点对齐的一小时分组，包含当前分组，查询截至当前时刻。`hour_ts` 为 UTC Unix 毫秒，`hour_local` 为带 UTC 偏移的 RFC 3339 起始时间，小时图用其本地日期和时分显示。`GET /api/115/stats/daily?range=7d` 返回今天及前六个自然日，首日从当天第一个有效时刻开始，末日统计至当前时刻。显式日期范围以服务端时区首日起点及末日次日起点作为半开区间。固定窗口有记录时补齐缺失分组，请求和限流计数为 `0`，平均响应时长为 `null`。图表用淡虚线连接单个空档两侧的真实响应点，虚线下方留白，连续空档及首尾空档直接留白。固定窗口总数由同一批分组汇总，完全无记录时返回空列表。小时和日趋势的聚合及计数查询沿用 HTTP 请求上下文，客户端取消时可退出连接等待或中断在途查询。
 - **进程内限流与秒传策略**：保存 `file_detail_threads` 即时更新进程内 115 队列 QPS/QPM/QPH 并立即唤醒限流等待者（多并发请求经 FIFO 单队首闸门串行检查三层令牌桶，避免并发回滚浪费令牌）；触发限流后暂停 `1 分钟`（重启复位）。秒传等待由 `upload_rapid_wait_{enabled,interval_seconds,timeout_seconds,min_size,force_size,skip_upload}` 控制（`timeout_seconds` 为总上限）。
 - **115 直链有效性检查**：在 `GET/POST /api/setting/playback` 管理 `url_validity_check_enabled`（默认开启）与 `url_validity_check_timeout_seconds`（`1–9s`，默认 `3s`），仅对命中的 115 缓存 URL 发起 HEAD 检查。
 

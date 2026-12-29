@@ -4,7 +4,6 @@ import { Refresh } from '@element-plus/icons-vue'
 import DashboardCard from './DashboardCard.vue'
 import { useDeviceType } from '@/composables/useDeviceType'
 import { useHourlyStats, type RequestStatsRange } from '@/composables/useHourlyStats'
-import { formatDateTime } from '@/utils/timeUtils'
 
 const ENTRY_ANIMATION_DURATION_MS = 320
 const BLUR_ON_NEXT_FOCUS_CLEANUP_MS = 400
@@ -75,7 +74,7 @@ interface ChartPoint {
   secondaryTick: string
   requests: number
   throttled: number
-  duration: number
+  duration: number | null
 }
 
 const points = computed<ChartPoint[]>(() => {
@@ -83,7 +82,7 @@ const points = computed<ChartPoint[]>(() => {
     return (hourlyStats.value?.hourly_stats ?? [])
       .filter((item) => Number.isFinite(item.hour_ts))
       .map((item) => {
-        const time = formatDateTime(item.hour_ts)
+        const time = item.hour_local.slice(0, 19).replace('T', ' ')
         return {
           key: String(item.hour_ts),
           time,
@@ -91,7 +90,7 @@ const points = computed<ChartPoint[]>(() => {
           secondaryTick: time.slice(5, 10),
           requests: nonnegative(item.total_requests),
           throttled: nonnegative(item.throttled_requests),
-          duration: nonnegative(item.avg_duration),
+          duration: item.avg_duration === null ? null : nonnegative(item.avg_duration),
         }
       })
   }
@@ -106,7 +105,7 @@ const points = computed<ChartPoint[]>(() => {
         secondaryTick: date.length >= 4 ? date.slice(0, 4) : '',
         requests: nonnegative(item.total_requests),
         throttled: nonnegative(item.throttled_requests),
-        duration: nonnegative(item.avg_duration),
+        duration: item.avg_duration === null ? null : nonnegative(item.avg_duration),
       }
     })
 })
@@ -131,28 +130,55 @@ const countMaximum = computed(() =>
     ]),
   ),
 )
-const durationMaximum = computed(() => axisMaximum(points.value.map((point) => point.duration)))
+const durationMaximum = computed(() =>
+  axisMaximum(points.value.map((point) => point.duration ?? 0)),
+)
 const stepWidth = computed(() => (right.value - left.value) / Math.max(1, points.value.length))
 const barWidth = computed(() => Math.max(5, Math.min(18, stepWidth.value * 0.44)))
 const throttledBarWidth = computed(() => Math.max(4, Math.min(10, barWidth.value * 0.44)))
 const x = (index: number) => left.value + (index + 0.5) * stepWidth.value
 const y = (value: number, maximum: number) => bottom - (value / maximum) * (bottom - top)
-const linePoints = computed(() =>
-  points.value
-    .map((point, index) => `${x(index)},${y(point.duration, durationMaximum.value)}`)
-    .join(' '),
-)
-const areaPath = computed(() => {
-  if (points.value.length < 2) return ''
-  const firstX = x(0)
-  const lastX = x(points.value.length - 1)
-  const line = points.value
-    .map(
-      (point, index) =>
-        `${index === 0 ? 'M' : 'L'}${x(index)},${y(point.duration, durationMaximum.value)}`,
-    )
-    .join(' ')
-  return `${line} L${lastX},${bottom} L${firstX},${bottom} Z`
+const durationSegments = computed(() => {
+  const runs: [number, number][][] = []
+  let run: [number, number][] = []
+  points.value.forEach((point, index) => {
+    if (point.duration === null) {
+      run = []
+      return
+    }
+    if (!run.length) runs.push(run)
+    run.push([x(index), y(point.duration, durationMaximum.value)])
+  })
+  return runs
+    .filter((coords) => coords.length > 1)
+    .map((coords) => {
+      const firstX = coords[0]![0]
+      const lastX = coords.at(-1)![0]
+      let length = 0
+      for (let i = 1; i < coords.length; i += 1) {
+        const [cx, cy] = coords[i]!
+        const [px, py] = coords[i - 1]!
+        length += Math.hypot(cx - px, cy - py)
+      }
+      return {
+        firstX,
+        length: Math.ceil(length),
+        line: coords.join(' '),
+        area: `M${coords.join(' L')} L${lastX},${bottom} L${firstX},${bottom} Z`,
+      }
+    })
+})
+const durationGapPath = computed(() => {
+  const segments: string[] = []
+  const buckets = points.value
+  const maximum = durationMaximum.value
+  for (let index = 1; index < buckets.length - 1; index += 1) {
+    const before = buckets[index - 1]!.duration
+    const after = buckets[index + 1]!.duration
+    if (buckets[index]!.duration !== null || before === null || after === null) continue
+    segments.push(`M${x(index - 1)},${y(before, maximum)} L${x(index + 1)},${y(after, maximum)}`)
+  }
+  return segments.join(' ')
 })
 const tickIndexes = computed(() => {
   const count = Math.min(points.value.length, width.value < 480 ? 3 : 5)
@@ -167,7 +193,6 @@ const hasSelection = computed(() => selectedIndex.value >= 0 && hasVisibleSeries
 const selected = computed(() => points.value[selectedIndex.value])
 const hasPlayedEntry = ref(false)
 const isEntryAnimating = ref(false)
-const entryLineLength = ref(0)
 let entryTimer: ReturnType<typeof setTimeout> | null = null
 let moveFrameId: number | null = null
 let pendingPointerX: number | null = null
@@ -204,19 +229,6 @@ const scheduleBlurOnNextFocusCleanup = () => {
   blurOnNextFocusTimer = setTimeout(() => {
     clearBlurOnNextFocus()
   }, BLUR_ON_NEXT_FOCUS_CLEANUP_MS)
-}
-
-const computeTrendLineLength = () => {
-  if (points.value.length < 2) return 0
-  let total = 0
-  for (let i = 1; i < points.value.length; i += 1) {
-    const dx = x(i) - x(i - 1)
-    const dy =
-      y(points.value[i]!.duration, durationMaximum.value) -
-      y(points.value[i - 1]!.duration, durationMaximum.value)
-    total += Math.hypot(dx, dy)
-  }
-  return Number.isFinite(total) && total > 0 ? Math.ceil(total) : 0
 }
 
 const cancelScheduledPointerMove = () => {
@@ -384,7 +396,6 @@ watch(
       return
     }
     syncPlotWidth()
-    entryLineLength.value = computeTrendLineLength()
     isEntryAnimating.value = true
     entryTimer = setTimeout(() => {
       isEntryAnimating.value = false
@@ -641,38 +652,43 @@ onBeforeUnmount(() => {
             rx="2.5"
           />
         </g>
-        <path
-          v-if="visible.duration && points.length > 1"
-          class="duration trend-area"
-          :d="areaPath"
-          :fill="`url(#${areaGradId})`"
-          aria-hidden="true"
-        />
-        <polyline
-          v-if="visible.duration"
-          class="duration trend-line"
-          :points="linePoints"
-          :style="
-            isEntryAnimating && entryLineLength > 0
-              ? { '--trend-line-length': String(entryLineLength) }
-              : undefined
-          "
-          aria-hidden="true"
-        />
         <template v-if="visible.duration">
-          <circle
-            v-for="(point, index) in points"
-            :key="`dot-${point.key}`"
-            class="duration trend-dot"
-            :class="{
-              'is-active': selectedIndex === index,
-              'is-dimmed': hasSelection && selectedIndex !== index,
-            }"
-            :cx="x(index)"
-            :cy="y(point.duration, durationMaximum)"
-            :r="selectedIndex === index || points.length === 1 ? 4.5 : 2.5"
+          <template v-for="segment in durationSegments" :key="segment.firstX">
+            <path
+              class="duration trend-area"
+              :d="segment.area"
+              :fill="`url(#${areaGradId})`"
+              aria-hidden="true"
+            />
+            <polyline
+              class="duration trend-line"
+              :points="segment.line"
+              :style="
+                isEntryAnimating ? { '--trend-line-length': String(segment.length) } : undefined
+              "
+              aria-hidden="true"
+            />
+          </template>
+          <path
+            v-if="durationGapPath"
+            class="duration trend-gap"
+            :d="durationGapPath"
             aria-hidden="true"
           />
+          <template v-for="(point, index) in points" :key="point.key">
+            <circle
+              v-if="point.duration !== null"
+              class="duration trend-dot"
+              :class="{
+                'is-active': selectedIndex === index,
+                'is-dimmed': hasSelection && selectedIndex !== index,
+              }"
+              :cx="x(index)"
+              :cy="y(point.duration, durationMaximum)"
+              :r="selectedIndex === index || points.length === 1 ? 4.5 : 2.5"
+              aria-hidden="true"
+            />
+          </template>
         </template>
         <text
           v-if="!hasVisibleSeries"
@@ -707,12 +723,15 @@ onBeforeUnmount(() => {
                 <span class="series-marker" aria-hidden="true" />{{ item.shortLabel }}
               </dt>
               <dd :class="item.key">
-                {{
-                  item.key === 'duration'
-                    ? durationFormatter.format(selected.duration)
-                    : numberFormatter.format(selected[item.key])
-                }}
-                <span>{{ item.unit }}</span>
+                <template v-if="item.key === 'duration' && selected.duration === null">—</template>
+                <template v-else>
+                  {{
+                    item.key === 'duration'
+                      ? durationFormatter.format(selected.duration ?? 0)
+                      : numberFormatter.format(selected[item.key])
+                  }}
+                  <span>{{ item.unit }}</span>
+                </template>
               </dd>
             </div>
           </template>
@@ -925,12 +944,19 @@ svg {
 .trend-area {
   pointer-events: none;
 }
-.trend-line {
+.trend-line,
+.trend-gap {
   fill: none;
   stroke: var(--series-color);
   stroke-width: 2.2;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+.trend-gap {
+  stroke-width: 1.6;
+  stroke-dasharray: 4 4;
+  stroke-opacity: 0.46;
+  pointer-events: none;
 }
 .trend-dot {
   fill: var(--series-color);

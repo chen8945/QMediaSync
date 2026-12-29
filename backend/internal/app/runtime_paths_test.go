@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"qmediasync/internal/helpers"
 	emby302cfg "qmediasync/internal/proxy/emby302/config"
@@ -195,7 +196,7 @@ func TestLoadBootEnvOAuthAndBaiduPanOverrides(t *testing.T) {
 }
 
 func TestRuntimeInitEnvDirResolutionBeforeDotEnv(t *testing.T) {
-	// initEnv 修改进程全局时区（time.Local），使用独立子进程隔离以避免数据竞争。
+	// 环境初始化涉及进程级状态，使用独立子进程运行。
 	const childEnv = "QMS_TEST_RUNTIME_INIT_ENV_DIR_RESOLUTION"
 	if os.Getenv(childEnv) != "1" {
 		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRuntimeInitEnvDirResolutionBeforeDotEnv$", "-test.timeout=30s", "-test.v")
@@ -274,8 +275,12 @@ func TestRuntimeInitEnvDirResolutionBeforeDotEnv(t *testing.T) {
 		}
 	})
 
+	runtimeLocation := time.Local
 	if initEnv() {
 		t.Fatal("initEnv() expected false due to migrate.zip marker")
+	}
+	if time.Local != runtimeLocation {
+		t.Fatal("initEnv 覆盖了运行环境时区")
 	}
 	if helpers.ConfigDir != expectedCfgDir {
 		t.Fatalf("ConfigDir = %q, want %q", helpers.ConfigDir, expectedCfgDir)

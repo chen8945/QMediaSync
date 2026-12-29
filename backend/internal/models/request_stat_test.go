@@ -134,7 +134,7 @@ func TestGetHourlyRequestStatsMillisAndFloatAvg(t *testing.T) {
 		t.Fatalf("创建小时统计测试数据失败: %v", err)
 	}
 
-	rows, err := GetHourlyRequestStats(hour0, endMs)
+	rows, err := GetHourlyRequestStats(t.Context(), hour0, endMs)
 	if err != nil {
 		t.Fatalf("GetHourlyRequestStats() error = %v", err)
 	}
@@ -194,7 +194,7 @@ func TestGetDailyRequestStatsAcrossDSTTransitions(t *testing.T) {
 			t.Fatalf("创建春跳 DST 请求统计失败: %v", err)
 		}
 
-		rows, err := GetDailyRequestStats(dayStart, dayEnd, nyLoc)
+		rows, err := GetDailyRequestStats(t.Context(), dayStart, dayEnd, nyLoc)
 		if err != nil {
 			t.Fatalf("GetDailyRequestStats() error = %v", err)
 		}
@@ -248,7 +248,7 @@ func TestGetDailyRequestStatsAcrossDSTTransitions(t *testing.T) {
 			t.Fatalf("创建秋回 DST 请求统计失败: %v", err)
 		}
 
-		rows, err := GetDailyRequestStats(dayStart, dayEnd, nyLoc)
+		rows, err := GetDailyRequestStats(t.Context(), dayStart, dayEnd, nyLoc)
 		if err != nil {
 			t.Fatalf("GetDailyRequestStats() error = %v", err)
 		}

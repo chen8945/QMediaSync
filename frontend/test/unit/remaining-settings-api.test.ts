@@ -57,7 +57,9 @@ describe('设置、分类和首页领域 API', () => {
         withCredentials,
       ]),
     ).toEqual(operations.map(([method, url]) => [method, url, 5432, true]))
-    expect(configs.every((config) => config.params === undefined)).toBe(true)
+    expect(
+      configs.filter((config) => config.params !== undefined).map((config) => config.params),
+    ).toEqual([{ range: '24h' }])
     expect(JSON.parse(configs[1].data)).toEqual({ name: 'CI' })
     expect(JSON.parse(configs[2].data)).toEqual({ is_active: false })
     expect(JSON.parse(configs[10].data)).toEqual(movie)

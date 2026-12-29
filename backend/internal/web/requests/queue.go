@@ -55,11 +55,11 @@ func (r *QueueStatsRequest) Validate() error {
 	if r.StartDate == "" && r.EndDate == "" {
 		return nil
 	}
-	startDate, err := time.ParseInLocation("2006-01-02", r.StartDate, time.Local)
+	startDate, err := time.Parse("2006-01-02", r.StartDate)
 	if err != nil {
 		return validation.New("start_date", "格式必须是 YYYY-MM-DD")
 	}
-	endDate, err := time.ParseInLocation("2006-01-02", r.EndDate, time.Local)
+	endDate, err := time.Parse("2006-01-02", r.EndDate)
 	if err != nil {
 		return validation.New("end_date", "格式必须是 YYYY-MM-DD")
 	}
@@ -68,6 +68,26 @@ func (r *QueueStatsRequest) Validate() error {
 	}
 	if endDate.After(startDate.AddDate(0, 0, 31)) {
 		return validation.New("end_date", "日期范围不能超过 31 天")
+	}
+	return nil
+}
+
+// RequestStatsRequest 请求趋势查询，支持固定窗口或显式日期。
+type RequestStatsRequest struct {
+	QueueStatsRequest
+	Range string `form:"range"`
+}
+
+// ValidateRange 校验当前接口支持的固定窗口。
+func (r RequestStatsRequest) ValidateRange(allowed string) error {
+	if r.Range == "" {
+		return nil
+	}
+	if r.Range != allowed {
+		return validation.New("range", "仅支持 "+allowed)
+	}
+	if r.StartDate != "" || r.EndDate != "" {
+		return validation.New("range", "不能与显式日期同时使用")
 	}
 	return nil
 }

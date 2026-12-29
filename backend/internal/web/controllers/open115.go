@@ -640,138 +640,171 @@ func GetQueueStats(c *gin.Context) {
 	httpapi.Success(c, http.StatusOK, responseData, "获取队列统计数据成功")
 }
 
-// requestStatsLocation 返回请求统计按日/按小时查询使用的本地时区，便于测试隔离替换而不改写全局 time.Local。
-var requestStatsLocation = func() *time.Location { return time.Local }
-
-// GetRequestStatsByDay 获取指定日期范围内的请求统计（按天分组）
+// GetRequestStatsByDay 获取按自然日分组的请求统计。
 func GetRequestStatsByDay(c *gin.Context) {
-	var req requests.QueueStatsRequest
-	if err := c.ShouldBindQuery(&req); err != nil {
-		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err})
-		return
-	}
-	loc := requestStatsLocation()
-	if loc == nil {
-		loc = time.Local
-	}
-	now := time.Now().In(loc)
-	if req.StartDate == "" {
-		req.StartDate = now.AddDate(0, 0, -7).Format("2006-01-02")
-	}
-	if req.EndDate == "" {
-		req.EndDate = now.Format("2006-01-02")
-	}
-	if err := req.Validate(); err != nil {
-		writeAccountValidationError(c, err)
-		return
-	}
-
-	// 解析日期
-	startDate, _ := time.ParseInLocation("2006-01-02", req.StartDate, loc)
-	endDate, _ := time.ParseInLocation("2006-01-02", req.EndDate, loc)
-
-	// 使用本地时区半开区间 [startDate 00:00:00, endDate 次日 00:00:00)，精准覆盖 23h/25h 夏令时自然日。
-	startMs := startDate.UnixMilli()
-	endMs := endDate.AddDate(0, 0, 1).UnixMilli()
-
-	// 获取按天分组的统计数据
-	dailyStats, err := models.GetDailyRequestStats(startMs, endMs, loc)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
-		return
-	}
-
-	// 获取总请求数和限流请求数
-	totalCount, err := models.GetRequestStatsCount(startMs, endMs)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
-		return
-	}
-	throttledCount, err := models.GetThrottledRequestsCount(startMs, endMs)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
-		return
-	}
-
-	responseData := gin.H{
-		"start_date":            req.StartDate,
-		"end_date":              req.EndDate,
-		"total_requests":        totalCount,
-		"total_throttled":       throttledCount,
-		"daily_stats":           dailyStats,
-		"query_time_range_days": calendarDaysBetween(startDate, endDate),
-	}
-
-	httpapi.Success(c, http.StatusOK, responseData, "获取日统计数据成功")
+	getRequestStats(c, false, time.Now())
 }
 
-// GetRequestStatsByHour 获取指定日期范围内的请求统计（按小时分组）
+// GetRequestStatsByHour 获取按整点分组的请求统计。
 func GetRequestStatsByHour(c *gin.Context) {
-	var req requests.QueueStatsRequest
+	getRequestStats(c, true, time.Now())
+}
+
+func getRequestStats(c *gin.Context, hourly bool, now time.Time) {
+	var req requests.RequestStatsRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
 		httpapi.Failure(c, http.StatusBadRequest, httpapi.Error{Code: "INVALID_REQUEST", Message: "请求参数错误", Cause: err})
 		return
 	}
-	loc := requestStatsLocation()
-	if loc == nil {
-		loc = time.Local
+
+	preset, statsField, keyField, message, defaultDays := "7d", "daily_stats", "date", "获取日统计数据成功", 7
+	if hourly {
+		preset, statsField, keyField, message, defaultDays = "24h", "hourly_stats", "hour_ts", "获取小时统计数据成功", 1
 	}
-	now := time.Now().In(loc)
-	if req.StartDate == "" {
-		req.StartDate = now.AddDate(0, 0, -1).Format("2006-01-02")
+	if err := req.ValidateRange(preset); err != nil {
+		writeAccountValidationError(c, err)
+		return
 	}
-	if req.EndDate == "" {
-		req.EndDate = now.Format("2006-01-02")
+
+	const dateLayout = "2006-01-02"
+	loc := now.Location()
+	// UTC 在此仅用作日历运算的载体，日期仍取自统计时区。
+	year, month, day := now.Date()
+	today := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	var firstHour time.Time
+	var buckets []any
+	if req.Range == "" {
+		if req.StartDate == "" {
+			req.StartDate = today.AddDate(0, 0, -defaultDays).Format(dateLayout)
+		}
+		if req.EndDate == "" {
+			req.EndDate = today.Format(dateLayout)
+		}
+	} else {
+		req.EndDate = today.Format(dateLayout)
+		if hourly {
+			firstHour = now.UTC().Truncate(time.Hour).Add(-23 * time.Hour)
+			req.StartDate = firstHour.In(loc).Format(dateLayout)
+			for i := range 24 {
+				buckets = append(buckets, firstHour.Add(time.Duration(i)*time.Hour).UnixMilli())
+			}
+		} else {
+			firstDay := today.AddDate(0, 0, -6)
+			req.StartDate = firstDay.Format(dateLayout)
+			for i := range 7 {
+				buckets = append(buckets, firstDay.AddDate(0, 0, i).Format(dateLayout))
+			}
+		}
 	}
 	if err := req.Validate(); err != nil {
 		writeAccountValidationError(c, err)
 		return
 	}
 
-	// 解析日期
-	startDate, _ := time.ParseInLocation("2006-01-02", req.StartDate, loc)
-	endDate, _ := time.ParseInLocation("2006-01-02", req.EndDate, loc)
+	startDate, _ := time.Parse(dateLayout, req.StartDate)
+	endDate, _ := time.Parse(dateLayout, req.EndDate)
+	startMs := requestStatsDayStart(startDate, loc).UnixMilli()
+	endMs := now.UnixMilli()
+	if req.Range == "" {
+		endMs = requestStatsDayStart(endDate.AddDate(0, 0, 1), loc).UnixMilli()
+	} else if hourly {
+		startMs = firstHour.UnixMilli()
+	}
 
-	// 使用本地时区半开区间 [startDate 00:00:00, endDate 次日 00:00:00)，精准覆盖 23h/25h 夏令时自然日。
-	startMs := startDate.UnixMilli()
-	endMs := endDate.AddDate(0, 0, 1).UnixMilli()
-
-	// 获取按小时分组的统计数据
-	hourlyStats, err := models.GetHourlyRequestStats(startMs, endMs)
+	ctx := c.Request.Context()
+	var stats []map[string]any
+	var err error
+	if hourly {
+		stats, err = models.GetHourlyRequestStats(ctx, startMs, endMs)
+	} else {
+		stats, err = models.GetDailyRequestStats(ctx, startMs, endMs, loc)
+	}
 	if err != nil {
 		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
 		return
 	}
 
-	// 获取总请求数和限流请求数
-	totalCount, err := models.GetRequestStatsCount(startMs, endMs)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
-		return
-	}
-	throttledCount, err := models.GetThrottledRequestsCount(startMs, endMs)
-	if err != nil {
-		httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
-		return
+	var total, throttled int64
+	if req.Range == "" {
+		total, err = models.GetRequestStatsCount(ctx, startMs, endMs)
+		if err == nil {
+			throttled, err = models.GetThrottledRequestsCount(ctx, startMs, endMs)
+		}
+		if err != nil {
+			httpapi.Failure(c, http.StatusInternalServerError, httpapi.Error{Code: "INTERNAL_ERROR", Message: "查询统计数据失败", Cause: err})
+			return
+		}
+	} else {
+		for _, row := range stats {
+			total += row["total_requests"].(int64)
+			throttled += row["throttled_requests"].(int64)
+		}
+		if len(stats) > 0 {
+			stats = fillRequestStatsBuckets(stats, keyField, buckets)
+		}
 	}
 
-	responseData := gin.H{
+	if hourly {
+		for _, row := range stats {
+			hour := time.UnixMilli(row["hour_ts"].(int64)).In(loc)
+			row["hour_local"] = hour.Format(time.RFC3339)
+		}
+	}
+
+	httpapi.Success(c, http.StatusOK, gin.H{
 		"start_date":            req.StartDate,
 		"end_date":              req.EndDate,
-		"total_requests":        totalCount,
-		"total_throttled":       throttledCount,
-		"hourly_stats":          hourlyStats,
-		"query_time_range_days": calendarDaysBetween(startDate, endDate),
-	}
-
-	httpapi.Success(c, http.StatusOK, responseData, "获取小时统计数据成功")
+		"total_requests":        total,
+		"total_throttled":       throttled,
+		statsField:              stats,
+		"query_time_range_days": int(endDate.Sub(startDate) / (24 * time.Hour)),
+	}, message)
 }
 
-// calendarDaysBetween 按自然日计算两个日期的天差，避免夏令时 23h/25h 导致整除偏差。
-func calendarDaysBetween(startDate, endDate time.Time) int {
-	startUTC := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
-	endUTC := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
-	return int(endUTC.Sub(startUTC) / (24 * time.Hour))
+func fillRequestStatsBuckets(stats []map[string]any, keyField string, buckets []any) []map[string]any {
+	byKey := make(map[any]map[string]any, len(stats))
+	for _, row := range stats {
+		byKey[row[keyField]] = row
+	}
+	filled := make([]map[string]any, 0, len(buckets))
+	for _, key := range buckets {
+		row := byKey[key]
+		if row == nil {
+			row = map[string]any{
+				keyField:             key,
+				"total_requests":     int64(0),
+				"throttled_requests": int64(0),
+				"avg_duration":       nil,
+			}
+		}
+		filled = append(filled, row)
+	}
+	return filled
+}
+
+// requestStatsDayStart 将 UTC 日历日期换算为统计时区当天的第一个有效时刻。
+func requestStatsDayStart(day time.Time, loc *time.Location) time.Time {
+	year, month, date := day.Date()
+	midnight := time.Date(year, month, date, 0, 0, 0, 0, loc)
+	_, offset := midnight.Zone()
+	candidate := day.Add(-time.Duration(offset) * time.Second)
+	start, end := midnight.ZoneBounds()
+	if !start.IsZero() {
+		// 午夜回拨时，优先选择第一次出现的午夜。
+		_, previousOffset := start.Add(-time.Nanosecond).Zone()
+		earlier := day.Add(-time.Duration(previousOffset) * time.Second)
+		_, actualOffset := earlier.In(loc).Zone()
+		if earlier.Before(start) && actualOffset == previousOffset {
+			return earlier
+		}
+		if candidate.Before(start) {
+			return start
+		}
+	}
+	if !end.IsZero() && !candidate.Before(end) {
+		return end
+	}
+	return candidate
 }
 
 // CleanOldRequestStats 清理旧的请求统计数据

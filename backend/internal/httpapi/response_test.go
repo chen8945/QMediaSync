@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -405,4 +406,58 @@ func TestNetworkWriteFailureDoesNotWriteAnotherResponse(t *testing.T) {
 	if !strings.Contains(logs.String(), "RESPONSE_WRITE_FAILED") || !strings.Contains(logs.String(), "status=200") || !strings.Contains(logs.String(), "[ERROR]") {
 		t.Fatalf("write error diagnostic lost actual status or severity: %s", logs.String())
 	}
+}
+
+func TestClientCanceledUsesInfoLevel(t *testing.T) {
+	canceledContext := func(writer http.ResponseWriter) *gin.Context {
+		c := testContext(writer)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		c.Request = c.Request.WithContext(ctx)
+		return c
+	}
+
+	t.Run("client canceled 500 respects Info level", func(t *testing.T) {
+		logs := captureLogger(t, helpers.LogLevelError)
+		recorder := httptest.NewRecorder()
+		Failure(canceledContext(recorder), http.StatusInternalServerError, Error{Code: "INTERNAL_ERROR", Cause: context.Canceled})
+		response := readResponse(t, recorder)
+		if response.Status != http.StatusInternalServerError || response.Instance == "" || logs.Len() != 0 {
+			t.Fatalf("client cancel should keep HTTP status and respect Info filtering: code=%d logs=%q", recorder.Code, logs.String())
+		}
+		helpers.SetGlobalLogLevel(helpers.LogLevelInfo)
+		recorder = httptest.NewRecorder()
+		Failure(canceledContext(recorder), http.StatusInternalServerError, Error{Code: "INTERNAL_ERROR", Cause: context.Canceled})
+		response = readResponse(t, recorder)
+		if !strings.Contains(logs.String(), "[INFO]") || !strings.Contains(logs.String(), response.Instance) {
+			t.Fatalf("client cancel should log at Info with instance: %s", logs.String())
+		}
+	})
+
+	t.Run("client canceled write failure still uses Info level", func(t *testing.T) {
+		logs := captureLogger(t, helpers.LogLevelInfo)
+		writer := &failedResponseWriter{header: make(http.Header), err: errors.New("broken pipe")}
+		Failure(canceledContext(writer), http.StatusInternalServerError, Error{Code: "INTERNAL_ERROR", Cause: context.Canceled})
+		if !strings.Contains(logs.String(), "[INFO]") || strings.Contains(logs.String(), "[ERROR]") {
+			t.Fatalf("client cancel write failure should stay Info: %s", logs.String())
+		}
+	})
+
+	t.Run("internal cancel without request cancellation remains Error", func(t *testing.T) {
+		logs := captureLogger(t, helpers.LogLevelError)
+		recorder := httptest.NewRecorder()
+		Failure(testContext(recorder), http.StatusInternalServerError, Error{Code: "INTERNAL_ERROR", Cause: context.Canceled})
+		if !strings.Contains(logs.String(), "[ERROR]") {
+			t.Fatalf("non-client cancel must stay Error: %s", logs.String())
+		}
+	})
+
+	t.Run("real error with canceled request remains Error", func(t *testing.T) {
+		logs := captureLogger(t, helpers.LogLevelError)
+		recorder := httptest.NewRecorder()
+		Failure(canceledContext(recorder), http.StatusInternalServerError, Error{Code: "INTERNAL_ERROR", Cause: errors.New("database query failed")})
+		if !strings.Contains(logs.String(), "[ERROR]") {
+			t.Fatalf("real error must stay Error even when request is canceled: %s", logs.String())
+		}
+	})
 }

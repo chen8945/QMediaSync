@@ -52,7 +52,7 @@
 
 ## 生成 NFO 的日期
 
-电影、电视剧、季与单集新生成 NFO 中，`dateadded` 使用生成时刻北京时间（UTC+8），格式为 `YYYY-MM-DD HH:mm:ss`（如 `2026-10-18 09:53:03`），与 Emby 一致；`premiered`、`releasedate`、`aired` 保持年月日格式。升级不重写既有 NFO，重新刮削后生效。
+电影、电视剧、季与单集新生成 NFO 中，`dateadded` 使用生成时刻的服务端运行时区，格式为 `YYYY-MM-DD HH:mm:ss`（如 `2026-10-18 09:53:03`），与 Emby 一致；`premiered`、`releasedate`、`aired` 保持年月日格式。升级不重写既有 NFO，重新刮削后生效。
 
 ## 媒体类型为「其他」的 NFO 契约
 

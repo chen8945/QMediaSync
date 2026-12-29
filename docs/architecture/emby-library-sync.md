@@ -166,7 +166,7 @@ Emby 与 Jellyfin 共用“刷新（链路 A）”与“索引同步（链路 B�
 
 #### 入库通知时间
 
-电影入库时间取详情 `DateCreated`；剧集合并通知按当批新增单集 ID 批量查询（每批 `≤ 100` 个 ID、总等待 `≤ 30s`）取当批最大 `DateCreated`（不用整剧创建时间）。缺失／零值／失败时依次回退该条 `library.new` 的 `Date` → 接收时刻，统一转换为系统本地时区（UTC+8）按 `YYYY-MM-DD HH:mm:ss` 展示。
+电影入库时间取详情 `DateCreated`；剧集合并通知按当批新增单集 ID 批量查询（每批 `≤ 100` 个 ID、总等待 `≤ 30s`）取当批最大 `DateCreated`（不用整剧创建时间）。缺失／零值／失败时依次回退该条 `library.new` 的 `Date` → 接收时刻，统一转换为服务端运行时区按 `YYYY-MM-DD HH:mm:ss` 展示。
 
 #### Webhook 持久接收与后台处理
 

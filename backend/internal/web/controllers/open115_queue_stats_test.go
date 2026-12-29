@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,7 +25,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func setupQueueStatsControllerTest(t *testing.T) *gin.Engine {
+func setupQueueStatsControllerTest(t *testing.T, now ...time.Time) *gin.Engine {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
@@ -41,8 +42,13 @@ func setupQueueStatsControllerTest(t *testing.T) *gin.Engine {
 
 	r := gin.New()
 	r.GET("/115/queue/stats", GetQueueStats)
-	r.GET("/115/stats/daily", GetRequestStatsByDay)
-	r.GET("/115/stats/hourly", GetRequestStatsByHour)
+	if len(now) == 0 {
+		r.GET("/115/stats/daily", GetRequestStatsByDay)
+		r.GET("/115/stats/hourly", GetRequestStatsByHour)
+	} else {
+		r.GET("/115/stats/daily", func(c *gin.Context) { getRequestStats(c, false, now[0]) })
+		r.GET("/115/stats/hourly", func(c *gin.Context) { getRequestStats(c, true, now[0]) })
+	}
 	return r
 }
 
@@ -384,17 +390,11 @@ func TestRequestStatsDoesNotReturnSuccessAfterCountFailure(t *testing.T) {
 }
 
 func TestRequestStatsByDayAndHourMillisHalfOpenAndDST(t *testing.T) {
-	r := setupQueueStatsControllerTest(t)
-
 	nyLoc, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Fatalf("加载 America/New_York 时区失败: %v", err)
 	}
-	prevLocation := requestStatsLocation
-	requestStatsLocation = func() *time.Location { return nyLoc }
-	t.Cleanup(func() {
-		requestStatsLocation = prevLocation
-	})
+	r := setupQueueStatsControllerTest(t, time.Now().In(nyLoc))
 
 	// 2026-03-08 为 America/New_York 春季 DST 跳表日（23 小时），2026-11-01 为秋季回退日（25 小时）。
 	springStart := time.Date(2026, 3, 8, 0, 0, 0, 0, nyLoc)
@@ -494,13 +494,8 @@ func TestRequestStatsByDayAndHourMillisHalfOpenAndDST(t *testing.T) {
 }
 
 func TestGetRequestStatsByDaySevenDayRange(t *testing.T) {
-	r := setupQueueStatsControllerTest(t)
-
-	prevLocation := requestStatsLocation
-	requestStatsLocation = func() *time.Location { return time.UTC }
-	t.Cleanup(func() { requestStatsLocation = prevLocation })
-
 	base := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	r := setupQueueStatsControllerTest(t, base)
 	seed := []models.RequestStat{
 		{RequestTime: base.AddDate(0, 0, -6).UnixMilli(), Duration: 100, IsThrottled: false},
 		{RequestTime: base.AddDate(0, 0, -3).UnixMilli(), Duration: 200, IsThrottled: true},
@@ -528,5 +523,154 @@ func TestGetRequestStatsByDaySevenDayRange(t *testing.T) {
 	}
 	if rows := resp.Data["daily_stats"].([]any); len(rows) != 3 {
 		t.Fatalf("len(daily_stats) = %d，期望 3：%s", len(rows), w.Body.String())
+	}
+}
+
+func TestRequestStatsSevenDayRangeAtMidnightDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, window := range []struct {
+		name                string
+		today, first, total int
+	}{
+		{"窗口内跳时", 7, 1, 3},
+		{"首日跳时", 12, 6, 2},
+	} {
+		t.Run(window.name, func(t *testing.T) {
+			now := time.Date(2026, 9, window.today, 12, 0, 0, 0, loc)
+			r := setupQueueStatsControllerTest(t, now)
+			// 04:00Z 跳过当地 9 月 6 日零点，直接进入 01:00。
+			transition := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
+			seed := []models.RequestStat{
+				{RequestTime: transition.UnixMilli() - 1, Duration: 50},
+				{RequestTime: transition.UnixMilli(), Duration: 100},
+				{RequestTime: transition.UnixMilli() + 1, Duration: 150},
+			}
+			if err := db.Db.Create(&seed).Error; err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/daily?range=7d", nil))
+			var result httpapi.APIResponse[struct {
+				Total int `json:"total_requests"`
+				Days  []struct {
+					Date  string `json:"date"`
+					Count int    `json:"total_requests"`
+				} `json:"daily_stats"`
+			}]
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || result.Data.Total != window.total || len(result.Data.Days) != 7 {
+				t.Fatalf("统计结果与预期不符：%s", w.Body.String())
+			}
+			var sum int
+			for i, bucket := range result.Data.Days {
+				wanted := time.Date(2026, 9, window.first+i, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+				if bucket.Date != wanted || (wanted == "2026-09-06" && bucket.Count != 2) {
+					t.Fatalf("分组 %s 与预期不符：%+v", wanted, bucket)
+				}
+				sum += bucket.Count
+			}
+			if sum != result.Data.Total {
+				t.Fatalf("分组合计 = %d，汇总 = %d", sum, result.Data.Total)
+			}
+		})
+	}
+}
+
+func TestRequestStatsHourlyBucketsUseServerWallTime(t *testing.T) {
+	loc := time.FixedZone("UTC+05:30", 5*3600+30*60)
+	now := time.Date(2026, 12, 1, 0, 43, 0, 0, loc)
+	r := setupQueueStatsControllerTest(t, now)
+	if err := db.Db.Create(&models.RequestStat{RequestTime: now.Add(-time.Minute).UnixMilli()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/115/stats/hourly?range=24h", nil))
+	var result httpapi.APIResponse[struct {
+		Hours []struct {
+			HourTS int64  `json:"hour_ts"`
+			Local  string `json:"hour_local"`
+		} `json:"hourly_stats"`
+	}]
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || len(result.Data.Hours) != 24 {
+		t.Fatalf("24 小时范围与预期不符：%s", w.Body.String())
+	}
+	last := result.Data.Hours[23]
+	if last.HourTS != time.Date(2026, 11, 30, 19, 0, 0, 0, time.UTC).UnixMilli() || last.Local != "2026-12-01T00:30:00+05:30" {
+		t.Fatalf("最后一组的时区边界与预期不符：%+v", last)
+	}
+}
+
+func TestRequestStatsStopsWaitingWhenRequestCanceled(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{name: "daily 7d", target: "/115/stats/daily?range=7d"},
+		{name: "hourly 24h", target: "/115/stats/hourly?range=24h"},
+		{name: "daily explicit", target: "/115/stats/daily?start_date=2026-11-01&end_date=2026-11-02"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setupQueueStatsControllerTest(t)
+			sqlDB, err := db.Db.DB()
+			if err != nil {
+				t.Fatalf("获取底层 sql.DB 失败：%v", err)
+			}
+			sqlDB.SetMaxOpenConns(1)
+			sqlDB.SetMaxIdleConns(1)
+
+			conn, err := sqlDB.Conn(t.Context())
+			if err != nil {
+				t.Fatalf("占用唯一 SQLite 连接失败：%v", err)
+			}
+			released := false
+			t.Cleanup(func() {
+				if !released {
+					_ = conn.Close()
+				}
+			})
+
+			beforeWait := sqlDB.Stats().WaitCount
+			reqCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil).WithContext(reqCtx)
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.ServeHTTP(w, req)
+			}()
+
+			deadline := time.Now().Add(2 * time.Second)
+			for sqlDB.Stats().WaitCount == beforeWait {
+				if time.Now().After(deadline) {
+					t.Fatal("请求未进入 SQLite 单连接等待队列")
+				}
+				time.Sleep(time.Millisecond)
+			}
+
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("请求取消后未在连接释放前退出等待")
+			}
+
+			released = true
+			if err := conn.Close(); err != nil {
+				t.Fatalf("释放占用连接失败：%v", err)
+			}
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("取消后的 HTTP 状态 = %d，期望 500，body=%s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

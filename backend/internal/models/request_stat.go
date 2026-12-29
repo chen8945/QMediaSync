@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"database/sql"
 	"slices"
 	"time"
@@ -44,18 +45,18 @@ func GetRequestStatsByDateRange(startMs, endMs int64) ([]RequestStat, error) {
 }
 
 // GetRequestStatsCount 获取指定时间范围 [startMs, endMs) 内的请求总数
-func GetRequestStatsCount(startMs, endMs int64) (int64, error) {
+func GetRequestStatsCount(ctx context.Context, startMs, endMs int64) (int64, error) {
 	var count int64
-	err := db.Db.Model(&RequestStat{}).
+	err := db.Db.WithContext(ctx).Model(&RequestStat{}).
 		Where("requested_at >= ? AND requested_at < ?", startMs, endMs).
 		Count(&count).Error
 	return count, err
 }
 
 // GetThrottledRequestsCount 获取指定时间范围 [startMs, endMs) 内的限流请求数
-func GetThrottledRequestsCount(startMs, endMs int64) (int64, error) {
+func GetThrottledRequestsCount(ctx context.Context, startMs, endMs int64) (int64, error) {
 	var count int64
-	err := db.Db.Model(&RequestStat{}).
+	err := db.Db.WithContext(ctx).Model(&RequestStat{}).
 		Where("requested_at >= ? AND requested_at < ? AND is_throttled = ?", startMs, endMs, true).
 		Count(&count).Error
 	return count, err
@@ -155,7 +156,7 @@ type hourlyRequestStatRow struct {
 }
 
 // GetHourlyRequestStats 获取指定时间范围 [startMs, endMs) 内按小时分组的请求统计
-func GetHourlyRequestStats(startMs, endMs int64) ([]map[string]any, error) {
+func GetHourlyRequestStats(ctx context.Context, startMs, endMs int64) ([]map[string]any, error) {
 	var rows []hourlyRequestStatRow
 
 	var query string
@@ -185,7 +186,7 @@ func GetHourlyRequestStats(startMs, endMs int64) ([]map[string]any, error) {
 		`
 	}
 
-	if err := db.Db.Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
@@ -215,7 +216,7 @@ type quarterHourRequestStatRow struct {
 
 // GetDailyRequestStats 获取指定时间范围 [startMs, endMs) 内按自然日分组的请求统计。
 // 可选传入业务时区 loc（默认 time.Local），在 SQL 侧按 15 分钟桶聚合后于 Go 侧归并自然日，精准支持任意时区与 DST 切换日。
-func GetDailyRequestStats(startMs, endMs int64, loc ...*time.Location) ([]map[string]any, error) {
+func GetDailyRequestStats(ctx context.Context, startMs, endMs int64, loc ...*time.Location) ([]map[string]any, error) {
 	tz := time.Local
 	if len(loc) > 0 && loc[0] != nil {
 		tz = loc[0]
@@ -249,7 +250,7 @@ func GetDailyRequestStats(startMs, endMs int64, loc ...*time.Location) ([]map[st
 		`
 	}
 
-	if err := db.Db.Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
+	if err := db.Db.WithContext(ctx).Raw(query, startMs, endMs).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
