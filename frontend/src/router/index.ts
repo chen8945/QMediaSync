@@ -1,6 +1,10 @@
-import { createRouter, type RouteLocationGeneric, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHashHistory,
+  type RouteLocationGeneric,
+  type RouteRecordRaw,
+} from 'vue-router'
 import LoginRouteLoading from '@/components/auth/LoginRouteLoading.vue'
-import { createQMediaSyncHashHistory } from './history'
 import { createAsyncRouteComponent } from './asyncRoute'
 import { useAuthStore } from '@/stores/auth'
 import { http } from '@/http/client'
@@ -802,7 +806,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 const router = createRouter({
-  history: createQMediaSyncHashHistory(),
+  history: createWebHashHistory(),
   routes,
 })
 
