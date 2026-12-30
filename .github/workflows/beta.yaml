@@ -302,6 +302,8 @@ jobs:
           pattern: QMediaSync_*
           path: beta-assets
           merge-multiple: true
+          # 产物均以 archive: false 单文件上传；跳过自动解压，避免 Windows .zip 被解包覆盖。
+          skip-decompress: true
 
       - name: Generate checksums
         run: |

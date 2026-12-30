@@ -280,6 +280,8 @@ func UploadAndRestore(c *gin.Context) {
 	uploadAndRestore(c, backup.MaxArchiveSize)
 }
 
+var startUploadedRestoreWithReceipt = backup.StartUploadedRestoreWithReceipt
+
 func uploadAndRestore(c *gin.Context, maxArchiveSize int64) {
 	// multipart 的边界和字段最多额外占 1 MiB；实际文件另行限制。
 	maxRequestSize := maxArchiveSize + 1<<20
@@ -346,7 +348,7 @@ func uploadAndRestore(c *gin.Context, maxArchiveSize int64) {
 		return
 	}
 
-	receipt, err := backup.StartUploadedRestoreWithReceipt(tempPath)
+	receipt, err := startUploadedRestoreWithReceipt(tempPath)
 	if err != nil {
 		os.Remove(tempPath)
 		backupTaskFailure(c, err)

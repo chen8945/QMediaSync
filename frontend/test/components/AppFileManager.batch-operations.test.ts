@@ -74,7 +74,11 @@ const waitMessageBoxTransition = async () => {
 }
 
 const resize = async (width: number) => {
-  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+  Object.defineProperty(window, 'innerWidth', {
+    value: width,
+    configurable: true,
+    writable: true,
+  })
   window.dispatchEvent(new Event('resize'))
   await flushPromises()
 }
@@ -190,7 +194,11 @@ enableAutoUnmount(afterEach)
 
 describe('AppFileManager 批量操作', () => {
   beforeEach(() => {
-    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true })
+    Object.defineProperty(window, 'innerWidth', {
+      value: 1200,
+      configurable: true,
+      writable: true,
+    })
     window.dispatchEvent(new Event('resize'))
     sessionStorage.clear()
     localStorage.clear()

@@ -69,26 +69,40 @@ func TestUploadBackupCreatesPrivateArchive(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix permission bits")
 	}
-	database := setupControllerTestDB(t, &models.User{}, &models.ApiKey{}, &models.Migrator{})
+	setupControllerTestDB(t, &models.User{}, &models.ApiKey{}, &models.Migrator{})
 	previousDir, previousTables, previousLogger := helpers.ConfigDir, models.AllTables, helpers.AppLogger
+	previousStartRestore := startUploadedRestoreWithReceipt
 	helpers.ConfigDir = t.TempDir()
 	models.AllTables = []any{models.User{}, models.ApiKey{}, models.Migrator{}}
 	helpers.AppLogger = &helpers.QLogger{Logger: log.New(io.Discard, "", 0)}
 	t.Cleanup(func() {
+		startUploadedRestoreWithReceipt = previousStartRestore
 		helpers.ConfigDir, models.AllTables, helpers.AppLogger = previousDir, previousTables, previousLogger
 	})
-	pool, err := database.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
-	barrier, err := pool.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	var uploaded string
+	var uploadedMode os.FileMode
+	var uploadedContent []byte
+	var captureErr error
+	startUploadedRestoreWithReceipt = func(tempPath string) (string, error) {
+		uploaded = tempPath
+		if info, err := os.Stat(tempPath); err != nil {
+			captureErr = fmt.Errorf("stat uploaded archive: %w", err)
+		} else {
+			uploadedMode = info.Mode().Perm()
+		}
+		if captureErr == nil {
+			data, err := os.ReadFile(tempPath)
+			if err != nil {
+				captureErr = fmt.Errorf("read uploaded archive: %w", err)
+			} else {
+				uploadedContent = data
+			}
+		}
+		return previousStartRestore(tempPath)
+	}
+
 	t.Cleanup(func() {
-		_ = barrier.Close()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			_, statErr := os.Stat(uploaded)
@@ -150,17 +164,18 @@ func TestUploadBackupCreatesPrivateArchive(t *testing.T) {
 	if response.Code != http.StatusAccepted || result.Status != response.Code || result.Data["restore_receipt"] == "" {
 		t.Fatalf("upload was not accepted: %s", response.Body)
 	}
-	// 唯一业务连接被测试持有，异步恢复会在旧包关联检查等待，上传文件尚不能被清理。
-	files, err := filepath.Glob(filepath.Join(helpers.ConfigDir, "backups", "temp", "*.zip"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("uploaded archive missing: %v", err)
+	if captureErr != nil {
+		t.Fatal(captureErr)
 	}
-	uploaded = files[0]
-	if info, err := os.Stat(uploaded); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("uploaded archive mode must be 0600: %v", err)
+	expectedTempDir := filepath.Join(helpers.ConfigDir, "backups", "temp")
+	if uploaded == "" || filepath.Dir(uploaded) != expectedTempDir || filepath.Ext(uploaded) != ".zip" {
+		t.Fatalf("unexpected uploaded archive path: %q", uploaded)
 	}
-	if content, err := os.ReadFile(uploaded); err != nil || !bytes.Equal(content, archive.Bytes()) {
-		t.Fatalf("uploaded archive changed: %v", err)
+	if uploadedMode != 0600 {
+		t.Fatalf("uploaded archive mode must be 0600: %v", uploadedMode)
 	}
-	// 释放后，缺少 ApiKey 关联表的旧包在预检阶段失败，不会进入永久维护。
+	if !bytes.Equal(uploadedContent, archive.Bytes()) {
+		t.Fatalf("uploaded archive changed")
+	}
+	// 缺少 ApiKey 关联表的旧包在预检阶段失败，不会进入永久维护，并在清理阶段删除临时上传文件。
 }
