@@ -68,13 +68,14 @@ func TestWebhookCleanupExternalIdentityCounts115HTTP(t *testing.T) {
 			if len(plan.Input.Owners) != 1 || len(plan.Input.Owners[0].Files) != 0 || plan.Supplements[0].ReadAt.IsZero() {
 				t.Fatal("删除期补全改写了同步时的文件身份")
 			}
-			if len(f.remote.lookups) != test.wantLookup || !slices.Equal(f.remote.details, []string{"10", "10"}) || !slices.Equal(f.remote.lists, []string{"2"}) || len(f.remote.writes) != 1 || !slices.Equal(f.remote.writes[0], []string{"10"}) {
+			// 单文件显式删除成功后跳过删后 Stat（仅补全 1 次 detail），且零全库 Emby 扫描。
+			if len(f.remote.lookups) != test.wantLookup || !slices.Equal(f.remote.details, []string{"10"}) || !slices.Equal(f.remote.lists, []string{"2"}) || len(f.remote.writes) != 1 || !slices.Equal(f.remote.writes[0], []string{"10"}) {
 				t.Fatalf("115 HTTP 计数：downurl=%v details=%v lists=%v writes=%v", f.remote.lookups, f.remote.details, f.remote.lists, f.remote.writes)
 			}
-			if f.fullScans.Load() != 1 {
-				t.Errorf("同次删除重复完整 Emby 核验：%d", f.fullScans.Load())
+			if f.fullScans.Load() != 0 {
+				t.Errorf("定向核验不应触发完整 Emby 扫描：%d", f.fullScans.Load())
 			}
-			t.Logf("115 HTTP：补全 downurl=%d，详情（补全及写后确认）=%d，完整列表=%d，删除 POST=%d；Emby 完整列表=%d", len(f.remote.lookups), len(f.remote.details), len(f.remote.lists), len(f.remote.writes), f.fullScans.Load())
+			t.Logf("115 HTTP：补全 downurl=%d，详情=%d，完整列表=%d，删除 POST=%d；Emby 完整列表=%d", len(f.remote.lookups), len(f.remote.details), len(f.remote.lists), len(f.remote.writes), f.fullScans.Load())
 		})
 	}
 }
@@ -140,6 +141,14 @@ func TestWebhookCleanupExternalSharedVideo(t *testing.T) {
 					_, other := newExternalDeletionAccount(t, "other-owner")
 					other.addFile("10")
 					liveURL = strings.Replace(liveURL, "userid=external-owner", "userid=other-owner", 1)
+				}
+				if !test.crossUser {
+					if err := db.Db.Create(&models.EmbyMediaItem{
+						MediaServerType: models.MediaServerEmby, ItemId: "102", ItemIdInt: 102, ServerId: "server-a",
+						Type: "Movie", Path: second.Item.Path, PickCode: "external-10", MediaSourcePath: liveURL,
+					}).Error; err != nil {
+						t.Fatal(err)
+					}
 				}
 				f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "102", Type: "Movie", Path: second.Item.Path, MediaSources: []embyclientrestgo.MediaSource{{ID: "source-102", ItemID: "102", Path: liveURL}}}}
 				if err := os.WriteFile(filepath.Join(f.localRoot, "102.strm"), []byte(liveURL), 0600); err != nil {
@@ -249,8 +258,9 @@ func TestWebhookCleanupExternalPartialSuccessReopensOriginalPlan(t *testing.T) {
 		t.Fatalf("未持久保存首次补全：%+v", plan.Supplements)
 	}
 	lookupsBeforeRestart := slices.Clone(f.remote.lookups)
-	if len(lookupsBeforeRestart) != 1 || !slices.Equal(f.remote.lists, []string{"2"}) {
-		t.Fatalf("同目录来源未复用首次完整清单：lookup=%v lists=%v", lookupsBeforeRestart, f.remote.lists)
+	// 多文件批量写后走 1 次 O(1) 父目录 List 确认部分成功（规划 1 次 + 写后确认 1 次 = 2 次，替代 N 次 Stat）。
+	if len(lookupsBeforeRestart) != 1 || !slices.Equal(f.remote.lists, []string{"2", "2"}) {
+		t.Fatalf("同目录来源未复用首次完整清单或 O(1) 确认清单：lookup=%v lists=%v", lookupsBeforeRestart, f.remote.lists)
 	}
 	var evidences []models.EmbyItemEvidence
 	if err := db.Db.Order("id").Find(&evidences).Error; err != nil {
@@ -284,8 +294,8 @@ func TestWebhookCleanupExternalPartialSuccessReopensOriginalPlan(t *testing.T) {
 		t.Fatalf("重启重复补全或重发已成功视频：lookup=%v writes=%v", f.remote.lookups, f.remote.writes)
 	}
 	rows = cleanupWorkerRows(t, record.ID)
-	if rows["10"].Attempts != 2 || rows["20"].Attempts != 1 || f.fullScans.Load() != 2 {
-		t.Fatalf("未保留独立发送次数或重建当前核验：rows=%+v scans=%d", rows, f.fullScans.Load())
+	if rows["10"].Attempts != 2 || rows["20"].Attempts != 1 || f.fullScans.Load() != 0 {
+		t.Fatalf("未保留独立发送次数或触发了全库扫描：rows=%+v scans=%d", rows, f.fullScans.Load())
 	}
 }
 

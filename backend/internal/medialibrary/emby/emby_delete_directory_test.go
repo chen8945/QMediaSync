@@ -3,14 +3,8 @@ package emby
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -190,7 +184,8 @@ func TestEmbyDirectoryUnknownContentsAndConstantConfirmation(t *testing.T) {
 			}
 			prepared := 0
 			result := ExecuteEmbyDeletionDirectory(ctx, plan, targets[0], provider, allowEmbyDeleteTest, func() error { prepared++; return nil })
-			if result.Outcome != models.EmbyDeletionDeleted || provider.rootWrites != 1 || provider.rootReads != 3 || provider.fileReads != 0 || provider.listReads != 0 || prepared != 1 || len(provider.files) != 0 {
+			// 显式成功不再发删后 StatDirectory：规划 1 次 + mock DeleteDirectory 1 次 = 2 次（真实 provider 复用缓存仅 1 次）。
+			if result.Outcome != models.EmbyDeletionDeleted || provider.rootWrites != 1 || provider.rootReads != 2 || provider.fileReads != 0 || provider.listReads != 0 || prepared != 1 || len(provider.files) != 0 {
 				t.Fatalf("result=%+v provider=%+v prepared=%d", result, provider, prepared)
 			}
 		})
@@ -288,22 +283,6 @@ func addEmbyDirectoryRetainedUser(t *testing.T, input models.EmbyDeletionInput, 
 	return file
 }
 
-func TestEmbyDirectoryCompletedLedgerAndReappearance(t *testing.T) {
-	for _, reappeared := range []bool{false, true} {
-		t.Run(map[bool]string{false: "old completed member absent", true: "completed member reappears"}[reappeared], func(t *testing.T) {
-			input, provider := setupEmbyDirectoryTest(t, "Movie")
-			file := addEmbyDirectoryRetainedUser(t, input, true)
-			if reappeared {
-				provider.files[file.FileID] = embyRemoteFromFrozen(file)
-			}
-			plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-			if got := len(embyDirectoryTargetsOnly(plan)); got != map[bool]int{false: 1, true: 0}[reappeared] || provider.fileReads != 1 {
-				t.Fatalf("directory count=%d read=%d plan=%+v", got, provider.fileReads, plan)
-			}
-		})
-	}
-}
-
 func TestEmbyDirectoryHighestProvenRootAndEscapedSubtree(t *testing.T) {
 	input, provider := setupEmbyDirectoryTest(t, "Series")
 	child := input.DirectoryScopes[0]
@@ -324,8 +303,8 @@ func TestEmbyDirectoryHighestProvenRootAndEscapedSubtree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, err := ListEmbyDirectoryLedgerFiles(t.Context(), *roots[0].Directory)
-	if err != nil || len(files) != 3 {
+	var files []models.SyncFile
+	if err := embyDirectorySubtreeQuery(db.Db.Table("sync_files AS f"), *roots[0].Directory).Select("f.*").Find(&files).Error; err != nil || len(files) != 3 {
 		t.Fatalf("files=%+v err=%v", files, err)
 	}
 }
@@ -335,7 +314,7 @@ func providerSource(input models.EmbyDeletionInput) models.SourceType {
 }
 
 func TestEmbyDirectoryRecoveryAndLastGuard(t *testing.T) {
-	for _, name := range []string{"absent", "moved", "replaced", "read failure", "ambiguous deleted", "root remains", "new nested root", "attempt persistence failure"} {
+	for _, name := range []string{"absent", "moved", "replaced", "read failure", "ambiguous deleted", "uncertain root remains", "new nested root", "attempt persistence failure"} {
 		t.Run(name, func(t *testing.T) {
 			input, provider := setupEmbyDirectoryTest(t, "Movie")
 			plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
@@ -359,10 +338,12 @@ func TestEmbyDirectoryRecoveryAndLastGuard(t *testing.T) {
 				provider.rootErr = errors.New("unavailable")
 				want = models.EmbyDeletionFailed
 			case "ambiguous deleted":
+				// 写入超时但兜底 1 次 StatDirectory 确认原目录已消失，直接收敛为 Deleted 避免无谓重试。
 				provider.afterWriteErr = context.DeadlineExceeded
-				want, writes = models.EmbyDeletionFailed, 1
-			case "root remains":
+				want, writes = models.EmbyDeletionDeleted, 1
+			case "uncertain root remains":
 				provider.keepRoot = true
+				provider.afterWriteErr = context.DeadlineExceeded
 				want, writes = models.EmbyDeletionFailed, 1
 			case "new nested root":
 				provider.beforeRootSend = func() {
@@ -378,47 +359,6 @@ func TestEmbyDirectoryRecoveryAndLastGuard(t *testing.T) {
 			result := ExecuteEmbyDeletionDirectory(t.Context(), plan, target, provider, allowEmbyDeleteTest, beforeSend)
 			if result.Outcome != want || provider.rootWrites != writes || provider.fileReads != 0 {
 				t.Fatalf("result=%+v want=%s writes=%d reads=%d", result, want, provider.rootWrites, provider.fileReads)
-			}
-			if name == "ambiguous deleted" {
-				provider.afterWriteErr = nil
-				result = ExecuteEmbyDeletionDirectory(t.Context(), plan, target, provider, allowEmbyDeleteTest, beforeSend)
-				if result.Outcome != models.EmbyDeletionAlreadyAbsent || provider.rootWrites != 1 || provider.fileReads != 0 {
-					t.Fatalf("uncertain root recovery repeated write or child stat: %+v provider=%+v", result, provider)
-				}
-			}
-		})
-	}
-}
-
-func TestEmbyDirectoryUncertainRootKnownMemberRecovery(t *testing.T) {
-	for _, name := range []string{"original remains", "member absent", "member moved", "member replaced"} {
-		t.Run(name, func(t *testing.T) {
-			input, provider := setupEmbyDirectoryTest(t, "Movie")
-			plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-			target := embyDirectoryTargetsOnly(plan)[0]
-			file := input.Owners[0].Files[0]
-			switch name {
-			case "member absent":
-				delete(provider.files, file.FileID)
-			case "member moved":
-				remote := provider.files[file.FileID]
-				remote.Path = "/movies/Elsewhere"
-				provider.files[file.FileID] = remote
-			case "member replaced":
-				remote := provider.files[file.FileID]
-				remote.SHA1 = "replacement"
-				provider.files[file.FileID] = remote
-			}
-			result := ExecuteEmbyDeletionDirectory(t.Context(), plan, target, provider, allowEmbyDeleteTest, func() error { return nil }, true)
-			if name == "member moved" || name == "member replaced" {
-				if result.Outcome != models.EmbyDeletionUnresolved || provider.rootWrites != 0 {
-					t.Fatalf("unsafe recovery: %+v provider=%+v", result, provider)
-				}
-			} else if result.Outcome != models.EmbyDeletionDeleted || provider.rootWrites != 1 {
-				t.Fatalf("verified recovery: %+v provider=%+v", result, provider)
-			}
-			if provider.fileReads != 1 {
-				t.Fatalf("known member reads=%d", provider.fileReads)
 			}
 		})
 	}
@@ -449,7 +389,7 @@ func TestEmbyDirectoryAbsentRecoverySkipsListingButKeepsVerification(t *testing.
 			result := ExecuteEmbyDeletionDirectory(t.Context(), plan, target, provider, verify, func() error {
 				t.Fatal("absence confirmation reached deletion")
 				return nil
-			}, true)
+			})
 			want := models.EmbyDeletionAlreadyAbsent
 			if reject {
 				want = models.EmbyDeletionUnresolved
@@ -497,58 +437,22 @@ func TestEmbyDirectoryRejectsReleasedBarrierAndForeignCoverage(t *testing.T) {
 	}
 }
 
-type embyDirectoryLocationProvider struct {
-	*embyDirectoryTestProvider
-	locations     map[string]models.EmbyRemoteFile
-	locationReads int
-	locationErr   error
-}
-
-func (p *embyDirectoryLocationProvider) LocateDirectory(_ context.Context, id string) (models.EmbyRemoteFile, error) {
-	p.locationReads++
-	if p.locationErr != nil {
-		return models.EmbyRemoteFile{}, p.locationErr
-	}
-	remote, ok := p.locations[id]
-	if !ok {
-		return models.EmbyRemoteFile{}, ErrEmbyRemoteFileAbsent
-	}
-	return remote, nil
-}
-
-func TestEmbyDirectoryProtectedRootLocationsAndBoundedReuse(t *testing.T) {
-	for _, name := range []string{"outside", "moved inside", "not located", "released scope", "expired reads"} {
+func TestEmbyDirectoryPreflightBoundedReuse(t *testing.T) {
+	for _, name := range []string{"reused", "released scope", "expired reads"} {
 		t.Run(name, func(t *testing.T) {
-			input, base := setupEmbyDirectoryTest(t, "Movie")
+			input, provider := setupEmbyDirectoryTest(t, "Movie")
 			scope := input.DirectoryScopes[0]
-			protected := models.SyncPath{SourceType: scope.Root.SourceType, AccountId: scope.Root.AccountID, BaseCid: "protected", RemotePath: "/elsewhere", LocalPath: "/other-strm"}
-			if err := db.Db.Create(&protected).Error; err != nil {
-				t.Fatal(err)
-			}
-			provider := &embyDirectoryLocationProvider{embyDirectoryTestProvider: base, locations: map[string]models.EmbyRemoteFile{"protected": {FileID: "protected", ParentID: "0", Path: "/", FileName: "elsewhere", IsDir: true}}}
-			if name == "moved inside" {
-				provider.locations["protected"] = models.EmbyRemoteFile{FileID: "protected", ParentID: "work-root", Path: "/movies/Work", FileName: "moved-mount", IsDir: true}
-			}
-			if name == "not located" {
-				provider.locationErr = errors.New("unavailable")
-			}
 			ctx, invalidate := beginEmbyDirectoryChecks(t.Context())
 			defer invalidate()
 			plan, err := BuildEmbyDeletionPlan(ctx, input, func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return provider, nil }, allowEmbyDeleteTest)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name == "moved inside" || name == "not located" {
-				if len(embyDirectoryTargetsOnly(plan)) != 0 || provider.rootWrites != 0 || provider.locationReads != 1 {
-					t.Fatalf("unsafe root plan=%+v provider=%+v", plan, provider)
-				}
-				return
-			}
 			if len(embyDirectoryTargetsOnly(plan)) != 1 {
 				t.Fatalf("directory not planned: %+v", plan)
 			}
-			if _, _, err := embyPrepareDirectory(ctx, scope, provider); err != nil || provider.locationReads != 1 || provider.rootReads != 1 {
-				t.Fatalf("preflight not reused: %v root=%d known=%d", err, provider.rootReads, provider.locationReads)
+			if _, _, err := embyPrepareDirectory(ctx, scope, provider); err != nil || provider.rootReads != 1 {
+				t.Fatalf("preflight not reused: %v root=%d", err, provider.rootReads)
 			}
 			if name == "released scope" {
 				invalidate()
@@ -560,12 +464,12 @@ func TestEmbyDirectoryProtectedRootLocationsAndBoundedReuse(t *testing.T) {
 				checks := ctx.Value(embyDirectoryChecksKey{}).(*embyDirectoryChecks)
 				checks.mu.Lock()
 				for key, read := range checks.reads {
-					read.at = read.at.Add(-time.Minute)
+					read.at = read.at.Add(-embyDeletePreflightValidity - time.Second)
 					checks.reads[key] = read
 				}
 				checks.mu.Unlock()
-				if _, _, err := embyPrepareDirectory(ctx, scope, provider); err != nil || provider.locationReads != 2 || provider.rootReads != 2 {
-					t.Fatalf("expired preflight not refreshed: %v root=%d known=%d", err, provider.rootReads, provider.locationReads)
+				if _, _, err := embyPrepareDirectory(ctx, scope, provider); err != nil || provider.rootReads != 2 {
+					t.Fatalf("expired preflight not refreshed: %v root=%d", err, provider.rootReads)
 				}
 			}
 		})
@@ -609,77 +513,6 @@ func TestEmbyDirectoryScopedSeasonMetadata(t *testing.T) {
 				t.Fatal("new retained season member lost artwork")
 			}
 		})
-	}
-}
-
-func TestListEmbyDirectoryLedgerFilesMultiPageNoSkipsOrDuplicates(t *testing.T) {
-	input, _ := setupEmbyDirectoryTest(t, "Movie")
-	scope := input.DirectoryScopes[0]
-	initial, err := ListEmbyDirectoryLedgerFiles(t.Context(), scope)
-	if err != nil {
-		t.Fatalf("initial ListEmbyDirectoryLedgerFiles failed: %v", err)
-	}
-	const extraCount = EmbyDirectoryLedgerPageSize*2 + 150
-	batch := make([]models.SyncFile, 0, extraCount+10)
-	for i := 1; i <= extraCount; i++ {
-		batch = append(batch, models.SyncFile{
-			SourceType:    scope.Root.SourceType,
-			AccountId:     scope.Root.AccountID,
-			SyncPathId:    scope.Root.SyncPathID,
-			FileId:        fmt.Sprintf("sub-file-%d", i),
-			ParentId:      scope.Root.FileID,
-			RemoteDirPath: path.Join(embyDirectoryFullPath(scope), "Extras"),
-			FileName:      fmt.Sprintf("extra-%04d.mkv", i),
-		})
-	}
-	// 同级干扰目录不应被子树分页扫入。
-	for i := 1; i <= 5; i++ {
-		batch = append(batch, models.SyncFile{
-			SourceType:    scope.Root.SourceType,
-			AccountId:     scope.Root.AccountID,
-			SyncPathId:    scope.Root.SyncPathID,
-			FileId:        fmt.Sprintf("sibling-file-%d", i),
-			ParentId:      "root",
-			RemoteDirPath: embyDirectoryFullPath(scope) + "-sibling",
-			FileName:      fmt.Sprintf("sibling-%d.mkv", i),
-		})
-	}
-	if err := db.Db.CreateInBatches(&batch, 200).Error; err != nil {
-		t.Fatal(err)
-	}
-	// 删除少量记录制造 ID 空洞。
-	if err := db.Db.Where("file_id IN ?", []string{"sub-file-10", "sub-file-500"}).Delete(&models.SyncFile{}).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	pages := 0
-	maxPageLen := 0
-	seen := map[uint]bool{}
-	if err := ForEachEmbyDirectoryLedgerFilesPage(t.Context(), scope, EmbyDirectoryLedgerPageSize, func(page []models.SyncFile) error {
-		pages++
-		if len(page) > maxPageLen {
-			maxPageLen = len(page)
-		}
-		for _, row := range page {
-			if seen[row.ID] {
-				t.Fatalf("duplicate sync_file ID %d across pages", row.ID)
-			}
-			seen[row.ID] = true
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("ForEachEmbyDirectoryLedgerFilesPage failed: %v", err)
-	}
-	if pages < 3 || maxPageLen > EmbyDirectoryLedgerPageSize {
-		t.Fatalf("pages=%d maxPageLen=%d want >=3 pages bounded by %d", pages, maxPageLen, EmbyDirectoryLedgerPageSize)
-	}
-	all, err := ListEmbyDirectoryLedgerFiles(t.Context(), scope)
-	if err != nil {
-		t.Fatalf("ListEmbyDirectoryLedgerFiles failed: %v", err)
-	}
-	wantTotal := len(initial) + extraCount - 2
-	if len(all) != wantTotal || len(seen) != wantTotal {
-		t.Fatalf("len(all)=%d len(seen)=%d want=%d", len(all), len(seen), wantTotal)
 	}
 }
 
@@ -727,15 +560,15 @@ func TestEmbyDirectoryBlocksPromotionWhenOwnerUnconfirmedOrSupplementUnresolved(
 			t.Fatalf("supplement issue 应保留在 plan.Issues 中：%v", planWithSupplementIssue.Issues)
 		}
 
-		// candidate_unresolved 同样必须阻断整目录升级，并被 ValidateEmbyDirectoryTarget 拦截。
+		// candidate_unresolved（如 deep.delete 候选未全匹配）不应阻断已有可靠目录归属的整目录删除。
 		validPlan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
 		dirIdx := slices.IndexFunc(validPlan.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" })
 		if dirIdx < 0 {
 			t.Fatalf("预期正常计划包含目录目标：%+v", validPlan.Targets)
 		}
 		validPlan.Issues = append(validPlan.Issues, "candidate_unresolved")
-		if err := ValidateEmbyDirectoryTarget(t.Context(), validPlan, validPlan.Targets[dirIdx]); err == nil {
-			t.Fatal("存在 candidate_unresolved 时 ValidateEmbyDirectoryTarget 必须拒绝整目录删除")
+		if err := ValidateEmbyDirectoryTarget(t.Context(), validPlan, validPlan.Targets[dirIdx]); err != nil {
+			t.Fatalf("已有可靠目录归属时 candidate_unresolved 不应阻断整目录删除：%v", err)
 		}
 	})
 
@@ -797,7 +630,7 @@ func TestEmbyDirectoryBlocksPromotionWhenOwnerUnconfirmedOrSupplementUnresolved(
 	})
 }
 
-func TestEmbyDirectoryBlocksUnmanagedLedgerVideo(t *testing.T) {
+func TestEmbyDirectoryAllowsUnmanagedBonusVideoWhenNoLiveRetainer(t *testing.T) {
 	input, provider := setupEmbyDirectoryTest(t, "Movie")
 	scope := input.DirectoryScopes[0]
 	unmanaged := models.SyncFile{
@@ -814,253 +647,60 @@ func TestEmbyDirectoryBlocksUnmanagedLedgerVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 规划阶段应阻断目录升级，保留原视频逐文件删除。
 	plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-	if slices.ContainsFunc(plan.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" }) {
-		t.Fatalf("账本存在未纳入计划的受管视频时不应生成目录目标：%+v", plan.Targets)
-	}
-
-	// 2. 即使目录计划先于该视频生成，执行阶段 embyVerifyCompletedDirectoryMembers 也必须拦截且不删目录。
-	if err := db.Db.Delete(&unmanaged).Error; err != nil {
-		t.Fatal(err)
-	}
-	planBefore := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-	dirIdx := slices.IndexFunc(planBefore.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" })
+	dirIdx := slices.IndexFunc(plan.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" })
 	if dirIdx < 0 {
-		t.Fatalf("删除未纳管视频后应可生成目录目标：%+v", planBefore.Targets)
+		t.Fatalf("无存活引用的未关联花絮视频不应阻断整目录删除：%+v", plan.Targets)
 	}
-	unmanaged.ID = 0
-	if err := db.Db.Create(&unmanaged).Error; err != nil {
-		t.Fatal(err)
-	}
-	res := ExecuteEmbyDeletionDirectory(t.Context(), planBefore, planBefore.Targets[dirIdx], provider, allowEmbyDeleteTest, func() error { return nil })
-	if res.Outcome != models.EmbyDeletionUnresolved || provider.rootWrites != 0 {
-		t.Fatalf("执行期出现未纳管受管视频必须阻断删目录：res=%+v rootWrites=%d", res, provider.rootWrites)
-	}
-
-	// 3. 重叠同步根记录的同一物理视频（如无前导斜杠路径 + 亚秒 mtime 差异）不应误拦合法整目录删除。
-	if err := db.Db.Where("file_id = ?", "unmanaged-video-fid").Delete(&models.SyncFile{}).Error; err != nil {
-		t.Fatal(err)
-	}
-	orig := input.Owners[0].Files[0]
-	overlapping := models.SyncFile{
-		SourceType:    orig.SourceType,
-		AccountId:     orig.AccountID,
-		SyncPathId:    orig.SyncPathID + 99,
-		FileId:        orig.FileID,
-		ParentId:      orig.ParentID,
-		RemoteDirPath: strings.TrimPrefix(orig.Path, "/"),
-		FileName:      orig.FileName,
-		V115PickCode:  orig.PickCode,
-		ContentSHA1:   orig.SHA1,
-		FileSize:      orig.FileSize,
-		ModifiedAt:    orig.MTime + 50, // 同秒内亚秒差异
-		IsVideo:       true,
-	}
-	if err := db.Db.Create(&overlapping).Error; err != nil {
-		t.Fatal(err)
-	}
-	planOverlap := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-	if !slices.ContainsFunc(planOverlap.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" }) {
-		t.Fatalf("重叠同步根记录的同一物理视频不应误拦整目录删除：targets=%+v", planOverlap.Targets)
-	}
-
-	// 4. 百度补查来源（FileID 为数字 fsid）与账本行（FileID 为全路径、PickCode 为数字 fsid）应判定为同一物理视频。
-	baiduPlanned := models.EmbyFrozenFile{
-		SourceType: models.SourceTypeBaiduPan, AccountID: 7, AccountIdentity: "bd-acc",
-		FileID: "123456789", ParentID: "/movies/Work", Path: "/movies/Work", FileName: "movie.mkv",
-		PickCode: "123456789", SHA1: "AABBCC", FileSize: 1024, MTime: 1700000000000,
-	}
-	baiduLedger := models.EmbyFrozenFile{
-		SourceType: models.SourceTypeBaiduPan, AccountID: 7, AccountIdentity: "bd-acc",
-		FileID: "/movies/Work/movie.mkv", ParentID: "", Path: "movies/Work", FileName: "movie.mkv",
-		PickCode: "123456789", SHA1: "aabbcc", FileSize: 1024, MTime: 1700000000250,
-	}
-	if !embyLedgerVideoCoveredByPlan(baiduLedger, []models.EmbyFrozenFile{baiduPlanned}) {
-		t.Fatal("百度补查数字 fsid 与账本路径 FileID 应匹配为同一物理视频")
+	res := ExecuteEmbyDeletionDirectory(t.Context(), plan, plan.Targets[dirIdx], provider, allowEmbyDeleteTest, func() error { return nil })
+	if res.Outcome != models.EmbyDeletionDeleted || provider.rootWrites != 1 {
+		t.Fatalf("整目录删除应直接成功：res=%+v rootWrites=%d", res, provider.rootWrites)
 	}
 }
 
-func TestEmbyDirectoryLiveSameNameIdentityChangeBlocksFirstAttempt(t *testing.T) {
-	setupRealVerifierEnv := func(t *testing.T) (models.EmbyDeletionInput, *embyDirectoryTestProvider, models.EmbyDeletionPlan, int) {
-		t.Helper()
-		previous := db.Db
-		t.Cleanup(func() { db.Db = previous })
-		config, token, file := setupEmbySnapshotModelTest(t)
-
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch strings.TrimPrefix(r.URL.Path, "/emby") {
-			case "/System/Ping":
-				_, _ = fmt.Fprint(w, `"Emby Server"`)
-			case "/System/Info/Public":
-				_, _ = fmt.Fprintf(w, `{"Id":%q,"ServerName":"Emby"}`, token.ServerID)
-			case "/Items":
-				_, _ = fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
-			case "/Users":
-				_, _ = fmt.Fprint(w, `[{"Id":"u1","Policy":{"EnableAllFolders":true}}]`)
-			case "/Library/VirtualFolders":
-				_, _ = fmt.Fprint(w, `[]`)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(server.Close)
-
-		config.DeleteNetdiskEnabled = true
-		config.ServerURL = server.URL
-		if err := db.Db.Save(config).Error; err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		token, err = BeginEmbyIndexRead(token.ServerID, config)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		baseDir := t.TempDir()
-		var sp models.SyncPath
-		if err := db.Db.First(&sp, file.SyncPathId).Error; err != nil {
-			t.Fatal(err)
-		}
-		sp.LocalPath = baseDir
-		if err := db.Db.Save(&sp).Error; err != nil {
-			t.Fatal(err)
-		}
-		localRoot := sp.GetFullLocalPath()
-		workLocal := filepath.Join(localRoot, "Work")
-		if err := os.MkdirAll(workLocal, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		strmPath := filepath.Join(workLocal, "movie.strm")
-		file.RemoteDirPath, file.ParentId, file.LocalFilePath = "/movies/Work", "work-root", strmPath
-		if err := db.Db.Save(&file).Error; err != nil {
-			t.Fatal(err)
-		}
-		snapshot := snapshotForFile(file)
-		if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
-			t.Fatal(err)
-		}
-		var input models.EmbyDeletionInput
-		if err := db.Db.Transaction(func(tx *gorm.DB) error {
-			var err error
-			input, err = CaptureEmbyDeletionTx(tx, models.MediaServerEmby, token.ServerID, "101", "Movie")
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		frozen := input.Owners[0].Files[0]
-		root := models.EmbyFrozenFile{
-			SourceType: frozen.SourceType, AccountID: frozen.AccountID, AccountIdentity: frozen.AccountIdentity,
-			SyncPathID: frozen.SyncPathID, LocalRoot: frozen.LocalRoot, RemoteRoot: frozen.RemoteRoot, RootFileID: frozen.RootFileID,
-			FileID: "work-root", ParentID: "root", Path: "/movies", FileName: "Work", LocalFilePath: workLocal,
-		}
-		scope := models.EmbyDirectoryScope{
-			Root: root, MediaType: "Movie", ItemID: "101", LocalPath: workLocal, EvidenceKind: "emby_physical_ancestor",
-			Ancestors: []models.EmbyDirectoryAncestor{{FileID: "0", Path: "/"}, {FileID: "root", ParentID: "0", Path: "/movies"}},
-		}
-		input.CleanupPolicy = models.CurrentEmbyCleanupPolicy()
-		input.DirectoryScopes = []models.EmbyDirectoryScope{scope}
-		saveEmbyDirectoryTestEvidence(t, &input, []models.EmbyDirectoryScope{scope}, nil)
-		provider := &embyDirectoryTestProvider{
-			embyDeleteTestProvider: &embyDeleteTestProvider{files: map[string]models.EmbyRemoteFile{frozen.FileID: embyRemoteFromFrozen(frozen)}},
-			root:                   models.EmbyRemoteFile{FileID: root.FileID, ParentID: root.ParentID, Path: root.Path, FileName: root.FileName, IsDir: true},
-		}
-
-		plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-		dirIdx := slices.IndexFunc(plan.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" })
-		if dirIdx < 0 {
-			t.Fatalf("missing directory target: %+v", plan.Targets)
-		}
-		return input, provider, plan, dirIdx
-	}
-
-	t.Run("replaced_same_name_video_blocks_first_attempt_without_extra_stat", func(t *testing.T) {
-		input, provider, plan, dirIdx := setupRealVerifierEnv(t)
-		orig := input.Owners[0].Files[0]
-		// 模拟同名文件被替换为新的 FileID/PickCode（不在存活 Emby 快照中，且 Emby 连接与本地 STRM 核验全部正常通过）。
-		provider.files = map[string]models.EmbyRemoteFile{
-			"replaced-fid": {
-				FileID:   "replaced-fid",
-				PickCode: "replaced-pk",
-				ParentID: orig.ParentID,
-				Path:     orig.Path,
-				FileName: orig.FileName,
-				FileSize: orig.FileSize,
-				MTime:    orig.MTime,
-				SHA1:     "different-sha1",
-			},
-		}
-		provider.listReads = 0
-		provider.fileReads = 0
-		provider.rootWrites = 0
-
-		execCtx, release, err := BeginEmbyDeletionExecution(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer release()
-		res := ExecuteEmbyDeletionDirectory(newEmbyDeletionVerificationContext(execCtx), plan, plan.Targets[dirIdx], provider, verifyEmbyDeletion, func() error { return nil })
-		if res.Outcome != models.EmbyDeletionUnresolved || provider.rootWrites != 0 {
-			t.Fatalf("首轮执行发现同名受管文件身份变更必须阻断删目录：res=%+v rootWrites=%d", res, provider.rootWrites)
-		}
-		if !strings.Contains(res.Reason, "同名受管文件身份已变更") {
-			t.Fatalf("阻断原因必须来自同名受管文件身份核验而非网络/前置失败：reason=%q", res.Reason)
-		}
-		if provider.listReads == 0 {
-			t.Fatalf("必须真实调用目录清单核验，实际 listReads=%d", provider.listReads)
-		}
-		if provider.fileReads != 0 {
-			t.Fatalf("复用目录列表核验不应增加逐文件 Stat 请求，实际 fileReads=%d", provider.fileReads)
-		}
-	})
-
-	t.Run("matching_same_name_video_succeeds_with_real_verifier", func(t *testing.T) {
-		_, provider, plan, dirIdx := setupRealVerifierEnv(t)
-		provider.listReads = 0
-		provider.fileReads = 0
-		provider.rootWrites = 0
-
-		execCtx, release, err := BeginEmbyDeletionExecution(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer release()
-		res := ExecuteEmbyDeletionDirectory(newEmbyDeletionVerificationContext(execCtx), plan, plan.Targets[dirIdx], provider, verifyEmbyDeletion, func() error { return nil })
-		if res.Outcome != models.EmbyDeletionDeleted || provider.rootWrites != 1 {
-			t.Fatalf("同名受管文件身份一致时应正常删除目录：res=%+v rootWrites=%d", res, provider.rootWrites)
-		}
-		if provider.listReads == 0 || provider.fileReads != 0 {
-			t.Fatalf("应仅通过目录清单核验而不发逐文件 Stat：listReads=%d fileReads=%d", provider.listReads, provider.fileReads)
-		}
-	})
-
-	t.Run("115_same_name_two_expected_versions_still_allowed", func(t *testing.T) {
+func TestEmbyDirectoryOverlappingSyncPathVideoDowngrades(t *testing.T) {
+	t.Run("other_sync_path", func(t *testing.T) {
 		input, provider := setupEmbyDirectoryTest(t, "Movie")
+		scope := input.DirectoryScopes[0]
+		overlapVideo := models.SyncFile{
+			SourceType:    scope.Root.SourceType,
+			AccountId:     scope.Root.AccountID,
+			SyncPathId:    scope.Root.SyncPathID + 99,
+			FileId:        "overlap-video-fid",
+			ParentId:      scope.Root.FileID,
+			RemoteDirPath: embyDirectoryFullPath(scope),
+			FileName:      "other-task-video.mkv",
+			IsVideo:       true,
+		}
+		if err := db.Db.Create(&overlapVideo).Error; err != nil {
+			t.Fatal(err)
+		}
 		plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
-		dirIdx := slices.IndexFunc(plan.Targets, func(target models.EmbyDeletionTarget) bool { return target.Kind == "directory" })
-		if dirIdx < 0 {
-			t.Fatalf("missing directory target: %+v", plan.Targets)
+		if len(embyDirectoryTargetsOnly(plan)) != 0 {
+			t.Fatalf("存在其他同步目录任务视频时必须降级为按文件删除：%+v", plan.Targets)
 		}
-		orig := input.Owners[0].Files[0]
-		second := orig
-		second.FileID = "second-version-fid"
-		second.PickCode = "second-version-pk"
-		second.SHA1 = "second-version-sha1"
-		provider.files[second.FileID] = embyRemoteFromFrozen(second)
+	})
 
-		expected := []models.EmbyFrozenFile{orig, second}
-		if err := verifyEmbyDirectoryLiveItems(WithEmbyDirectoryProvider(t.Context(), provider), *plan.Targets[dirIdx].Directory, nil, expected...); err != nil {
-			t.Fatalf("同目录两个均在本次删除计划中的同名受管版本不应被误判拦截：%v", err)
+	t.Run("same_sync_path_cross_local_folder", func(t *testing.T) {
+		input, provider := setupEmbyDirectoryTest(t, "Movie")
+		scope := input.DirectoryScopes[0]
+		crossLocalVideo := models.SyncFile{
+			SourceType:    scope.Root.SourceType,
+			AccountId:     scope.Root.AccountID,
+			SyncPathId:    scope.Root.SyncPathID,
+			FileId:        "cross-local-fid",
+			ParentId:      scope.Root.FileID,
+			RemoteDirPath: embyDirectoryFullPath(scope),
+			LocalFilePath: testfs.LocalPath("/strm/movies/Other/live.strm"),
+			FileName:      "live.mkv",
+			IsVideo:       true,
 		}
-		// 若目录中又出现第 3 个同名异身份文件，则必须拦截。
-		third := orig
-		third.FileID = "third-unexpected-fid"
-		third.PickCode = "third-unexpected-pk"
-		third.SHA1 = "third-unexpected-sha1"
-		provider.files[third.FileID] = embyRemoteFromFrozen(third)
-		if err := verifyEmbyDirectoryLiveItems(WithEmbyDirectoryProvider(t.Context(), provider), *plan.Targets[dirIdx].Directory, nil, expected...); err == nil {
-			t.Fatal("同目录出现计划外的第 3 个同名异身份文件必须阻断")
+		if err := db.Db.Create(&crossLocalVideo).Error; err != nil {
+			t.Fatal(err)
+		}
+		plan := embyDirectoryPlan(t, input, provider, allowEmbyDeleteTest)
+		if len(embyDirectoryTargetsOnly(plan)) != 0 {
+			t.Fatalf("存在本地路径在目录外的受管视频时必须降级为按文件删除：%+v", plan.Targets)
 		}
 	})
 }

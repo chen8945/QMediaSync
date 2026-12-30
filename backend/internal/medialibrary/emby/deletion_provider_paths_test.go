@@ -319,6 +319,10 @@ func (c *embyDeletionOtherPathClient) GetFileDetail(context.Context, string, int
 	return nil, fmt.Errorf("unexpected Baidu fallback lookup")
 }
 
+func (c *embyDeletionOtherPathClient) GetFileDetails(context.Context, []string, int32) ([]*baidupan.FileDetail, error) {
+	return nil, fmt.Errorf("unexpected Baidu batch lookup")
+}
+
 func (c *embyDeletionOtherPathClient) GetFileListWithOptions(_ context.Context, directory string, folder int, empty, offset, limit int32, _ baidupan.FileListOptions) ([]*baidupan.FileInfo, error) {
 	if directory != c.file.Path || folder != 0 || empty != 1 || offset != 0 || limit != embyDeleteListPageSize {
 		return nil, fmt.Errorf("Baidu list arguments changed")

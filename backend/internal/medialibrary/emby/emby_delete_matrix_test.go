@@ -684,11 +684,11 @@ func TestEmbyDeletionMatrixPartialBatchRetainsEvidenceAndConfirmsSidecars(t *tes
 
 func TestEmbyDeletionMatrixSidecarPlanningIssuesFinalizePerDirectory(t *testing.T) {
 	for _, tc := range []struct {
-		name, issue string
-		historical  bool
+		name       string
+		historical bool
 	}{
-		{name: "sidecar identity changed", issue: "sidecar_identity_changed:", historical: true},
-		{name: "sidecar history unconfirmed", issue: "sidecar_history_unconfirmed:"},
+		{name: "sidecar identity updated", historical: true},
+		{name: "sidecar unindexed in ledger"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			matrix := setupDeletionMatrix(t, []deletionMatrixVideo{
@@ -704,34 +704,24 @@ func TestEmbyDeletionMatrixSidecarPlanningIssuesFinalizePerDirectory(t *testing.
 				matrix.remote["1:metadata"] = remote
 			}
 			plan := matrix.plan(t, "900", "Season")
-			if len(plan.Issues) != 1 || !strings.HasPrefix(plan.Issues[0], tc.issue) {
-				t.Fatalf("unexpected sidecar planning issues: %v", plan.Issues)
+			if len(plan.Issues) != 0 {
+				t.Fatalf("clean-first exclusive sidecar should not emit blocking issues: %v", plan.Issues)
 			}
 			results := matrix.execute(t, plan)
-			assertDeletionMatrixIDs(t, matrix.called, []string{"1:file-201", "1:file-202", "2:file-203"})
+			assertDeletionMatrixIDs(t, matrix.called, []string{"1:file-201", "1:file-202", "1:metadata", "2:file-203"})
 			for _, result := range results {
 				if result.Outcome != models.EmbyDeletionDeleted {
-					t.Fatalf("confirmed video deletion failed: %+v", results)
+					t.Fatalf("confirmed video/sidecar deletion failed: %+v", results)
 				}
 			}
 			if err := FinalizeEmbyDeletionPlan(t.Context(), plan, results); err != nil {
 				t.Fatal(err)
 			}
-			assertDeletionMatrixOwner(t, "201", true)
+			assertDeletionMatrixOwner(t, "201", false)
 			assertDeletionMatrixOwner(t, "202", false)
 			assertDeletionMatrixOwner(t, "203", false)
-			if _, exists := matrix.remote["1:metadata"]; !exists {
-				t.Fatal("unconfirmed sidecar was removed")
-			}
-			for _, owner := range plan.Input.Owners {
-				var evidence models.EmbyItemEvidence
-				if err := db.Db.First(&evidence, owner.Evidence.ID).Error; err != nil || evidence != owner.Evidence {
-					t.Fatalf("immutable owner evidence changed: item=%s error=%v", owner.Item.ItemId, err)
-				}
-			}
-			var ledgerCount int64
-			if err := db.Db.Model(&models.SyncFile{}).Count(&ledgerCount).Error; err != nil || ledgerCount != 4 {
-				t.Fatalf("STRM reconciliation ledger changed: count=%d error=%v", ledgerCount, err)
+			if _, exists := matrix.remote["1:metadata"]; exists {
+				t.Fatal("exclusive sidecar should be cleaned together with deleted video")
 			}
 		})
 	}

@@ -199,6 +199,17 @@ func setupCleanupWorkerTest(t *testing.T, kind string, directory bool) *cleanupW
 		case "/System/Info/Public", "/emby/System/Info/Public":
 			fmt.Fprint(w, `{"Id":"server-a","ProductName":"Emby"}`)
 		case "/emby/Items":
+			if parentID := r.URL.Query().Get("ParentId"); parentID != "" {
+				f.localReads.Add(1)
+				items := []embyclientrestgo.BaseItemDtoV2{}
+				for _, item := range f.live {
+					if item.ParentId == parentID || item.SeasonId == parentID || item.SeriesId == parentID {
+						items = append(items, item)
+					}
+				}
+				writeItems(items)
+				return
+			}
 			if r.URL.Query().Get("Ids") == "" {
 				f.fullScans.Add(1)
 				writeItems(f.live)
@@ -356,8 +367,8 @@ func TestWebhookCleanupJointBatchReusesCompleteEmbyHTTPScan(t *testing.T) {
 	if !slices.Equal(ids, []string{"f1", "image", "nfo"}) {
 		t.Fatalf("批次成员=%v", ids)
 	}
-	if f.fullScans.Load() != 1 || f.partReads.Load() != 1 || f.localReads.Load() < 2 {
-		t.Fatalf("完整扫描或 guard 核验次数错误: full=%d parts=%d local=%d", f.fullScans.Load(), f.partReads.Load(), f.localReads.Load())
+	if f.fullScans.Load() != 0 || f.partReads.Load() != 0 || f.localReads.Load() < 1 {
+		t.Fatalf("定向核验不应触发全库扫描: full=%d parts=%d local=%d", f.fullScans.Load(), f.partReads.Load(), f.localReads.Load())
 	}
 	for id, row := range cleanupWorkerRows(t, record.ID) {
 		if row.Outcome != models.EmbyDeletionDeleted || row.Attempts != 1 {
@@ -416,8 +427,8 @@ func TestWebhookCleanupPartialBatchRecoversOnlyUnfinishedVideo(t *testing.T) {
 		t.Fatalf("恢复重放了已完成成员: %v", f.cloud.batchCalls)
 	}
 	rows = cleanupWorkerRows(t, record.ID)
-	if rows["f1"].Attempts != 2 || rows["nfo"].Attempts != 1 || rows["image"].Attempts != 1 || f.fullScans.Load() != 2 || readWebhookTest(t, record.ID).PlanJSON != first.PlanJSON {
-		t.Fatal("重领未保留原计划、独立 attempt 或重新建立 Emby 核验")
+	if rows["f1"].Attempts != 2 || rows["nfo"].Attempts != 1 || rows["image"].Attempts != 1 || f.fullScans.Load() != 0 || f.localReads.Load() < 2 || readWebhookTest(t, record.ID).PlanJSON != first.PlanJSON {
+		t.Fatalf("重领未保留原计划、独立 attempt 或触发了全库扫描: full=%d local=%d", f.fullScans.Load(), f.localReads.Load())
 	}
 }
 
@@ -466,8 +477,8 @@ func TestWebhookCleanupInterruptedResultsRecoverWithoutBatchReplay(t *testing.T)
 			}
 			f.worker.process(t.Context(), claimWebhookTest(t))
 			assertCleanupWorkerDone(t, record.ID)
-			if len(f.cloud.batchCalls) != 1 || f.fullScans.Load() != 2 {
-				t.Fatalf("不确定结果被重放或复用过期核验: calls=%v scans=%d", f.cloud.batchCalls, f.fullScans.Load())
+			if len(f.cloud.batchCalls) != 1 || f.fullScans.Load() != 0 || f.localReads.Load() < 2 {
+				t.Fatalf("不确定结果被重放或触发全库扫描: calls=%v full=%d local=%d", f.cloud.batchCalls, f.fullScans.Load(), f.localReads.Load())
 			}
 			for _, row := range cleanupWorkerRows(t, record.ID) {
 				if row.Outcome != models.EmbyDeletionAlreadyAbsent || row.Attempts != 1 {
@@ -699,10 +710,11 @@ func TestWebhookCleanupDirectoryCoversKnownFilesWithoutChildStats(t *testing.T) 
 			record := f.receive(t)
 			f.worker.process(t.Context(), claimWebhookTest(t))
 			assertCleanupWorkerDone(t, record.ID)
-			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || len(f.cloud.scalarCalls) != 0 || len(f.cloud.statCalls) != 0 || f.cloud.listCalls != 1 || len(f.cloud.files) != 0 {
-				t.Fatalf("目录快路径降为逐文件操作: directory=%d batch=%v scalar=%v Stat=%v List=%d remaining=%v", f.cloud.directoryCalls, f.cloud.batchCalls, f.cloud.scalarCalls, f.cloud.statCalls, f.cloud.listCalls, f.cloud.files)
+			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || len(f.cloud.scalarCalls) != 0 || len(f.cloud.statCalls) != 0 || f.cloud.listCalls != 0 || len(f.cloud.files) != 0 {
+				t.Fatalf("目录快路径降为逐文件或多余列目录: directory=%d batch=%v scalar=%v Stat=%v List=%d remaining=%v", f.cloud.directoryCalls, f.cloud.batchCalls, f.cloud.scalarCalls, f.cloud.statCalls, f.cloud.listCalls, f.cloud.files)
 			}
-			if !slices.Equal(f.cloud.directoryStats, []string{"media-root", "media-root", "media-root"}) || f.fullScans.Load() != 1 {
+			// 显式成功跳过删后 StatDirectory，仅预检 1 次 + mock DeleteDirectory 1 次（真实 provider 复用缓存仅 1 次），且零全库扫描。
+			if !slices.Equal(f.cloud.directoryStats, []string{"media-root", "media-root"}) || f.fullScans.Load() != 0 {
 				t.Fatalf("原目录确认或完整扫描次数错误: roots=%v scans=%d", f.cloud.directoryStats, f.fullScans.Load())
 			}
 			rows := cleanupWorkerRows(t, record.ID)
@@ -768,7 +780,7 @@ func TestWebhookCleanupDirectoryInterruptedCompletionIsAtomicAndNotReplayed(t *t
 			}
 			f.worker.process(t.Context(), claimWebhookTest(t))
 			assertCleanupWorkerDone(t, record.ID)
-			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || len(f.cloud.statCalls) != 3 || f.fullScans.Load() != 2 {
+			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || len(f.cloud.statCalls) != 3 || f.fullScans.Load() != 0 {
 				t.Fatalf("恢复重放目录或未逐已知原文件核验: directories=%d batch=%v childStat=%v scans=%d", f.cloud.directoryCalls, f.cloud.batchCalls, f.cloud.statCalls, f.fullScans.Load())
 			}
 			for id, row := range cleanupWorkerRows(t, record.ID) {
@@ -831,8 +843,8 @@ func TestWebhookCleanupKnownRetainerFallsBackToJointFiles(t *testing.T) {
 	record := f.receive(t)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	assertCleanupWorkerDone(t, record.ID)
-	if f.cloud.directoryCalls != 0 || len(f.cloud.batchCalls) != 1 || len(f.cloud.batchCalls[0]) != 3 || f.fullScans.Load() != 1 {
-		t.Fatalf("有保留者未降级共同批次: dir=%d batch=%v scans=%d", f.cloud.directoryCalls, f.cloud.batchCalls, f.fullScans.Load())
+	if f.cloud.directoryCalls != 0 || len(f.cloud.batchCalls) != 1 || len(f.cloud.batchCalls[0]) != 3 || f.fullScans.Load() != 0 {
+		t.Fatalf("有保留者未降级共同批次或触发全库扫描: dir=%d batch=%v scans=%d", f.cloud.directoryCalls, f.cloud.batchCalls, f.fullScans.Load())
 	}
 	if _, ok := f.cloud.files["retained"]; !ok {
 		t.Fatal("明确保留的视频被删除")
@@ -845,16 +857,18 @@ func TestWebhookCleanupKnownRetainerFallsBackToJointFiles(t *testing.T) {
 func TestWebhookCleanupUnindexedLiveRetainerFinishesFileFallback(t *testing.T) {
 	f := setupCleanupWorkerTest(t, "Movie", true)
 	otherPath := filepath.Join(filepath.Dir(f.file.LocalFilePath), "other.mkv")
-	f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "202", Type: "Movie", Path: otherPath, MediaSources: []embyclientrestgo.MediaSource{{ID: "source-202", ItemID: "202", Path: otherPath}}}}
+	if err := os.WriteFile(otherPath, []byte("remaining-media"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	f.cloud.files["retained"] = models.EmbyRemoteFile{FileID: "retained", ParentID: f.file.ParentId, FileName: "other.mkv", Path: f.file.RemoteDirPath, SHA1: "retained", FileSize: 20, MTime: 123}
 	record := f.receive(t)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	assertCleanupWorkerDone(t, record.ID)
-	if f.cloud.directoryCalls != 0 || len(f.cloud.batchCalls) != 1 || len(f.cloud.batchCalls[0]) != 3 || f.fullScans.Load() != 1 {
-		t.Fatalf("未入账的已知存活条目未正确触发文件降级: dir=%d batch=%v scans=%d", f.cloud.directoryCalls, f.cloud.batchCalls, f.fullScans.Load())
+	if f.cloud.directoryCalls != 0 || len(f.cloud.batchCalls) != 1 || len(f.cloud.batchCalls[0]) != 3 || f.fullScans.Load() != 0 {
+		t.Fatalf("本地目录残留媒体未正确触发文件降级: dir=%d batch=%v scans=%d", f.cloud.directoryCalls, f.cloud.batchCalls, f.fullScans.Load())
 	}
 	if _, retained := f.cloud.files["retained"]; !retained {
-		t.Fatal("完整 Emby 清单中的保留成员被删除")
+		t.Fatal("本地目录残留媒体对应的网盘文件被误删")
 	}
 }
 
@@ -864,8 +878,8 @@ func TestWebhookCleanupProviderLimitSplitsWritesButReusesScan(t *testing.T) {
 	record := f.receive(t)
 	f.worker.process(t.Context(), claimWebhookTest(t))
 	assertCleanupWorkerDone(t, record.ID)
-	if len(f.cloud.batchCalls) != 2 || len(f.cloud.batchCalls[0]) > 2 || len(f.cloud.batchCalls[1]) > 2 || f.fullScans.Load() != 1 {
-		t.Fatalf("拆包没有遵守限制或重复全库扫描: batches=%v scans=%d", f.cloud.batchCalls, f.fullScans.Load())
+	if len(f.cloud.batchCalls) != 2 || len(f.cloud.batchCalls[0]) > 2 || len(f.cloud.batchCalls[1]) > 2 || f.fullScans.Load() != 0 {
+		t.Fatalf("拆包没有遵守限制或触发全库扫描: batches=%v scans=%d", f.cloud.batchCalls, f.fullScans.Load())
 	}
 }
 
@@ -882,28 +896,20 @@ func TestWebhookCleanupDuplicateEventsNeverReplayCompletedGeneration(t *testing.
 			if restored {
 				f.cloud.files["f1"] = original
 			}
+			listsBefore, statsBefore := f.cloud.listCalls, len(f.cloud.statCalls)
 			f.worker.process(t.Context(), claimWebhookTest(t))
 			if len(f.cloud.batchCalls) != 1 || len(f.cloud.scalarCalls) != 0 {
 				t.Fatalf("重复事件再次写入同一物理代际: batches=%v scalar=%v", f.cloud.batchCalls, f.cloud.scalarCalls)
 			}
+			// 同代际重复通知直接快速短路完成：0 次网盘读/写，且绝不触碰已恢复的原对象。
+			assertCleanupWorkerDone(t, second.ID)
+			if f.cloud.listCalls != listsBefore || len(f.cloud.statCalls) != statsBefore {
+				t.Fatalf("重复事件未走 0 网盘请求快速短路: list %d->%d stat %d->%d", listsBefore, f.cloud.listCalls, statsBefore, len(f.cloud.statCalls))
+			}
 			if restored {
-				state := readWebhookTest(t, second.ID)
 				if _, exists := f.cloud.files["f1"]; !exists {
-					t.Fatal("成功后重新出现的原对象被删除")
+					t.Fatal("成功后重新出现的原对象被重复事件删除")
 				}
-				if state.Status != models.EmbyWebhookUnresolved {
-					t.Fatalf("重见拒绝必须落终态 unresolved：status=%s reason=%s", state.Status, state.Reason)
-				}
-				// 确定性拒绝不能在退避后被再次领取或重放写请求。
-				again, err := ClaimEmbyWebhook(t.Context(), models.MediaServerEmby, time.Now().Add(time.Hour).UTC().UnixMilli())
-				if err != nil || again != nil {
-					t.Fatalf("终态重见拒绝仍可领取: %+v %v", again, err)
-				}
-				if len(f.cloud.batchCalls) != 1 || len(f.cloud.scalarCalls) != 0 {
-					t.Fatalf("终态重见拒绝重放了写请求: batches=%v scalar=%v", f.cloud.batchCalls, f.cloud.scalarCalls)
-				}
-			} else {
-				assertCleanupWorkerDone(t, second.ID)
 			}
 		})
 	}
@@ -972,4 +978,230 @@ func TestWebhookCleanupEpisodeStillDeletesOnlyPart1InOneBatch(t *testing.T) {
 	if err := db.Db.Where("item_id = ?", "102").First(&indexed).Error; err != nil || indexed.PartOfItemID != "101" {
 		t.Fatalf("保留分段历史身份丢失: %+v %v", indexed, err)
 	}
+}
+
+func TestWebhookCleanupReusedFailClosedAndSharedOwnerShortCircuit(t *testing.T) {
+	t.Run("shared_file_second_owner_surviving_not_wiped_by_short_circuit", func(t *testing.T) {
+		f := setupCleanupWorkerTest(t, "Season", false)
+		// 第二个同季条目共享同一物理视频 f1；连续收到两条同代际通知，第二条执行时 102 在 Emby 仍存活。
+		secondSnap := workerSnapshot(f.file)
+		secondSnap.Item.ItemId, secondSnap.Item.Type, secondSnap.Item.SeasonId, secondSnap.Item.SeriesId = "102", "Episode", "301", "300"
+		secondSnap.Sources = []models.EmbySnapshotSource{{ID: "source-102", ItemID: "102", Path: "http://qms/stream?pickcode=" + f.file.V115PickCode, PickCode: f.file.V115PickCode}}
+		if err := ApplyEmbySnapshots(f.token, []EmbyItemSnapshot{secondSnap}); err != nil {
+			t.Fatal(err)
+		}
+		first := f.receive(t)
+		f.envelope.Event = "deep.delete"
+		second := f.receive(t)
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		assertCleanupWorkerDone(t, first.ID)
+
+		// 重建 102 的本地索引并标记在 Emby 仍存活，第二条重复通知短路不得漏检 102 或清空其索引。
+		if err := db.Db.Create(&models.EmbyMediaItem{
+			MediaServerType: models.MediaServerEmby, ItemId: "102", ItemIdInt: 102, ServerId: "server-a",
+			Type: "Episode", Path: f.file.LocalFilePath, SeasonId: "301", SeriesId: "300",
+			PickCode: f.file.V115PickCode, SnapshotID: 2, Generation: 1,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "102", Type: "Episode", Path: f.file.LocalFilePath, SeasonId: "301", SeriesId: "300"}}
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		var kept int64
+		if err := db.Db.Model(&models.EmbyMediaItem{}).Where("item_id = ?", "102").Count(&kept).Error; err != nil || kept != 1 {
+			t.Fatalf("存活共享 owner 102 被重复通知短路误清索引: kept=%d err=%v record=%+v", kept, err, readWebhookTest(t, second.ID))
+		}
+	})
+
+	t.Run("reused_video_with_pending_sidecar_fails_closed_when_cloud_unavailable", func(t *testing.T) {
+		f := setupCleanupWorkerTest(t, "Movie", false)
+		first := f.receive(t)
+		f.envelope.Event = "deep.delete"
+		second := f.receive(t)
+		// 首个通知仅删除视频 f1，旁车失败保留待删。
+		f.cloud.beforeBatch = func(_ context.Context, files []models.EmbyFrozenFile) (bool, error) {
+			delete(f.cloud.files, "f1")
+			return false, errors.New("partial failure")
+		}
+		if err := f.worker.processDeletion(t.Context(), claimWebhookTest(t)); err == nil {
+			t.Fatal("未复现部分成功场景")
+		}
+		f.cloud.beforeBatch = nil
+		// 第二个通知执行时网盘 List 与 Stat 均不可用，必须 Fail-Closed 保护旁车不删。
+		f.worker.provider = func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) {
+			return nil, errors.New("transient cloud unavailable")
+		}
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		if _, ok := f.cloud.files["nfo"]; !ok {
+			t.Fatal("网盘不可用时 Fail-Open 误删了依赖旁车")
+		}
+		if got := readWebhookTest(t, second.ID); got.Status == models.EmbyWebhookDone {
+			t.Fatalf("网盘不可用时不得收口 Done: %+v", got)
+		}
+		_ = first
+	})
+
+	t.Run("reused_files_outer_season_survivor_exits_without_loop", func(t *testing.T) {
+		f := setupCleanupWorkerTest(t, "Season", false)
+		first := f.receive(t)
+		f.envelope.Event = "deep.delete"
+		second := f.receive(t)
+		// 首个通知仅删除视频 f1，旁车失败，使第二个通知进入 reusedFiles 路径（而非短路）。
+		f.cloud.beforeBatch = func(_ context.Context, files []models.EmbyFrozenFile) (bool, error) {
+			delete(f.cloud.files, "f1")
+			return false, errors.New("partial failure")
+		}
+		if err := f.worker.processDeletion(t.Context(), claimWebhookTest(t)); err == nil {
+			t.Fatal("未复现部分成功场景")
+		}
+		f.cloud.beforeBatch = nil
+		// 外层 Season (ItemId=301) 仍在 Emby 存活；reusedFiles 循环必须将其视为全局冲突立刻退出，不能死循环。
+		f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "301", Type: "Season"}}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		f.worker.process(ctx, claimWebhookTest(t))
+		if ctx.Err() != nil {
+			t.Fatal("reusedFiles 遇外层 Season 存活陷入死循环或超时")
+		}
+		if got := readWebhookTest(t, second.ID); got.Status != models.EmbyWebhookUnresolved {
+			t.Fatalf("外层存活应落终态 unresolved: %+v", got)
+		}
+		_ = first
+	})
+
+	t.Run("batch_explicit_success_with_post_list_failure_falls_back_to_stat", func(t *testing.T) {
+		f := setupCleanupWorkerTest(t, "Movie", false)
+		postListFailed := false
+		f.cloud.beforeBatch = func(_ context.Context, files []models.EmbyFrozenFile) (bool, error) {
+			delete(f.cloud.files, "f1")
+			return true, nil
+		}
+		base := f.cloud
+		f.worker.provider = func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) {
+			return &postListFailProvider{cleanupWorkerProvider: base, failAfterWrite: &postListFailed}, nil
+		}
+		record := f.receive(t)
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		rows := cleanupWorkerRows(t, record.ID)
+		if rows["f1"].Outcome != models.EmbyDeletionDeleted || rows["nfo"].Outcome != models.EmbyDeletionFailed {
+			t.Fatalf("postListing 失败时未通过 Stat 识别残留文件: %+v", rows)
+		}
+		if got := readWebhookTest(t, record.ID); got.Status != models.EmbyWebhookRetry {
+			t.Fatalf("存在残留文件必须保留重试而非 Done: %+v", got)
+		}
+	})
+
+	t.Run("reused_absent_directory_does_not_mark_moved_video_absent", func(t *testing.T) {
+		f := setupCleanupWorkerTest(t, "Series", true)
+		moved := f.cloud.files["f1"]
+		moved.Path, moved.ParentID = "/movies/Other", "other-root"
+		first := f.receive(t)
+		f.envelope.Event = "deep.delete"
+		second := f.receive(t)
+		f.cloud.directory = nil
+		delete(f.cloud.files, "nfo")
+		delete(f.cloud.files, "image")
+		f.cloud.files["f1"] = moved
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		if firstRows := cleanupWorkerRows(t, first.ID); firstRows["media-root"].Outcome != models.EmbyDeletionAlreadyAbsent || firstRows["f1"].Outcome != models.EmbyDeletionUnresolved {
+			t.Fatalf("首条通知前置状态不符: %+v", firstRows)
+		}
+		f.worker.process(t.Context(), claimWebhookTest(t))
+		if secondRows := cleanupWorkerRows(t, second.ID); secondRows["f1"].Outcome != models.EmbyDeletionUnresolved {
+			t.Fatalf("移出目录的视频被复用目录结果误标为 %s: %+v", secondRows["f1"].Outcome, secondRows["f1"])
+		}
+		if got := readWebhookTest(t, second.ID); got.Status == models.EmbyWebhookDone {
+			t.Fatalf("仍有未确认视频时第二条通知不得标 Done: %+v", got)
+		}
+	})
+
+	// 统一表驱动覆盖部分重试下“已删视频恢复（原位/改名/移入子目录、同通知/跨通知、文件/整目录）”保护。
+	for _, tc := range []struct {
+		name        string
+		directory   bool
+		crossNotify bool
+		mutate      func(models.EmbyRemoteFile) models.EmbyRemoteFile
+	}{
+		{name: "file_same_notification"},
+		{name: "dir_same_notification", directory: true},
+		{name: "dir_cross_notification", directory: true, crossNotify: true},
+		{name: "dir_renamed_video", directory: true, mutate: func(r models.EmbyRemoteFile) models.EmbyRemoteFile {
+			r.FileName = "movie-renamed.mkv"
+			return r
+		}},
+		{name: "dir_moved_into_subdir", directory: true, mutate: func(r models.EmbyRemoteFile) models.EmbyRemoteFile {
+			r.ParentID, r.Path = "subdir-id", path.Join(r.Path, "Sub")
+			return r
+		}},
+	} {
+		t.Run("restored_video_retry_"+tc.name, func(t *testing.T) {
+			f := setupCleanupWorkerTest(t, "Movie", tc.directory)
+			origVideo := f.cloud.files["f1"]
+			if tc.directory {
+				f.cloud.afterDirectory = func() error {
+					f.cloud.directory = &models.EmbyRemoteFile{
+						FileID: f.directory.Root.FileID, ParentID: f.directory.Root.ParentID,
+						FileName: f.directory.Root.FileName, Path: f.directory.Root.Path, IsDir: true,
+					}
+					f.cloud.files["f1"] = origVideo
+					f.cloud.files["nfo"] = models.EmbyRemoteFile{FileID: "nfo", ParentID: f.file.ParentId, FileName: "movie.nfo", Path: f.file.RemoteDirPath, SHA1: "sha-nfo", FileSize: 10, MTime: f.file.ModifiedAt}
+					f.cloud.files["image"] = models.EmbyRemoteFile{FileID: "image", ParentID: f.file.ParentId, FileName: "movie-poster.jpg", Path: f.file.RemoteDirPath, SHA1: "sha-image", FileSize: 10, MTime: f.file.ModifiedAt}
+					return errors.New("directory delete temporary error")
+				}
+			}
+			f.cloud.beforeBatch = func(_ context.Context, _ []models.EmbyFrozenFile) (bool, error) {
+				delete(f.cloud.files, "f1")
+				return false, errors.New("partial sidecar failure")
+			}
+			first := f.receive(t)
+			targetRecord := first
+			if tc.crossNotify {
+				f.envelope.Event = "deep.delete"
+				targetRecord = f.receive(t)
+				if err := f.worker.processDeletion(t.Context(), claimWebhookTest(t)); err == nil {
+					t.Fatal("未复现首条通知部分失败")
+				}
+			} else {
+				f.worker.process(t.Context(), claimWebhookTest(t))
+				if err := RecoverEmbyWebhookWork(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Db.Model(&models.EmbyWebhookRecord{}).Where("id = ?", first.ID).Update("next_attempt_at", 0).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.cloud.afterDirectory, f.cloud.beforeBatch = nil, nil
+			restored := origVideo
+			if tc.mutate != nil {
+				restored = tc.mutate(restored)
+			}
+			f.cloud.files["f1"] = restored
+			dirCallsBefore := f.cloud.directoryCalls
+			f.worker.process(t.Context(), claimWebhookTest(t))
+			if f.cloud.directoryCalls != dirCallsBefore {
+				t.Fatalf("重现视频后仍发起整目录删除: %d -> %d", dirCallsBefore, f.cloud.directoryCalls)
+			}
+			if _, ok := f.cloud.files["f1"]; !ok {
+				t.Fatal("恢复的视频 f1 被误删")
+			}
+			if _, ok := f.cloud.files["nfo"]; !ok {
+				t.Fatal("恢复视频的旁车 nfo 被误删")
+			}
+			if got := readWebhookTest(t, targetRecord.ID); got.Status != models.EmbyWebhookUnresolved {
+				t.Fatalf("应落终态 unresolved: %+v", got)
+			}
+		})
+	}
+}
+
+type postListFailProvider struct {
+	*cleanupWorkerProvider
+	failAfterWrite *bool
+}
+
+func (p *postListFailProvider) List(ctx context.Context, file models.EmbyFrozenFile) ([]models.EmbyRemoteFile, error) {
+	if len(p.batchCalls) > 0 {
+		*p.failAfterWrite = true
+		return nil, errors.New("post-delete list failed")
+	}
+	return p.cleanupWorkerProvider.List(ctx, file)
 }

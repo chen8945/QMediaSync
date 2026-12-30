@@ -64,8 +64,9 @@ func TestEmbyDeleteProviderStatSeedPreservesFullReadAndDeadline(t *testing.T) {
 			if got, err := provider.Stat(ctx, file); err != nil || got != remote || reads != 0 {
 				t.Fatalf("seed repeated detail: remote=%+v reads=%d err=%v", got, reads, err)
 			}
-			time.Sleep(10 * time.Second)
+			time.Sleep(EmbyDeletePreflightValidity / 3)
 		}
+		time.Sleep(EmbyDeletePreflightValidity/3 + time.Second)
 		if _, err := provider.Stat(ctx, file); err != nil || reads != 1 {
 			t.Fatalf("expired seed failed to refresh: reads=%d err=%v", reads, err)
 		}
@@ -257,7 +258,7 @@ func TestEmbyDeleteProviderStatSeedCannotOutliveWriteOrFinalGuard(t *testing.T) 
 			return embyStatCacheDetail(file), nil
 		}}
 		provider := &embyDeleteProvider{source: file.SourceType, accountID: file.AccountID, accountIdentity: file.AccountIdentity, v115: client}
-		time.Sleep(29 * time.Second)
+		time.Sleep(EmbyDeletePreflightValidity - time.Second)
 		if ok, err := provider.Delete(ctx, file, func() error { time.Sleep(2 * time.Second); return nil }); ok || !errors.Is(err, models.ErrEmbyDeleteUnverified) || writes != 0 || reads != 0 {
 			t.Fatalf("expired guard wrote or renewed seed: ok=%v writes=%d reads=%d err=%v", ok, writes, reads, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -26,7 +27,7 @@ func (e *embySurvivingItemsError) Error() string {
 	return "原媒体条目仍存在，保留原索引及文件"
 }
 
-// embyProtectedOwnersError 只来自完整存活清单中明确的新 ID/共享来源证据。
+// embyProtectedOwnersError 只来自明确的新 ID/共享来源证据。
 // 它允许再次确认旧 ID 缺失后清旧关联，绝不表示网盘删除成功。
 type embyProtectedOwnersError struct{ IDs []string }
 
@@ -80,40 +81,25 @@ func verifyEmbyLocalDeletion(ctx context.Context, input models.EmbyDeletionInput
 }
 
 const (
-	embyDeletionVerificationWindow    = 30 * time.Second
-	embyDeletionCollectionBudget      = 5 * time.Minute
-	embyDirectorySourceLedgerPageSize = 500
+	embyDeletionVerificationWindow = 60 * time.Second
 )
-
-type embyDirectoryLedgerEntry struct {
-	ID             uint   `gorm:"column:id"`
-	FileId         string `gorm:"column:file_id"`
-	V115PickCode   string `gorm:"column:v115_pick_code"`
-	RemoteObjectId string `gorm:"column:remote_object_id"`
-	RemoteDirPath  string `gorm:"column:remote_dir_path"`
-	FileName       string `gorm:"column:file_name"`
-}
-
-type embyDirectoryLedgerCache struct {
-	entries     map[string][]embyDirectoryLedgerEntry
-	queriedKeys map[string]struct{}
-	complete    bool
-}
 
 type embyDeletionVerificationKey struct{}
 
-// embyDeletionVerificationState 只存在于一次持续持有 syncscope 的执行中。
-// 完整采集单独限时，完成后只短暂复用；分页扫描本身不是原子快照。
+// embyDeletionVerificationState 只存在于一次持续持有 syncscope 的执行中，
+// 复用本轮媒体服务器连接、定向缺失核验与空父容器核验结果，避免重复拉取与阻塞队列。
 type embyDeletionVerificationState struct {
-	mu          sync.Mutex
-	now         func() time.Time
-	completedAt time.Time
-	stamp       embyDeletionVerificationStamp
-	itemID      string
-	loaded      bool
-	snapshots   []EmbyItemSnapshot
-	ledger      map[embyDirectoryAccount]*embyDirectoryLedgerCache
-	sourceReads map[embySourceLocationKey]*embySourceLocationRead
+	mu                  sync.Mutex
+	now                 func() time.Time
+	completedAt         time.Time
+	stamp               embyDeletionVerificationStamp
+	itemID              string
+	loaded              bool
+	client              *embyclientrestgo.Client
+	serverIDVerified    bool
+	verifiedAbsentIDs   map[string]bool
+	checkedEmptyParents map[string]bool
+	sourceReads         map[embySourceLocationKey]*embySourceLocationRead
 }
 
 type embyDirectoryAccount struct {
@@ -132,15 +118,21 @@ type embyDeletionVerificationStamp struct {
 }
 
 // newEmbyDeletionVerificationContext 必须在获得 scope 后创建；释放、重取或重领后丢弃。
-// 原条目和原 STRM 等批前检查不缓存，旧 policy 也不使用此缓存。
 func newEmbyDeletionVerificationContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, embyDeletionVerificationKey{}, &embyDeletionVerificationState{now: time.Now})
+	return context.WithValue(ctx, embyDeletionVerificationKey{}, &embyDeletionVerificationState{
+		now:                 time.Now,
+		verifiedAbsentIDs:   map[string]bool{},
+		checkedEmptyParents: map[string]bool{},
+	})
 }
 
 func invalidateEmbyDeletionVerification(ctx context.Context) {
 	if cache, ok := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState); ok {
 		cache.mu.Lock()
 		cache.loaded = false
+		cache.serverIDVerified = false
+		clear(cache.verifiedAbsentIDs)
+		clear(cache.checkedEmptyParents)
 		cache.mu.Unlock()
 	}
 }
@@ -168,67 +160,24 @@ func readEmbyDeletionVerificationStamp(ctx context.Context, input models.EmbyDel
 	return stamp, nil
 }
 
-func embyDeletionLiveSnapshots(ctx context.Context, input models.EmbyDeletionInput, client *embyclientrestgo.Client) ([]EmbyItemSnapshot, error) {
-	cache, _ := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState)
-	if cache == nil || !input.CleanupPolicy.AllowsJointBatch() {
-		if IsEmbyDeletionFinalGuard(ctx) {
-			return nil, models.ErrEmbySnapshotStale
-		}
-		return loadEmbyDeletionLiveSnapshots(ctx, input.MediaServerType, client)
-	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	stamp, err := readEmbyDeletionVerificationStamp(ctx, input)
-	if err != nil {
-		cache.loaded = false
-		return nil, err
-	}
-	if cache.loaded && cache.stamp == stamp && cache.itemID == input.ItemID && cache.now().Sub(cache.completedAt) < embyDeletionVerificationWindow {
-		return cache.snapshots, nil
-	}
-	if IsEmbyDeletionFinalGuard(ctx) {
-		cache.loaded = false
-		return nil, models.ErrEmbySnapshotStale
-	}
-	cache.loaded = false
-	cache.ledger = nil
-	startedAt := cache.now()
-	collectionCtx, cancel := context.WithTimeout(ctx, embyDeletionCollectionBudget)
-	defer cancel()
-	snapshots, err := loadEmbyDeletionLiveSnapshots(collectionCtx, input.MediaServerType, client)
-	if err != nil {
-		return nil, err
-	}
-	after, err := readEmbyDeletionVerificationStamp(collectionCtx, input)
-	if err != nil {
-		return nil, err
-	}
-	if after != stamp {
-		return nil, models.ErrEmbySnapshotStale
-	}
-	if err := collectionCtx.Err(); err != nil {
-		return nil, err
-	}
-	if cache.now().Sub(startedAt) >= embyDeletionCollectionBudget {
-		return nil, context.DeadlineExceeded
-	}
-	cache.snapshots, cache.stamp, cache.completedAt, cache.itemID = snapshots, stamp, cache.now(), input.ItemID
-	cache.loaded = true
-	return snapshots, nil
-}
-
 func embyDeletionVerificationStillCurrent(ctx context.Context, input models.EmbyDeletionInput) error {
 	cache, _ := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState)
-	if cache == nil || !input.CleanupPolicy.AllowsJointBatch() {
+	if cache == nil {
 		return ctx.Err()
+	}
+	if !input.CleanupPolicy.AllowsJointBatch() {
+		return ErrEmbyDeleteUnsupported
+	}
+	// 锁外读取数据库水位与配置快照，避免持 cache.mu 阻塞并发失效或查库。
+	stamp, err := readEmbyDeletionVerificationStamp(ctx, input)
+	if err != nil {
+		cache.mu.Lock()
+		cache.loaded = false
+		cache.mu.Unlock()
+		return err
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	stamp, err := readEmbyDeletionVerificationStamp(ctx, input)
-	if err != nil {
-		cache.loaded = false
-		return err
-	}
 	if !cache.loaded || cache.itemID != input.ItemID || cache.stamp != stamp || cache.now().Sub(cache.completedAt) >= embyDeletionVerificationWindow {
 		cache.loaded = false
 		return models.ErrEmbySnapshotStale
@@ -236,64 +185,170 @@ func embyDeletionVerificationStillCurrent(ctx context.Context, input models.Emby
 	return ctx.Err()
 }
 
-func loadEmbyDeletionLiveSnapshots(ctx context.Context, kind models.MediaServerType, client *embyclientrestgo.Client) ([]EmbyItemSnapshot, error) {
-	items, err := client.GetDeletionVerificationItems(ctx, "")
+func (s *embyDeletionVerificationState) ensureSession(ctx context.Context, input models.EmbyDeletionInput, config *models.MediaServerConfig) (*embyclientrestgo.Client, embyDeletionVerificationStamp, error) {
+	stamp, err := readEmbyDeletionVerificationStamp(ctx, input)
 	if err != nil {
-		return nil, err
+		invalidateEmbyDeletionVerification(ctx)
+		return nil, stamp, err
 	}
-	var snapshots []EmbyItemSnapshot
-	var sourceRecovery EmbyDirectoryEvidenceCollector
-	for _, item := range items {
-		if item.Type != "Movie" && item.Type != "Episode" && item.Type != "Video" {
-			return nil, models.ErrEmbyIdentityAmbiguous
-		}
-		members, err := collectEmbySnapshots(ctx, client, item, "", "", "", 0)
+	s.mu.Lock()
+	now := s.now()
+	fresh := s.serverIDVerified && s.itemID == input.ItemID && s.stamp == stamp && !s.completedAt.IsZero() && now.Sub(s.completedAt) < embyDeletionVerificationWindow
+	if !fresh {
+		s.loaded = false
+		s.serverIDVerified = false
+		s.client = nil
+		clear(s.verifiedAbsentIDs)
+		clear(s.checkedEmptyParents)
+	}
+	client := s.client
+	verified := s.serverIDVerified
+	s.mu.Unlock()
+
+	if client == nil {
+		client = NewClient(config)
+	}
+	if !verified {
+		serverID, err := client.GetServerID(ctx)
 		if err != nil {
-			return nil, err
+			invalidateEmbyDeletionVerification(ctx)
+			return nil, stamp, err
 		}
-		for i := range members {
-			member := &members[i]
-			member.Item.MediaServerType = kind
-			unresolvedManaged, err := sourceRecovery.RecoverJellyfinSTRMSources(ctx, member)
+		if serverID != input.ServerID {
+			invalidateEmbyDeletionVerification(ctx)
+			return nil, stamp, models.ErrEmbySnapshotStale
+		}
+		s.mu.Lock()
+		s.client = client
+		s.serverIDVerified = true
+		s.stamp = stamp
+		s.itemID = input.ItemID
+		s.completedAt = s.now()
+		s.mu.Unlock()
+	}
+	return client, stamp, nil
+}
+
+func (s *embyDeletionVerificationState) markVerified(itemID string, stamp embyDeletionVerificationStamp) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.serverIDVerified && s.itemID == itemID && s.stamp == stamp {
+		s.loaded = true
+	}
+}
+
+func (s *embyDeletionVerificationState) missingIDs(ids []string) []string {
+	if s == nil {
+		return ids
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var missing []string
+	for _, id := range ids {
+		if !s.verifiedAbsentIDs[id] {
+			missing = append(missing, id)
+		}
+	}
+	return missing
+}
+
+func (s *embyDeletionVerificationState) markAbsentIDs(ids []string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.verifiedAbsentIDs == nil {
+		s.verifiedAbsentIDs = map[string]bool{}
+	}
+	for _, id := range ids {
+		s.verifiedAbsentIDs[id] = true
+	}
+}
+
+func (s *embyDeletionVerificationState) isParentCheckedEmpty(parentID string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checkedEmptyParents[parentID]
+}
+
+func (s *embyDeletionVerificationState) markParentCheckedEmpty(parentID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checkedEmptyParents == nil {
+		s.checkedEmptyParents = map[string]bool{}
+	}
+	s.checkedEmptyParents[parentID] = true
+}
+
+// verifyEmbyDeletion 采用「本地索引 + 本地 STRM 残余 + 媒体服务器定向核验」替代全库拉取；
+// 在发送前守卫（BeforeSend）阶段仅做纯本地时效、状态与微秒级本地 STRM 复核，绝不在网盘队列协程内发 HTTP 请求。
+func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, target models.EmbyDeletionTarget) error {
+	if IsEmbyDeletionFinalGuard(ctx) {
+		if !input.CleanupPolicy.AllowsJointBatch() {
+			return ErrEmbyDeleteUnsupported
+		}
+		if _, ok := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState); !ok {
+			return models.ErrEmbySnapshotStale
+		}
+		if err := embyDeletionVerificationStillCurrent(ctx, input); err != nil {
+			return err
+		}
+		// 纯本地零 HTTP 复核：防止在队列等待窗口内原 STRM 或同目录本地媒体文件重现。
+		matchedOwners := 0
+		for _, owner := range input.Owners {
+			if !slices.ContainsFunc(target.Owners, func(ref models.EmbyDeletionOwnerRef) bool {
+				return ref.ItemID == owner.Item.ItemId && ref.SnapshotID == owner.Evidence.ID && ref.Generation == owner.Evidence.Generation
+			}) {
+				continue
+			}
+			matchedOwners++
+			files, err := embyOwnerVerificationFiles(owner, target)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if unresolvedManaged {
-				return nil, errors.New("Jellyfin 存活条目的受管 STRM 来源未能核验，无法排除共享文件")
-			}
-			if member.Item.Path == "" || len(member.Sources) == 0 {
-				return nil, errors.New("媒体服务器存活条目缺少物理来源，无法排除共享文件")
-			}
-			for _, source := range member.Sources {
-				if source.Path == "" {
-					return nil, errors.New("媒体服务器存活来源缺少路径")
+			for _, file := range files {
+				root, original := file.LocalRoot, owner.Item.Path
+				if file.Reference.EmbyPath != "" {
+					root, original = file.Reference.LocalRoot, file.Reference.LocalPath
+				}
+				if err := embyOriginalPathAbsent(root, original, file.Reference.AutoSyncPathID != 0); err != nil {
+					invalidateEmbyDeletionVerification(ctx)
+					return err
 				}
 			}
 		}
-		snapshots = append(snapshots, members...)
+		if matchedOwners == 0 {
+			return models.ErrEmbyDeleteUnverified
+		}
+		if target.Directory != nil {
+			if !input.CleanupPolicy.AllowsDirectoryContent() {
+				return models.ErrEmbyDeleteUnverified
+			}
+			scope := *target.Directory
+			if scope.Root.LocalRoot != "" && scope.LocalPath != "" {
+				if err := embyLocalDirectoryNoRemainingMedia(scope.Root.LocalRoot, scope.LocalPath, scope.Root.Reference.AutoSyncPathID != 0); err != nil {
+					return err
+				}
+			}
+		}
+		return ctx.Err()
 	}
-	return snapshots, nil
-}
-
-// verifyEmbyDeletion 复用有界完整清单，但每次仍检查服务、原 ID 与原 STRM。
-// 这里不修改索引，也不持有数据库事务；调用者已经获得 syncscope。
-func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, target models.EmbyDeletionTarget) error {
 	config, err := models.ReadMediaLibraryConfigSnapshot(input.MediaServerType)
 	if err != nil {
 		invalidateEmbyDeletionVerification(ctx)
 		return err
 	}
 	if !config.Enabled || input.ServerID == "" || input.ServerConfigKey != models.EmbyServerConfigIdentity(config) {
-		invalidateEmbyDeletionVerification(ctx)
-		return models.ErrEmbySnapshotStale
-	}
-	client := NewClient(config)
-	serverID, err := client.GetServerID(ctx)
-	if err != nil {
-		invalidateEmbyDeletionVerification(ctx)
-		return err
-	}
-	if serverID != input.ServerID {
 		invalidateEmbyDeletionVerification(ctx)
 		return models.ErrEmbySnapshotStale
 	}
@@ -313,6 +368,26 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 	if len(owners) == 0 {
 		return models.ErrEmbyDeleteUnverified
 	}
+
+	cache, _ := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState)
+	var client *embyclientrestgo.Client
+	var sessionStamp embyDeletionVerificationStamp
+	if cache != nil && input.CleanupPolicy.AllowsJointBatch() {
+		client, sessionStamp, err = cache.ensureSession(ctx, input, config)
+		if err != nil {
+			return err
+		}
+	} else {
+		client = NewClient(config)
+		serverID, err := client.GetServerID(ctx)
+		if err != nil {
+			return err
+		}
+		if serverID != input.ServerID {
+			return models.ErrEmbySnapshotStale
+		}
+	}
+
 	queryIDs := slices.Clone(ids)
 	partMains := map[string]string{}
 	if input.MediaServerType == models.MediaServerJellyfin {
@@ -331,10 +406,21 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 			}
 		}
 	}
-	existing, err := client.GetDeletionVerificationItems(ctx, strings.Join(queryIDs, ","))
-	if err != nil {
-		invalidateEmbyDeletionVerification(ctx)
-		return err
+
+	toQuery := queryIDs
+	if cache != nil && len(partMains) == 0 {
+		toQuery = cache.missingIDs(queryIDs)
+	}
+	var existing []embyclientrestgo.BaseItemDtoV2
+	if len(toQuery) > 0 {
+		for chunk := range slices.Chunk(toQuery, 100) {
+			chunkItems, queryErr := client.GetDeletionVerificationItems(ctx, strings.Join(chunk, ","))
+			if queryErr != nil {
+				invalidateEmbyDeletionVerification(ctx)
+				return queryErr
+			}
+			existing = append(existing, chunkItems...)
+		}
 	}
 	var surviving []string
 	for _, item := range existing {
@@ -345,8 +431,9 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 			surviving = append(surviving, item.Id)
 		}
 	}
-	var snapshots []EmbyItemSnapshot
-	loadedSnapshots := false
+	// Jellyfin 删除主项后可能残留孤儿附加分段 Video；确认主项消失、原路径匹配且本地 STRM 不存在后放行。
+	// 仍存活的孤儿分段 ID 不写入 verifiedAbsentIDs，避免后续同轮次误判其已消失。
+	orphanPartIDs := map[string]bool{}
 	for _, owner := range owners {
 		mainID := partMains[owner.Item.ItemId]
 		if mainID == "" || !slices.Contains(surviving, owner.Item.ItemId) ||
@@ -354,20 +441,6 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 			!slices.ContainsFunc(existing, func(item embyclientrestgo.BaseItemDtoV2) bool {
 				return item.Id == owner.Item.ItemId && item.Type == "Video" && item.Path == owner.Item.Path && strings.EqualFold(filepath.Ext(item.Path), ".strm")
 			}) {
-			continue
-		}
-		if !loadedSnapshots {
-			snapshots, err = embyDeletionLiveSnapshots(ctx, input, client)
-			if err != nil {
-				return err
-			}
-			loadedSnapshots = true
-		}
-		if slices.ContainsFunc(snapshots, func(snapshot EmbyItemSnapshot) bool {
-			return snapshot.Item.ItemId == owner.Item.ItemId || slices.ContainsFunc(snapshot.Sources, func(source models.EmbySnapshotSource) bool {
-				return source.ItemID == owner.Item.ItemId || source.ID == owner.Item.ItemId
-			})
-		}) {
 			continue
 		}
 		files, err := embyOwnerVerificationFiles(owner, target)
@@ -389,13 +462,25 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 				return err
 			}
 		}
-		// Jellyfin 可保留已删主项的孤儿分段详情；既有共享来源及发送前核验仍须执行。
+		orphanPartIDs[owner.Item.ItemId] = true
 		surviving = slices.DeleteFunc(surviving, func(id string) bool { return id == owner.Item.ItemId })
 	}
 	if len(surviving) > 0 {
 		invalidateEmbyDeletionVerification(ctx)
 		return &embySurvivingItemsError{IDs: surviving}
 	}
+	if len(orphanPartIDs) == 0 {
+		cache.markAbsentIDs(toQuery)
+	} else {
+		absentIDs := make([]string, 0, len(toQuery))
+		for _, id := range toQuery {
+			if !orphanPartIDs[id] {
+				absentIDs = append(absentIDs, id)
+			}
+		}
+		cache.markAbsentIDs(absentIDs)
+	}
+
 	filesByOwner := make(map[string][]models.EmbyFrozenFile, len(owners))
 	for _, owner := range owners {
 		files, err := embyOwnerVerificationFiles(owner, target)
@@ -409,69 +494,27 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 		}
 		filesByOwner[owner.Item.ItemId] = files
 	}
-	if !loadedSnapshots {
-		snapshots, err = embyDeletionLiveSnapshots(ctx, input, client)
-		if err != nil {
-			return err
-		}
-	}
-	historicalByOwner := make([][]models.EmbySnapshotSource, len(owners))
-	if len(snapshots) > 0 {
-		for i, owner := range owners {
-			if err := json.Unmarshal([]byte(owner.Evidence.SourcesJSON), &historicalByOwner[i]); err != nil {
+
+	// 检查历史来源 JSON 完整性，防止损坏证据放行删除。
+	for _, owner := range owners {
+		if owner.Evidence.SourcesJSON != "" {
+			var historical []models.EmbySnapshotSource
+			if err := json.Unmarshal([]byte(owner.Evidence.SourcesJSON), &historical); err != nil {
 				return err
 			}
 		}
 	}
-	var protected []string
-	resolvedSources := map[models.EmbySnapshotSource]models.EmbySnapshotSource{}
-	for _, snapshot := range snapshots {
-		for ownerIndex, owner := range owners {
-			if snapshot.Item.Path == owner.Item.Path || snapshot.Item.ItemId == owner.Item.ItemId {
-				if !slices.Contains(protected, owner.Item.ItemId) {
-					protected = append(protected, owner.Item.ItemId)
-				}
-			}
-			for _, source := range snapshot.Sources {
-				if source.Path == "" {
-					return errors.New("媒体服务器存活来源缺少路径")
-				}
-				for _, file := range filesByOwner[owner.Item.ItemId] {
-					if source.ID != "" && source.ID == file.SourceID ||
-						sameEmbySource(source.PickCode, file.PickCode) ||
-						sameEmbySource(source.Path, embyFrozenFileSourcePath(file)) {
-						different, err := embyLiveSourceDifferentAccount(ctx, source, file.SourceType, file.AccountID, file.AccountIdentity, resolvedSources)
-						if err != nil {
-							return err
-						}
-						if different {
-							continue
-						}
-						if !slices.Contains(protected, owner.Item.ItemId) {
-							protected = append(protected, owner.Item.ItemId)
-						}
-					}
-				}
-				for _, old := range historicalByOwner[ownerIndex] {
-					if sameEmbySource(source.Path, old.Path) {
-						different, err := embyLiveSourceDifferentAccount(ctx, source, old.SourceType, old.AccountID, old.AccountIdentity, resolvedSources)
-						if err != nil {
-							return err
-						}
-						if different {
-							continue
-						}
-						if !slices.Contains(protected, owner.Item.ItemId) {
-							protected = append(protected, owner.Item.ItemId)
-						}
-					}
-				}
-			}
-		}
+
+	// 检查本地索引中是否有其他存活条目共享同一物理文件或路径，替代全库拉取。
+	protected, err := findEmbyLocalProtectedOwners(ctx, input, owners, filesByOwner, client, cache)
+	if err != nil {
+		return err
 	}
 	if len(protected) > 0 {
 		return &embyProtectedOwnersError{IDs: protected}
 	}
+
+	// 季级元数据（如 season01-poster.jpg）检查：确认本地索引及远端媒体服务器本季均无存活成员。
 	scopedFiles := target.ScopedMetadata
 	if len(scopedFiles) == 0 && target.Kind == "scoped_metadata" {
 		scopedFiles = []models.EmbyFrozenFile{target.File}
@@ -485,13 +528,19 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 			var seasons []string
 			for _, scoped := range input.ScopedFiles {
 				if scoped.File == file && scoped.ScopeType == "Season" && scoped.ScopeItemID != "" && (input.ItemType == "Series" || scoped.ScopeItemID == input.ItemID) {
-					seasons = append(seasons, scoped.ScopeItemID)
+					if !slices.Contains(seasons, scoped.ScopeItemID) {
+						seasons = append(seasons, scoped.ScopeItemID)
+					}
 				}
 			}
 			if len(seasons) == 0 {
 				return models.ErrEmbyDeleteUnverified
 			}
-			if slices.ContainsFunc(snapshots, func(snapshot EmbyItemSnapshot) bool { return slices.Contains(seasons, snapshot.Item.SeasonId) }) {
+			hasLiveSeason, err := hasLiveEmbySeasonItems(ctx, input, owners, seasons, client, cache)
+			if err != nil {
+				return err
+			}
+			if hasLiveSeason {
 				protectedKeys = append(protectedKeys, EmbyDeletionFileKey(file))
 			}
 		}
@@ -499,15 +548,17 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 			return &EmbyDeletionTargetConflict{Keys: protectedKeys, Err: errors.New("媒体服务器本季仍有存活成员，保留季级元数据")}
 		}
 	}
+
+	// 整目录目标定向核验：本地 STRM 残余检查（<1ms）+ Emby/Jellyfin 父容器实时定向子项检查（1 次 HTTP）。
 	if target.Directory != nil {
 		if !input.CleanupPolicy.AllowsDirectoryContent() {
 			return models.ErrEmbyDeleteUnverified
 		}
-		expectedDirectFiles := embyExpectedDirectDirectoryFiles(input, target)
-		if err := verifyEmbyDirectoryLiveItems(ctx, *target.Directory, snapshots, expectedDirectFiles...); err != nil {
+		if err := verifyEmbyDirectoryTargeted(ctx, input, *target.Directory, client, cache); err != nil {
 			return err
 		}
 	}
+
 	for _, owner := range owners {
 		for _, file := range filesByOwner[owner.Item.ItemId] {
 			root, original := file.LocalRoot, owner.Item.Path
@@ -521,7 +572,467 @@ func verifyEmbyDeletion(ctx context.Context, input models.EmbyDeletionInput, tar
 		}
 	}
 
+	if cache != nil && input.CleanupPolicy.AllowsJointBatch() {
+		cache.markVerified(input.ItemID, sessionStamp)
+	}
 	return embyDeletionVerificationStillCurrent(ctx, input)
+}
+
+// findEmbyLocalProtectedOwners 通过本地媒体库索引检查是否存在除本次删除成员外的其他存活条目
+// 仍引用相同的本地路径、SyncFile 或物理网盘文件。
+func findEmbyLocalProtectedOwners(
+	ctx context.Context,
+	input models.EmbyDeletionInput,
+	owners []models.EmbyDeletionOwner,
+	filesByOwner map[string][]models.EmbyFrozenFile,
+	client *embyclientrestgo.Client,
+	cache *embyDeletionVerificationState,
+) ([]string, error) {
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	if db.Db == nil {
+		return nil, models.ErrEmbyDeleteUnverified
+	}
+	conn := db.Db.WithContext(ctx)
+	ownerIDSet := make(map[string]bool, len(owners))
+	inputOwnerIDSet := make(map[string]bool, len(input.Owners))
+	for _, o := range input.Owners {
+		inputOwnerIDSet[o.Item.ItemId] = true
+	}
+	// isPeerAlsoDeleted 检查同通知内其他待删成员是否已在媒体服务器消失，避免同季/同剧共享外部 STRM 互相阻断。
+	peerStatus := map[string]bool{}
+	isPeerAlsoDeleted := func(otherID string) (bool, error) {
+		if ownerIDSet[otherID] {
+			return true, nil
+		}
+		if !inputOwnerIDSet[otherID] {
+			return false, nil
+		}
+		if absent, known := peerStatus[otherID]; known {
+			return absent, nil
+		}
+		if cache != nil && len(cache.missingIDs([]string{otherID})) == 0 {
+			peerStatus[otherID] = true
+			return true, nil
+		}
+		if client == nil {
+			return false, nil
+		}
+		items, err := client.GetDeletionVerificationItems(ctx, otherID)
+		if err != nil {
+			return false, err
+		}
+		absent := !slices.ContainsFunc(items, func(item embyclientrestgo.BaseItemDtoV2) bool { return item.Id == otherID })
+		peerStatus[otherID] = absent
+		if absent {
+			cache.markAbsentIDs([]string{otherID})
+		}
+		return absent, nil
+	}
+
+	ownerPaths := make([]string, 0, len(owners))
+	ownerByPath := make(map[string][]string, len(owners))
+	syncFileOwners := make(map[uint][]string)
+	syncFileIDs := make([]uint, 0, len(owners))
+	pickCodeOwners := make(map[string][]string)
+	pickCodes := make([]string, 0, len(owners))
+	sourcePathOwners := make(map[string][]string)
+	sourcePaths := make([]string, 0, len(owners))
+	openListSuffixOwners := make(map[string][]string)
+	openListSuffixes := make([]string, 0)
+	addPickCode := func(code, ownerID string) {
+		if code == "" {
+			return
+		}
+		if _, seen := pickCodeOwners[code]; !seen {
+			pickCodes = append(pickCodes, code)
+		}
+		if !slices.Contains(pickCodeOwners[code], ownerID) {
+			pickCodeOwners[code] = append(pickCodeOwners[code], ownerID)
+		}
+	}
+	addSourcePath := func(sp, ownerID string) {
+		if sp == "" || sp == "/" || sp == "." {
+			return
+		}
+		if _, seen := sourcePathOwners[sp]; !seen {
+			sourcePaths = append(sourcePaths, sp)
+		}
+		if !slices.Contains(sourcePathOwners[sp], ownerID) {
+			sourcePathOwners[sp] = append(sourcePathOwners[sp], ownerID)
+		}
+	}
+
+	for _, owner := range owners {
+		ownerIDSet[owner.Item.ItemId] = true
+		if owner.Item.Path != "" {
+			if _, seen := ownerByPath[owner.Item.Path]; !seen {
+				ownerPaths = append(ownerPaths, owner.Item.Path)
+			}
+			ownerByPath[owner.Item.Path] = append(ownerByPath[owner.Item.Path], owner.Item.ItemId)
+		}
+		for _, file := range filesByOwner[owner.Item.ItemId] {
+			if file.SyncFileID != 0 {
+				if _, seen := syncFileOwners[file.SyncFileID]; !seen {
+					syncFileIDs = append(syncFileIDs, file.SyncFileID)
+				}
+				syncFileOwners[file.SyncFileID] = append(syncFileOwners[file.SyncFileID], owner.Item.ItemId)
+			}
+			addPickCode(file.PickCode, owner.Item.ItemId)
+			// 百度网盘索引 PickCode 存储 fs_id，历史冻结文件 PickCode 为空时补用物理 ID。
+			if file.SourceType == models.SourceTypeBaiduPan {
+				addPickCode(embyFrozenPhysicalID(file), owner.Item.ItemId)
+			}
+			if sp := embyFrozenFileSourcePath(file); sp != "" && sp != "/" && sp != "." {
+				addSourcePath(sp, owner.Item.ItemId)
+				if trimmed := strings.TrimPrefix(sp, "/"); trimmed != sp && trimmed != "" {
+					addSourcePath(trimmed, owner.Item.ItemId)
+				}
+				if file.SourceType == models.SourceTypeOpenList {
+					for _, suffix := range embyOpenListSourceSuffixes(sp) {
+						if _, seen := openListSuffixOwners[suffix]; !seen {
+							openListSuffixes = append(openListSuffixes, suffix)
+						}
+						if !slices.Contains(openListSuffixOwners[suffix], owner.Item.ItemId) {
+							openListSuffixOwners[suffix] = append(openListSuffixOwners[suffix], owner.Item.ItemId)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	protectedSet := map[string]bool{}
+	var protected []string
+	markProtected := func(ids []string) {
+		for _, id := range ids {
+			if !protectedSet[id] {
+				protectedSet[id] = true
+				protected = append(protected, id)
+			}
+		}
+	}
+
+	// 1. 同一 Emby/Jellyfin 路径是否被其他存活条目使用
+	for chunk := range slices.Chunk(ownerPaths, 200) {
+		var liveItems []models.EmbyMediaItem
+		if err := conn.Select("item_id", "path").
+			Where("media_server_type = ? AND server_id = ? AND path IN ?", input.MediaServerType, input.ServerID, chunk).
+			Find(&liveItems).Error; err != nil {
+			return nil, err
+		}
+		for _, live := range liveItems {
+			absent, err := isPeerAlsoDeleted(live.ItemId)
+			if err != nil {
+				return nil, err
+			}
+			if !absent {
+				markProtected(ownerByPath[live.Path])
+			}
+		}
+	}
+
+	// 2. 同一 SyncFileID 是否仍被其他存活条目关联
+	for chunk := range slices.Chunk(syncFileIDs, 200) {
+		var links []models.EmbyMediaSyncFile
+		if err := conn.Table("media_server_item_sync_files AS r").
+			Select("r.item_id", "r.sync_file_id").
+			Joins("JOIN media_server_items AS i ON i.media_server_type = r.media_server_type AND i.item_id = r.item_id AND i.server_id = ?", input.ServerID).
+			Where("r.media_server_type = ? AND r.sync_file_id IN ?", input.MediaServerType, chunk).
+			Find(&links).Error; err != nil {
+			return nil, err
+		}
+		for _, link := range links {
+			absent, err := isPeerAlsoDeleted(link.EmbyItemId)
+			if err != nil {
+				return nil, err
+			}
+			if !absent {
+				markProtected(syncFileOwners[link.SyncFileId])
+			}
+		}
+	}
+
+	// 3. 同一 PickCode 是否被同账号/未知账号的其他存活条目使用（覆盖外部 STRM 或跨同步目录重复引用）
+	resolvedSources := map[models.EmbySnapshotSource]models.EmbySnapshotSource{}
+	for chunk := range slices.Chunk(pickCodes, 200) {
+		var liveItems []models.EmbyMediaItem
+		if err := conn.Select("item_id", "pick_code", "media_source_path").
+			Where("media_server_type = ? AND server_id = ? AND pick_code IN ?", input.MediaServerType, input.ServerID, chunk).
+			Find(&liveItems).Error; err != nil {
+			return nil, err
+		}
+		for _, live := range liveItems {
+			absent, err := isPeerAlsoDeleted(live.ItemId)
+			if err != nil {
+				return nil, err
+			}
+			if absent {
+				continue
+			}
+			liveSource := models.EmbySnapshotSource{Path: live.MediaSourcePath, PickCode: live.PickCode}
+			for _, ownerID := range pickCodeOwners[live.PickCode] {
+				if protectedSet[ownerID] {
+					continue
+				}
+				for _, file := range filesByOwner[ownerID] {
+					if file.PickCode != live.PickCode && !(file.SourceType == models.SourceTypeBaiduPan && embyFrozenPhysicalID(file) == live.PickCode) {
+						continue
+					}
+					different, err := embyLiveSourceDifferentAccount(ctx, liveSource, file.SourceType, file.AccountID, file.AccountIdentity, resolvedSources)
+					if err != nil {
+						return nil, err
+					}
+					if !different {
+						markProtected([]string{ownerID})
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 4. 同一云端/本地物理来源路径是否仍被其他存活条目引用（含无前导斜杠兼容及 OpenList /d/ URL 后缀匹配）
+	for chunk := range slices.Chunk(sourcePaths, 200) {
+		var liveItems []models.EmbyMediaItem
+		if err := conn.Select("item_id", "pick_code", "media_source_path").
+			Where("media_server_type = ? AND server_id = ? AND media_source_path IN ?", input.MediaServerType, input.ServerID, chunk).
+			Find(&liveItems).Error; err != nil {
+			return nil, err
+		}
+		for _, live := range liveItems {
+			absent, err := isPeerAlsoDeleted(live.ItemId)
+			if err != nil {
+				return nil, err
+			}
+			if absent {
+				continue
+			}
+			liveSource := models.EmbySnapshotSource{Path: live.MediaSourcePath, PickCode: live.PickCode}
+			for _, ownerID := range sourcePathOwners[live.MediaSourcePath] {
+				if protectedSet[ownerID] {
+					continue
+				}
+				for _, file := range filesByOwner[ownerID] {
+					sp := embyFrozenFileSourcePath(file)
+					if sp != live.MediaSourcePath && strings.TrimPrefix(sp, "/") != live.MediaSourcePath {
+						continue
+					}
+					different, err := embyLiveSourceDifferentAccount(ctx, liveSource, file.SourceType, file.AccountID, file.AccountIdentity, resolvedSources)
+					if err != nil {
+						return nil, err
+					}
+					if !different {
+						markProtected([]string{ownerID})
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if len(openListSuffixes) > 0 {
+		escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+		for _, suffix := range openListSuffixes {
+			escaped := escape.Replace(suffix)
+			var liveItems []models.EmbyMediaItem
+			if err := conn.Select("item_id", "pick_code", "media_source_path").
+				Where("media_server_type = ? AND server_id = ? AND (media_source_path LIKE ? ESCAPE '!' OR media_source_path LIKE ? ESCAPE '!')",
+					input.MediaServerType, input.ServerID, "%"+escaped, "%"+escaped+"?%").
+				Find(&liveItems).Error; err != nil {
+				return nil, err
+			}
+			for _, live := range liveItems {
+				absent, err := isPeerAlsoDeleted(live.ItemId)
+				if err != nil {
+					return nil, err
+				}
+				if absent {
+					continue
+				}
+				liveSource := models.EmbySnapshotSource{Path: live.MediaSourcePath, PickCode: live.PickCode}
+				for _, ownerID := range openListSuffixOwners[suffix] {
+					if protectedSet[ownerID] {
+						continue
+					}
+					for _, file := range filesByOwner[ownerID] {
+						if file.SourceType != models.SourceTypeOpenList {
+							continue
+						}
+						different, err := embyLiveSourceDifferentAccount(ctx, liveSource, file.SourceType, file.AccountID, file.AccountIdentity, resolvedSources)
+						if err != nil {
+							return nil, err
+						}
+						if !different {
+							markProtected([]string{ownerID})
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return protected, nil
+}
+
+func hasLiveEmbySeasonItems(
+	ctx context.Context,
+	input models.EmbyDeletionInput,
+	owners []models.EmbyDeletionOwner,
+	seasons []string,
+	client *embyclientrestgo.Client,
+	cache *embyDeletionVerificationState,
+) (bool, error) {
+	ownerIDSet := make(map[string]bool, len(owners))
+	for _, owner := range owners {
+		ownerIDSet[owner.Item.ItemId] = true
+	}
+	if db.Db != nil {
+		var liveItems []models.EmbyMediaItem
+		if err := db.Db.WithContext(ctx).Select("item_id").
+			Where("media_server_type = ? AND server_id = ? AND season_id IN ?", input.MediaServerType, input.ServerID, seasons).
+			Find(&liveItems).Error; err != nil {
+			return false, err
+		}
+		for _, item := range liveItems {
+			if !ownerIDSet[item.ItemId] {
+				return true, nil
+			}
+		}
+	}
+	for _, seasonID := range seasons {
+		if cache.isParentCheckedEmpty(seasonID) {
+			continue
+		}
+		hasChildren, err := client.HasChildItemsForDeletion(ctx, seasonID)
+		if err != nil {
+			return false, err
+		}
+		if hasChildren {
+			return true, nil
+		}
+		cache.markParentCheckedEmpty(seasonID)
+	}
+	return false, nil
+}
+
+// verifyEmbyDirectoryTargeted 对待删媒体目录执行两道极速防线（0 次网盘列举、0 次 Emby 全库拉取）：
+// 1. 本地 STRM 目录残余检查（<1ms）：确认挂载根可读，且待删本地目录内不再有任何残余 .strm 或视频文件（拦截未入库新集/另一版本/混放季）；
+// 2. 媒体服务器实时定向检查（1 次 HTTP）：Season/Series 确认父容器下已无存活子项。
+func verifyEmbyDirectoryTargeted(
+	ctx context.Context,
+	input models.EmbyDeletionInput,
+	scope models.EmbyDirectoryScope,
+	client *embyclientrestgo.Client,
+	cache *embyDeletionVerificationState,
+) error {
+	if !filepath.IsAbs(scope.LocalPath) || scope.Root.AccountID == 0 || scope.Root.SourceType == "" {
+		return models.ErrEmbyIdentityAmbiguous
+	}
+	if err := embyLocalDirectoryNoRemainingMedia(scope.Root.LocalRoot, scope.LocalPath, scope.Root.Reference.AutoSyncPathID != 0); err != nil {
+		return err
+	}
+	if scope.MediaType == "Season" || scope.MediaType == "Series" {
+		if !cache.isParentCheckedEmpty(scope.ItemID) {
+			hasChildren, err := client.HasChildItemsForDeletion(ctx, scope.ItemID)
+			if err != nil {
+				return err
+			}
+			if hasChildren {
+				return errors.New("媒体服务器该剧/季下仍有存活条目，降级为按文件删除")
+			}
+			cache.markParentCheckedEmpty(scope.ItemID)
+		}
+	}
+	return ctx.Err()
+}
+
+// embyLocalDirectoryNoRemainingMedia 校验本地挂载根仍可访问，且目标本地媒体目录已不存在或内部不再包含任何 .strm/视频文件。
+// 这样即使 Emby 刚新增了尚未同步进本地数据库的新集、多版本或混放季，只要本地 .strm 还在就能毫秒级拦截整目录删除。
+func embyLocalDirectoryNoRemainingMedia(root, targetDir string, automatic bool) error {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(targetDir) {
+		return models.ErrEmbyDeleteUnverified
+	}
+	rel, err := filepath.Rel(root, targetDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return models.ErrEmbyDeleteUnverified
+	}
+	statRoot := os.Stat
+	if automatic {
+		statRoot = os.Lstat
+	}
+	rootInfo, err := statRoot(root)
+	if err != nil || !rootInfo.IsDir() {
+		return errors.New("原 STRM 挂载根不可访问")
+	}
+	access, err := os.OpenRoot(root)
+	if err != nil {
+		return errors.New("原 STRM 挂载根不可访问")
+	}
+	defer access.Close()
+	opened, err := access.Stat(".")
+	if err != nil || !os.SameFile(rootInfo, opened) {
+		return errors.New("原 STRM 挂载根已变化")
+	}
+
+	current := "."
+	var targetInfo os.FileInfo
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := access.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			latest, statErr := statRoot(root)
+			if statErr != nil || !latest.IsDir() || !os.SameFile(rootInfo, latest) {
+				return errors.New("原 STRM 挂载根已变化")
+			}
+			return nil
+		}
+		if err != nil {
+			return errors.New("本地媒体目录无法核验")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("本地媒体目录路径存在符号链接，禁止整目录删除")
+		}
+		targetInfo = info
+	}
+	if targetInfo == nil || !targetInfo.IsDir() {
+		return errors.New("本地媒体目录不是有效目录，降级为按文件删除")
+	}
+
+	var foundRemaining error
+	walkErr := fs.WalkDir(access.FS(), filepath.ToSlash(rel), func(entryPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			foundRemaining = errors.New("本地媒体目录内存在符号链接，降级为按文件删除")
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if embyVideoName(d.Name()) {
+			foundRemaining = errors.New("本地媒体目录内仍存在未删除的 STRM 或视频文件，降级为按文件删除")
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if foundRemaining != nil {
+		return foundRemaining
+	}
+	if walkErr != nil {
+		return errors.New("本地媒体目录遍历核验失败")
+	}
+	latest, err := statRoot(root)
+	if err != nil || !latest.IsDir() || !os.SameFile(rootInfo, latest) {
+		return errors.New("原 STRM 挂载根已变化")
+	}
+	return nil
 }
 
 func embyOwnerVerificationFiles(owner models.EmbyDeletionOwner, target models.EmbyDeletionTarget) ([]models.EmbyFrozenFile, error) {
@@ -597,333 +1108,6 @@ func embyLiveSourceDifferentAccount(ctx context.Context, source models.EmbySnaps
 	return resolved.SourceType != sourceType || resolved.AccountID != accountID || resolved.AccountIdentity != identity, nil
 }
 
-func embyExpectedDirectDirectoryFiles(input models.EmbyDeletionInput, target models.EmbyDeletionTarget) []models.EmbyFrozenFile {
-	if target.Directory == nil {
-		return nil
-	}
-	scope := *target.Directory
-	dirPath := embyDirectoryFullPath(scope)
-	seen := make(map[string]struct{})
-	var files []models.EmbyFrozenFile
-	addIfDirect := func(file models.EmbyFrozenFile) {
-		if file.Reason != "" || file.FileName == "" ||
-			file.SourceType != scope.Root.SourceType || file.AccountID != scope.Root.AccountID || file.AccountIdentity != scope.Root.AccountIdentity {
-			return
-		}
-		if !models.EmbyRemoteDirectoriesMatch(scope.Root.SourceType, file.Path, dirPath) {
-			return
-		}
-		key := EmbyDeletionFileKey(file)
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		files = append(files, file)
-	}
-	for _, owner := range input.Owners {
-		if !slices.Contains(target.Owners, embyOwnerRef(owner)) {
-			continue
-		}
-		for _, file := range owner.Files {
-			addIfDirect(file)
-		}
-	}
-	for _, binding := range target.SourceBindings {
-		addIfDirect(binding.File)
-	}
-	return files
-}
-
-func embySameDirectFileName(sourceType models.SourceType, a, b string) bool {
-	if sourceType == models.SourceTypeLocal {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
-}
-
-// verifyEmbyDirectoryLiveItems 将直接子项身份与存活来源及预期受管文件交叉核验，
-// 既防止账本旧路径漏掉外部移入，也防止同名受管文件已被替换时被整目录递归误删。
-// 不递归子目录，不查询陌生文件详情；必要时只反查明确的存活来源。
-func verifyEmbyDirectoryLiveItems(ctx context.Context, scope models.EmbyDirectoryScope, snapshots []EmbyItemSnapshot, expectedDirectFiles ...models.EmbyFrozenFile) error {
-	if !filepath.IsAbs(scope.LocalPath) || scope.Root.AccountID == 0 || scope.Root.SourceType == "" {
-		return models.ErrEmbyIdentityAmbiguous
-	}
-	embyDirectory := scope.LocalPath
-	if scope.Root.Reference.EmbyPath != "" {
-		relative, err := filepath.Rel(scope.Root.LocalRoot, scope.LocalPath)
-		if err != nil || !filepath.IsLocal(relative) || scope.Root.Reference.EmbyRoot == "" {
-			return models.ErrEmbyIdentityAmbiguous
-		}
-		embyDirectory = scope.Root.Reference.EmbyRoot
-		if relative != "." {
-			embyDirectory = strings.TrimRight(embyDirectory, `/\`) + "/" + filepath.ToSlash(relative)
-		}
-	}
-	mediaDirectory := models.EmbyPathMapping{EmbyRoot: embyDirectory}
-	if _, valid := mediaDirectory.RelativePath(embyDirectory); !valid {
-		return models.ErrEmbyIdentityAmbiguous
-	}
-	children, err := ListEmbyDeletionDirectory(ctx, scope)
-	if err != nil {
-		return err
-	}
-	if len(expectedDirectFiles) > 0 {
-		for _, child := range children {
-			if child.IsDir {
-				continue
-			}
-			hasSameNameExpected := false
-			matchedExpected := false
-			for _, expected := range expectedDirectFiles {
-				if !embySameDirectFileName(scope.Root.SourceType, expected.FileName, child.FileName) {
-					continue
-				}
-				hasSameNameExpected = true
-				if embyRemoteMatches(expected, child) {
-					matchedExpected = true
-					break
-				}
-			}
-			if hasSameNameExpected && !matchedExpected {
-				return errors.New("媒体目录内同名受管文件身份已变更，禁止整目录删除")
-			}
-		}
-	}
-	physicalIDs, sourceCodes := map[string]bool{}, map[string]bool{}
-	for _, child := range children {
-		if child.IsDir {
-			continue
-		}
-		if child.FileID != "" {
-			physicalIDs[child.FileID] = true
-		}
-		code := child.PickCode
-		if scope.Root.SourceType == models.SourceTypeBaiduPan {
-			code = child.FileID
-		}
-		if code != "" {
-			sourceCodes[canonicalEmbySource(code)] = true
-		}
-	}
-	var files map[string][]embyDirectoryLedgerEntry
-	loaded := false
-	var sourceReads []embySourceLocationUse
-	remoteRoot := path.Join("/", scope.Root.Path, scope.Root.FileName)
-	for _, snapshot := range snapshots {
-		if _, valid := (models.EmbyPathMapping{EmbyRoot: snapshot.Item.Path}).RelativePath(snapshot.Item.Path); !valid {
-			return errors.New("媒体服务器存活条目的目录位置无法核验")
-		}
-		if _, inside := mediaDirectory.RelativePath(snapshot.Item.Path); inside {
-			return errors.New("媒体服务器存活条目仍位于待删除媒体目录")
-		}
-		for _, source := range snapshot.Sources {
-			_, localSource := (models.EmbyPathMapping{EmbyRoot: source.Path}).RelativePath(source.Path)
-			if source.PickCode == "" && localSource {
-				if snapshot.Item.MediaServerType == models.MediaServerJellyfin && strings.EqualFold(filepath.Ext(source.Path), ".strm") {
-					return errors.New("媒体服务器存活来源的远端位置无法核验，保留媒体目录")
-				}
-				// 本地物理媒体源可以直接核对；远端命名空间不能用本地目录排除。
-				_, inside := mediaDirectory.RelativePath(source.Path)
-				if inside || embyVerificationPathWithin(remoteRoot, source.Path) {
-					return errors.New("媒体服务器存活来源仍位于待删除媒体目录")
-				}
-				continue
-			}
-			if source.PickCode != "" && !loaded {
-				var err error
-				wanted := collectEmbyDirectoryWantedSourceKeys(scope.Root.SourceType, snapshots)
-				files, err = embyDirectorySourceLedger(ctx, scope.Root, wanted)
-				if err != nil {
-					return err
-				}
-				loaded = true
-			}
-			matches := files[canonicalEmbySource(source.PickCode)]
-			if len(matches) == 0 && scope.Root.SourceType == models.SourceTypeOpenList {
-				if u, err := url.Parse(source.Path); err == nil {
-					if _, remote, found := strings.Cut(u.Path, "/d/"); found && remote != "" {
-						matches = files[canonicalEmbySource("/"+remote)]
-					}
-				}
-			}
-			for _, file := range matches {
-				physicalID := file.FileId
-				if scope.Root.SourceType == models.SourceTypeBaiduPan {
-					// 百度账本 FileId 是历史路径，RemoteObjectId 才是稳定 fsid。
-					physicalID = file.RemoteObjectId
-				}
-				if physicalID != "" && physicalIDs[physicalID] {
-					return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
-				}
-				if file.RemoteDirPath == "" || file.FileName == "" {
-					return errors.New("媒体服务器存活来源的记录位置不完整")
-				}
-				if embyVerificationPathWithin(remoteRoot, path.Join("/", file.RemoteDirPath, file.FileName)) {
-					return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
-				}
-			}
-			if sourceCodes[canonicalEmbySource(source.PickCode)] {
-				// 直接子项已经提供稳定身份，无需再请求该存活来源的详情。
-				return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
-			}
-			if len(matches) == 0 {
-				read, err := embyDirectorySourceLocation(ctx, scope.Root, source)
-				if err != nil {
-					return errors.New("媒体服务器存活来源的远端位置无法核验，保留媒体目录")
-				}
-				if embyVerificationPathWithin(remoteRoot, read.path) {
-					return errors.New("媒体服务器存活来源仍使用待删除目录中的文件")
-				}
-				sourceReads = append(sourceReads, embySourceLocationUse{read: read, source: source})
-			}
-		}
-	}
-	return verifyEmbySourceLocationReads(ctx, scope.Root, sourceReads)
-}
-
-func collectEmbyDirectoryWantedSourceKeys(sourceType models.SourceType, snapshots []EmbyItemSnapshot) map[string]struct{} {
-	wanted := make(map[string]struct{})
-	for _, snapshot := range snapshots {
-		for _, source := range snapshot.Sources {
-			if source.PickCode == "" {
-				continue
-			}
-			wanted[canonicalEmbySource(source.PickCode)] = struct{}{}
-			if sourceType == models.SourceTypeOpenList {
-				if u, err := url.Parse(source.Path); err == nil {
-					if _, remote, found := strings.Cut(u.Path, "/d/"); found && remote != "" {
-						wanted[canonicalEmbySource("/"+remote)] = struct{}{}
-					}
-				}
-			}
-		}
-	}
-	return wanted
-}
-
-func embyDirectorySourceLedger(ctx context.Context, root models.EmbyFrozenFile, wanted map[string]struct{}) (map[string][]embyDirectoryLedgerEntry, error) {
-	return embyDirectorySourceLedgerWithPageSize(ctx, root, wanted, embyDirectorySourceLedgerPageSize)
-}
-
-func embyDirectorySourceLedgerWithPageSize(
-	ctx context.Context,
-	root models.EmbyFrozenFile,
-	wanted map[string]struct{},
-	pageSize int,
-) (map[string][]embyDirectoryLedgerEntry, error) {
-	if pageSize <= 0 {
-		pageSize = embyDirectorySourceLedgerPageSize
-	}
-	cache, _ := ctx.Value(embyDeletionVerificationKey{}).(*embyDeletionVerificationState)
-	key := embyDirectoryAccount{Source: root.SourceType, ID: root.AccountID}
-	var existing *embyDirectoryLedgerCache
-	if cache != nil {
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-		if cached, ok := cache.ledger[key]; ok && cache.loaded && cached != nil {
-			if cached.complete || (wanted != nil && embyLedgerCacheCoversKeys(cached.queriedKeys, wanted)) {
-				return cached.entries, nil
-			}
-			existing = cached
-		}
-	}
-
-	scanWanted := wanted
-	if existing != nil && !existing.complete && scanWanted != nil {
-		merged := make(map[string]struct{}, len(existing.queriedKeys)+len(scanWanted))
-		for k := range existing.queriedKeys {
-			merged[k] = struct{}{}
-		}
-		for k := range scanWanted {
-			merged[k] = struct{}{}
-		}
-		scanWanted = merged
-	}
-
-	bySource := map[string][]embyDirectoryLedgerEntry{}
-	var lastID uint
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var page []embyDirectoryLedgerEntry
-		query := db.Db.WithContext(ctx).Model(&models.SyncFile{}).
-			Where("source_type = ? AND account_id = ? AND id > ?", root.SourceType, root.AccountID, lastID)
-		switch root.SourceType {
-		case models.SourceType115:
-			query = query.Select("id, file_id, v115_pick_code, remote_dir_path, file_name").Where("v115_pick_code <> ''")
-		case models.SourceTypeBaiduPan:
-			query = query.Select("id, file_id, remote_object_id, remote_dir_path, file_name").Where("remote_object_id <> ''")
-		case models.SourceTypeOpenList:
-			query = query.Select("id, file_id, remote_object_id, remote_dir_path, file_name").Where("file_id <> ''")
-		default:
-			query = query.Select("id, file_id, v115_pick_code, remote_object_id, remote_dir_path, file_name")
-		}
-		if err := query.Order("id ASC").Limit(pageSize).Find(&page).Error; err != nil {
-			return nil, err
-		}
-		if len(page) == 0 {
-			break
-		}
-		for _, file := range page {
-			var lookupKey string
-			switch root.SourceType {
-			case models.SourceType115:
-				lookupKey = canonicalEmbySource(file.V115PickCode)
-			case models.SourceTypeBaiduPan:
-				lookupKey = canonicalEmbySource(file.RemoteObjectId)
-			case models.SourceTypeOpenList:
-				lookupKey = canonicalEmbySource(file.FileId)
-			}
-			if lookupKey == "" {
-				continue
-			}
-			if scanWanted != nil {
-				if _, needed := scanWanted[lookupKey]; !needed {
-					continue
-				}
-			}
-			bySource[lookupKey] = append(bySource[lookupKey], file)
-		}
-		lastID = page[len(page)-1].ID
-		if len(page) < pageSize {
-			break
-		}
-	}
-
-	if cache != nil && cache.loaded {
-		if cache.ledger == nil {
-			cache.ledger = map[embyDirectoryAccount]*embyDirectoryLedgerCache{}
-		}
-		entry := &embyDirectoryLedgerCache{
-			entries:  bySource,
-			complete: scanWanted == nil,
-		}
-		if scanWanted != nil {
-			entry.queriedKeys = make(map[string]struct{}, len(scanWanted))
-			for k := range scanWanted {
-				entry.queriedKeys[k] = struct{}{}
-			}
-		}
-		cache.ledger[key] = entry
-	}
-	return bySource, nil
-}
-
-func embyLedgerCacheCoversKeys(cached, wanted map[string]struct{}) bool {
-	for k := range wanted {
-		if _, ok := cached[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func embyVerificationPathWithin(root, candidate string) bool {
-	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(candidate))
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
 // embyOriginalPathAbsent 必须先证明挂载根仍可访问；挂载丢失不等于原文件删除。
 func embyOriginalPathAbsent(root, original string, automatic bool) error {
 	if !filepath.IsAbs(root) || !filepath.IsAbs(original) {
@@ -986,22 +1170,19 @@ func embyFrozenFileSourcePath(file models.EmbyFrozenFile) string {
 	}
 }
 
-func sameEmbySource(left, right string) bool {
-	return left != "" && right != "" && canonicalEmbySource(left) == canonicalEmbySource(right)
-}
-
-func canonicalEmbySource(value string) string {
-	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
-		return value
+func embyOpenListSourceSuffixes(cloudPath string) []string {
+	rel := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(cloudPath)), "/")
+	if rel == "" || rel == "." {
+		return nil
 	}
-	u.User, u.Fragment = nil, ""
-	query := url.Values{}
-	for _, key := range []string{"pickcode", "pick_code"} {
-		if code := u.Query().Get(key); code != "" {
-			query.Set(key, code)
-		}
+	raw := "/d/" + rel
+	segments := strings.Split(rel, "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
 	}
-	u.RawQuery = query.Encode()
-	return u.String()
+	escaped := "/d/" + strings.Join(segments, "/")
+	if escaped == raw {
+		return []string{raw}
+	}
+	return []string{raw, escaped}
 }

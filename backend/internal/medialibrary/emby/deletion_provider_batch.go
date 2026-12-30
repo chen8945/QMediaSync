@@ -126,7 +126,7 @@ func embyDeleteFreshGuard(ctx context.Context, validUntil time.Time, guard func(
 			return err
 		}
 		if !time.Now().Before(validUntil) {
-			return models.ErrEmbyDeleteUnverified
+			return ErrEmbyDeleteTransient
 		}
 		return nil
 	}
@@ -198,30 +198,63 @@ func (p *embyDeleteProvider) StatDirectory(ctx context.Context, scope models.Emb
 		}
 		return models.EmbyRemoteFile{FileID: detail.FileId, FileName: detail.FileName, ParentID: detail.Paths[len(detail.Paths)-1].FileId, Path: EmbyDeleteDirectory(detail.Path), IsDir: true}, nil
 	}
-	detail, err := p.baidu.GetFileDetail(ctx, root.FileID, 0)
-	if errors.Is(err, baidupan.ErrFileAbsent) {
-		return models.EmbyRemoteFile{}, ErrEmbyRemoteFileAbsent
+	if len(scope.Ancestors) == 0 || scope.Ancestors[len(scope.Ancestors)-1].FileID != root.ParentID {
+		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
+	// 单次 filemetas 批量请求同时核验目标目录与全部非根祖先 fs_id，0 额外 HTTP 且保住父链防替换护栏。
+	queryIDs := make([]string, 0, len(scope.Ancestors)+1)
+	queryIDs = append(queryIDs, root.FileID)
+	for _, ancestor := range scope.Ancestors {
+		if ancestor.FileID == "0" || ancestor.FileID == "" {
+			continue
+		}
+		queryIDs = append(queryIDs, ancestor.FileID)
+	}
+	requestedIDs := make(map[string]struct{}, len(queryIDs))
+	for _, id := range queryIDs {
+		requestedIDs[id] = struct{}{}
+	}
+	details, err := p.baidu.GetFileDetails(ctx, queryIDs, 0)
 	if err != nil {
 		return models.EmbyRemoteFile{}, EmbyDeleteProviderError("百度网盘原目录详情", err)
 	}
-	if detail == nil || detail.FsID == 0 || strconv.FormatUint(detail.FsID, 10) != root.FileID || detail.IsDir != 1 || detail.Path == "" || detail.FileName != root.FileName || detail.FileName != path.Base(detail.Path) || !EmbyDeleteBasename(detail.FileName) || !models.EmbyRemoteDirectoriesMatch(p.source, path.Dir(detail.Path), root.Path) {
+	byID := make(map[string]*baidupan.FileDetail, len(details))
+	for _, item := range details {
+		if item == nil || item.FsID == 0 {
+			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
+		}
+		idStr := strconv.FormatUint(item.FsID, 10)
+		if _, requested := requestedIDs[idStr]; !requested {
+			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
+		}
+		if _, dup := byID[idStr]; dup {
+			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
+		}
+		byID[idStr] = item
+	}
+	detail, ok := byID[root.FileID]
+	if !ok {
+		return models.EmbyRemoteFile{}, ErrEmbyRemoteFileAbsent
+	}
+	if detail.FsID == 0 || strconv.FormatUint(detail.FsID, 10) != root.FileID || detail.IsDir != 1 || detail.Path == "" || detail.FileName != root.FileName || detail.FileName != path.Base(detail.Path) || !EmbyDeleteBasename(detail.FileName) || !models.EmbyRemoteDirectoriesMatch(p.source, path.Dir(detail.Path), root.Path) {
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	if _, valid := models.EmbyRemoteDirectory(detail.Path); !valid {
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
-	// fsid 详情独立证明原对象位置，父路径的稳定 ID 再通过冻结祖先逐项核验。
 	for _, ancestor := range scope.Ancestors {
-		if ancestor.FileID == "0" && ancestor.Path == "/" {
+		if ancestor.FileID == "0" {
+			if ancestor.Path != "/" {
+				return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
+			}
 			continue
 		}
-		parent, err := p.baidu.GetFileDetail(ctx, ancestor.FileID, 0)
-		if err != nil || parent == nil || parent.IsDir != 1 || strconv.FormatUint(parent.FsID, 10) != ancestor.FileID || !models.EmbyRemoteDirectoriesMatch(p.source, parent.Path, ancestor.Path) {
+		ancDetail, exists := byID[ancestor.FileID]
+		if !exists || ancDetail.IsDir != 1 || ancDetail.Path == "" || ancDetail.FileName != path.Base(ancDetail.Path) || !EmbyDeleteBasename(ancDetail.FileName) || !models.EmbyRemoteDirectoriesMatch(p.source, ancDetail.Path, ancestor.Path) {
 			return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 		}
 	}
-	if len(scope.Ancestors) == 0 || scope.Ancestors[len(scope.Ancestors)-1].FileID != root.ParentID || !models.EmbyRemoteDirectoriesMatch(p.source, scope.Ancestors[len(scope.Ancestors)-1].Path, path.Dir(detail.Path)) {
+	if !models.EmbyRemoteDirectoriesMatch(p.source, scope.Ancestors[len(scope.Ancestors)-1].Path, path.Dir(detail.Path)) {
 		return models.EmbyRemoteFile{}, models.ErrEmbyDeleteUnverified
 	}
 	return models.EmbyRemoteFile{FileID: strconv.FormatUint(detail.FsID, 10), FileName: detail.FileName, Path: path.Dir(detail.Path), ParentID: root.ParentID, IsDir: true}, nil
@@ -257,11 +290,13 @@ func (p *embyDeleteProvider) DeleteDirectory(ctx context.Context, scope models.E
 	if beforeDelete == nil {
 		return false, models.ErrEmbyDeleteUnverified
 	}
-	beforeDelete = embyDeleteFreshGuard(ctx, time.Now().Add(EmbyDeletePreflightValidity), beforeDelete)
-	current, err := p.StatDirectory(ctx, scope)
+	current, observedAt, err := embyDirectoryCachedRead(ctx, "root:"+EmbyDirectoryScopeKey(scope), func() (models.EmbyRemoteFile, error) {
+		return p.StatDirectory(ctx, scope)
+	})
 	if err != nil {
 		return false, err
 	}
+	beforeDelete = embyDeleteFreshGuard(ctx, observedAt.Add(EmbyDeletePreflightValidity), beforeDelete)
 	root := scope.Root
 	if !current.IsDir || current.FileID != root.FileID || current.ParentID != root.ParentID || current.FileName != root.FileName || !models.EmbyRemoteDirectoriesMatch(p.source, current.Path, root.Path) {
 		return false, models.ErrEmbyDeleteUnverified

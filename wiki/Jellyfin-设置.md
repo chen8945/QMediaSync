@@ -40,7 +40,7 @@
 2. Webhook URL 填入 Jellyfin 可访问的 QMediaSync 地址，例如 `http://qmediasync:12333/jellyfin/webhook`。
 3. 使用标准 JSON，开启 **Send All Properties**，设置请求头 `Content-Type: application/json`。不要使用自定义模板改写条目身份字段。
 4. 在 QMediaSync 保持「通知链接鉴权」开启，在「系统设置 → 账号与安全 → API Key」创建 QMediaSync API Key，并为插件设置 `X-API-Key` 请求头；它与 Jellyfin API Key 不同。
-5. 选择媒体新增、媒体移除、播放开始和播放停止事件，保存插件设置。先新增一个测试条目或开始播放，检查 QMediaSync 日志确认事件已到达。
+5. 选择媒体新增、媒体移除、播放开始和播放停止事件，保存插件设置。先新增一个测试条目或开始播放，检查 QMediaSync 日志确认事件已到达。若缺少或填错 QMediaSync API Key、或尚未启用 Jellyfin 开关，服务日志会输出脱敏告警提示（不打印密钥明文），便于直接定位。
 
 需要接收消息时，在 Jellyfin 标签开启「发送媒体通知」并保存，再到「通知渠道」启用渠道和对应媒体事件规则。两端共用已有渠道规则，消息标明产品；详见 [任务与通知](任务与通知.md)。关闭发送开关只停止消息，不关闭媒体索引、自动提取或联动删除。
 

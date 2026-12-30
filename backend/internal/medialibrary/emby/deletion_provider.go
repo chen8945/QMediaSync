@@ -27,6 +27,7 @@ type embyDelete115Client interface {
 
 type embyDeleteBaiduClient interface {
 	GetFileDetail(context.Context, string, int32) (*baidupan.FileDetail, error)
+	GetFileDetails(context.Context, []string, int32) ([]*baidupan.FileDetail, error)
 	GetFileListWithOptions(context.Context, string, int, int32, int32, int32, baidupan.FileListOptions) ([]*baidupan.FileInfo, error)
 	Del(context.Context, []string) error
 }
@@ -71,11 +72,6 @@ func NewDeleteProvider(file models.EmbyFrozenFile) (EmbyDeleteProvider, error) {
 		p.openlist = clients.GetOpenListClient(&account)
 	}
 	return p, nil
-}
-
-// UsesCachedDeletionListing 标记 List 自身已使用执行期目录清单缓存，避免 ListEmbyDeletionDirectory 重复包装等待。
-func (*embyDeleteProvider) UsesCachedDeletionListing() bool {
-	return true
 }
 
 func (p *embyDeleteProvider) validate(ctx context.Context, file models.EmbyFrozenFile) error {
@@ -288,14 +284,14 @@ func (p *embyDeleteProvider) listFresh(ctx context.Context, file models.EmbyFroz
 	if p.source == models.SourceType115 {
 		version, idle = v115open.DirectoryReadVersion(p.accountID, file.ParentID)
 		if !idle {
-			return nil, models.ErrEmbyDeleteUnverified
+			return nil, ErrEmbyDeleteTransient
 		}
 	}
 	checkVersion := func() error {
 		if p.source == models.SourceType115 {
 			current, idle := v115open.DirectoryReadVersion(p.accountID, file.ParentID)
 			if !idle || current != version {
-				return models.ErrEmbyDeleteUnverified
+				return ErrEmbyDeleteTransient
 			}
 		}
 		return nil

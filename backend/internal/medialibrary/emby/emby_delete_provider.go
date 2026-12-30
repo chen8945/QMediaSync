@@ -18,9 +18,14 @@ const (
 	embyDeleteBatchMaxFiles     = EmbyDeleteBatchMaxFiles
 	EmbyDeleteBatchMaxBytes     = 16 * 1024
 	embyDeleteBatchMaxBytes     = EmbyDeleteBatchMaxBytes
-	EmbyDeletePreflightValidity = 30 * time.Second
+	EmbyDeletePreflightValidity = 60 * time.Second
 	embyDeletePreflightValidity = EmbyDeletePreflightValidity
+	embyBeforeSendDBTimeout     = 5 * time.Second
 )
+
+// ErrEmbyDeleteTransient 标识预检时效已过期或目录并发写入冲突等瞬态阻断（包装 ErrEmbyDeleteUnverified），
+// 允许在未发写请求时按退避自动重试，而非直接落终态 unresolved。
+var ErrEmbyDeleteTransient = fmt.Errorf("%w: 预检时效已过期或云端目录并发忙碌", ErrEmbyDeleteUnverified)
 
 // NewEmbyDeleteProvider 按原账号获取当前凭据；账号不存在或主体已变更时拒绝执行。
 func NewEmbyDeleteProvider(file models.EmbyFrozenFile) (EmbyDeleteProvider, error) {

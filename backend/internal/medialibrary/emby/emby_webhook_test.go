@@ -406,15 +406,20 @@ func TestEmbyWebhookSidecarsUseOnlyPredatingEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := 2
-			if replace {
-				want = 1
+			// 干净优先策略：更新/替换过的专属旁车具备可靠物理身份时随视频一并纳入清理，不产生阻塞性 issue。
+			if len(plan.Targets) != 2 || len(plan.Issues) != 0 {
+				t.Fatalf("targets=%d issues=%v want 2 targets and 0 issues", len(plan.Targets), plan.Issues)
 			}
-			if len(plan.Targets) != want {
-				t.Fatalf("targets=%d want%d", len(plan.Targets), want)
+			// 若快照阶段已显式标 Reason 禁止删除该旁车，选项 B 绝不得绕过提权删除。
+			blockedInput := input
+			blockedInput.Sidecars = slices.Clone(input.Sidecars)
+			blockedInput.Sidecars[0].Reason = "explicit_block"
+			blockedPlan, err := BuildEmbyDeletionPlan(t.Context(), blockedInput, func(models.EmbyFrozenFile) (EmbyDeleteProvider, error) { return provider, nil })
+			if err != nil {
+				t.Fatal(err)
 			}
-			if replace && !slices.ContainsFunc(plan.Issues, func(issue string) bool { return strings.HasPrefix(issue, "sidecar_identity_changed:") }) {
-				t.Fatal("replaced sidecar lost reason", plan.Issues)
+			if len(blockedPlan.Targets) != 1 {
+				t.Fatalf("带 Reason 阻断的旁车被选项 B 绕过: %+v", blockedPlan.Targets)
 			}
 		})
 	}

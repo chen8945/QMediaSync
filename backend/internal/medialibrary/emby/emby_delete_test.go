@@ -127,7 +127,7 @@ func TestEmbyDeletionAuthorizationAndResultBoundaries(t *testing.T) {
 				db.Db.Model(&models.MediaServerConfig{}).Where("media_server_type = ?", models.MediaServerEmby).Update("delete_netdisk_enabled", false)
 			}
 			return p
-		}, want: models.EmbyDeletionFailed},
+		}, want: models.EmbyDeletionUnresolved},
 		{name: "provider false", verify: allowEmbyDeleteTest, change: func(p models.EmbyDeletionPlan, r *embyDeleteTestProvider) models.EmbyDeletionPlan {
 			r.deleteFalse = true
 			return p

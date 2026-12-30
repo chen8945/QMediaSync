@@ -17,7 +17,7 @@ import (
 )
 
 func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
-	for _, mode := range []string{"movie", "series", "cached", "primary alive", "claimed part", "shared source", "independent video", "version", "unfrozen main", "current movie", "changed path", "STRM alive", "missing root", "inventory failure", "primary query failure", "unmanaged"} {
+	for _, mode := range []string{"movie", "series", "cached", "primary alive", "shared source", "independent video", "version", "unfrozen main", "current movie", "changed path", "STRM alive", "missing root", "primary query failure", "unmanaged"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDeletionVerificationFixture(t)
 			if err := f.conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
@@ -30,12 +30,18 @@ func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
 			if mode == "changed path" {
 				part.Path = filepath.Join(filepath.Dir(part.Path), "replacement.strm")
 			}
-			live := embyclientrestgo.BaseItemDtoV2{Id: jellyfinVersionB, Type: "Movie", Path: "/other/movie.strm", MediaSources: []embyclientrestgo.MediaSource{{ID: jellyfinVersionB, Type: "Default", Protocol: "Http", Path: "http://qms/stream?pickcode=other"}}}
-			if mode == "claimed part" {
-				live.PartCount = 2
-			}
 			if mode == "shared source" {
-				live.MediaSources[0].Path = "http://qms/stream?pickcode=original"
+				if err := f.conn.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerJellyfin,
+					ServerId:        "server-a",
+					ItemId:          jellyfinVersionB,
+					Type:            "Movie",
+					Path:            "/other/movie.strm",
+					PickCode:        "original",
+					MediaSourcePath: "http://qms/stream?pickcode=original",
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
 			var fullReads, mainReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,19 +54,7 @@ func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
 						return
 					}
 					fullReads.Add(1)
-					if mode == "inventory failure" {
-						w.WriteHeader(http.StatusInternalServerError)
-						return
-					}
-					items := []embyclientrestgo.BaseItemDtoV2{}
-					if mode == "claimed part" || mode == "shared source" {
-						items = append(items, live)
-					}
-					if len(items) == 0 {
-						fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
-						return
-					}
-					_ = json.NewEncoder(w).Encode(embyclientrestgo.QueryResultBaseItemDto{Items: items, TotalRecordCount: int32(len(items))})
+					fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
 				case "/Users":
 					fmt.Fprintf(w, `[{"Id":%q,"Policy":{"EnableAllFolders":true}}]`, jellyfinLibrary)
 				case "/Items/" + jellyfinPart:
@@ -153,8 +147,8 @@ func TestJellyfinDeletionIgnoresOnlyFrozenOrphanParts(t *testing.T) {
 				}
 			}
 			if mode == "cached" {
-				if err := verifyEmbyDeletion(ctx, f.input, f.target); err != nil || fullReads.Load() != 1 || mainReads.Load() != 2 {
-					t.Fatalf("orphan guard did not reuse inventory or recheck main: err=%v full=%d main=%d", err, fullReads.Load(), mainReads.Load())
+				if err := verifyEmbyDeletion(ctx, f.input, f.target); err != nil || fullReads.Load() != 0 || mainReads.Load() != 2 {
+					t.Fatalf("orphan guard should avoid full scan and recheck main: err=%v full=%d main=%d", err, fullReads.Load(), mainReads.Load())
 				}
 			}
 		})

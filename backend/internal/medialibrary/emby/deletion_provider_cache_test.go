@@ -225,7 +225,7 @@ func TestEmbyDeleteProviderBaiduLedgerBatchComposition(t *testing.T) {
 			t.Fatalf("result=%+v", result)
 		}
 	}
-	if len(results) != 3 || beforeWriteReads != 1 || reads != 2 || writes != 1 || details != 3 {
+	if len(results) != 3 || beforeWriteReads != 1 || reads != 2 || writes != 1 || details != 0 {
 		t.Fatalf("results=%+v preList=%d allList=%d write=%d confirmation=%d", results, beforeWriteReads, reads, writes, details)
 	}
 	if plan.Targets[0].File.FileID != video.FileId || plan.Targets[0].Key != EmbyDeletionFileKey(frozen) {

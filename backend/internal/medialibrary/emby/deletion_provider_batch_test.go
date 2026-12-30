@@ -339,31 +339,38 @@ func TestEmbyDeleteProviderBaiduDirectoryUsesOriginalFSID(t *testing.T) {
 				switch r.URL.Query().Get("method") {
 				case "filemetas":
 					reads++
-					id := r.URL.Query().Get("fsids")
-					if id == "[10]" && writes > 0 {
-						_, _ = io.WriteString(w, `{"errno":0,"list":[]}`)
-						return
+					var ids []int64
+					if err := json.Unmarshal([]byte(r.URL.Query().Get("fsids")), &ids); err != nil {
+						t.Errorf("invalid fsids: %s", r.URL.Query().Get("fsids"))
 					}
-					f := map[string]any{"fs_id": 10, "path": "/media/Movie", "filename": "Movie", "isdir": 1}
-					if id == "[7]" {
-						f = map[string]any{"fs_id": 7, "path": "/media", "filename": "media", "isdir": 1}
-						if tt.mode == "parent" {
-							f["fs_id"] = 8
+					list := make([]any, 0, len(ids))
+					for _, id := range ids {
+						switch id {
+						case 10:
+							if writes > 0 {
+								continue
+							}
+							f := map[string]any{"fs_id": 10, "path": "/media/Movie", "filename": "Movie", "isdir": 1}
+							switch tt.mode {
+							case "replacement":
+								f["fs_id"] = 11
+							case "moved":
+								f["path"] = "/elsewhere/Movie"
+							case "weak":
+								delete(f, "fs_id")
+							}
+							list = append(list, f)
+						case 7:
+							p := map[string]any{"fs_id": 7, "path": "/media", "filename": "media", "isdir": 1}
+							if tt.mode == "parent" {
+								p["fs_id"] = 8
+							}
+							list = append(list, p)
+						default:
+							t.Errorf("wrong original ID: %d", id)
 						}
-					} else if id != "[10]" {
-						t.Errorf("wrong original ID: %s", id)
 					}
-					if id == "[10]" {
-						switch tt.mode {
-						case "replacement":
-							f["fs_id"] = 11
-						case "moved":
-							f["path"] = "/elsewhere/Movie"
-						case "weak":
-							delete(f, "fs_id")
-						}
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "list": []any{f}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"errno": 0, "list": list})
 				case "filemanager":
 					writes++
 					if r.FormValue("filelist") != `["/media/Movie"]` || r.FormValue("async") != "0" {
@@ -384,11 +391,19 @@ func TestEmbyDeleteProviderBaiduDirectoryUsesOriginalFSID(t *testing.T) {
 				if _, err := p.StatDirectory(t.Context(), scope); !errors.Is(err, ErrEmbyRemoteFileAbsent) {
 					t.Fatalf("original absent=%v", err)
 				}
-				if reads != 3 || writes != 1 {
+				if reads != 2 || writes != 1 {
 					t.Fatalf("reads=%d writes=%d", reads, writes)
 				}
-			} else if writes != 0 {
-				t.Fatalf("unsafe directory delete sent %d times", writes)
+			} else {
+				if writes != 0 {
+					t.Fatalf("unsafe directory delete sent %d times", writes)
+				}
+				if errors.Is(err, ErrEmbyRemoteFileAbsent) {
+					t.Fatalf("corrupted/mismatched Baidu response misclassified as absent: %v", err)
+				}
+				if tt.mode != "weak" && !errors.Is(err, models.ErrEmbyDeleteUnverified) {
+					t.Fatalf("expected ErrEmbyDeleteUnverified, got: %v", err)
+				}
 			}
 		})
 	}

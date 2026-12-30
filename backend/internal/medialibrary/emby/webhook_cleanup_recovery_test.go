@@ -26,6 +26,13 @@ func (p *exhaustedCleanupProvider) DeleteBatch(ctx context.Context, files []mode
 	return p.cleanupWorkerProvider.DeleteBatch(ctx, files, guard)
 }
 
+func (p *exhaustedCleanupProvider) List(ctx context.Context, file models.EmbyFrozenFile) ([]models.EmbyRemoteFile, error) {
+	if p.readErr != nil {
+		return nil, p.readErr
+	}
+	return p.cleanupWorkerProvider.List(ctx, file)
+}
+
 func (p *exhaustedCleanupProvider) Stat(ctx context.Context, file models.EmbyFrozenFile) (models.EmbyRemoteFile, error) {
 	remote, err := p.cleanupWorkerProvider.Stat(ctx, file)
 	if p.afterRead != nil {

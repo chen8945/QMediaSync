@@ -89,6 +89,47 @@ func (c *Client) GetDeletionVerificationItems(ctx context.Context, ids string) (
 	}
 }
 
+// HasChildItemsForDeletion 定向查询 Season/Series 父容器下是否仍存在存活物理条目（单次 Limit=1 请求）。
+// 集合接口仅在返回 HTTP 200 且具备完整分页字段时判断是否有子项；404 或其他非 200 响应按 Fail-Closed 返回错误。
+func (c *Client) HasChildItemsForDeletion(ctx context.Context, parentID string) (bool, error) {
+	if _, err := c.CheckConnection(ctx); err != nil {
+		return false, err
+	}
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return false, errors.New("媒体删除核验缺少父容器 ID")
+	}
+	jellyfin := c.isJellyfin()
+	if jellyfin {
+		normalized, err := normalizeJellyfinID(parentID)
+		if err != nil {
+			return false, err
+		}
+		parentID = normalized
+	}
+	params := url.Values{
+		"ParentId":               {parentID},
+		"Recursive":              {"true"},
+		"StartIndex":             {"0"},
+		"Limit":                  {"1"},
+		"IncludeItemTypes":       {"Movie,Video,Episode"},
+		"EnableTotalRecordCount": {"true"},
+		"Fields":                 {"Path"},
+	}
+	var page struct {
+		Items *[]BaseItemDtoV2 `json:"Items"`
+		Total *int             `json:"TotalRecordCount"`
+	}
+	_, err := c.getJSON(ctx, "/Items", params, &page, jellyfin)
+	if err != nil {
+		return false, err
+	}
+	if page.Items == nil || page.Total == nil || *page.Total < 0 {
+		return false, errors.New("媒体删除子项核验缺少完整分页字段")
+	}
+	return *page.Total > 0 || len(*page.Items) > 0, nil
+}
+
 // 集合查询隐藏合并版本；只有合法用户的单项 404 才能补证缺失。
 func (c *Client) completeDeletionIDs(ctx context.Context, items []BaseItemDtoV2, requested map[string]bool) ([]BaseItemDtoV2, error) {
 	for _, item := range items {

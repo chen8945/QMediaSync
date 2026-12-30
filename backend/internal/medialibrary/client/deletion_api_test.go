@@ -3,6 +3,7 @@ package embyclientrestgo
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -63,5 +64,63 @@ func TestGetDeletionVerificationItemsIncludesParentsAndChecksChangingPages(t *te
 	}
 	if _, err := client.GetDeletionVerificationItems(t.Context(), ""); err == nil {
 		t.Fatal("changing inventory accepted")
+	}
+}
+
+func TestHasChildItemsForDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		jellyfin bool
+		parentID string
+		status   int
+		body     string
+		want     bool
+		wantErr  bool
+	}{
+		{name: "emby_has_children", parentID: "300", status: http.StatusOK, body: `{"Items":[{"Id":"101","Type":"Episode"}],"TotalRecordCount":1}`, want: true},
+		{name: "emby_empty", parentID: "300", status: http.StatusOK, body: `{"Items":[],"TotalRecordCount":0}`, want: false},
+		{name: "http_404_fail_closed", parentID: "300", status: http.StatusNotFound, body: `not found`, wantErr: true},
+		{name: "missing_total_fail_closed", parentID: "300", status: http.StatusOK, body: `{"Items":[]}`, wantErr: true},
+		{name: "jellyfin_uuid_no_media_sources", jellyfin: true, parentID: "11111111-2222-3333-4444-555555555555", status: http.StatusOK, body: `{"Items":[],"TotalRecordCount":0}`, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.jellyfin && r.URL.Path == "/System/Ping" {
+					fmt.Fprint(w, `"Jellyfin Server"`)
+					return
+				}
+				if r.URL.Query().Get("Limit") != "1" {
+					t.Errorf("Limit=%s want 1", r.URL.Query().Get("Limit"))
+				}
+				if tc.jellyfin {
+					if r.URL.Path != "/Items" || r.URL.Query().Get("ParentId") != "11111111222233334444555555555555" {
+						t.Errorf("unexpected jellyfin query: %s?%s", r.URL.Path, r.URL.RawQuery)
+					}
+					if r.URL.Query().Get("Fields") != "Path" {
+						t.Errorf("jellyfin Fields=%q want minimal Path", r.URL.Query().Get("Fields"))
+					}
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			var server *httptest.Server
+			if tc.jellyfin {
+				server = httptest.NewServer(handler)
+			} else {
+				server = newEmbyAPITestServer(handler)
+			}
+			defer server.Close()
+			var c *Client
+			if tc.jellyfin {
+				c = NewClientForProduct(server.URL, "fixture", ProductJellyfin)
+			} else {
+				c = NewClient(server.URL, "fixture")
+			}
+			got, err := c.HasChildItemsForDeletion(t.Context(), tc.parentID)
+			if (err != nil) != tc.wantErr || (!tc.wantErr && got != tc.want) {
+				t.Fatalf("got=%v err=%v want=(%v, err=%v)", got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }

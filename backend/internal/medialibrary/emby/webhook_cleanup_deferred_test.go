@@ -263,6 +263,13 @@ func TestWebhookCleanupDeferredPreservesBlockedDependency(t *testing.T) {
 				remote.SHA1 = "replacement-generation"
 				f.cloud.files[video.FileId] = remote
 			case "live_shared":
+				if err := db.Db.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerEmby, ItemId: "202", ItemIdInt: 202, ServerId: "server-a",
+					Type: "Episode", Path: video.LocalFilePath, SeriesId: "300", SeasonId: "301",
+					PickCode: video.V115PickCode, MediaSourcePath: "http://qms/stream?pickcode=" + video.V115PickCode,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
 				f.live = []embyclientrestgo.BaseItemDtoV2{{
 					Id: "202", Type: "Episode", Path: video.LocalFilePath, SeriesId: "300", SeasonId: "301",
 					MediaSources: []embyclientrestgo.MediaSource{{ID: "shared-source", ItemID: "202", Path: "http://qms/stream?pickcode=" + video.V115PickCode}},

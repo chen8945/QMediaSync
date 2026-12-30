@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -76,6 +75,13 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 	if savedPlan != nil {
 		plan = *savedPlan
 	} else {
+		// 重复通知快速短路：当本次所有成员文件均已有同连接、同物理代际的历史删除成功记录，
+		// 且无需外部补查时，仅做 1 次轻量 Emby 缺失确认即直接收口，0 次网盘请求。
+		if done, shortErr := worker.tryShortCircuitReusedDeletion(ctx, record, input); shortErr != nil {
+			return shortErr
+		} else if done {
+			return nil
+		}
 		supplements, supplementIssues, supplementErr := prepareEmbyDeletionSupplements(ctx, input, worker.provider, verify, record.Attempts+1 >= webhookMaxAttempts)
 		if supplementErr != nil {
 			return supplementErr
@@ -200,6 +206,24 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 	if err != nil {
 		return err
 	}
+	// 本轮启动前已在同通知早先尝试中完成的历史视频，供整目录部分重试与旁车重试复用核验其未从回收站恢复。
+	preCompletedVideos := make(map[string]bool)
+	targetsByKey := make(map[string]models.EmbyDeletionTarget, len(plan.Targets))
+	for _, target := range plan.Targets {
+		targetsByKey[target.Key] = target
+		if target.Kind == "video" && complete(target.Key) {
+			preCompletedVideos[target.Key] = true
+		}
+	}
+	checkedVideoAbsent := make(map[string]*models.EmbyDeletionResult)
+	checkVideoAbsent := func(video models.EmbyDeletionTarget) *models.EmbyDeletionResult {
+		if cached, ok := checkedVideoAbsent[video.Key]; ok {
+			return cached
+		}
+		res := checkEmbyVideoAbsentForDependent(ctx, worker, video)
+		checkedVideoAbsent[video.Key] = res
+		return res
+	}
 	ctx = withEmbyDeletionWebhookRecord(ctx, record)
 	// 根操作在前；正常成功后，覆盖成员与根在一个事务中完成，后续没有子项 Stat。
 	for _, target := range plan.Targets {
@@ -216,6 +240,108 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
+		if _, reused := priorSuccesses[target.Key]; reused {
+			if err := validateEmbyDirectoryTarget(ctx, plan, target); err != nil {
+				if err := persist("", []models.EmbyDeletionResult{{
+					Key:     target.Key,
+					Outcome: models.EmbyDeletionUnresolved,
+					Reason:  models.RedactEmbySnapshotError(err.Error()),
+				}}); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := validateEmbyDeletionBarrier(ctx, plan.Input, []models.EmbyDeletionTarget{target}); err != nil {
+				if err := persist("", []models.EmbyDeletionResult{{
+					Key:     target.Key,
+					Outcome: models.EmbyDeletionUnresolved,
+					Reason:  models.RedactEmbySnapshotError(err.Error()),
+				}}); err != nil {
+					return err
+				}
+				continue
+			}
+			verificationTarget := target
+			verificationTarget.Directory = nil
+			if err := verify(ctx, plan.Input, verificationTarget); err != nil {
+				if err := persist("", []models.EmbyDeletionResult{{
+					Key:     target.Key,
+					Outcome: models.EmbyDeletionUnresolved,
+					Reason:  models.RedactEmbySnapshotError(err.Error()),
+				}}); err != nil {
+					return err
+				}
+				continue
+			}
+			// 仅对同样具备同代际历史成功记录的覆盖成员标记 AlreadyAbsent；
+			// 若某成员此前未确认删除（如已被移出目录标为 unresolved），或存在任一未确认删除的依赖旁车/季级元数据（不论目录内外），
+			// 则把对应覆盖视频留给后续 reusedFiles/文件流程独立核验，确保共用视频重现保护。
+			hasPendingDependent := func(member models.EmbyDeletionTarget) bool {
+				if member.Kind != "video" {
+					return false
+				}
+				return slices.ContainsFunc(plan.Targets, func(other models.EmbyDeletionTarget) bool {
+					if other.Kind == "directory" || other.Kind == "video" || complete(other.Key) {
+						return false
+					}
+					if _, otherReused := priorSuccesses[other.Key]; otherReused {
+						return false
+					}
+					return slices.ContainsFunc(other.Owners, func(ref models.EmbyDeletionOwnerRef) bool {
+						return slices.Contains(member.Owners, ref)
+					})
+				})
+			}
+			reusedResults := make([]models.EmbyDeletionResult, 0, 1+len(target.CoveredKeys))
+			reusedResults = append(reusedResults, models.EmbyDeletionResult{
+				Key:     target.Key,
+				Outcome: models.EmbyDeletionAlreadyAbsent,
+				Reason:  "reused_confirmed_physical_generation",
+			})
+			for _, coveredKey := range target.CoveredKeys {
+				if !complete(coveredKey) {
+					if _, coveredReused := priorSuccesses[coveredKey]; coveredReused {
+						if member, ok := targetsByKey[coveredKey]; ok && hasPendingDependent(member) {
+							continue
+						}
+						reusedResults = append(reusedResults, models.EmbyDeletionResult{
+							Key:     coveredKey,
+							Outcome: models.EmbyDeletionAlreadyAbsent,
+							Reason:  "reused_confirmed_physical_generation",
+						})
+					}
+				}
+			}
+			if err := persist("", reusedResults); err != nil {
+				return err
+			}
+			continue
+		}
+		// 若首轮整目录失败后（含同代际前序通知）已在文件回退中删掉部分视频，重试整目录前必须确认这些已完成视频未从回收站恢复，
+		// 避免整目录递归删除绕过文件侧重现保护；正常首轮无已完成成员，0 额外开销。
+		var partialRetryFailure *models.EmbyDeletionResult
+		for _, coveredKey := range target.CoveredKeys {
+			_, priorCompleted := priorSuccesses[coveredKey]
+			if !preCompletedVideos[coveredKey] && !priorCompleted {
+				continue
+			}
+			if video, ok := targetsByKey[coveredKey]; ok && video.Kind == "video" {
+				if failure := checkVideoAbsent(video); failure != nil {
+					partialRetryFailure = failure
+					break
+				}
+			}
+		}
+		if partialRetryFailure != nil {
+			if err := persist("", []models.EmbyDeletionResult{{
+				Key:     target.Key,
+				Outcome: partialRetryFailure.Outcome,
+				Reason:  partialRetryFailure.Reason,
+			}}); err != nil {
+				return err
+			}
+			continue
+		}
 		provider, err := worker.provider(target.File)
 		if err != nil {
 			if err := retainProviderFailure([]models.EmbyDeletionTarget{target}, err); err != nil {
@@ -223,20 +349,18 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		if _, reused := priorSuccesses[target.Key]; reused {
-			provider = embyCompletedDirectoryProvider{EmbyDeleteProvider: provider}
-		}
 		attempt := ""
 		result := ExecuteEmbyDeletionDirectory(ctx, plan, target, provider, verify, func() error {
 			var err error
 			attempt, err = BeginEmbyWebhookAttempt(ctx, record, []models.EmbyDeletionTarget{target})
 			return err
-		}, state.Attempts > 0)
+		})
 		if err := persist(attempt, []models.EmbyDeletionResult{result}); err != nil {
 			return err
 		}
 	}
 	var pending []models.EmbyDeletionTarget
+	var reusedFiles []models.EmbyDeletionTarget
 	providers := make(map[string]EmbyDeleteProvider)
 	for _, target := range plan.Targets {
 		state := states[target.Key]
@@ -249,7 +373,10 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		_, reused := priorSuccesses[target.Key]
+		if _, reused := priorSuccesses[target.Key]; reused {
+			reusedFiles = append(reusedFiles, target)
+			continue
+		}
 		provider, err := worker.provider(target.File)
 		if err != nil {
 			if err := retainProviderFailure([]models.EmbyDeletionTarget{target}, err); err != nil {
@@ -257,17 +384,114 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			}
 			continue
 		}
-		if !reused {
-			providers[target.Key] = provider
-			pending = append(pending, target)
-			continue
+		providers[target.Key] = provider
+		pending = append(pending, target)
+	}
+	// 同代际已确认删除的目标合并做 1 次轻量本地+远端核验后批量收口，不再逐个拆单发网盘 Stat；
+	// 若同通知中仍有依赖该视频的未完成旁车，则 Fail-Closed 确认原视频未重现，避免误删重现视频的旁车。
+	if len(reusedFiles) > 0 {
+		var remaining []models.EmbyDeletionTarget
+		var rejected []models.EmbyDeletionResult
+		reusedValidateCtx := withEmbyDeletionValidateCache(ctx)
+		if err := preloadEmbyDeletionValidateCache(reusedValidateCtx, plan, reusedFiles); err != nil {
+			for _, target := range reusedFiles {
+				rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+			}
+		} else {
+			for _, target := range reusedFiles {
+				if err := validateEmbyDeletionTarget(reusedValidateCtx, plan, target); err != nil {
+					rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+					continue
+				}
+				if err := validateEmbyDeletionBarrier(ctx, plan.Input, []models.EmbyDeletionTarget{target}); err != nil {
+					rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+					continue
+				}
+				remaining = append(remaining, target)
+			}
 		}
-		// 同代际成功只允许确认缺失，原对象重现不能再次删除。
-		results := ExecuteEmbyDeletionBatch(ctx, plan, []models.EmbyDeletionTarget{target}, embyCompletedProvider{provider}, verify, func([]models.EmbyDeletionTarget) error {
-			return fmt.Errorf("%w，保留重新出现的对象", ErrEmbyDeletionReappeared)
-		})
-		if err := persist("", results); err != nil {
-			return err
+		for len(remaining) > 0 {
+			err := verify(ctx, plan.Input, embyDeletionBatchTarget(remaining))
+			if err == nil {
+				break
+			}
+			if conflict, ok := errors.AsType[*EmbyDeletionTargetConflict](err); ok && len(conflict.Keys) > 0 {
+				allMatched := true
+				for _, key := range conflict.Keys {
+					if !slices.ContainsFunc(remaining, func(target models.EmbyDeletionTarget) bool { return target.Key == key }) {
+						allMatched = false
+						break
+					}
+				}
+				if allMatched {
+					var next []models.EmbyDeletionTarget
+					for _, target := range remaining {
+						if slices.Contains(conflict.Keys, target.Key) {
+							rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+						} else {
+							next = append(next, target)
+						}
+					}
+					if len(next) < len(remaining) {
+						remaining = next
+						continue
+					}
+				}
+			} else if conflict, ok := errors.AsType[*EmbyDeletionOwnerConflict](err); ok && len(conflict.IDs) > 0 {
+				// 外层 Season/Series 存活等全局冲突不会命中成员 Owners，必须整体拒收并退出循环，严禁死循环。
+				allMatched := true
+				for _, id := range conflict.IDs {
+					if !slices.ContainsFunc(remaining, func(target models.EmbyDeletionTarget) bool {
+						return slices.ContainsFunc(target.Owners, func(ref models.EmbyDeletionOwnerRef) bool { return ref.ItemID == id })
+					}) {
+						allMatched = false
+						break
+					}
+				}
+				if allMatched {
+					var next []models.EmbyDeletionTarget
+					for _, target := range remaining {
+						if slices.ContainsFunc(target.Owners, func(ref models.EmbyDeletionOwnerRef) bool { return slices.Contains(conflict.IDs, ref.ItemID) }) {
+							rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+						} else {
+							next = append(next, target)
+						}
+					}
+					if len(next) < len(remaining) {
+						remaining = next
+						continue
+					}
+				}
+			}
+			for _, target := range remaining {
+				rejected = append(rejected, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: models.RedactEmbySnapshotError(err.Error())})
+			}
+			remaining = nil
+		}
+		batchResults := make([]models.EmbyDeletionResult, 0, len(remaining)+len(rejected))
+		for _, target := range remaining {
+			hasPendingDependent := target.Kind == "video" && slices.ContainsFunc(pending, func(other models.EmbyDeletionTarget) bool {
+				return other.Kind != "video" && slices.ContainsFunc(other.Owners, func(ref models.EmbyDeletionOwnerRef) bool {
+					return slices.Contains(target.Owners, ref)
+				})
+			})
+			if hasPendingDependent {
+				if failure := checkVideoAbsent(target); failure != nil {
+					batchResults = append(batchResults, *failure)
+					continue
+				}
+			}
+			batchResults = append(batchResults, models.EmbyDeletionResult{
+				Key:     target.Key,
+				Outcome: models.EmbyDeletionAlreadyAbsent,
+				Reason:  "reused_confirmed_physical_generation",
+			})
+		}
+		batchResults = append(batchResults, rejected...)
+		if len(batchResults) > 0 {
+			if err := persist("", batchResults); err != nil {
+				return err
+			}
 		}
 	}
 	// 分组复用刚取得的 provider，避免为排除失效账号增加重复查询。
@@ -340,12 +564,22 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 		var retained []models.EmbyDeletionResult
 		for _, target := range group {
 			blocked, waitForVideo := false, false
+			var videoCheckFailure *models.EmbyDeletionResult
 			if target.Kind != "video" {
 				for _, video := range plan.Targets {
-					// 同批视频由执行器核验；组外未完成视频须区分后续待执行与本轮保留。
-					if video.Kind != "video" || groupVideos[video.Key] || complete(video.Key) || !slices.ContainsFunc(video.Owners, func(owner models.EmbyDeletionOwnerRef) bool {
+					if video.Kind != "video" || groupVideos[video.Key] || !slices.ContainsFunc(video.Owners, func(owner models.EmbyDeletionOwnerRef) bool {
 						return slices.Contains(target.Owners, owner)
 					}) {
+						continue
+					}
+					// 同通知早先尝试已记成功的依赖视频：复用同目录缓存 List 确认未从回收站恢复（0 额外网盘请求）。
+					if complete(video.Key) {
+						if preCompletedVideos[video.Key] {
+							if failure := checkVideoAbsent(video); failure != nil {
+								videoCheckFailure = failure
+								break
+							}
+						}
 						continue
 					}
 					if remainingVideos[video.Key] {
@@ -357,6 +591,12 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 				}
 			}
 			switch {
+			case videoCheckFailure != nil:
+				retained = append(retained, models.EmbyDeletionResult{
+					Key:     target.Key,
+					Outcome: videoCheckFailure.Outcome,
+					Reason:  videoCheckFailure.Reason,
+				})
 			case blocked:
 				retained = append(retained, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionUnresolved, Reason: "原视频在其他批次尚未完成删除，保留其元数据"})
 			case waitForVideo:
@@ -445,6 +685,128 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 	return finalizeAndFinishEmbyDeletion(ctx, record, plan, results, status, reason, supplementRetriesExhausted)
 }
 
+func (worker *webhookWorker) tryShortCircuitReusedDeletion(ctx context.Context, record models.EmbyWebhookRecord, input models.EmbyDeletionInput) (bool, error) {
+	if !record.Authorized || !input.Authorized || len(input.Owners) == 0 || !input.CleanupPolicy.AllowsJointBatch() {
+		return false, nil
+	}
+	if err := ValidateEmbyDeletionInputMetadata(input); err != nil {
+		return false, nil
+	}
+	if len(input.Issues) > 0 {
+		return false, nil
+	}
+	var candidates []models.EmbyDeletionTarget
+	byKey := map[string]int{}
+	ownerIDs := make([]string, 0, len(input.Owners))
+	for _, owner := range input.Owners {
+		if len(owner.Files) == 0 {
+			return false, nil
+		}
+		var sources []models.EmbySnapshotSource
+		if owner.Evidence.SourcesJSON != "" {
+			if err := json.Unmarshal([]byte(owner.Evidence.SourcesJSON), &sources); err != nil {
+				return false, nil
+			}
+			for _, source := range sources {
+				if !embySourceAlreadyFrozen(owner, source) {
+					return false, nil
+				}
+			}
+		}
+		ownerIDs = append(ownerIDs, owner.Item.ItemId)
+		ref := embyOwnerRef(owner)
+		for _, file := range owner.Files {
+			if file.Reason != "" {
+				return false, nil
+			}
+			key := EmbyDeletionFileKey(file)
+			if idx, ok := byKey[key]; ok {
+				if !slices.Contains(candidates[idx].Owners, ref) {
+					candidates[idx].Owners = append(candidates[idx].Owners, ref)
+				}
+				continue
+			}
+			byKey[key] = len(candidates)
+			candidates = append(candidates, models.EmbyDeletionTarget{Key: key, Kind: "video", File: file, Owners: []models.EmbyDeletionOwnerRef{ref}})
+		}
+	}
+	for _, sidecar := range input.Sidecars {
+		if sidecar.Reason != "" {
+			return false, nil
+		}
+		key := EmbyDeletionFileKey(sidecar)
+		if _, ok := byKey[key]; ok {
+			continue
+		}
+		byKey[key] = len(candidates)
+		candidates = append(candidates, models.EmbyDeletionTarget{Key: key, Kind: "sidecar", File: sidecar})
+	}
+	for _, scoped := range input.ScopedFiles {
+		if !embyScopedFileAuthorized(input, scoped) {
+			continue
+		}
+		if scoped.File.Reason != "" {
+			return false, nil
+		}
+		key := EmbyDeletionFileKey(scoped.File)
+		if _, ok := byKey[key]; ok {
+			continue
+		}
+		byKey[key] = len(candidates)
+		candidates = append(candidates, models.EmbyDeletionTarget{Key: key, Kind: "scoped_metadata", File: scoped.File})
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	priorSuccesses, err := FindEmbyWebhookSuccesses(ctx, record, candidates)
+	if err != nil {
+		return false, err
+	}
+	if len(priorSuccesses) != len(candidates) {
+		return false, nil
+	}
+	// 所有待删物理目标（含已冻结旁车与季级元数据）此前均已在本服务器同代际确认删除；
+	// 仅在租约有效、删除屏障未释放且所有 owner 确已从媒体服务器消失时快速收口。
+	var videoCandidates []models.EmbyDeletionTarget
+	for _, candidate := range candidates {
+		if candidate.Kind == "video" {
+			videoCandidates = append(videoCandidates, candidate)
+		}
+	}
+	if len(videoCandidates) == 0 {
+		return false, nil
+	}
+	if err := CheckEmbyWebhookClaim(ctx, record); err != nil {
+		return false, err
+	}
+	if err := validateEmbyDeletionBarrier(ctx, input, videoCandidates); err != nil {
+		return false, nil
+	}
+	if err := worker.verify(ctx, input, embyDeletionBatchTarget(videoCandidates)); err != nil {
+		if alive, ok := errors.AsType[*embySurvivingItemsError](err); ok {
+			// 多条目且非外层容器全局存活、仅部分成员存活时，回退标准流程做单条目隔离。
+			outerSurviving := slices.Contains(alive.IDs, input.ItemID)
+			hasAbsentOwner := slices.ContainsFunc(ownerIDs, func(id string) bool { return !slices.Contains(alive.IDs, id) })
+			if len(ownerIDs) > 1 && !outerSurviving && hasAbsentOwner {
+				return false, nil
+			}
+			if admitErr := AdmitEmbyWebhookSurvivors(ctx, record, alive.IDs); admitErr != nil {
+				return false, admitErr
+			}
+			return true, finishEmbyWebhook(ctx, record, models.EmbyWebhookUnresolved, alive.Error(), 0, false)
+		}
+		// 其他核验问题回退标准计划流程处理，保证语义一致。
+		return false, nil
+	}
+	if err := persistWebhook(ctx, func() error {
+		return finalizeAndFinishEmbyWebhookLocal(ctx, record, ownerIDs, models.EmbyWebhookDone, "reused_confirmed_physical_generation")
+	}); err != nil {
+		return false, err
+	}
+	logEmbyWebhookFinished(record, models.EmbyWebhookDone, "reused_confirmed_physical_generation")
+	return true, nil
+}
+
 func finalizeAndFinishEmbyDeletion(
 	ctx context.Context,
 	record models.EmbyWebhookRecord,
@@ -471,21 +833,42 @@ func finalizeAndFinishEmbyDeletion(
 	return err
 }
 
-type embyCompletedDirectoryProvider struct{ EmbyDeleteProvider }
-
-func (p embyCompletedDirectoryProvider) SupportsDirectoryDelete() bool {
-	directory, ok := p.EmbyDeleteProvider.(EmbyDeleteDirectoryProvider)
-	return ok && directory.SupportsDirectoryDelete()
-}
-
-func (p embyCompletedDirectoryProvider) StatDirectory(ctx context.Context, scope models.EmbyDirectoryScope) (models.EmbyRemoteFile, error) {
-	directory, ok := p.EmbyDeleteProvider.(EmbyDeleteDirectoryProvider)
-	if !ok {
-		return models.EmbyRemoteFile{}, ErrEmbyDeleteUnsupported
+// checkEmbyVideoAbsentForDependent 在放行部分重试的整目录或依赖某已完成视频的旁车/季级元数据前，
+// 按已知稳定 ID（Stat）核验原视频确已从网盘缺失，覆盖原位恢复、改名与移入子目录等情形。
+func checkEmbyVideoAbsentForDependent(ctx context.Context, worker *webhookWorker, video models.EmbyDeletionTarget) *models.EmbyDeletionResult {
+	prov, err := worker.provider(video.File)
+	if err != nil {
+		outcome := models.EmbyDeletionFailed
+		if errors.Is(err, models.ErrEmbyDeleteUnverified) || errors.Is(err, models.ErrEmbyIdentityAmbiguous) {
+			outcome = models.EmbyDeletionUnresolved
+		}
+		return &models.EmbyDeletionResult{
+			Key:     video.Key,
+			Outcome: outcome,
+			Reason:  models.RedactEmbySnapshotError(err.Error()),
+		}
 	}
-	return directory.StatDirectory(ctx, scope)
-}
-
-func (embyCompletedDirectoryProvider) DeleteDirectory(context.Context, models.EmbyDirectoryScope, func() error) (bool, error) {
-	return false, fmt.Errorf("%w，保留重新出现的对象", ErrEmbyDeletionReappeared)
+	remote, statErr := prov.Stat(ctx, video.File)
+	switch {
+	case errors.Is(statErr, ErrEmbyRemoteFileAbsent):
+		return nil
+	case statErr != nil:
+		return &models.EmbyDeletionResult{
+			Key:     video.Key,
+			Outcome: models.EmbyDeletionFailed,
+			Reason:  models.RedactEmbySnapshotError(statErr.Error()),
+		}
+	case embyRemoteMatches(video.File, remote):
+		return &models.EmbyDeletionResult{
+			Key:     video.Key,
+			Outcome: models.EmbyDeletionUnresolved,
+			Reason:  models.RedactEmbySnapshotError(ErrEmbyDeletionReappeared.Error()),
+		}
+	default:
+		return &models.EmbyDeletionResult{
+			Key:     video.Key,
+			Outcome: models.EmbyDeletionUnresolved,
+			Reason:  "远端文件身份或位置已变化，保留核验",
+		}
+	}
 }

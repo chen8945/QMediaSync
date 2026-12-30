@@ -1212,6 +1212,78 @@ func (c *Client) GetAllFiles(ctx context.Context, parentPath string, start int, 
 	return fileList, nil
 }
 
+// GetFileDetails 批量查询多个文件/目录详情（单次 filemetas HTTP 请求，上限 100 个 fs_id）。
+func (c *Client) GetFileDetails(ctx context.Context, fileIDs []string, dlink int32) ([]*FileDetail, error) {
+	if len(fileIDs) == 0 {
+		return nil, nil
+	}
+	fsidsArr := make([]int64, 0, len(fileIDs))
+	seen := make(map[int64]struct{}, len(fileIDs))
+	for _, raw := range fileIDs {
+		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("百度网盘批量详情包含无效 fs_id: %q", raw)
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		fsidsArr = append(fsidsArr, id)
+	}
+	if len(fsidsArr) == 0 || len(fsidsArr) > 100 {
+		return nil, fmt.Errorf("百度网盘批量详情数量超限: %d", len(fsidsArr))
+	}
+	fsidsJson, err := json.Marshal(fsidsArr)
+	if err != nil {
+		return nil, err
+	}
+	fsids := string(fsidsJson)
+	if helpers.AppLogger != nil {
+		helpers.AppLogger.Infof("批量查询百度网盘文件详情：文件 ID：%s，获取下载链接：%d", fsidsJson, dlink)
+	}
+	resp, err := c.doAPIRequest(ctx, c.getPanBaseURL(), func(token string) cloudkit.RequestSpec {
+		q := url.Values{
+			"method":       {"filemetas"},
+			"openapi":      {"xpansdk"},
+			"access_token": {token},
+			"fsids":        {fsids},
+		}
+		if dlink == 1 {
+			q.Set("dlink", "1")
+		}
+		return cloudkit.RequestSpec{
+			Method: http.MethodGet,
+			Path:   "/rest/2.0/xpan/multimedia",
+			Query:  q,
+		}
+	}, defaultAPITimeout, true, false)
+	if err != nil {
+		return nil, err
+	}
+	var status struct {
+		Errno *int64 `json:"errno"`
+	}
+	if err := json.Unmarshal(resp.Body, &status); err != nil || status.Errno == nil || *status.Errno != 0 {
+		return nil, fmt.Errorf("百度网盘详情响应缺少明确成功状态")
+	}
+	var fileDetail FileDetailResponse
+	if err := json.Unmarshal(resp.Body, &fileDetail); err != nil {
+		return nil, err
+	}
+	if fileDetail.List == nil {
+		return nil, fmt.Errorf("百度网盘详情响应缺少 list 数组")
+	}
+	for _, item := range fileDetail.List {
+		if item == nil || item.FsID == 0 {
+			return nil, fmt.Errorf("百度网盘详情响应条目无效")
+		}
+		if _, err := SafeFileSize(item.Size); err != nil {
+			return nil, err
+		}
+	}
+	return fileDetail.List, nil
+}
+
 // GetFileDetail 查询文件详情，也能返回下载链接。
 func (c *Client) GetFileDetail(ctx context.Context, fileId string, dlink int32) (*FileDetail, error) {
 	fsidsArr := []int64{helpers.StringToInt64(fileId)}

@@ -11,7 +11,6 @@ import (
 	"gorm.io/gorm"
 
 	"qmediasync/internal/db"
-	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 	"qmediasync/internal/platform/testfs"
 )
@@ -70,8 +69,17 @@ func TestWebhookCleanupAutomaticSTRMReferenceUsesFrozenPath(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "live_user":
-				f.live = []embyclientrestgo.BaseItemDtoV2{{Id: "202", Type: "Movie", Path: "/different/202.strm",
-					MediaSources: []embyclientrestgo.MediaSource{{ID: "other-source", ItemID: "202", Path: f.snapshot("101", "10").Sources[0].Path}}}}
+				if err := db.Db.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerEmby,
+					ServerId:        "server-a",
+					ItemId:          "202",
+					Type:            "Movie",
+					Path:            "/different/202.strm",
+					PickCode:        "external-10",
+					MediaSourcePath: f.snapshot("101", "10").Sources[0].Path,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
 			record := f.receive(t)
 			f.worker.process(t.Context(), claimWebhookTest(t))

@@ -1,23 +1,24 @@
 package emby
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"qmediasync/internal/db"
-	embyclientrestgo "qmediasync/internal/medialibrary/client"
 	"qmediasync/internal/models"
 )
 
-func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
-	for _, mode := range []string{"shared", "independent", "native", "unmanaged"} {
-		t.Run(mode, func(t *testing.T) {
+func TestJellyfinDeletionProtectsIndexedSharedSourceAndDeletesIndependent(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		name := "independent"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
 			f := setupWebhookWorkerTest(t, false)
 			if err := db.Db.AutoMigrate(&models.MediaServerConfig{}, &models.Settings{}); err != nil {
 				t.Fatal(err)
@@ -25,40 +26,17 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 			if err := db.Db.Create(&models.Settings{SettingStrm: models.SettingStrm{StrmBaseUrl: "http://qms.local"}}).Error; err != nil {
 				t.Fatal(err)
 			}
-			liveFile := f.file
-			liveFile.BaseModel = models.BaseModel{}
-			liveFile.LocalFilePath = filepath.Join(filepath.Dir(f.file.LocalFilePath), "live.strm")
-			if mode != "shared" {
-				liveFile.FileId, liveFile.V115PickCode = "independent-file", "independent-pick"
-			}
-			if mode != "unmanaged" {
-				if err := db.Db.Create(&liveFile).Error; err != nil {
-					t.Fatal(err)
-				}
-			}
-			live := embyclientrestgo.BaseItemDtoV2{Id: jellyfinVersionB, Type: "Movie", Path: liveFile.LocalFilePath, MediaSources: []embyclientrestgo.MediaSource{{ID: jellyfinVersionB, ItemID: jellyfinVersionB, Type: "Default", Path: liveFile.LocalFilePath}}}
-			if mode == "native" {
-				live.MediaSources[0].Path = "http://qms/stream?pickcode=independent-pick"
-				live.MediaSources[0].Protocol = "Http"
-			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/System/Info/Public":
 					fmt.Fprint(w, `{"Id":"server-a","ProductName":"Jellyfin Server"}`)
 				case "/Items":
-					items := []embyclientrestgo.BaseItemDtoV2{}
-					if r.URL.Query().Get("Ids") == "" {
-						items = append(items, live)
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"Items": items, "TotalRecordCount": len(items)})
+					fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
 				case "/Users":
 					fmt.Fprintf(w, `[{"Id":%q,"Policy":{"EnableAllFolders":true}}]`, jellyfinLibrary)
-				case "/Items/" + jellyfinVersionB:
-					_ = json.NewEncoder(w).Encode(live)
 				case "/Items/" + jellyfinVersionA:
 					w.WriteHeader(http.StatusNotFound)
 				default:
-					t.Errorf("unexpected request %s", r.URL.Path)
 					http.NotFound(w, r)
 				}
 			}))
@@ -77,65 +55,39 @@ func TestJellyfinDeletionRetainsUnresolvedManagedLiveSource(t *testing.T) {
 			if err := ApplyEmbySnapshots(token, []EmbyItemSnapshot{snapshot}); err != nil {
 				t.Fatal(err)
 			}
+			if shared {
+				if err := db.Db.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerJellyfin,
+					ServerId:        "server-a",
+					ItemId:          jellyfinVersionB,
+					Type:            "Movie",
+					Path:            filepath.Join(filepath.Dir(f.file.LocalFilePath), "live.strm"),
+					PickCode:        f.file.V115PickCode,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			envelope := f.envelope("library.deleted")
 			envelope.MediaServerType, envelope.ItemID = models.MediaServerJellyfin, jellyfinVersionA
 			record, err := SaveEmbyWebhook(t.Context(), envelope)
 			if err != nil {
 				t.Fatal(err)
 			}
-			process := func() {
-				t.Helper()
-				claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerJellyfin, time.Now().Add(time.Hour).UTC().UnixMilli())
-				if err != nil || claimed == nil {
-					t.Fatalf("claim: %+v %v", claimed, err)
-				}
-				f.worker.process(t.Context(), *claimed)
+			claimed, err := ClaimEmbyWebhook(t.Context(), models.MediaServerJellyfin, time.Now().Add(time.Hour).UTC().UnixMilli())
+			if err != nil || claimed == nil {
+				t.Fatalf("claim: %+v %v", claimed, err)
 			}
-			process()
-			for key, row := range cleanupWorkerRows(t, record.ID) {
-				t.Logf("target %s outcome=%s reason=%s", key, row.Outcome, row.Reason)
-			}
-			if mode == "native" || mode == "unmanaged" {
-				if f.provider.calls != 1 || readWebhookTest(t, record.ID).Status != models.EmbyWebhookDone {
-					t.Fatalf("independent source prevented deletion: calls=%d status=%s reason=%s", f.provider.calls, readWebhookTest(t, record.ID).Status, readWebhookTest(t, record.ID).Reason)
+			f.worker.process(t.Context(), *claimed)
+
+			got := readWebhookTest(t, record.ID)
+			if shared {
+				if f.provider.calls != 0 || got.Status != models.EmbyWebhookUnresolved {
+					t.Fatalf("shared indexed source must retain cloud file: calls=%d status=%s reason=%s", f.provider.calls, got.Status, got.Reason)
 				}
 				return
 			}
-			first := readWebhookTest(t, record.ID)
-			if f.provider.calls != 0 || first.Status != models.EmbyWebhookRetry {
-				t.Fatalf("unresolved managed source allowed deletion: calls=%d status=%s reason=%s", f.provider.calls, first.Status, first.Reason)
-			}
-			var oldCount, newCount int64
-			if err := db.Db.Model(&models.EmbyMediaItem{}).Where("media_server_type = ? AND item_id = ?", models.MediaServerJellyfin, jellyfinVersionA).Count(&oldCount).Error; err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Db.Model(&models.EmbyMediaItem{}).Where("media_server_type = ? AND item_id = ?", models.MediaServerJellyfin, jellyfinVersionB).Count(&newCount).Error; err != nil {
-				t.Fatal(err)
-			}
-			if oldCount != 1 || newCount != 0 {
-				t.Fatalf("verification changed index or live GUID already indexed: old=%d new=%d", oldCount, newCount)
-			}
-			content := fmt.Sprintf("http://qms.local/115/url/movie.mkv?pickcode=%s&userid=fixture-owner", liveFile.V115PickCode)
-			if err := os.WriteFile(liveFile.LocalFilePath, []byte(content), 0600); err != nil {
-				t.Fatal(err)
-			}
-			process()
-			for key, row := range cleanupWorkerRows(t, record.ID) {
-				t.Logf("recovered target %s outcome=%s reason=%s", key, row.Outcome, row.Reason)
-			}
-			wantStatus := models.EmbyWebhookDone
-			if mode == "shared" {
-				wantStatus = models.EmbyWebhookUnresolved
-			}
-			if readWebhookTest(t, record.ID).Status != wantStatus {
-				t.Fatalf("recovered source did not finish: status=%s reason=%s", readWebhookTest(t, record.ID).Status, readWebhookTest(t, record.ID).Reason)
-			}
-			want := 1
-			if mode == "shared" {
-				want = 0
-			}
-			if f.provider.calls != want {
-				t.Fatalf("recovered source %s: delete calls=%d want=%d", mode, f.provider.calls, want)
+			if f.provider.calls != 1 || got.Status != models.EmbyWebhookDone {
+				t.Fatalf("independent source should delete cleanly: calls=%d status=%s reason=%s", f.provider.calls, got.Status, got.Reason)
 			}
 		})
 	}

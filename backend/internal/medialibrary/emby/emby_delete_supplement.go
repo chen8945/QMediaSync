@@ -205,7 +205,7 @@ func addEmbyDeletionSupplements(ctx context.Context, plan *models.EmbyDeletionPl
 }
 
 func validateEmbyTargetSourceBindings(conn *gorm.DB, config *models.MediaServerConfig, plan models.EmbyDeletionPlan, target models.EmbyDeletionTarget) error {
-	if target.File.ExternalSource && (target.Kind != "video" || len(target.SourceBindings) == 0) {
+	if target.File.ExternalSource && target.Kind != "sidecar" && (target.Kind != "video" || len(target.SourceBindings) == 0) {
 		return ErrEmbyIdentityAmbiguous
 	}
 	for _, binding := range target.SourceBindings {

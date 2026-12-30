@@ -242,8 +242,8 @@ func TestWebhookCleanupSendGuardRejectsChangedAuthority(t *testing.T) {
 			f := setupCleanupWorkerTest(t, "Movie", false)
 			record := f.receive(t)
 			provider := cleanupChangedBeforeSendProvider{cleanupWorkerProvider: f.cloud, change: func() {
-				if f.fullScans.Load() != 1 {
-					t.Fatal("fixture must change authority after a complete live scan")
+				if f.localReads.Load() == 0 {
+					t.Fatal("fixture must change authority after targeted live verification")
 				}
 				var result *gorm.DB
 				switch name {
@@ -329,6 +329,14 @@ func TestWebhookCleanupMixedOwnersKeepConflictAndDeleteIndependentBatch(t *testi
 				id := "202"
 				if name == "live_survivor" {
 					id = "101"
+				} else {
+					if err := db.Db.Create(&models.EmbyMediaItem{
+						MediaServerType: models.MediaServerEmby, ItemId: "202", ItemIdInt: 202, ServerId: "server-a",
+						Type: "Episode", Path: f.file.LocalFilePath, SeriesId: "300", SeasonId: "301",
+						PickCode: "p1", MediaSourcePath: "http://qms/stream?pickcode=p1",
+					}).Error; err != nil {
+						t.Fatal(err)
+					}
 				}
 				f.live = []embyclientrestgo.BaseItemDtoV2{{Id: id, Type: "Episode", Path: f.file.LocalFilePath, SeriesId: "300", SeasonId: "301", MediaSources: []embyclientrestgo.MediaSource{{ID: "source-101", ItemID: id, Path: "http://qms/stream?pickcode=p1"}}}}
 			}
@@ -345,8 +353,8 @@ func TestWebhookCleanupMixedOwnersKeepConflictAndDeleteIndependentBatch(t *testi
 				ids = append(ids, batch...)
 			}
 			slices.Sort(ids)
-			if !slices.Equal(ids, []string{"f2", "other-nfo"}) || f.fullScans.Load() != 1 {
-				t.Fatalf("conflict subset changed authority or repeated complete scan: batch=%v scans=%d", ids, f.fullScans.Load())
+			if !slices.Equal(ids, []string{"f2", "other-nfo"}) || f.fullScans.Load() != 0 {
+				t.Fatalf("conflict subset changed authority or triggered full scan: batch=%v scans=%d", ids, f.fullScans.Load())
 			}
 			rows := cleanupWorkerRows(t, record.ID)
 			for _, id := range []string{"f1", "nfo", "image"} {
@@ -394,8 +402,8 @@ func TestWebhookCleanupInitialMissingParentConfirmsKnownOriginalIDs(t *testing.T
 			t.Fatalf("首次父目录缺失没有按原 ID 确认目标: %s %+v stats=%v", id, rows[id], f.cloud.statCalls)
 		}
 	}
-	if len(f.cloud.batchCalls) != 0 || len(f.cloud.scalarCalls) != 0 || f.cloud.directoryCalls != 0 || f.fullScans.Load() != 1 {
-		t.Fatalf("确认缺失路径发送删除或跳过 Emby 核验: batch=%v scalar=%v dirs=%d scans=%d", f.cloud.batchCalls, f.cloud.scalarCalls, f.cloud.directoryCalls, f.fullScans.Load())
+	if len(f.cloud.batchCalls) != 0 || len(f.cloud.scalarCalls) != 0 || f.cloud.directoryCalls != 0 || f.fullScans.Load() != 0 {
+		t.Fatalf("确认缺失路径发送删除或触发全库扫描: batch=%v scalar=%v dirs=%d scans=%d", f.cloud.batchCalls, f.cloud.scalarCalls, f.cloud.directoryCalls, f.fullScans.Load())
 	}
 	var remaining int64
 	if err := db.Db.Model(&models.EmbyMediaSyncFile{}).Where("item_id = ?", "101").Count(&remaining).Error; err != nil || remaining != 0 {
@@ -602,8 +610,8 @@ func TestWebhookCleanupInitialMissingParentAllowsIndependentDirectory(t *testing
 			t.Fatalf("缺失目录成员未独立确认: %s %+v", id, rows[id])
 		}
 	}
-	if len(f.cloud.batchCalls) != 1 || !slices.Equal(f.cloud.batchCalls[0], []string{"f2", "other-nfo"}) || f.fullScans.Load() != 1 {
-		t.Fatalf("完整独立目录未继续执行: batches=%v scans=%d", f.cloud.batchCalls, f.fullScans.Load())
+	if len(f.cloud.batchCalls) != 1 || !slices.Equal(f.cloud.batchCalls[0], []string{"f2", "other-nfo"}) || f.fullScans.Load() != 0 {
+		t.Fatalf("完整独立目录未继续执行或触发全库扫描: batches=%v scans=%d", f.cloud.batchCalls, f.fullScans.Load())
 	}
 	for _, id := range []string{"f2", "other-nfo"} {
 		if rows[id].Outcome != models.EmbyDeletionDeleted || rows[id].Attempts != 1 {
@@ -649,7 +657,7 @@ func TestWebhookCleanupMissingParentStillConfirmsKnownOriginalIDs(t *testing.T) 
 					t.Fatal("original absent video was not independently confirmed")
 				}
 			}
-			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || f.cloud.listCalls != 2 || len(f.cloud.statCalls) != 3 {
+			if f.cloud.directoryCalls != 1 || len(f.cloud.batchCalls) != 0 || f.cloud.listCalls != 1 || len(f.cloud.statCalls) != 3 {
 				t.Fatalf("recovery replayed a write or skipped original ID checks: dirs=%d batch=%v list=%d stat=%v", f.cloud.directoryCalls, f.cloud.batchCalls, f.cloud.listCalls, f.cloud.statCalls)
 			}
 		})

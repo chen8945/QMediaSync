@@ -572,6 +572,9 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 	}
 	knownTargets := embyDeletionTargetJSONIndex(plan.Targets)
 	preValidateCtx := withEmbyDeletionValidateCache(ctx)
+	if err := preloadEmbyDeletionValidateCache(preValidateCtx, plan, targets); err != nil {
+		return failAll(models.EmbyDeletionUnresolved, err)
+	}
 	var eligible []models.EmbyDeletionTarget
 	for _, target := range targets {
 		if target.Kind != "video" && target.Kind != "sidecar" && target.Kind != "scoped_metadata" || target.Reason != "" || target.File.Reason != "" ||
@@ -711,24 +714,34 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 	if len(pending) == 0 {
 		return results
 	}
+	attemptRegistered := false
 	guard := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		guardValidateCtx := withEmbyDeletionValidateCache(ctx)
+		dbCtx, cancelDB := context.WithTimeout(ctx, embyBeforeSendDBTimeout)
+		defer cancelDB()
+		guardValidateCtx := withEmbyDeletionValidateCache(dbCtx)
+		if err := preloadEmbyDeletionValidateCache(guardValidateCtx, plan, pending); err != nil {
+			return err
+		}
 		for _, target := range pending {
 			if err := validateEmbyDeletionTarget(guardValidateCtx, plan, target); err != nil {
 				return err
 			}
 		}
-		finalCtx := context.WithValue(ctx, embyDeletionFinalGuardKey{}, true)
+		finalCtx := context.WithValue(dbCtx, embyDeletionFinalGuardKey{}, true)
 		if err := verify(finalCtx, plan.Input, embyDeletionBatchTarget(pending)); err != nil {
 			return err
 		}
-		if err := validateEmbyDeletionBarrier(ctx, plan.Input, pending); err != nil {
+		if err := validateEmbyDeletionBarrier(dbCtx, plan.Input, pending); err != nil {
 			return err
 		}
-		return beforeSend(pending)
+		if err := beforeSend(pending); err != nil {
+			return err
+		}
+		attemptRegistered = true
+		return nil
 	}
 	files := make([]models.EmbyFrozenFile, 0, len(pending))
 	for _, target := range pending {
@@ -743,15 +756,41 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 	} else {
 		sendErr = ErrEmbyDeleteUnsupported
 	}
-	// 无论整体响应是否成功，都按冻结原身份确认；只把真实缺失成员记为完成。
-	for _, target := range pending {
-		remote, statErr := provider.Stat(ctx, target.File)
+	// 单文件删除明确返回成功时直接收口，0 次删后确认。
+	if sent && sendErr == nil && len(pending) == 1 {
+		results = append(results, models.EmbyDeletionResult{Key: pending[0].Key, Outcome: models.EmbyDeletionDeleted})
+		return results
+	}
+	// 尚未通过 guard/beforeSend 即被阻断时，未发出任何网盘删除请求，无需再发云端核验。
+	// 预检时效过期或 115 目录并发写冲突（ErrEmbyDeleteTransient）归为 Failed 以允许退避重试。
+	if !attemptRegistered && !(sent && sendErr == nil) {
+		outcome := models.EmbyDeletionFailed
+		if !errors.Is(sendErr, ErrEmbyDeleteTransient) && (errors.Is(sendErr, ErrEmbyDeletionReappeared) || errors.Is(sendErr, ErrEmbyDeleteUnverified) ||
+			errors.Is(sendErr, ErrEmbyIdentityAmbiguous) || errors.Is(sendErr, ErrEmbySnapshotStale) ||
+			errors.Is(sendErr, ErrEmbyDeleteDisabled)) {
+			outcome = models.EmbyDeletionUnresolved
+		}
+		reason := "网盘删除前核验未通过"
+		if sendErr != nil {
+			reason = models.RedactEmbySnapshotError(sendErr.Error())
+		}
+		for _, target := range pending {
+			results = append(results, models.EmbyDeletionResult{Key: target.Key, Outcome: outcome, Reason: reason})
+		}
+		return results
+	}
+	// 多文件批量显式成功（热路径）或已发请求返回异常（冷路径）统一走删后确认：
+	// 多文件优先 1 次父目录 List（O(1)）；热路径下列表中消失即视为已删，冷路径下消失项补 Stat 区分真删除与已移出目录；
+	// 若清单不可用（含显式成功时的罕见 List 失败），退回按稳定 ID 的 Stat 确认，绝不将非原子残留误记为成功。
+	return append(results, embyConfirmBatchAfterWrite(ctx, pending, provider, sent, sendErr)...)
+}
+
+func embyConfirmBatchAfterWrite(ctx context.Context, pending []models.EmbyDeletionTarget, provider EmbyDeleteProvider, sent bool, sendErr error) []models.EmbyDeletionResult {
+	results := make([]models.EmbyDeletionResult, 0, len(pending))
+	explicitSuccess := sent && sendErr == nil
+	classifyPresent := func(target models.EmbyDeletionTarget, remote models.EmbyRemoteFile) models.EmbyDeletionResult {
 		result := models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionFailed}
 		switch {
-		case errors.Is(statErr, ErrEmbyRemoteFileAbsent):
-			result.Outcome = models.EmbyDeletionDeleted
-		case statErr != nil:
-			result.Reason = models.RedactEmbySnapshotError(statErr.Error())
 		case !embyRemoteMatches(target.File, remote):
 			result.Outcome, result.Reason = models.EmbyDeletionUnresolved, "请求后原文件身份或位置变化，保留核验"
 		case errors.Is(sendErr, ErrEmbyDeletionReappeared):
@@ -763,7 +802,49 @@ func ExecuteEmbyDeletionBatch(ctx context.Context, plan models.EmbyDeletionPlan,
 		default:
 			result.Reason = "网盘返回成功但原文件仍存在"
 		}
-		results = append(results, result)
+		return result
+	}
+	confirmByStat := func(target models.EmbyDeletionTarget) models.EmbyDeletionResult {
+		remote, statErr := provider.Stat(ctx, target.File)
+		switch {
+		case errors.Is(statErr, ErrEmbyRemoteFileAbsent):
+			return models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionDeleted}
+		case statErr != nil:
+			return models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionFailed, Reason: models.RedactEmbySnapshotError(statErr.Error())}
+		default:
+			return classifyPresent(target, remote)
+		}
+	}
+	if len(pending) > 1 {
+		if postListing, listErr := provider.List(ctx, pending[0].File); listErr == nil && embyValidListing(pending[0].File.Path, postListing) {
+			byID := make(map[string]models.EmbyRemoteFile, len(postListing))
+			byName := make(map[string]models.EmbyRemoteFile, len(postListing))
+			for _, remote := range postListing {
+				if remote.FileID != "" {
+					byID[remote.FileID] = remote
+				}
+				byName[remote.FileName] = remote
+			}
+			for _, target := range pending {
+				remote, exists := byID[embyFrozenPhysicalID(target.File)]
+				if !exists {
+					remote, exists = byName[target.File.FileName]
+				}
+				if !exists {
+					if explicitSuccess {
+						results = append(results, models.EmbyDeletionResult{Key: target.Key, Outcome: models.EmbyDeletionDeleted})
+					} else {
+						results = append(results, confirmByStat(target))
+					}
+					continue
+				}
+				results = append(results, classifyPresent(target, remote))
+			}
+			return results
+		}
+	}
+	for _, target := range pending {
+		results = append(results, confirmByStat(target))
 	}
 	return results
 }

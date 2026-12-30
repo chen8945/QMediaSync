@@ -23,11 +23,29 @@ func TestVerifyEmbyDeletionHistoricalSourcesStayScopedToOwner(t *testing.T) {
 	for _, mode := range []string{"matching owner", "corrupt owner", "unselected corrupt owner"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDeletionVerificationFixture(t)
+			if mode == "matching owner" {
+				if err := f.conn.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerEmby,
+					ServerId:        "server-a",
+					ItemId:          "4",
+					Type:            "Movie",
+					Path:            "/other/direct.mkv",
+					MediaSourcePath: "/other/direct.mkv",
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			owner := f.input.Owners[0]
 			owner.Item.ItemId = "5"
 			owner.Item.Path = filepath.Join(owner.Files[0].LocalRoot, "second.strm")
 			owner.Evidence.ID = 5
-			owner.Files = []models.EmbyFrozenFile{{LocalRoot: f.input.Owners[0].Files[0].LocalRoot, LocalFilePath: owner.Item.Path}}
+			owner.Files = []models.EmbyFrozenFile{{
+				SourceType:    models.SourceType115,
+				LocalRoot:     f.input.Owners[0].Files[0].LocalRoot,
+				LocalFilePath: owner.Item.Path,
+				Path:          "/other",
+				FileName:      "direct.mkv",
+			}}
 			owner.Evidence.SourcesJSON = `[{"path":"/other/direct.mkv"}]`
 			if mode != "matching owner" {
 				owner.Evidence.SourcesJSON = "{"
@@ -56,8 +74,8 @@ func TestVerifyEmbyDeletionHistoricalSourcesStayScopedToOwner(t *testing.T) {
 	}
 }
 
-func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
-	for _, name := range []string{"absent", "original alive", "STRM alive", "missing root", "renamed source", "hidden shared part", "missing inventory", "source gap", "server changed", "query failure"} {
+func TestVerifyEmbyDeletionProtectsSurvivorsAndLocalSharedIndex(t *testing.T) {
+	for _, name := range []string{"absent", "original alive", "STRM alive", "missing root", "renamed source", "server changed", "query failure"} {
 		t.Run(name, func(t *testing.T) {
 			previous := db.Db
 			t.Cleanup(func() { db.Db = previous })
@@ -66,7 +84,7 @@ func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
 				t.Fatal(err)
 			}
 			db.Db = conn
-			if err := conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
+			if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 				t.Fatal(err)
 			}
 			root := t.TempDir()
@@ -78,6 +96,19 @@ func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
 			}
 			if name == "missing root" {
 				if err := os.Remove(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "renamed source" {
+				if err := conn.Create(&models.EmbyMediaItem{
+					MediaServerType: models.MediaServerEmby,
+					ServerId:        "server-a",
+					ItemId:          "2",
+					Type:            "Movie",
+					Path:            "/different/renamed.strm",
+					PickCode:        "pc",
+					MediaSourcePath: "http://qms/stream?pickcode=pc&token=new",
+				}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -102,23 +133,8 @@ func TestVerifyEmbyDeletionProtectsSurvivorsAndUnknownInventory(t *testing.T) {
 						fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
 						return
 					}
-					if r.URL.Query().Get("ParentId") != "" {
-						t.Error("inventory limited by sync selection")
-					}
-					switch name {
-					case "missing inventory":
-						fmt.Fprint(w, `{}`)
-					case "renamed source":
-						fmt.Fprint(w, `{"Items":[{"Id":"2","Type":"Movie","Path":"/different/renamed.strm","MediaSources":[{"Id":"new-source-id","Path":"http://qms/stream?pickcode=pc&token=new"}]}],"TotalRecordCount":1}`)
-					case "hidden shared part":
-						fmt.Fprint(w, `{"Items":[{"Id":"2","Type":"Movie","Path":"/other/main.strm","PartCount":2,"MediaSources":[{"Id":"other","Path":"http://qms/stream?pickcode=other"}]}],"TotalRecordCount":1}`)
-					case "source gap":
-						fmt.Fprint(w, `{"Items":[{"Id":"2","Type":"Movie","Path":"/other/main.strm","MediaSources":[]}],"TotalRecordCount":1}`)
-					default:
-						fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
-					}
-				case "/emby/Videos/2/AdditionalParts":
-					fmt.Fprint(w, `{"Items":[{"Id":"3","Type":"Video","Path":"/other/part2.strm","MediaSources":[{"Id":"part","Path":"http://qms/stream?pickcode=pc"}]}],"TotalRecordCount":1}`)
+					t.Error("targeted verification should not trigger full library scan")
+					fmt.Fprint(w, `{"Items":[],"TotalRecordCount":0}`)
 				default:
 					http.NotFound(w, r)
 				}
@@ -179,7 +195,7 @@ func TestVerifyEmbyDeletionProtectsCloudFileByPOSIXSourcePath(t *testing.T) {
 				db.Db = previous
 				_ = sqlDB.Close()
 			})
-			if err := conn.AutoMigrate(&models.MediaServerConfig{}); err != nil {
+			if err := conn.AutoMigrate(&models.MediaServerConfig{}, &models.EmbyMediaItem{}, &models.EmbyMediaSyncFile{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -191,6 +207,16 @@ func TestVerifyEmbyDeletionProtectsCloudFileByPOSIXSourcePath(t *testing.T) {
 			if tt.localDir {
 				fileDir = filepath.Join(root, "local", "Avatar")
 				liveSourcePath = filepath.Join(fileDir, fileName)
+			}
+			if err := conn.Create(&models.EmbyMediaItem{
+				MediaServerType: models.MediaServerEmby,
+				ServerId:        "server-a",
+				ItemId:          "2",
+				Type:            "Movie",
+				Path:            "/other/Avatar.strm",
+				MediaSourcePath: liveSourcePath,
+			}).Error; err != nil {
+				t.Fatal(err)
 			}
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
