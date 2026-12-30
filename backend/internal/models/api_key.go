@@ -115,7 +115,7 @@ func (apiKey *ApiKey) UpdateLastUsedAtWithDB(database *gorm.DB) error {
 // GetAPIKeysByUserID 获取用户的所有 API Keys
 func GetAPIKeysByUserID(userID uint) ([]ApiKey, error) {
 	var apiKeys []ApiKey
-	result := db.Db.Where("user_id = ?", userID).Order("created_at DESC, id DESC").Find(&apiKeys)
+	result := db.Db.Where("user_id = ?", userID).Order("id ASC").Find(&apiKeys)
 	if result.Error != nil {
 		helpers.AppLogger.Errorf("查询用户 API Keys 失败：%v", result.Error)
 		return nil, result.Error

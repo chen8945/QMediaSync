@@ -181,7 +181,7 @@ func (s *Service) List(ctx context.Context, kind synccron.SyncTaskType, offset, 
 		if err := q.Count(&total).Error; err != nil {
 			return nil, 0, err
 		}
-		if err := q.Select("id", "remote_path", "local_path", "source_type", "updated_at").Order("id DESC").Offset(offset).Limit(size).Find(&paths).Error; err != nil {
+		if err := q.Select("id", "remote_path", "local_path", "source_type", "updated_at").Order("id ASC").Offset(offset).Limit(size).Find(&paths).Error; err != nil {
 			return nil, 0, err
 		}
 		for i := range paths {
@@ -197,7 +197,7 @@ func (s *Service) List(ctx context.Context, kind synccron.SyncTaskType, offset, 
 		if err := q.Count(&total).Error; err != nil {
 			return nil, 0, err
 		}
-		if err := q.Select("id", "source_path", "dest_path", "source_type", "media_type", "updated_at").Order("id DESC").Offset(offset).Limit(size).Find(&paths).Error; err != nil {
+		if err := q.Select("id", "source_path", "dest_path", "source_type", "media_type", "updated_at").Order("id ASC").Offset(offset).Limit(size).Find(&paths).Error; err != nil {
 			return nil, 0, err
 		}
 		for i := range paths {
