@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 	"qmediasync/internal/httpapi"
 	"qmediasync/internal/models"
@@ -198,9 +199,11 @@ func authenticateAPIKey(c *gin.Context, apiKey string) bool {
 	}
 	SetCurrentUser(c, user, authMethodAPIKey)
 	if defaultAPIKeyLastUsedThrottle.allow(apiKeyModel.ID, apiKeyModel.KeyHash) {
-		runAuthBackgroundTask(func() {
-			_ = apiKeyModel.UpdateLastUsedAt()
-		})
+		if targetDB := db.Db; targetDB != nil {
+			runAuthBackgroundTask(func() {
+				_ = apiKeyModel.UpdateLastUsedAtWithDB(targetDB)
+			})
+		}
 	}
 	return true
 }
@@ -230,9 +233,12 @@ func authenticateCookieSession(c *gin.Context) bool {
 	SetCurrentUser(c, user, authMethodSession)
 	SetCurrentSession(c, session)
 	if now-session.LastSeenAt >= userSessionTouchIntervalMs {
-		runAuthBackgroundTask(func() {
-			_ = models.TouchUserSession(session.SessionID, now)
-		})
+		if targetDB := db.Db; targetDB != nil {
+			sessionID := session.SessionID
+			runAuthBackgroundTask(func() {
+				_ = models.TouchUserSessionWithDB(targetDB, sessionID, now)
+			})
+		}
 	}
 	return true
 }

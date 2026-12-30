@@ -218,9 +218,13 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [emby-1, emby-2, other]
     steps:
       - uses: actions/checkout@v7
 
@@ -229,25 +233,61 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
-      - name: Run backend race tests
+      - name: Restore race Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('backend/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-race-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('backend/go.sum') }}-
+            go-race-${{ runner.os }}-${{ matrix.shard }}-
+
+      - name: Run backend race tests (${{ matrix.shard }})
         working-directory: backend
         env:
           GOSUMDB: "off"
           CGO_ENABLED: "1"
+          RACE_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           go mod download
-          all_pkgs="$(go list ./...)"
-          # 排除单连接启动 DDL 包（database/migration）与纯压测辅助包（perftest），其余后端包统一执行 -race。
-          mapfile -t race_pkgs < <(
-            printf '%s\n' "$all_pkgs" | grep -Ev '^qmediasync/internal/(database/migration|perftest)(/|$)'
-          )
-          if [ "${#race_pkgs[@]}" -eq 0 ]; then
-            echo "未发现需要执行 -race 的后端包" >&2
-            exit 1
+          if [ "$RACE_SHARD" = "emby-1" ] || [ "$RACE_SHARD" = "emby-2" ]; then
+            # 复用带 -race 的测试二进制列出全部顶层用例并按奇偶均匀分片，避免后续重复编译且零漏测。
+            mapfile -t all_tests < <(go test -race -list '^Test' ./internal/medialibrary/emby | grep '^Test')
+            if [ "${#all_tests[@]}" -eq 0 ]; then
+              echo "未发现 ./internal/medialibrary/emby 测试用例" >&2
+              exit 1
+            fi
+            rem=0
+            if [ "$RACE_SHARD" = "emby-2" ]; then
+              rem=1
+            fi
+            selected=()
+            for i in "${!all_tests[@]}"; do
+              if [ $((i % 2)) -eq "$rem" ]; then
+                selected+=("${all_tests[$i]}")
+              fi
+            done
+            if [ "${#selected[@]}" -eq 0 ]; then
+              echo "分片 $RACE_SHARD 未分配到测试用例" >&2
+              exit 1
+            fi
+            pattern="^($(IFS='|'; echo "${selected[*]}"))$"
+            printf 'Race shard %s: %d / %d tests in ./internal/medialibrary/emby\n' "$RACE_SHARD" "${#selected[@]}" "${#all_tests[@]}"
+            go test -race -count=1 -run "$pattern" ./internal/medialibrary/emby
+          else
+            all_pkgs="$(go list ./...)"
+            # 排除单连接启动 DDL 包（database/migration）、纯压测辅助包（perftest）与独立分片包（medialibrary/emby）。
+            mapfile -t race_pkgs < <(
+              printf '%s\n' "$all_pkgs" | grep -Ev '^qmediasync/internal/(database/migration|perftest|medialibrary/emby)(/|$)'
+            )
+            if [ "${#race_pkgs[@]}" -eq 0 ]; then
+              echo "未发现需要执行 -race 的后端包" >&2
+              exit 1
+            fi
+            printf 'Race shard other: %d packages\n' "${#race_pkgs[@]}"
+            go test -race -count=1 "${race_pkgs[@]}"
           fi
-          printf 'Race test packages (%d)\n' "${#race_pkgs[@]}"
-          go test -race -count=1 "${race_pkgs[@]}"
 
   backend-postgres:
     needs: changes

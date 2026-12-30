@@ -685,3 +685,75 @@ func TestRequireSessionAuthMiddleware(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthBackgroundTouchSurvivesGlobalDBReset(t *testing.T) {
+	r, user, session, _ := setupAuthSecurityTest(t)
+	r.GET("/api/ping", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	// 将会话 LastSeenAt 设为超过刷新阈值，触发异步 TouchUserSession。
+	staleSeenAt := helpers.NowUnixMilli() - userSessionTouchIntervalMs - 5_000
+	if err := db.Db.Model(&models.UserSession{}).
+		Where("session_id = ?", session.SessionID).
+		Update("last_seen_at", staleSeenAt).Error; err != nil {
+		t.Fatalf("更新测试会话时间失败：%v", err)
+	}
+
+	apiKeyModel, rawAPIKey, err := models.CreateAPIKey(user.ID, "async-touch")
+	if err != nil {
+		t.Fatalf("创建测试 API Key 失败：%v", err)
+	}
+	resetAPIKeyLastUsedThrottleForTest()
+
+	var pending []func()
+	setAuthBackgroundTaskRunnerForTest(t, func(fn func()) {
+		pending = append(pending, fn)
+	})
+
+	// 1. 触发 API Key 认证后台写回。
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	apiReq.Header.Set(apiKeyHeaderName, rawAPIKey)
+	apiResp := httptest.NewRecorder()
+	r.ServeHTTP(apiResp, apiReq)
+	if apiResp.Code != http.StatusOK {
+		t.Fatalf("API Key 认证应通过：HTTP=%d body=%s", apiResp.Code, apiResp.Body.String())
+	}
+
+	// 2. 触发 Cookie 会话认证后台写回。
+	cookieReq := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: authCookieName, Value: buildSessionCookieTokenForTest(t, session)})
+	cookieResp := httptest.NewRecorder()
+	r.ServeHTTP(cookieResp, cookieReq)
+	if cookieResp.Code != http.StatusOK {
+		t.Fatalf("Cookie 会话认证应通过：HTTP=%d body=%s", cookieResp.Code, cookieResp.Body.String())
+	}
+	if len(pending) != 2 {
+		t.Fatalf("应捕获 2 个异步认证写回任务，实际 %d 个", len(pending))
+	}
+
+	// 模拟请求结束后全局 db.Db 被置为 nil（如测试收尾或停服换库），异步任务不得 panic 且仍写回原库。
+	capturedDB := db.Db
+	db.Db = nil
+	t.Cleanup(func() {
+		db.Db = capturedDB
+	})
+	for _, fn := range pending {
+		fn()
+	}
+
+	var refreshedKey models.ApiKey
+	if err := capturedDB.First(&refreshedKey, apiKeyModel.ID).Error; err != nil {
+		t.Fatalf("查询 API Key 失败：%v", err)
+	}
+	if refreshedKey.LastUsedAt == 0 {
+		t.Fatal("全局 db.Db 置空后，API Key 的 LastUsedAt 仍应通过捕获的库快照更新")
+	}
+	var refreshedSession models.UserSession
+	if err := capturedDB.Where("session_id = ?", session.SessionID).First(&refreshedSession).Error; err != nil {
+		t.Fatalf("查询会话失败：%v", err)
+	}
+	if refreshedSession.LastSeenAt <= staleSeenAt {
+		t.Fatalf("全局 db.Db 置空后，会话 LastSeenAt 仍应通过捕获的库快照刷新：got=%d stale=%d", refreshedSession.LastSeenAt, staleSeenAt)
+	}
+}

@@ -28,7 +28,7 @@
   - `docs`（`*.md`/`*.markdown`/`docs/**`/`wiki/**`）：`git -c core.quotepath=false ls-files` + `lycheeverse/lychee-action@v2`（`--offline --include-fragments`）离线核验本地链接与锚点。
   - `frontend`（`frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**`）：顺序执行 `pnpm install --frozen-lockfile`、`pnpm lint`、`pnpm format:check`、`pnpm run test`、`pnpm run build`、`pnpm run check:build`。
   - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...`（含 `TestBackendArchitectureBoundaries` 后端分层 DAG 门禁）、`go build -trimpath -tags=nomsgpack`，以及 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...`（仅编译检查，不执行压测）。
-  - `backend-race`（`backend/**`）：与 `backend` 并行，在 `CGO_ENABLED=1` 下对除 `internal/database/migration` 与 `internal/perftest` 外的全部后端包执行 `go test -race -count=1`。
+  - `backend-race`（`backend/**`）：与 `backend` 并行，按 3 分片矩阵（`emby-1`、`emby-2` 按 `go test -race -list '^Test'` 奇偶切分 `internal/medialibrary/emby`，`other` 跑除 `internal/database/migration`、`internal/perftest`、`internal/medialibrary/emby` 外的其余后端包）并在各分片独立缓存 `-race` 的 `GOCACHE`（`~/.cache/go-build`）下执行 `CGO_ENABLED=1 go test -race -count=1`。
   - `backend-postgres`（`backend/**`）：与 `backend` 并行，挂载临时 `postgres:18-alpine` 服务并启用 `synchronous_commit=off`，执行 `go vet -tags=integration ./...` 并自动发现所有 `//go:build integration` 与 `QMS_TEST_POSTGRES_DSN` 测试包运行 `go test -tags=integration -count=1 -p 4`。
   - `release-scripts`（`scripts/**`、`packaging/**`）：执行 `scripts/tests/test_*.py` 隔离单元测试与发布／fnOS 脚本 `bash -n` 语法检查。
   - `windows-restart`（`backend/**`）：在 `windows-latest` 原生运行 `internal/helpers` 首次配置重启、参数/工作目录与实例锁回归。

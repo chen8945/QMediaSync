@@ -154,7 +154,15 @@ func RevokeAllUserSessionsTx(tx *gorm.DB, userID uint, reason string) error {
 }
 
 func TouchUserSession(sessionID string, now int64) error {
-	return db.Db.Model(&UserSession{}).
+	return TouchUserSessionWithDB(db.Db, sessionID, now)
+}
+
+// TouchUserSessionWithDB 使用调用方捕获的数据库连接刷新会话活跃时间，避免异步写回与全局 db.Db 复位竞态。
+func TouchUserSessionWithDB(database *gorm.DB, sessionID string, now int64) error {
+	if database == nil || sessionID == "" {
+		return nil
+	}
+	return database.Model(&UserSession{}).
 		Where("session_id = ? AND revoked_at = 0", sessionID).
 		Update("last_seen_at", now).Error
 }

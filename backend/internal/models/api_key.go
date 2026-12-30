@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"qmediasync/internal/db"
 	"qmediasync/internal/helpers"
 )
@@ -104,9 +106,19 @@ func ValidateAPIKey(key string) (*ApiKey, error) {
 
 // UpdateLastUsedAt 更新最后使用时间
 func (apiKey *ApiKey) UpdateLastUsedAt() error {
+	return apiKey.UpdateLastUsedAtWithDB(db.Db)
+}
+
+// UpdateLastUsedAtWithDB 使用调用方捕获的数据库连接更新最后使用时间，避免异步写回与全局 db.Db 复位竞态。
+func (apiKey *ApiKey) UpdateLastUsedAtWithDB(database *gorm.DB) error {
+	if apiKey == nil || database == nil {
+		return nil
+	}
 	apiKey.LastUsedAt = helpers.NowUnixMilli()
-	if err := db.Db.Model(apiKey).Update("last_used_at", apiKey.LastUsedAt).Error; err != nil {
-		helpers.AppLogger.Errorf("更新 API Key 最后使用时间失败：%v", err)
+	if err := database.Model(apiKey).Update("last_used_at", apiKey.LastUsedAt).Error; err != nil {
+		if helpers.AppLogger != nil {
+			helpers.AppLogger.Errorf("更新 API Key 最后使用时间失败：%v", err)
+		}
 		return err
 	}
 	return nil
