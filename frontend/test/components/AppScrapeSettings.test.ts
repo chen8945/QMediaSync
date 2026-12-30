@@ -35,7 +35,7 @@ const defaultNetworkData = (outboundProxyUrl = '') => ({
   http_proxy: outboundProxyUrl,
   credentials_masked: false,
   github_mirror_url: '',
-  builtin_github_mirror_url: 'https://gh.llkk.cc',
+  builtin_github_mirror_url: 'https://gh-proxy.968899.xyz',
   active_github_channel: {
     mode: 'direct',
     label: '直连 GitHub',

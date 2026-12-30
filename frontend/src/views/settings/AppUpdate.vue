@@ -1,38 +1,10 @@
-<script lang="ts">
-interface MarkdownRenderer {
-  render: (source: string) => string
-}
-
-let markdownRendererPromise: Promise<MarkdownRenderer> | null = null
-
-const loadMarkdownRenderer = (): Promise<MarkdownRenderer> => {
-  if (!markdownRendererPromise) {
-    markdownRendererPromise = Promise.all([import('markdown-it'), import('dompurify')])
-      .then(([{ default: MarkdownIt }, { default: DOMPurify }]) => {
-        const md = new MarkdownIt({
-          html: true,
-          breaks: true,
-          linkify: true,
-        })
-        return {
-          render: (source: string) => DOMPurify.sanitize(md.render(source)),
-        }
-      })
-      .catch((error) => {
-        markdownRendererPromise = null
-        throw error
-      })
-  }
-  return markdownRendererPromise
-}
-</script>
-
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { routerKey } from 'vue-router'
 import { useActiveRequestGate } from '@/composables/useActiveRequestGate'
 import { useCronPreview } from '@/composables/useCronPreview'
 import { useDeviceType } from '@/composables/useDeviceType'
+import { loadMarkdownRenderer, type MarkdownRenderer } from '@/utils/markdown'
 import { useScopedSettingsFeedback } from '@/composables/useScopedSettingsFeedback'
 import { cloneSettingsValue, useSettingsDirty } from '@/composables/useSettingsDirty'
 import { useUpdate } from '@/composables/useUpdate'

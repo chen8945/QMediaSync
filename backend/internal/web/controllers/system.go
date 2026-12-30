@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 
 	"qmediasync/internal/backup"
 	"qmediasync/internal/cloud/browser"
-	cloudtypes "qmediasync/internal/cloudkit/types"
 	configruntime "qmediasync/internal/config/runtime"
 	configsettings "qmediasync/internal/config/settings"
 	"qmediasync/internal/database/migration"
@@ -43,30 +41,6 @@ func RepairDB(c *gin.Context) {
 		return
 	}
 	httpapi.Success(c, http.StatusOK, nil, "已补齐数据库表结构，并完成主键序列检查")
-}
-
-func GetAnnounce(c *gin.Context) {
-	// 从 https://api.mqfamily.top/desc.json 获取公告
-	bytes, err := helpers.ReadFromUrlContext(c.Request.Context(), "https://api.mqfamily.top/desc.json", cloudtypes.DefaultUserAgent)
-	if err != nil {
-		httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "ANNOUNCEMENT_FETCH_FAILED", Message: "获取公告失败", Cause: err})
-		return
-	}
-	// helpers.AppLogger.Infof("获取到的公告：%s", string(bytes))
-	// 解析 JSON
-	type announce struct {
-		ID      int    `json:"id"`
-		Title   string `json:"title"`
-		Content string `json:"content"`
-		Time    string `json:"time"`
-	}
-	var announces []announce
-	err = json.Unmarshal(bytes, &announces)
-	if err != nil {
-		httpapi.Failure(c, http.StatusBadGateway, httpapi.Error{Code: "ANNOUNCEMENT_RESPONSE_INVALID", Message: "公告服务响应无效", Cause: err})
-		return
-	}
-	httpapi.Success(c, http.StatusOK, announces, "获取公告成功")
 }
 
 func dropAllTablesWithDB(target *gorm.DB) error {

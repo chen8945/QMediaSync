@@ -61,7 +61,7 @@ var (
 
 const (
 	// GithubProxyURL 内置 GitHub 代理 URL（系统加速节点）。
-	GithubProxyURL = "https://gh.llkk.cc"
+	GithubProxyURL = "https://gh-proxy.968899.xyz"
 
 	mirrorURLPlaceholder       = "{url}"
 	defaultCacheValid          = 10 * time.Minute
@@ -79,6 +79,7 @@ var (
 var allowedOfficialGitHubHosts = map[string]struct{}{
 	"github.com":                           {},
 	"api.github.com":                       {},
+	"raw.githubusercontent.com":            {},
 	"objects.githubusercontent.com":        {},
 	"release-assets.githubusercontent.com": {},
 }
@@ -729,7 +730,8 @@ func (rt *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 			}
 		}
 
-		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+		if (resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices) ||
+			resp.StatusCode == http.StatusNotModified {
 			if rt.pinOnSuccess {
 				rt.pinned.CompareAndSwap(0, uint32(cand.route)+1)
 			}

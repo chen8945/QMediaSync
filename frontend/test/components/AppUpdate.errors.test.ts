@@ -923,7 +923,7 @@ describe('更新页面请求反馈', () => {
         ? {
             mode: 'builtin_mirror',
             label: '内置加速节点',
-            mirror_url: 'https://gh.llkk.cc',
+            mirror_url: 'https://gh-proxy.968899.xyz',
             proxy_configured: false,
           }
         : defaultChannelStatus,

@@ -2,34 +2,49 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const { sanitizeMock } = vi.hoisted(() => ({
-  sanitizeMock: vi.fn((dirty: string) => dirty.replace(/<script[\s\S]*?<\/script>/gi, '')),
-}))
+const { hooks, addHookMock, sanitizeMock } = vi.hoisted(() => {
+  const registeredHooks: Array<(node: Element) => void> = []
+  const addHook = vi.fn((entryPoint: string, fn: (node: Element) => void) => {
+    if (entryPoint === 'afterSanitizeAttributes') {
+      registeredHooks.push(fn)
+    }
+  })
+  // happy-dom 与 DOMPurify 3.5 存在 DOMParser 兼容问题，这里模拟清洗并执行已注册的 afterSanitizeAttributes hook。
+  const sanitize = vi.fn((dirty: string) => {
+    const cleaned = dirty
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/\shref\s*=\s*"javascript:[^"]*"/gi, '')
+    const template = document.createElement('template')
+    template.innerHTML = cleaned
+    for (const el of Array.from(template.content.querySelectorAll('*'))) {
+      for (const hook of registeredHooks) {
+        hook(el)
+      }
+    }
+    return template.innerHTML
+  })
+  return { hooks: registeredHooks, addHookMock: addHook, sanitizeMock: sanitize }
+})
 
 vi.mock('dompurify', () => ({
   default: {
+    addHook: addHookMock,
     sanitize: sanitizeMock,
   },
 }))
 
 import AnnouncementCard from '@/components/dashboard/AnnouncementCard.vue'
+import type { Announcement } from '@/api/dashboard'
 import { httpKey } from '@/http/client'
 
 enableAutoUnmount(afterEach)
 
-const mountAnnouncementCard = async (content: string) => {
+const mountAnnouncementCard = async (announcements: Announcement[]) => {
   const get = vi.fn().mockResolvedValue({
     status: 200,
     data: {
       status: 200,
-      data: [
-        {
-          id: 1,
-          title: '系统通知',
-          time: '2026-12-05',
-          content,
-        },
-      ],
+      data: announcements,
     },
   })
 
@@ -41,9 +56,11 @@ const mountAnnouncementCard = async (content: string) => {
   })
 
   await flushPromises()
-  await vi.waitFor(() => {
-    expect(wrapper.get('.content-text').text().length).toBeGreaterThan(0)
-  })
+  if (announcements.length > 0) {
+    await vi.waitFor(() => {
+      expect(wrapper.findAll('.content-text').some((el) => el.text().length > 0)).toBe(true)
+    })
+  }
   return wrapper
 }
 
@@ -53,73 +70,75 @@ describe('AnnouncementCard', () => {
     vi.restoreAllMocks()
   })
 
-  it('先经 DOMPurify 清洗，再规范化内联黑字、白底与超大字号，并保留警示语义类', async () => {
-    const html = [
-      '<p style="color: #000000; background-color: #ffffff; font-size: 28px; line-height: 2.4;">普通公告正文</p>',
-      '<span style="color: rgb(255, 0, 0); font-size: 32px; font-weight: bold;">请控制并发数量</span>',
-      '<span style="color: orange; font-size: 24px;">维护提醒</span>',
-      '<font color="black" size="6">旧标签黑字</font>',
-      '<font color="#d92d20" size="5">旧标签红字</font>',
+  it('原生渲染 Markdown、经 DOMPurify 清洗 XSS 并通过 hook 为外链补齐安全属性', async () => {
+    const markdown = [
+      '支持 **加粗**、`inline-code`、[项目文档](https://github.com/chen8945/QMediaSync/wiki) 与 <a href="//example.com/notice">协议相对外链</a>',
+      '',
+      '- 第一项',
+      '- 第二项',
+      '',
       '<script>window.__announcementXss = true</script>',
-    ].join('')
+      '<a href="javascript:alert(1)">危险链接</a>',
+    ].join('\n')
 
-    const wrapper = await mountAnnouncementCard(html)
+    const wrapper = await mountAnnouncementCard([
+      {
+        id: 1,
+        title: '系统通知',
+        time: '2026-12-30',
+        content: markdown,
+      },
+    ])
+
     const contentEl = wrapper.get('.content-text')
-
-    expect(sanitizeMock).toHaveBeenCalledWith(html)
+    expect(hooks.length).toBeGreaterThan(0)
+    expect(sanitizeMock).toHaveBeenCalledTimes(1)
+    expect(contentEl.classes()).toContain('qms-prose')
+    expect(contentEl.get('strong').text()).toBe('加粗')
+    expect(contentEl.get('code').text()).toBe('inline-code')
+    expect(contentEl.findAll('li').map((el) => el.text())).toEqual(['第一项', '第二项'])
     expect(contentEl.find('script').exists()).toBe(false)
 
-    const paragraph = contentEl.get('p')
-    expect(paragraph.text()).toBe('普通公告正文')
-    expect(paragraph.attributes('style')).toBeUndefined()
-
-    const spans = contentEl.findAll('span')
-    expect(spans).toHaveLength(2)
-
-    const dangerSpan = spans[0]!
-    expect(dangerSpan.text()).toBe('请控制并发数量')
-    expect(dangerSpan.classes()).toContain('qms-announcement-danger')
-    expect(dangerSpan.attributes('style') || '').not.toContain('font-size')
-    expect(dangerSpan.attributes('style') || '').not.toContain('color')
-    expect(dangerSpan.attributes('style') || '').toContain('font-weight')
-
-    const warningSpan = spans[1]!
-    expect(warningSpan.text()).toBe('维护提醒')
-    expect(warningSpan.classes()).toContain('qms-announcement-warning')
-    expect(warningSpan.attributes('style')).toBeUndefined()
-
-    const fonts = contentEl.findAll('font')
-    expect(fonts).toHaveLength(2)
-    expect(fonts[0]!.attributes('color')).toBeUndefined()
-    expect(fonts[0]!.attributes('size')).toBeUndefined()
-    expect(fonts[0]!.classes()).not.toContain('qms-announcement-danger')
-    expect(fonts[1]!.attributes('color')).toBeUndefined()
-    expect(fonts[1]!.attributes('size')).toBeUndefined()
-    expect(fonts[1]!.classes()).toContain('qms-announcement-danger')
+    const links = contentEl.findAll('a')
+    expect(links[0]!.attributes('href')).toBe('https://github.com/chen8945/QMediaSync/wiki')
+    expect(links[0]!.attributes('target')).toBe('_blank')
+    expect(links[0]!.attributes('rel')).toBe('noopener noreferrer')
+    expect(links[1]!.attributes('href')).toBe('//example.com/notice')
+    expect(links[1]!.attributes('target')).toBe('_blank')
+    expect(links[1]!.attributes('rel')).toBe('noopener noreferrer')
+    expect(links[2]?.attributes('href')).toBeUndefined()
   })
 
-  it('常见橙/琥珀色 Hex 与 RGB 归一化为 warning，红系警示色仍归为 danger', async () => {
-    const html = [
-      '<span style="color: #ffa500;">标准橙</span>',
-      '<span style="color: #e6a23c;">Element 琥珀</span>',
-      '<span style="color: #ff9900;">亮橙</span>',
-      '<span style="color: #f97316;">Tailwind 橙</span>',
-      '<span style="color: rgb(255, 165, 0);">RGB 橙</span>',
-      '<span style="color: #ff4d4f;">柔红警示</span>',
-      '<span style="color: #f56c6c;">Element 红</span>',
-    ].join('')
+  it('置顶公告优先排在前面，并按 level 展示提醒与重要语义标识', async () => {
+    const wrapper = await mountAnnouncementCard([
+      { id: 1, title: '普通公告', time: '2026-12-28', content: '普通内容', level: 'info' },
+      {
+        id: 2,
+        title: '停服维护',
+        time: '2026-12-29',
+        content: '重要内容',
+        level: 'danger',
+        pinned: true,
+      },
+      { id: 3, title: '限流提醒', time: '2026-12-30', content: '提醒内容', level: 'warning' },
+    ])
 
-    const wrapper = await mountAnnouncementCard(html)
-    const spans = wrapper.get('.content-text').findAll('span')
-    expect(spans).toHaveLength(7)
+    const rows = wrapper.findAll('.announcement-item')
+    expect(rows).toHaveLength(3)
+    expect(rows.map((row) => row.get('.announcement-title').text())).toEqual([
+      '停服维护',
+      '普通公告',
+      '限流提醒',
+    ])
 
-    for (let i = 0; i < 5; i += 1) {
-      expect(spans[i]!.classes()).toContain('qms-announcement-warning')
-      expect(spans[i]!.classes()).not.toContain('qms-announcement-danger')
-    }
-    for (let i = 5; i < 7; i += 1) {
-      expect(spans[i]!.classes()).toContain('qms-announcement-danger')
-      expect(spans[i]!.classes()).not.toContain('qms-announcement-warning')
-    }
+    expect(rows[0]!.classes()).toContain('announcement-item--danger')
+    expect(rows[0]!.text()).toContain('置顶')
+    expect(rows[0]!.text()).toContain('重要')
+
+    expect(rows[1]!.classes()).not.toContain('announcement-item--warning')
+    expect(rows[1]!.classes()).not.toContain('announcement-item--danger')
+
+    expect(rows[2]!.classes()).toContain('announcement-item--warning')
+    expect(rows[2]!.text()).toContain('提醒')
   })
 })

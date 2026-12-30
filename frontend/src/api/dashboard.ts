@@ -3,11 +3,15 @@ import { SERVER_URL } from '@/constants/http'
 import { unwrapResponse } from './response'
 import type { APIResponse } from './types'
 
+export type AnnouncementLevel = 'info' | 'warning' | 'danger'
+
 export interface Announcement {
   id?: number | string
   time: string
   title: string
   content: string
+  level?: AnnouncementLevel
+  pinned?: boolean
 }
 
 export interface HourlyStat {
@@ -178,10 +182,15 @@ export interface DashboardSummary {
   onboarding: DashboardOnboardingSummary
 }
 
-export async function fetchAnnouncements(http: AxiosInstance): Promise<Announcement[]> {
+export async function fetchAnnouncements(
+  http: AxiosInstance,
+  options?: { timeout?: number },
+): Promise<Announcement[]> {
+  const config = options?.timeout !== undefined ? { timeout: options.timeout } : undefined
   return (
-    unwrapResponse(await http.get<APIResponse<Announcement[] | null>>(`${SERVER_URL}/announce`))
-      .data ?? []
+    unwrapResponse(
+      await http.get<APIResponse<Announcement[] | null>>(`${SERVER_URL}/announce`, config),
+    ).data ?? []
   )
 }
 

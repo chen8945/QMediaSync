@@ -460,7 +460,7 @@ func TestUpdateToVersionRejectsUnavailableTargetsBeforeDownload(t *testing.T) {
 			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests++
 				isReleaseLookup := (req.URL.Host == "api.github.com" && req.URL.Path == "/repos/chen8945/QMediaSync/releases") ||
-					(req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases"))
+					(req.URL.Host == "gh-proxy.968899.xyz" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases"))
 				if !isReleaseLookup {
 					t.Errorf("target refusal attempted a download: %s", req.URL)
 					return nil, errors.New("unexpected download")
@@ -975,10 +975,10 @@ func TestUpdateToVersionMirrorPreflightAndSignatureRequirement(t *testing.T) {
 					if req.URL.Host == "api.github.com" || req.URL.Host == "github.com" {
 						return nil, errors.New("direct github blocked")
 					}
-					if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
+					if req.URL.Host == "gh-proxy.968899.xyz" && strings.HasSuffix(req.URL.Path, "/https://api.github.com/repos/chen8945/QMediaSync/releases") {
 						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseJSON)), Request: req}, nil
 					}
-					if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+					if req.URL.Host == "gh-proxy.968899.xyz" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
 						return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 					}
 				}
@@ -1066,7 +1066,7 @@ func TestGetUpdateChannelStatusAllModes(t *testing.T) {
 			if req.URL.Host == "github.com" {
 				return nil, errors.New("direct blocked")
 			}
-			if req.URL.Host == "gh.llkk.cc" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
+			if req.URL.Host == "gh-proxy.968899.xyz" && strings.HasSuffix(req.URL.Path, "/https://github.com/chen8945/QMediaSync/releases/latest/download/checksums.txt") {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 			}
 			return nil, errors.New("unexpected host: " + req.URL.Host)
@@ -1147,7 +1147,7 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 			switch req.URL.Host {
 			case "api.github.com":
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fullRelease)), Request: req}, nil
-			case "github.com", "gh.llkk.cc":
+			case "github.com", "gh-proxy.968899.xyz":
 				t.Errorf("自定义镜像不可达时不应回退直连或内置镜像：%s", req.URL)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 			default:
@@ -1200,7 +1200,7 @@ func TestUpdateToVersionCustomMirrorHardFailAndDownloadOnlySplit(t *testing.T) {
 			if req.URL.Host == "api.github.com" {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(releaseWithoutChecksums)), Request: req}, nil
 			}
-			if req.URL.Host == "github.com" || req.URL.Host == "gh.llkk.cc" {
+			if req.URL.Host == "github.com" || req.URL.Host == "gh-proxy.968899.xyz" {
 				t.Errorf("自定义镜像生效时不应直接访问 %s", req.URL)
 				return nil, errors.New("unexpected fallback")
 			}

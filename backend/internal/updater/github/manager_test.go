@@ -55,6 +55,12 @@ func TestNormalizeAndRewriteMirrorURL(t *testing.T) {
 			target:         "https://release-assets.githubusercontent.com/files/pkg.zip",
 			wantRewritten:  "https://mirror.example.com/fetch?url=" + url.QueryEscape("https://release-assets.githubusercontent.com/files/pkg.zip"),
 		},
+		{
+			raw:            "https://gh-proxy.968899.xyz/",
+			wantNormalized: "https://gh-proxy.968899.xyz",
+			target:         "https://raw.githubusercontent.com/chen8945/QMediaSync/announcements/desc.json",
+			wantRewritten:  "https://gh-proxy.968899.xyz/https://raw.githubusercontent.com/chen8945/QMediaSync/announcements/desc.json",
+		},
 	}
 
 	for _, tc := range validCases {
@@ -135,7 +141,7 @@ func TestFourTierPriorityAndFallback(t *testing.T) {
 			case "github.com":
 				directDownloadHits.Add(1)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("direct")), Request: req}, nil
-			case "gh.llkk.cc":
+			case "gh-proxy.968899.xyz":
 				builtinHits.Add(1)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("builtin")), Request: req}, nil
 			default:
@@ -183,7 +189,7 @@ func TestFourTierPriorityAndFallback(t *testing.T) {
 			if req.URL.Host == "github.com" {
 				directHits.Add(1)
 			}
-			if req.URL.Host == "gh.llkk.cc" {
+			if req.URL.Host == "gh-proxy.968899.xyz" {
 				builtinHits.Add(1)
 			}
 			return nil, errors.New("unreachable mirror")
@@ -349,7 +355,7 @@ func TestFourTierPriorityAndFallback(t *testing.T) {
 			if req.URL.Host == "github.com" {
 				directHits.Add(1)
 			}
-			if req.URL.Host == "gh.llkk.cc" {
+			if req.URL.Host == "gh-proxy.968899.xyz" {
 				builtinHits.Add(1)
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil

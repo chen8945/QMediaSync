@@ -70,6 +70,7 @@ describe('公告与统计错误处理', () => {
     const get = vi.fn().mockResolvedValue(success(announcement))
     const { state } = withSetup(useAnnouncement, get)
     await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/announce', { timeout: 22_000 })
     expect(state.announcementList.value).toEqual(announcement)
     get.mockResolvedValue(failedResponse)
     await state.loadAnnouncements()

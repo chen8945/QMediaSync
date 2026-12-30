@@ -135,6 +135,13 @@ const icon = getFileIconByName('movie.mp4')
 
 筛选函数返回传入列表中等级被选中的条目；空等级列表返回空数组。
 
+## markdown.ts
+
+懒加载的共享 Markdown 渲染与安全清洗工具（供系统更新说明 `AppUpdate.vue` 与首页系统公告 `AnnouncementCard.vue` 共用）：
+
+- `MarkdownRenderer`
+- `loadMarkdownRenderer()`：按需动态导入 `markdown-it`（`html: true, breaks: true, linkify: true`）与 `dompurify`，避免进入首屏主包；在 `DOMPurify` 清洗后统一为 `http(s)` 与协议相对外链（`//host`）补齐 `target="_blank" rel="noopener noreferrer"`，加载失败自动清理缓存以支持重试。
+
 ## messageBoxUtils.ts
 
 ElMessageBox 确认弹窗的取消判定：
