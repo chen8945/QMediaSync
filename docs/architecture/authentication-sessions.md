@@ -103,6 +103,7 @@
 ## 不变量
 
 - 浏览器认证以 HttpOnly Cookie 与服务端 `user_sessions` 为准；登录失败不区分账号、密码或 TOTP 错误，限流同时保留 `(IP, 规范化用户名)` 主表与跨 IP 兜底表。
+- API Key 的 `last_used_at` 和会话的 `last_seen_at` 异步写回使用提交任务时捕获的数据库连接。API Key 写回错误由认证层使用同一时点捕获的日志器记录。
 - 凭据变更须撤销所有浏览器会话；改密与本地重置保留 API Key，删除管理员必须清理全部 API Key；耗时 `bcrypt` 计算不得阻塞 `credentialSessionMu`；TOTP 验证码须受 90 秒单次重放窗口约束；高危 83 条路由必须经 `RequireSessionAuthMiddleware()` 拦截 API Key。
 - 全部 5 处 Gin 路由装配点在启动期必须设置 `SetTrustedProxies(nil)`；IP 与协议解析只能经 `httpapi` 读取 `configruntime` 预解析的 `trusted_proxies` 前缀，非受信任直连来源的转发头一律忽略。
 - 未认证 `/api/session` 必须返回 `200` 与 `authenticated=false`；API Key 明文只在创建响应出现一次；`User.Password` 与 `Account.{Token,RefreshToken,Password}` 不进入普通 JSON 序列化。

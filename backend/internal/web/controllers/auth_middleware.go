@@ -200,8 +200,11 @@ func authenticateAPIKey(c *gin.Context, apiKey string) bool {
 	SetCurrentUser(c, user, authMethodAPIKey)
 	if defaultAPIKeyLastUsedThrottle.allow(apiKeyModel.ID, apiKeyModel.KeyHash) {
 		if targetDB := db.Db; targetDB != nil {
+			logger := helpers.AppLogger
 			runAuthBackgroundTask(func() {
-				_ = apiKeyModel.UpdateLastUsedAtWithDB(targetDB)
+				if err := apiKeyModel.UpdateLastUsedAtWithDB(targetDB); err != nil {
+					logger.Errorf("更新 API Key 最后使用时间失败：%v", err)
+				}
 			})
 		}
 	}

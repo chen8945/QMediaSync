@@ -104,24 +104,12 @@ func ValidateAPIKey(key string) (*ApiKey, error) {
 	return &apiKey, nil
 }
 
-// UpdateLastUsedAt 更新最后使用时间
-func (apiKey *ApiKey) UpdateLastUsedAt() error {
-	return apiKey.UpdateLastUsedAtWithDB(db.Db)
-}
-
-// UpdateLastUsedAtWithDB 使用调用方捕获的数据库连接更新最后使用时间，避免异步写回与全局 db.Db 复位竞态。
+// UpdateLastUsedAtWithDB 使用调用方传入的数据库连接更新最后使用时间。
 func (apiKey *ApiKey) UpdateLastUsedAtWithDB(database *gorm.DB) error {
 	if apiKey == nil || database == nil {
 		return nil
 	}
-	apiKey.LastUsedAt = helpers.NowUnixMilli()
-	if err := database.Model(apiKey).Update("last_used_at", apiKey.LastUsedAt).Error; err != nil {
-		if helpers.AppLogger != nil {
-			helpers.AppLogger.Errorf("更新 API Key 最后使用时间失败：%v", err)
-		}
-		return err
-	}
-	return nil
+	return database.Model(apiKey).Update("last_used_at", helpers.NowUnixMilli()).Error
 }
 
 // GetAPIKeysByUserID 获取用户的所有 API Keys

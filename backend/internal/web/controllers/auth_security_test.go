@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -307,6 +308,38 @@ func TestAPIKeyAuthCanRunBackgroundUpdateSynchronouslyInTests(t *testing.T) {
 	}
 	if updated.LastUsedAt == 0 {
 		t.Fatalf("同步后台执行器未更新 api key last_used_at")
+	}
+}
+
+func TestAPIKeyBackgroundUpdateUsesLoggerCapturedAtAuthentication(t *testing.T) {
+	r, user, _, _ := setupAuthSecurityTest(t)
+	var update func()
+	setAuthBackgroundTaskRunnerForTest(t, func(fn func()) { update = fn })
+	_, rawKey, err := models.CreateAPIKey(user.ID, "deferred-update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originalLog, replacementLog bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&originalLog, "", 0)}
+	req := httptest.NewRequest(http.MethodPost, "/protected", nil)
+	req.Header.Set(apiKeyHeaderName, rawKey)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || update == nil {
+		t.Fatalf("鉴权应通过并安排后台写回，HTTP %d", w.Code)
+	}
+	pool, err := db.Db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Close(); err != nil {
+		t.Fatal(err)
+	}
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&replacementLog, "", 0)}
+	originalLog.Reset()
+	update()
+	if originalLog.Len() == 0 || replacementLog.Len() != 0 {
+		t.Fatal("后台写回失败应由鉴权时使用的日志器记录")
 	}
 }
 
