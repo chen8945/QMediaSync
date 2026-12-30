@@ -703,7 +703,8 @@ func matchEmbyWebhookCandidates(input *models.EmbyDeletionInput, candidates []mo
 				continue
 			}
 			for _, file := range owner.Files {
-				pathMatch := candidate.Path != "" && (candidate.Path == file.LocalFilePath || candidate.Path == path.Join(file.Path, file.FileName))
+				pathMatch := candidate.Path != "" && (candidate.Path == file.LocalFilePath ||
+					candidate.Path == path.Join(file.Path, file.FileName))
 				for _, source := range sources {
 					if source.ID == file.SourceID && candidate.Path != "" && candidate.Path == source.Path {
 						pathMatch = true
@@ -723,9 +724,92 @@ func matchEmbyWebhookCandidates(input *models.EmbyDeletionInput, candidates []mo
 				}
 			}
 		}
+		// 插件（如神医助手 / MediaInfoKeeper）在整剧/整季/电影 deep.delete 中常传媒体目录路径（本地、网盘或 Emby 容器挂载路径），
+		// 仅在无 PickCode 候选时核对已证实的 DirectoryScopes 或条目级路径，避免把条目路径套到多来源的其他文件上造成误冲突。
+		if !matched && candidate.Path != "" && candidate.PickCode == "" && embyCandidateMatchesDirectoryScope(candidate.Path, input) {
+			matched = true
+		}
 		if !matched {
 			input.Issues = append(input.Issues, "candidate_unresolved")
 		}
 	}
 	return consistent
+}
+
+func normalizeEmbyCandidateDir(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return ""
+	}
+	cleaned = strings.ReplaceAll(cleaned, "\\", "/")
+	for len(cleaned) > 1 && strings.HasSuffix(cleaned, "/") {
+		cleaned = strings.TrimSuffix(cleaned, "/")
+	}
+	return cleaned
+}
+
+func embyCandidatePathsEqual(left, right string) bool {
+	left = strings.TrimSpace(left)
+	right = strings.TrimSpace(right)
+	if left == "" || right == "" {
+		return false
+	}
+	normLeft, winLeft, errLeft := models.NormalizeEmbyMappingPath(left)
+	normRight, winRight, errRight := models.NormalizeEmbyMappingPath(right)
+	if errLeft == nil && errRight == nil {
+		if winLeft != winRight {
+			return false
+		}
+		if winLeft {
+			return strings.EqualFold(normLeft, normRight)
+		}
+		return normLeft == normRight
+	}
+	return normalizeEmbyCandidateDir(left) == normalizeEmbyCandidateDir(right)
+}
+
+func embyCandidateMatchesDirectoryScope(candidatePath string, input *models.EmbyDeletionInput) bool {
+	if strings.TrimSpace(candidatePath) == "" {
+		return false
+	}
+	for _, owner := range input.Owners {
+		if owner.Item.Path != "" && embyCandidatePathsEqual(owner.Item.Path, candidatePath) {
+			return true
+		}
+		for _, file := range owner.Files {
+			if file.Reference.EmbyPath != "" && embyCandidatePathsEqual(file.Reference.EmbyPath, candidatePath) {
+				return true
+			}
+		}
+	}
+	for _, scope := range input.DirectoryScopes {
+		for _, known := range []string{
+			scope.LocalPath,
+			scope.Root.LocalFilePath,
+			scope.Root.Reference.EmbyPath,
+			embyDirectoryFullPath(scope),
+		} {
+			if known != "" && embyCandidatePathsEqual(known, candidatePath) {
+				return true
+			}
+		}
+		if scope.LocalPath == "" {
+			continue
+		}
+		for _, owner := range input.Owners {
+			for _, file := range owner.Files {
+				if file.Reference.EmbyRoot == "" || file.Reference.LocalRoot == "" {
+					continue
+				}
+				mapping := models.EmbyPathMapping{
+					EmbyRoot:  file.Reference.EmbyRoot,
+					LocalRoot: file.Reference.LocalRoot,
+				}
+				if mapped, ok := mapping.ResolveRemotePath(scope.LocalPath); ok && embyCandidatePathsEqual(mapped, candidatePath) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

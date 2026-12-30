@@ -913,6 +913,39 @@ func TestWebhookCleanupDuplicateEventsNeverReplayCompletedGeneration(t *testing.
 			}
 		})
 	}
+	for _, pluginFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("advisory_multiline_pluginFirst_%t", pluginFirst), func(t *testing.T) {
+			f := setupCleanupWorkerTest(t, "Movie", false)
+			if pluginFirst {
+				f.envelope.Event = "deep.delete"
+				f.envelope.Issues = []string{"ambiguous_multiline_mount_paths"}
+			}
+			first := f.receive(t)
+			if pluginFirst {
+				f.envelope.Event = "library.deleted"
+				f.envelope.Issues = nil
+			} else {
+				f.envelope.Event = "deep.delete"
+				f.envelope.Issues = []string{"ambiguous_multiline_mount_paths"}
+			}
+			second := f.receive(t)
+			f.worker.process(t.Context(), claimWebhookTest(t))
+			assertCleanupWorkerDone(t, first.ID)
+			var remaining int64
+			if err := db.Db.Model(&models.EmbyMediaItem{}).Where("media_server_type = ? AND item_id = ?", models.MediaServerEmby, first.ItemID).Count(&remaining).Error; err != nil || remaining != 0 {
+				t.Fatalf("带纯格式提示的 deep.delete 完成后应清理本地索引: remaining=%d err=%v", remaining, err)
+			}
+			listsBefore, statsBefore := f.cloud.listCalls, len(f.cloud.statCalls)
+			f.worker.process(t.Context(), claimWebhookTest(t))
+			assertCleanupWorkerDone(t, second.ID)
+			if len(f.cloud.batchCalls) != 1 || f.cloud.listCalls != listsBefore || len(f.cloud.statCalls) != statsBefore {
+				t.Fatalf("次条通知应 0 网盘请求快速短路: batches=%d list %d->%d stat %d->%d", len(f.cloud.batchCalls), listsBefore, f.cloud.listCalls, statsBefore, len(f.cloud.statCalls))
+			}
+		})
+	}
+	if !embyHasBlockingPlanIssue([]string{"conflicting_pickcode_candidates"}) || embyHasBlockingPlanIssue([]string{"ambiguous_multiline_mount_paths", "unsupported_deep_description"}) {
+		t.Fatal("冲突类与建议类 deep.delete issue 分类异常")
+	}
 }
 
 func TestWebhookCleanupPerTargetLogsCarryNameAndFile(t *testing.T) {
@@ -936,6 +969,68 @@ func TestWebhookCleanupPerTargetLogsCarryNameAndFile(t *testing.T) {
 	}
 	if !strings.Contains(output, fmt.Sprintf("文件 %q", f.file.FileName)) || !strings.Contains(output, "结果：已删除") {
 		t.Fatalf("日志缺少逐目标结果: %q", output)
+	}
+}
+
+func TestLogEmbyWebhookBatchResultsSuppressesSpam(t *testing.T) {
+	previousLogger := helpers.AppLogger
+	var buf bytes.Buffer
+	helpers.AppLogger = &helpers.QLogger{Logger: log.New(&buf, "", 0)}
+	t.Cleanup(func() { helpers.AppLogger = previousLogger })
+
+	record := models.EmbyWebhookRecord{BaseModel: models.BaseModel{ID: 6}, MediaServerType: models.MediaServerEmby, ItemID: "163031"}
+	targets := map[string]models.EmbyDeletionTarget{}
+	states := map[string]models.EmbyWebhookTarget{}
+	var coveredKeys []string
+	var dirResults []models.EmbyDeletionResult
+	for i := 1; i <= 15; i++ {
+		key := fmt.Sprintf("k%d", i)
+		coveredKeys = append(coveredKeys, key)
+		targets[key] = models.EmbyDeletionTarget{Key: key, Kind: "video", File: models.EmbyFrozenFile{FileName: fmt.Sprintf("E%02d.mkv", i)}}
+		dirResults = append(dirResults, models.EmbyDeletionResult{Key: key, Outcome: models.EmbyDeletionAlreadyAbsent, Reason: "reused_confirmed_physical_generation"})
+	}
+	targets["dir"] = models.EmbyDeletionTarget{Key: "dir", Kind: "directory", File: models.EmbyFrozenFile{FileName: "Show"}, CoveredKeys: coveredKeys}
+	dirResults = append([]models.EmbyDeletionResult{{Key: "dir", Outcome: models.EmbyDeletionAlreadyAbsent, Reason: "reused_confirmed_physical_generation"}}, dirResults...)
+
+	// 1. 复用整目录成功：仅 1 条目录 INFO（附 15 个已覆盖文件），不逐集刷屏 INFO。
+	logEmbyWebhookBatchResults(record, targets, states, dirResults)
+	infoLines := 0
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if strings.HasPrefix(line, "[INFO]") {
+			infoLines++
+		}
+	}
+	if infoLines != 1 || !strings.Contains(buf.String(), "含 15 个已覆盖文件") {
+		t.Fatalf("复用整目录刷屏或缺少覆盖计数: infoLines=%d out=%q", infoLines, buf.String())
+	}
+
+	// 2. 文件模式 >10 成功 + 1 失败：成功项合并 1 条汇总 INFO，失败项保留逐条 WARN + INFO。
+	buf.Reset()
+	targets["fail"] = models.EmbyDeletionTarget{Key: "fail", Kind: "video", File: models.EmbyFrozenFile{FileName: "bad.mkv"}}
+	states["fail"] = models.EmbyWebhookTarget{TargetKey: "fail", Attempts: 1}
+	batchResults := make([]models.EmbyDeletionResult, 0, 16)
+	for _, key := range coveredKeys {
+		batchResults = append(batchResults, models.EmbyDeletionResult{Key: key, Outcome: models.EmbyDeletionDeleted})
+	}
+	batchResults = append(batchResults, models.EmbyDeletionResult{Key: "fail", Outcome: models.EmbyDeletionFailed, Reason: "timeout"})
+	logEmbyWebhookBatchResults(record, targets, states, batchResults)
+	infoLines = 0
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if strings.HasPrefix(line, "[INFO]") {
+			infoLines++
+		}
+	}
+	if infoLines != 2 || !strings.Contains(buf.String(), "本批共完成 15 个文件（已删除 15 个）") || !strings.Contains(buf.String(), `文件 "bad.mkv"`) {
+		t.Fatalf("大批量文件模式未正确汇总或遗漏失败项: infoLines=%d out=%q", infoLines, buf.String())
+	}
+
+	// 3. 整目录失败：必须同时输出 WARN 诊断（账号、目录 ID、已发送次数）和 INFO 结果。
+	buf.Reset()
+	targets["dir"] = models.EmbyDeletionTarget{Key: "dir", Kind: "directory", File: models.EmbyFrozenFile{AccountID: 7, SourceType: models.SourceType115, FileID: "dir-1", ParentID: "root-0", FileName: "Show"}}
+	states["dir"] = models.EmbyWebhookTarget{TargetKey: "dir", Attempts: 2}
+	logEmbyWebhookBatchResults(record, targets, states, []models.EmbyDeletionResult{{Key: "dir", Outcome: models.EmbyDeletionFailed, Reason: "timeout"}})
+	if !strings.Contains(buf.String(), "[WARN]") || !strings.Contains(buf.String(), "Emby 删除诊断") || !strings.Contains(buf.String(), `file_id="dir-1"`) || !strings.Contains(buf.String(), `目录 "Show"`) {
+		t.Fatalf("整目录删除失败缺少 WARN 诊断或 INFO 结果: %q", buf.String())
 	}
 }
 

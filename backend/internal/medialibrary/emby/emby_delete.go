@@ -1278,9 +1278,35 @@ func deleteEmbyOwnersBatchTx(
 	return deleteEmbyMediaItemsBatchTx(tx, kind, serverID, itemsToDelete)
 }
 
+// embyIsAdvisoryDeepIssue 标识仅来自 deep.delete 自由文本解析的格式提示。
+// deep.delete 仅作辅助证据：当 QMS 已具备完整历史证据且全部目标执行成功时，
+// 这些纯格式提示不得阻断索引清理、重复通知短路或把已完成通知误标为 unresolved。
+// candidate_identity_conflict / candidate_history_invalid 在收件阶段即拒绝入队；
+// conflicting_pickcode_candidates 仍阻断快速短路、本端索引自动清理与完成态收口（终态保留 unresolved）。
+func embyIsAdvisoryDeepIssue(issue string) bool {
+	switch issue {
+	case "ambiguous_multiline_mount_paths",
+		"unsupported_deep_description",
+		"unsupported_mount_path",
+		"invalid_source_query":
+		return true
+	default:
+		return false
+	}
+}
+
+func embyHasBlockingPlanIssue(issues []string) bool {
+	for _, issue := range issues {
+		if !embyIsAdvisoryDeepIssue(issue) {
+			return true
+		}
+	}
+	return false
+}
+
 func embyOwnerHasPlanningIssue(plan models.EmbyDeletionPlan, owner models.EmbyDeletionOwner) bool {
 	for _, issue := range plan.Issues {
-		if issue == "candidate_unresolved" {
+		if issue == "candidate_unresolved" || embyIsAdvisoryDeepIssue(issue) {
 			continue
 		}
 		if strings.HasPrefix(issue, "no_confirmed_files:") || strings.HasPrefix(issue, "source_unresolved:") {

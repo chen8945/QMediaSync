@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -136,21 +137,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 			states[row.TargetKey] = row
 		}
 		if helpers.AppLogger != nil {
-			item := embyWebhookLogItem(record.ItemID, embyWebhookRecordLabel(record))
-			for _, result := range results {
-				target := targets[result.Key]
-				if result.Outcome == models.EmbyDeletionFailed {
-					helpers.AppLogger.Warnf("%s 删除诊断：通知 #%d，处理轮次=%d，账号=%d，来源=%q，file_id=%.128q，parent_id=%.128q，已发送次数=%d",
-						record.MediaServerType.DisplayName(), record.ID, record.Attempts+1, target.File.AccountID, target.File.SourceType,
-						webhookLogURL.ReplaceAllString(target.File.FileID, "[URL]"), webhookLogURL.ReplaceAllString(target.File.ParentID, "[URL]"), states[result.Key].Attempts)
-				}
-				reasonLabel := embyWebhookReasonLabel(webhookLogURL.ReplaceAllString(result.Reason, "[URL]"))
-				if reasonLabel != "" {
-					reasonLabel = "，原因：" + reasonLabel
-				}
-				helpers.AppLogger.Infof("%s 删除文件结果：通知 #%d，%s，%s %q，结果：%s%s", mediaServerName(record.MediaServerType), record.ID, item, embyDeletionTargetNoun(target.Kind),
-					webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
-			}
+			logEmbyWebhookBatchResults(record, targets, states, results)
 		}
 		return nil
 	}
@@ -662,7 +649,7 @@ func (worker *webhookWorker) processCleanupDeletion(ctx context.Context, record 
 		}
 	}
 	results := make([]models.EmbyDeletionResult, 0, len(states))
-	unresolved, retry := len(plan.Targets) == 0 || len(plan.Issues) > 0, verificationFailure
+	unresolved, retry := len(plan.Targets) == 0 || embyHasBlockingPlanIssue(plan.Issues), verificationFailure
 	for _, state := range states {
 		results = append(results, models.EmbyDeletionResult{Key: state.TargetKey, Outcome: state.Outcome, Reason: state.Reason})
 		if state.Outcome == models.EmbyDeletionFailed {
@@ -692,7 +679,7 @@ func (worker *webhookWorker) tryShortCircuitReusedDeletion(ctx context.Context, 
 	if err := ValidateEmbyDeletionInputMetadata(input); err != nil {
 		return false, nil
 	}
-	if len(input.Issues) > 0 {
+	if embyHasBlockingPlanIssue(input.Issues) {
 		return false, nil
 	}
 	var candidates []models.EmbyDeletionTarget
@@ -871,4 +858,116 @@ func checkEmbyVideoAbsentForDependent(ctx context.Context, worker *webhookWorker
 			Reason:  "远端文件身份或位置已变化，保留核验",
 		}
 	}
+}
+
+const embyDeletionPerFileInfoLogLimit = 10
+
+// logEmbyWebhookBatchResults 输出删除批次结果日志：
+// 1. 复用整目录成功时仅打印 1 条目录汇总 INFO（附覆盖文件数），覆盖成员降为 DEBUG，避免大剧刷屏；
+// 2. 失败/未确认项始终逐条输出 INFO/WARN 便于排障；
+// 3. 文件模式成功项 ≤ 10 个时逐条输出 INFO，超过 10 个时合并为 1 条汇总 INFO、逐文件明细降为 DEBUG。
+func logEmbyWebhookBatchResults(
+	record models.EmbyWebhookRecord,
+	targets map[string]models.EmbyDeletionTarget,
+	states map[string]models.EmbyWebhookTarget,
+	results []models.EmbyDeletionResult,
+) {
+	item := embyWebhookLogItem(record.ItemID, embyWebhookRecordLabel(record))
+	serverName := mediaServerName(record.MediaServerType)
+	resultByKey := make(map[string]models.EmbyDeletionResult, len(results))
+	for _, r := range results {
+		resultByKey[r.Key] = r
+	}
+	suppressedByDir := make(map[string]bool)
+	dirCoveredCounts := make(map[string]int)
+	for _, r := range results {
+		target := targets[r.Key]
+		if target.Kind != "directory" || (r.Outcome != models.EmbyDeletionDeleted && r.Outcome != models.EmbyDeletionAlreadyAbsent) {
+			continue
+		}
+		count := 0
+		for _, coveredKey := range target.CoveredKeys {
+			if cr, ok := resultByKey[coveredKey]; ok && (cr.Outcome == models.EmbyDeletionDeleted || cr.Outcome == models.EmbyDeletionAlreadyAbsent) {
+				suppressedByDir[coveredKey] = true
+				count++
+			}
+		}
+		if count > 0 {
+			dirCoveredCounts[r.Key] = count
+		}
+	}
+
+	var fileSuccesses []models.EmbyDeletionResult
+	for _, result := range results {
+		target := targets[result.Key]
+		reasonLabel := embyWebhookReasonLabel(webhookLogURL.ReplaceAllString(result.Reason, "[URL]"))
+		if reasonLabel != "" {
+			reasonLabel = "，原因：" + reasonLabel
+		}
+		if suppressedByDir[result.Key] {
+			helpers.AppLogger.Debugf("%s 删除文件结果：通知 #%d，%s，%s %q，结果：%s%s", serverName, record.ID, item, embyDeletionTargetNoun(target.Kind),
+				webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
+			continue
+		}
+		if result.Outcome == models.EmbyDeletionFailed {
+			helpers.AppLogger.Warnf("%s 删除诊断：通知 #%d，处理轮次=%d，账号=%d，来源=%q，file_id=%.128q，parent_id=%.128q，已发送次数=%d",
+				record.MediaServerType.DisplayName(), record.ID, record.Attempts+1, target.File.AccountID, target.File.SourceType,
+				webhookLogURL.ReplaceAllString(target.File.FileID, "[URL]"), webhookLogURL.ReplaceAllString(target.File.ParentID, "[URL]"), states[result.Key].Attempts)
+		}
+		if target.Kind == "directory" {
+			coveredNote := ""
+			if n := dirCoveredCounts[result.Key]; n > 0 {
+				coveredNote = fmt.Sprintf("（含 %d 个已覆盖文件）", n)
+			}
+			helpers.AppLogger.Infof("%s 删除文件结果：通知 #%d，%s，%s %q%s，结果：%s%s", serverName, record.ID, item, embyDeletionTargetNoun(target.Kind),
+				webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), coveredNote, embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
+			continue
+		}
+		if result.Outcome == models.EmbyDeletionDeleted || result.Outcome == models.EmbyDeletionAlreadyAbsent {
+			fileSuccesses = append(fileSuccesses, result)
+			continue
+		}
+		helpers.AppLogger.Infof("%s 删除文件结果：通知 #%d，%s，%s %q，结果：%s%s", serverName, record.ID, item, embyDeletionTargetNoun(target.Kind),
+			webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
+	}
+
+	if len(fileSuccesses) == 0 {
+		return
+	}
+	if len(fileSuccesses) <= embyDeletionPerFileInfoLogLimit {
+		for _, result := range fileSuccesses {
+			target := targets[result.Key]
+			reasonLabel := embyWebhookReasonLabel(webhookLogURL.ReplaceAllString(result.Reason, "[URL]"))
+			if reasonLabel != "" {
+				reasonLabel = "，原因：" + reasonLabel
+			}
+			helpers.AppLogger.Infof("%s 删除文件结果：通知 #%d，%s，%s %q，结果：%s%s", serverName, record.ID, item, embyDeletionTargetNoun(target.Kind),
+				webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
+		}
+		return
+	}
+	deletedCount, absentCount := 0, 0
+	for _, result := range fileSuccesses {
+		target := targets[result.Key]
+		if result.Outcome == models.EmbyDeletionDeleted {
+			deletedCount++
+		} else {
+			absentCount++
+		}
+		reasonLabel := embyWebhookReasonLabel(webhookLogURL.ReplaceAllString(result.Reason, "[URL]"))
+		if reasonLabel != "" {
+			reasonLabel = "，原因：" + reasonLabel
+		}
+		helpers.AppLogger.Debugf("%s 删除文件结果：通知 #%d，%s，%s %q，结果：%s%s", serverName, record.ID, item, embyDeletionTargetNoun(target.Kind),
+			webhookLogURL.ReplaceAllString(target.File.FileName, "[URL]"), embyDeletionOutcomeLabel(result.Outcome), reasonLabel)
+	}
+	var parts []string
+	if deletedCount > 0 {
+		parts = append(parts, fmt.Sprintf("已删除 %d 个", deletedCount))
+	}
+	if absentCount > 0 {
+		parts = append(parts, fmt.Sprintf("网盘上已不存在 %d 个", absentCount))
+	}
+	helpers.AppLogger.Infof("%s 删除文件结果：通知 #%d，%s，本批共完成 %d 个文件（%s）",
+		serverName, record.ID, item, len(fileSuccesses), strings.Join(parts, "，"))
 }

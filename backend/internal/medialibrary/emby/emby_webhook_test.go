@@ -547,6 +547,50 @@ func TestEmbyWebhookDeepCandidatesNeverExpandConfirmedScope(t *testing.T) {
 			}
 		})
 	}
+	t.Run("directory_scope_mount_path_matches_without_unresolved", func(t *testing.T) {
+		input := models.EmbyDeletionInput{
+			Owners: []models.EmbyDeletionOwner{{
+				Evidence: models.EmbyItemEvidence{SourcesJSON: "[]"},
+				Files: []models.EmbyFrozenFile{{
+					LocalFilePath: "/strm/shows/WitchHat/S01E01.strm",
+					Path:          "/shows/WitchHat",
+					FileName:      "S01E01.mkv",
+					Reference:     models.EmbySTRMReference{EmbyRoot: "/media/shows", LocalRoot: "/strm/shows", EmbyPath: "/media/shows/WitchHat/S01E01.strm"},
+				}, {
+					LocalFilePath: "/strm/shows/WitchHat/S01E02.strm",
+					Path:          "/shows/WitchHat",
+					FileName:      "S01E02.mkv",
+					Reference:     models.EmbySTRMReference{EmbyRoot: `\\nas\media\shows`, LocalRoot: "/strm/shows", EmbyPath: `\\nas\media\shows\WitchHat\S01E02.strm`},
+				}},
+			}},
+			DirectoryScopes: []models.EmbyDirectoryScope{{
+				LocalPath: "/strm/shows/WitchHat",
+				Root:      models.EmbyFrozenFile{Path: "/shows", FileName: "WitchHat", LocalFilePath: "/strm/shows/WitchHat"},
+			}},
+		}
+		for _, mountPath := range []string{"/strm/shows/WitchHat", "/shows/WitchHat", "/media/shows/WitchHat/", "/media/shows/WitchHat/S01E01.strm", `\\NAS\Media\Shows\WitchHat\`} {
+			got := input
+			if !matchEmbyWebhookCandidates(&got, []models.EmbyWebhookCandidate{{Path: mountPath}}) || len(got.Issues) != 0 {
+				t.Fatalf("mountPath=%q 应匹配已知目录或容器路径，不应产生 issue: %v", mountPath, got.Issues)
+			}
+		}
+	})
+	t.Run("multi_source_item_path_does_not_false_conflict", func(t *testing.T) {
+		sharedEmbyPath := "/media/movies/Demo/main.strm"
+		input := models.EmbyDeletionInput{
+			Owners: []models.EmbyDeletionOwner{{
+				Item:     models.EmbyMediaItem{Path: sharedEmbyPath},
+				Evidence: models.EmbyItemEvidence{SourcesJSON: "[]"},
+				Files: []models.EmbyFrozenFile{
+					{LocalFilePath: "/strm/movies/Demo/main.strm", Path: "/movies/Demo", FileName: "main.mkv", PickCode: "p1", Reference: models.EmbySTRMReference{EmbyPath: sharedEmbyPath}},
+					{LocalFilePath: "/strm/movies/Demo/alt.strm", Path: "/movies/Demo", FileName: "alt.mkv", PickCode: "p2", Reference: models.EmbySTRMReference{EmbyPath: sharedEmbyPath}},
+				},
+			}},
+		}
+		if !matchEmbyWebhookCandidates(&input, []models.EmbyWebhookCandidate{{Path: sharedEmbyPath, PickCode: "p1"}}) || len(input.Issues) != 0 {
+			t.Fatalf("多来源共享 EmbyPath 且主文件 PickCode 匹配时不应误报冲突: issues=%v", input.Issues)
+		}
+	})
 }
 
 func TestEmbyWebhookPayloadAndResultRedactCredentials(t *testing.T) {
