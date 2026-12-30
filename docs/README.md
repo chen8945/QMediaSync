@@ -47,7 +47,7 @@
 - [AI 编码助手工作说明](engineering/ai-assistant.md)：完整 AI 协作与解耦原则、后端单向无环分层架构与前端门禁入口、改动范围到权威文档导航及验证入口。
 - [文档治理](engineering/documentation-governance.md)：正式文档分层职责、防反弹红线、唯一权威去重原则、元信息模板及迁移维护流程。
 - [Wiki 用户手册维护](engineering/wiki-maintenance.md)：主仓库权威文档与 `wiki/` 用户手册页面的来源映射、编写准则及 `main` 分支自动同步发布契约。
-- [后端开发约定](engineering/backend-development.md)：Go 1.27.3 编码规范、`errors.AsType[T]`、`goimports -local qmediasync`、并发短锁与脱敏日志、`httpapi` 输出契约、后端单向无环分层架构（DAG 零环）及 `.gitignore` 源码放行红线。
+- [后端开发约定](engineering/backend-development.md)：Go 1.27.5 编码规范、`errors.AsType[T]`、`goimports -local qmediasync`、并发短锁与脱敏日志、`httpapi` 输出契约、后端单向无环分层架构（DAG 零环）及 `.gitignore` 源码放行红线。
 - [前端开发约定](engineering/frontend-development.md)：Vue 3 目录与类型归属（28 路由页 + 9 嵌入 Tab）、ESLint 6 条架构门禁、唯一 Axios 客户端与作用域反馈、`KeepAlive` 5 页缓存及组件状态不变量。
 - [前端 UI 与交互规范](engineering/ui-guidelines.md)：Apple HIG Craft 视觉底线、去 AI 味审美约束、常见组件选型边界、低开销细节打磨、6 套内置主题与独立强调色、自定义 CSS 6 道安全护栏与公共 `.qms-*` 地标约定。
 - [项目结构](engineering/repository-structure.md)：仓库顶层目录、后端分层目录快照、前端源码与测试结构、构建与运行时产物职责及局部 `README.md` 索引。

@@ -16,7 +16,7 @@
 
 | 组件 | 版本／镜像基线 | 维护边界 |
 | --- | --- | --- |
-| 后端 Go | `backend/go.mod`（最低 Go 1.27.3）；源码 Dockerfile 用 `golang:1.27-alpine` | 构建参数固定 `CGO_ENABLED=0`、`GOSUMDB=off`、`-trimpath -tags=nomsgpack -ldflags="-s -w"` |
+| 后端 Go | `backend/go.mod`（最低 Go 1.27.5）；源码 Dockerfile 用 `golang:1.27-alpine` | 构建参数固定 `CGO_ENABLED=0`、`GOSUMDB=off`、`-trimpath -tags=nomsgpack -ldflags="-s -w"` |
 | 前端 Node / pnpm | Node 26 + pnpm 12；源码 Dockerfile 用 `node:26-alpine` + `pnpm@12` | CI 与发布流水线通过 `pnpm/action-setup@v6` 安装 |
 | 运行时基础镜像 | `alpine:3.24`（仅安装 `ca-certificates tzdata inotify-tools su-exec`） | 暴露端口 `EXPOSE 12333 12332 8095 8094`；不安装 PostgreSQL，不预置旧 `DB_*` 变量 |
 

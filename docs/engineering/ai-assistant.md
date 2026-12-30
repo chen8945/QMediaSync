@@ -20,7 +20,7 @@
 
 ## 技术栈与规范入口
 
-- **后端（Go 1.27.3 / Gin / GORM，模块 `qmediasync`）**：位于 `backend/`，`internal/` 采用**严格单向无环分层架构（0 包环 / 0 目录环）**，由 `internal/app` 组装生命周期与路由，支持 SQLite（`modernc.org/sqlite`）与 PostgreSQL（默认）。Go 编码约定、`errors.AsType[T]`、`goimports -local qmediasync`、分层依赖红线、脱敏日志与配置优先级见 [后端开发约定](backend-development.md#分层架构与依赖边界)。
+- **后端（Go 1.27.5 / Gin / GORM，模块 `qmediasync`）**：位于 `backend/`，`internal/` 采用**严格单向无环分层架构（0 包环 / 0 目录环）**，由 `internal/app` 组装生命周期与路由，支持 SQLite（`modernc.org/sqlite`）与 PostgreSQL（默认）。Go 编码约定、`errors.AsType[T]`、`goimports -local qmediasync`、分层依赖红线、脱敏日志与配置优先级见 [后端开发约定](backend-development.md#分层架构与依赖边界)。
 - **前端（Vue 3 / Vite / TypeScript）**：位于 `frontend/`，采用 `<script setup lang="ts">`、ESLint 分目录架构门禁、唯一 Axios 客户端与 KeepAlive 5 列表页缓存，构建产物经 `web_statics` 提供服务。工程规范与 ESLint 门禁见 [前端开发约定](frontend-development.md)，UI 视觉、交互、组件选型、动效与主题规范见 [前端 UI 与交互规范](ui-guidelines.md)。
 - **代码注释与仓库布局**：注释边界见 [注释规范](comment-guidelines.md)，顶层目录职责见 [仓库结构](repository-structure.md)，本地运行方式见 [开发调试](local-development.md)。
 

@@ -10,7 +10,7 @@
 
 ## 后端启动
 
-要求 Go 1.27.3 或更新兼容版本（以 `backend/go.mod` 为准）：
+要求 Go 1.27.5 或更新兼容版本（以 `backend/go.mod` 为准）：
 
 ```bash
 cd backend

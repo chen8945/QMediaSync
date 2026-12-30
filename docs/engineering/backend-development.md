@@ -10,7 +10,7 @@
 
 ## Go 编码约定
 
-- **工具链与模块**：Go 1.27.3（以 `backend/go.mod` 为准），模块名为 `qmediasync`，根目录为 `backend/`。
+- **工具链与模块**：Go 1.27.5（以 `backend/go.mod` 为准），模块名为 `qmediasync`，根目录为 `backend/`。
 - **导入与格式**：统一使用 `goimports -local qmediasync -w` 维护 import 分组，不手工调整分组；所有源码采用纯 LF 换行。
 - **命名约定**：
   - 所有 Go 标识符使用英文，导出标识符用 `PascalCase`，未导出用 `camelCase`；常见 initialism 使用 `ID`、`URL`、`API`、`HTTP`、`JSON`、`SQL`、`OAuth` 等 Go 约定形式。
