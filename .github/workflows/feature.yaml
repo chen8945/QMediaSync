@@ -9,9 +9,14 @@ on:
     tags-ignore:
       - "*"
 
+concurrency:
+  group: feature-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -58,6 +63,10 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/qmediasync:${{ steps.branch.outputs.name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           file: docker/source.Dockerfile
           platforms: linux/amd64,linux/arm64
           build-args: |
@@ -68,5 +77,5 @@ jobs:
             TMDB_ACCESS_TOKEN=${{ secrets.TMDB_ACCESS_TOKEN }}
             TMDB_API_KEY=${{ secrets.TMDB_API_KEY }}
             SC_API_KEY=${{ secrets.SC_API_KEY }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-source
+          cache-to: type=gha,scope=docker-source,mode=max

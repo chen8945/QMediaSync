@@ -1,6 +1,8 @@
 .git
 .github
+.agents/
 .changes
+/dist/
 .gitignore
 AGENTS.md
 CLAUDE.md
@@ -41,4 +43,7 @@ backend/QMediaSync
 backend/QMediaSync.exe
 backend/Q115-STRM
 backend/Q115-STRM.exe
+backend/internal/perftest/
+backend/tools/
+backend/**/testdata/
 backend/**/*_test.go

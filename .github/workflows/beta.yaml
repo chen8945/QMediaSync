@@ -13,6 +13,11 @@ on:
       - "dev"
     tags-ignore:
       - "*"
+    paths-ignore:
+      - "docs/**"
+      - "wiki/**"
+      - "*.md"
+      - ".changes/**"
 
 concurrency:
   group: beta-${{ github.ref }}
@@ -24,6 +29,7 @@ permissions:
 jobs:
   metadata:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.meta.outputs.version }}
       build_date: ${{ steps.meta.outputs.build_date }}
@@ -42,7 +48,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - name: Resolve release signing public key
         id: signing
@@ -57,7 +63,6 @@ jobs:
             echo "::error::RELEASE_SIGNING_PRIVATE_KEY secret is required for beta releases"
             exit 1
           fi
-          (cd backend && go mod download)
           release_pub_hex="$(cd backend && env -u GOOS -u GOARCH CGO_ENABLED=0 go run ./tools/release-sign derive-pubkey)"
           if [ -z "$release_pub_hex" ] || [ "${#release_pub_hex}" -ne 64 ] || ! printf '%s' "$release_pub_hex" | grep -Eq '^[0-9a-f]{64}$'; then
             echo "::error::Invalid Ed25519 release signing public key hex length or format"
@@ -67,6 +72,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: metadata
     steps:
       - uses: actions/checkout@v7
@@ -97,6 +103,7 @@ jobs:
 
   packages:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs:
       - metadata
       - frontend
@@ -111,7 +118,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - uses: actions/download-artifact@v8
         with:
@@ -177,6 +184,7 @@ jobs:
 
   fpk:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs:
       - metadata
       - frontend
@@ -224,6 +232,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs:
       - metadata
       - frontend
@@ -279,12 +288,17 @@ jobs:
           file: docker-context/docker/release.Dockerfile
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/qmediasync:beta
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
           platforms: linux/amd64,linux/arm64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-release
+          cache-to: type=gha,scope=docker-release,mode=min
 
   sign:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs:
       - metadata
       - packages
@@ -295,7 +309,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - uses: actions/download-artifact@v8
         with:
@@ -329,7 +343,6 @@ jobs:
             exit 1
           fi
           cd backend
-          go mod download
           CGO_ENABLED=0 go run ./tools/release-sign sign "$GITHUB_WORKSPACE/beta-assets/checksums.txt" "$GITHUB_WORKSPACE/beta-assets/checksums.txt.sig"
           test -s "$GITHUB_WORKSPACE/beta-assets/checksums.txt.sig"
 

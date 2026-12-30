@@ -24,7 +24,7 @@
 
 ### CI 与预发布工作流
 
-- **`ci.yaml`（PR 及推送 `dev`、`feature/**`）**：启用同 PR／分支 `concurrency` 取消（`main`/`dev` 不取消）。前置 `changes` job 按改动路径分流决定下游执行范围（`workflow_dispatch`、回退场景或修改 `.github/workflows/ci.yaml` 时全跑）：
+- **`ci.yaml`（PR 及推送 `dev`、`feature/**`）**：启用同 PR／分支 `concurrency` 取消（`main`/`dev` 不取消），各 job 均配置 `timeout-minutes` 兜底，Go 模块缓存统一锁定 `backend/go.sum`。前置 `changes` job 以 `fetch-depth: 2`（缺失基线提交时按需 `git fetch`）按改动路径分流决定下游执行范围（`workflow_dispatch`、回退场景或修改 `.github/workflows/ci.yaml` 时全跑）：
   - `docs`（`*.md`/`*.markdown`/`docs/**`/`wiki/**`）：`git -c core.quotepath=false ls-files` + `lycheeverse/lychee-action@v2`（`--offline --include-fragments`）离线核验本地链接与锚点。
   - `frontend`（`frontend/**`、`backend/assets/db_config.html`、`backend/internal/validation/testdata/**`）：顺序执行 `pnpm install --frozen-lockfile`、`pnpm lint`、`pnpm format:check`、`pnpm run test`、`pnpm run build`、`pnpm run check:build`。
   - `backend`（`backend/**`）：执行 `go mod download`、`go vet ./...`、`go test ./...`（含 `TestBackendArchitectureBoundaries` 后端分层 DAG 门禁）、`go build -trimpath -tags=nomsgpack`，以及 `go vet -tags=perf ./...` 与 `go test -tags=perf -run='^$' ./...`（仅编译检查，不执行压测）。
@@ -32,11 +32,11 @@
   - `backend-postgres`（`backend/**`）：与 `backend` 并行，挂载临时 `postgres:18-alpine` 服务并启用 `synchronous_commit=off`，执行 `go vet -tags=integration ./...` 并自动发现所有 `//go:build integration` 与 `QMS_TEST_POSTGRES_DSN` 测试包运行 `go test -tags=integration -count=1 -p 4`。
   - `release-scripts`（`scripts/**`、`packaging/**`）：执行 `scripts/tests/test_*.py` 隔离单元测试与发布／fnOS 脚本 `bash -n` 语法检查。
   - `windows-restart`（`backend/**`）：在 `windows-latest` 原生运行 `internal/helpers` 首次配置重启、参数/工作目录与实例锁回归。
-- **`beta.yaml`（推送 `dev` 或手动运行）**：
+- **`beta.yaml`（推送 `dev` 或手动运行，纯文档路径 `docs/**`、`wiki/**`、`*.md`、`.changes/**` 变更跳过自动触发）**：
   - `metadata` 调用 `scripts/release/beta-metadata.py` 校验两份源码 manifest 一致并生成 `<基础版本>-beta.<UTC年月日时分秒>.g<7位提交号>`，同时按 `输入 retention_days > 仓库变量 BETA_ARTIFACT_RETENTION_DAYS > 90 天` 解析保留天数（输入与变量均**仅在被选中时校验**，须为 `1–90` 整数，非法值立即停止构建、不静默回退）；随后与 `release.yaml` 一致**强制校验 `secrets.RELEASE_SIGNING_PRIVATE_KEY` 非空**，调用 `backend/tools/release-sign derive-pubkey` 派生 64 位小写 Hex 公钥（配置了 `vars.RELEASE_SIGNING_PUBLIC_KEY` 时比对一致性）输出 `release_pub_hex`。
-  - `frontend` 仅构建一次并上传 `web-statics`；`packages` 复用 `web-statics` 按矩阵编译 `windows/linux × amd64/arm64` 安装包及 `linux-binary-{amd64,arm64}`（含 `.build.json` 哈希元数据），编译期通过 `-X qmediasync/internal/updater.ReleaseSigningPublicKeyHex=${RELEASE_PUB_HEX}` 注入发布公钥（自动覆盖 Windows、Linux、Docker `:beta` 与 fnOS FPK 全部二进制）；`fpk` 复用前述二进制构建双架构 FPK；**`docker` 复用 `web-statics` 与 `linux-binary-*` 组装隔离的 `docker-context/` 并调用 `docker/release.Dockerfile`**（不再重复编译第二遍前后端）构建推送 `ghcr.io/<owner>/qmediasync:beta`。
-  - `sign`（依赖 `metadata`、`packages`、`fpk`）下载并校验全部 6 个 Beta 安装包后生成 `checksums.txt`，再次校验 `RELEASE_SIGNING_PRIVATE_KEY` 非空并调用 `backend/tools/release-sign sign` 生成与自检 `checksums.txt.sig`，最终分别以 `archive: false` 上传至本次运行 Artifacts。
-- **`feature.yaml`（推送 `feature/**`）**：将分支名去掉 `feature/` 前缀转小写并替换非法字符（最长 120 字符），通过 `docker/source.Dockerfile` 构建推送 `ghcr.io/<owner>/qmediasync:<branch-tag>`。
+  - `frontend` 仅构建一次并上传 `web-statics`；`packages` 复用 `web-statics` 按矩阵编译 `windows/linux × amd64/arm64` 安装包及 `linux-binary-{amd64,arm64}`（含 `.build.json` 哈希元数据），编译期通过 `-X qmediasync/internal/updater.ReleaseSigningPublicKeyHex=${RELEASE_PUB_HEX}` 注入发布公钥（自动覆盖 Windows、Linux、Docker `:beta` 与 fnOS FPK 全部二进制）；`fpk` 复用前述二进制构建双架构 FPK；**`docker` 复用 `web-statics` 与 `linux-binary-*` 组装隔离的 `docker-context/` 并调用 `docker/release.Dockerfile`**（不再重复编译第二遍前后端；使用独立 Buildx 缓存 `scope=docker-release,mode=min` 并附加标准 OCI Labels）构建推送 `ghcr.io/<owner>/qmediasync:beta`。
+  - `sign`（依赖 `metadata`、`packages`、`fpk`）以 `skip-decompress: true` 下载并校验全部 6 个 Beta 安装包后生成 `checksums.txt`，再次校验 `RELEASE_SIGNING_PRIVATE_KEY` 非空并调用 `backend/tools/release-sign sign` 生成与自检 `checksums.txt.sig`，最终分别以 `archive: false` 上传至本次运行 Artifacts。
+- **`feature.yaml`（推送 `feature/**`）**：启用同分支 `concurrency` 取消，将分支名去掉 `feature/` 前缀转小写并替换非法字符（最长 120 字符），通过 `docker/source.Dockerfile`（独立 Buildx 缓存 `scope=docker-source,mode=max` 并附加标准 OCI Labels）构建推送 `ghcr.io/<owner>/qmediasync:<branch-tag>`。
 
 ### Beta 安装包命名
 
