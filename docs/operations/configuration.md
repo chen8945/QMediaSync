@@ -151,7 +151,7 @@ Emby 302 全部运行选项（`proxy_options`）与自定义 JS/CSS（`custom_as
 
 - **授权与轮询**：同 Token 启用渠道共享一条长轮询；Chat ID 数值比较决定控制权限（`@username` 仅可发送不可控制；同 Token+Chat 重复渠道只执行一次命令）。重载或停用重启用保留同 Token 内存领取游标（不跨进程持久化，在消费前不提前 ack `getUpdates`），代理变化先停旧轮询再起新代次。
 - **命令与面板协议**：支持 `/start`、`/help`、`/strm_sync`、`/strm_inc`、`/scrape`（无参数或 `#0` 选全部分类目录，`#ID` 选单目录）、`/get_strm_path #页码 #每页数量`（默认 1 页 20 条）、`/get_scrape_path [#来源]` 与 `/status`。操作面板采用 `nav ` 回调前缀原位编辑复用分段（内存维护最近 32 组及每组 32 个旧分段 ID；仅确认消息不存在／不可编辑时重建），任务提交单独返回结果回执并在批次结束后通过 `SystemAlert` 汇总（见 [任务受理与命令批次](../architecture/sync-orchestration.md#任务受理与命令批次)）。
-- **超时与并发扇出**：初始化预算 `10s`、命令与直接回复 `5s`、长轮询 `60s`；多渠道发送采用并发扇出（`sync.WaitGroup.Go` + `errors.Join`，异步队列 4 worker / 容量 256），单渠道总超时 `15s`（`notificationHTTPTimeout`）含分段、429 `retry_after` 与图片回退文本。刮削完成通知使用已保存 `Media.Year`，不执行动态 HTML 或补查 TMDB。
+- **超时与并发扇出**：初始化预算 `10s`、命令与直接回复 `5s`、长轮询 `60s`；多渠道发送采用并发扇出（`sync.WaitGroup.Go` + `errors.Join`，异步队列 4 worker / 容量 256），单渠道总超时 `15s`（`notificationHTTPTimeout`）含分段、429 `retry_after` 与图片回退文本。本地图片由 HTTP 请求流式读取，发送取消时返回上下文错误。刮削完成通知使用已保存 `Media.Year`，不执行动态 HTML 或补查 TMDB。
 
 ## 刮削服务配置
 

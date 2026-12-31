@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -240,7 +241,7 @@ type photoSourceError struct{ cause error }
 func (e *photoSourceError) Error() string { return e.cause.Error() }
 func (e *photoSourceError) Unwrap() error { return e.cause }
 
-// upload 只覆盖 SDK 会整包缓冲的本地 sendPhoto，文件消费结束才返回。
+// upload 将本地图片直接流式写入 sendPhoto 请求。
 func (c *client) upload(ctx context.Context, chat, path string, caption text) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -253,42 +254,51 @@ func (c *client) upload(ctx context.Context, chat, path string, caption text) er
 	if err != nil {
 		return &photoSourceError{cause: err}
 	}
-	reader, writer := io.Pipe()
-	form := multipart.NewWriter(writer)
-	done := make(chan error, 1)
-	stop := context.AfterFunc(ctx, func() { _ = file.Close(); _ = reader.CloseWithError(ctx.Err()); _ = writer.CloseWithError(ctx.Err()) })
-	defer stop()
-	go func() {
-		defer file.Close()
-		err := form.WriteField("chat_id", chat)
-		if err == nil && caption.body != "" {
-			err = form.WriteField("caption", caption.body)
+	defer file.Close()
+
+	var envelope bytes.Buffer
+	form := multipart.NewWriter(&envelope)
+	if err := form.WriteField("chat_id", chat); err != nil {
+		return err
+	}
+	if caption.body != "" {
+		if err := form.WriteField("caption", caption.body); err != nil {
+			return err
 		}
-		if err == nil && len(caption.entities) > 0 {
-			data, _ := json.Marshal(caption.entities)
-			err = form.WriteField("caption_entities", string(data))
+	}
+	if len(caption.entities) > 0 {
+		data, _ := json.Marshal(caption.entities)
+		if err := form.WriteField("caption_entities", string(data)); err != nil {
+			return err
 		}
-		if err == nil {
-			var part io.Writer
-			part, err = form.CreateFormFile("photo", filepath.Base(path))
-			if err == nil {
-				_, err = io.Copy(part, file)
-			}
-		}
-		if err == nil {
-			err = form.Close()
-		}
-		_ = writer.CloseWithError(err)
-		done <- err
-	}()
-	defer func() { _ = reader.Close(); _ = file.Close(); <-done }()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/bot"+c.token+"/sendPhoto", reader)
+	}
+	if _, err := form.CreateFormFile("photo", filepath.Base(path)); err != nil {
+		return err
+	}
+	photoOffset := envelope.Len()
+	if err := form.Close(); err != nil {
+		return err
+	}
+	data := envelope.Bytes()
+	body := struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(data[:photoOffset]), file, bytes.NewReader(data[photoOffset:])),
+		Closer: file,
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/bot"+c.token+"/sendPhoto", body)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", form.FormDataContentType())
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
 	response, err := c.http.Do(request)
 	if err != nil {
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
 		return err
 	}
 	return decodeResponse(response, nil)

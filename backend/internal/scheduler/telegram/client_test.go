@@ -273,6 +273,31 @@ func TestUploadCancellationReleasesFileAndRequest(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestUploadCancellationTakesPrecedenceOverPipeError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(path, []byte("photo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := &client{endpoint: "http://example.invalid", http: &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			cancel()
+			return nil, io.ErrClosedPipe
+		}),
+	}}
+	if err := c.upload(ctx, "123", path, text{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("上传取消错误 = %v，期望 context.Canceled", err)
+	}
+}
+
 func TestRateLimitUsesWrappedErrorAndTotalBudget(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

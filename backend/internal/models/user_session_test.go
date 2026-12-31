@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -187,10 +188,10 @@ func TestSameMillisecondQueriesUseDeterministicIDTieBreaker(t *testing.T) {
 		t.Fatalf("同毫秒带 current 会话排序异常: %+v", gotWithCurrent)
 	}
 
-	// 2. ApiKey：同毫秒 created_at 按 id DESC 确定排序。
+	// 2. API Key 按 ID 升序，创建时间不参与排序。
 	k1 := &ApiKey{BaseModel: BaseModel{CreatedAt: sameTsMs, UpdatedAt: sameTsMs}, UserID: user.ID, Name: "k1", KeyHash: "hash-1", KeyPrefix: "qms_1111", IsActive: true}
-	k2 := &ApiKey{BaseModel: BaseModel{CreatedAt: sameTsMs, UpdatedAt: sameTsMs}, UserID: user.ID, Name: "k2", KeyHash: "hash-2", KeyPrefix: "qms_2222", IsActive: true}
-	k3 := &ApiKey{BaseModel: BaseModel{CreatedAt: sameTsMs, UpdatedAt: sameTsMs}, UserID: user.ID, Name: "k3", KeyHash: "hash-3", KeyPrefix: "qms_3333", IsActive: true}
+	k2 := &ApiKey{BaseModel: BaseModel{CreatedAt: sameTsMs + 1, UpdatedAt: sameTsMs}, UserID: user.ID, Name: "k2", KeyHash: "hash-2", KeyPrefix: "qms_2222", IsActive: true}
+	k3 := &ApiKey{BaseModel: BaseModel{CreatedAt: sameTsMs - 1, UpdatedAt: sameTsMs}, UserID: user.ID, Name: "k3", KeyHash: "hash-3", KeyPrefix: "qms_3333", IsActive: true}
 	for _, k := range []*ApiKey{k1, k2, k3} {
 		if err := db.Db.Create(k).Error; err != nil {
 			t.Fatalf("创建 API Key 失败: %v", err)
@@ -200,9 +201,12 @@ func TestSameMillisecondQueriesUseDeterministicIDTieBreaker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAPIKeysByUserID() error = %v", err)
 	}
-	if len(gotKeys) != 3 || gotKeys[0].ID != k3.ID || gotKeys[1].ID != k2.ID || gotKeys[2].ID != k1.ID {
-		t.Fatalf("同毫秒 API Key 排序异常: got=[%d %d %d] want=[%d %d %d]",
-			gotKeys[0].ID, gotKeys[1].ID, gotKeys[2].ID, k3.ID, k2.ID, k1.ID)
+	gotKeyIDs := make([]uint, len(gotKeys))
+	for i, key := range gotKeys {
+		gotKeyIDs[i] = key.ID
+	}
+	if want := []uint{k1.ID, k2.ID, k3.ID}; !slices.Equal(gotKeyIDs, want) {
+		t.Fatalf("API Key 排序异常: got=%v want=%v", gotKeyIDs, want)
 	}
 
 	// 3. BackupRecord：同毫秒 created_at 按 id DESC 确定排序，且包含 duration_ms 不含 4 个已删死列。
